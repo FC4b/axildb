@@ -35,6 +35,12 @@ const RECALL_CANDIDATE_POOL: usize = 80;
 /// links to (see `compute_graph_proximity`).
 const GRAPH_SEEDS: usize = 10;
 
+/// Records recall looks at inside the span a query names, newest first, when
+/// it adds the span's records to its candidates. A bound on one query's work
+/// (a record read and a few cosines each) for a span as wide as the store,
+/// not a tuned value.
+const WINDOW_SCAN_MAX: usize = 2_000;
+
 /// Table-name prefix of the code index: proxies, file / module / project
 /// summaries and the code-ref reverse index. Its writers embed rows into the
 /// default vector index for code-search, which shares that index with memory
@@ -5507,12 +5513,6 @@ impl Axil {
             Vec::new()
         };
 
-        // Early return only if both vector AND FTS found nothing
-        if vector_results.is_empty() && fts_results.is_empty() {
-            timer.finish();
-            return Ok(Vec::new());
-        }
-
         // RRF constant — standard value from Cormack et al. (2009).
         const RRF_K: f32 = 60.0;
 
@@ -5593,6 +5593,40 @@ impl Axil {
             }
         }
 
+        // A query that names a span of time: the records stored inside it
+        // join the pool, the closest to the query first, so an answer from
+        // that span that neither search reached is scored. Only when the
+        // searches found something inside the span, or found nothing at all.
+        // When everything they found lies outside it, the span is set aside
+        // below and relevance alone decides; records joined only for being
+        // inside the span would decide instead.
+        let span = cfg.temporal_target.as_ref().and_then(|t| t.range);
+        if let (Some(range), Some(tsi)) = (span, self.timeseries_index.as_ref()) {
+            let found_inside = candidates.values().any(|c| {
+                range.contains(&crate::temporal::record_time(&c.record))
+                    && passes_recall_filters(&c.record, &cfg)
+            });
+            if candidates.is_empty() || found_inside {
+                let in_span = self.recall_window_hits(
+                    tsi.as_ref(),
+                    &range,
+                    &candidates,
+                    query_vec.as_deref(),
+                    fetch_k,
+                )?;
+                for (rank, (id, record, vector_score)) in in_span.into_iter().enumerate() {
+                    candidates.entry(id).or_insert(RecallCandidate {
+                        record,
+                        vector_score,
+                        fts_score: 0.0,
+                        first_rank: fetch_k.saturating_mul(4) + rank,
+                        rrf_score: 0.0,
+                        fts_rank: None,
+                    });
+                }
+            }
+        }
+
         if candidates.is_empty() {
             timer.finish();
             return Ok(Vec::new());
@@ -5625,8 +5659,6 @@ impl Axil {
             };
 
         // Step 5: Score and rank all candidates
-        // Pre-compute scope/confidence/importance filters.
-        let has_scope_filter = !cfg.scope_filter.is_empty();
         let mut scored_results = Vec::new();
         let mut aggregated_candidates: Vec<(RecordId, RecallCandidate)> =
             candidates.into_iter().collect();
@@ -5637,36 +5669,8 @@ impl Axil {
         });
         for (rid, candidate) in aggregated_candidates {
             let record = candidate.record;
-            // Scope filter — skip records outside requested scope(s).
-            if has_scope_filter {
-                let record_scope = record
-                    .data
-                    .get("_scope")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("project");
-                if !cfg.scope_filter.iter().any(|s| s == record_scope) {
-                    continue;
-                }
-            }
-
-            // Confidence filter.
-            if let Some(min_conf) = cfg.min_confidence {
-                let conf = record
-                    .data
-                    .get("_confidence")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.5) as f32;
-                if conf < min_conf {
-                    continue;
-                }
-            }
-
-            // Importance filter.
-            if let Some(min_imp) = cfg.min_importance {
-                let imp = crate::importance::get_importance(&record.data);
-                if imp < min_imp {
-                    continue;
-                }
+            if !passes_recall_filters(&record, &cfg) {
+                continue;
             }
 
             let fts_score = candidate.fts_score;
@@ -8219,6 +8223,52 @@ impl Axil {
         Ok(linked)
     }
 
+    /// Recall's time-window candidates: records stored inside `range` (the
+    /// time-series index knows store times, not `event_time`) that recall
+    /// can return (see [`recall_can_return`]) and the pool does not hold yet.
+    /// The [`WINDOW_SCAN_MAX`] newest in the span are looked at; the `want`
+    /// closest to `query_vec` by vector similarity are kept, newest first
+    /// among equals (all of them equal without a query vector).
+    fn recall_window_hits(
+        &self,
+        tsi: &dyn TimeSeriesIndex,
+        range: &crate::temporal::TimeRange,
+        pool: &std::collections::HashMap<RecordId, RecallCandidate>,
+        query_vec: Option<&[f32]>,
+        want: usize,
+    ) -> Result<Vec<(RecordId, Record, f32)>> {
+        // The index's range is inclusive at both ends; a span's end is not.
+        let start = range.start.map_or(i64::MIN, |t| t.timestamp_micros());
+        let end = range
+            .end
+            .map_or(i64::MAX, |t| t.timestamp_micros().saturating_sub(1));
+        let mut ids = tsi.range(None, start, end)?;
+        ids.reverse();
+        ids.truncate(WINDOW_SCAN_MAX);
+
+        let mut in_span = Vec::new();
+        for id in ids {
+            if pool.contains_key(&id) {
+                continue;
+            }
+            let Some(record) = self.storage.get(&id)? else {
+                continue;
+            };
+            if !recall_can_return(&record) {
+                continue;
+            }
+            let similarity = query_vec.map_or(0.0, |q| self.stored_similarity(&record, q));
+            in_span.push((id, record, similarity));
+        }
+        in_span.sort_by(|a, b| {
+            b.2.partial_cmp(&a.2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.0.cmp(&a.0))
+        });
+        in_span.truncate(want);
+        Ok(in_span)
+    }
+
     /// A record's similarity to the query as vector search scores it: the
     /// best cosine over its own stored vector and its recall units'. 0 when
     /// it has none.
@@ -8240,6 +8290,37 @@ impl Axil {
             .filter(|s| s.is_finite())
             .fold(0.0, f32::max)
     }
+}
+
+/// Whether `record` passes recall's scope, confidence and importance
+/// filters (`cfg.scope_filter`, `min_confidence`, `min_importance`).
+fn passes_recall_filters(record: &Record, cfg: &crate::scoring::RecallConfig) -> bool {
+    if !cfg.scope_filter.is_empty() {
+        let scope = record
+            .data
+            .get("_scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or("project");
+        if !cfg.scope_filter.iter().any(|s| s == scope) {
+            return false;
+        }
+    }
+    if let Some(min_conf) = cfg.min_confidence {
+        let conf = record
+            .data
+            .get("_confidence")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5) as f32;
+        if conf < min_conf {
+            return false;
+        }
+    }
+    if let Some(min_imp) = cfg.min_importance {
+        if crate::importance::get_importance(&record.data) < min_imp {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether recall's own searches can return `record`: a row of a user table,

@@ -18,6 +18,10 @@
 //! - A query that names a span of time keeps the candidates inside it, and
 //!   ranks on relevance alone when none are. A record's `event_time`, when
 //!   it has one, says where in time it falls.
+//! - The records linked to the strongest candidates are candidates too,
+//!   scored like the rest; entity rows they link to never come back.
+//! - The records stored inside a named span are candidates when the searches
+//!   found something inside it, or found nothing at all.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -620,6 +624,135 @@ fn recall_returns_no_entity_rows_its_candidates_link_to() {
         .unwrap();
     let tables: Vec<&str> = results.iter().map(|r| r.record.table.as_str()).collect();
     assert_eq!(tables, vec!["decisions"; 5]);
+}
+
+/// A store with vectors and the time-series index.
+fn open_timed(path: &std::path::Path) -> Axil {
+    use axil_timeseries::AxilBuilderTimeSeriesExt;
+    Axil::open(path)
+        .with_vector_index(Box::new(VectorEngine::open(path, DIMS).unwrap()))
+        .with_embedder(Box::new(SharedBag(Arc::default())))
+        .with_timeseries_engine()
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+/// 200 records stored in April 2026, each sharing one word with
+/// "connection pool timeout": enough to fill recall's vector candidates.
+fn april_distractors(db: &Axil) {
+    use chrono::TimeZone;
+    for i in 0..200 {
+        db.insert_at(
+            "notes",
+            json!({ "summary": format!("connection alpha{i} beta{i} gamma{i} delta{i} eps{i}") }),
+            Utc.with_ymd_and_hms(2026, 4, 2, 9, 0, 0).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_named_span_adds_the_records_stored_inside_it() {
+    use chrono::TimeZone;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("span-source.axil");
+    let db = open_timed(&path);
+    april_distractors(&db);
+    let march = |day| Utc.with_ymd_and_hms(2026, 3, day, 9, 0, 0).unwrap();
+    let found = db
+        .insert_at("decisions", json!({"summary": "connection pool timeout"}), march(12))
+        .unwrap();
+    // Shares no word with the query: vector search does not reach it.
+    let unreached = db
+        .insert_at("context", json!({"summary": "the retry budget for hosts"}), march(20))
+        .unwrap();
+    let cfg = RecallConfig {
+        now: Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap(),
+        ..no_qtc()
+    };
+
+    assert!(!ids(&db, "connection pool timeout", 10, cfg.clone()).contains(&unreached.id.to_string()));
+    assert_eq!(
+        ids(&db, "connection pool timeout in March", 10, cfg),
+        vec![found.id.to_string(), unreached.id.to_string()],
+        "the span's records are candidates, ranked by the scorer"
+    );
+}
+
+#[test]
+fn a_span_the_searches_found_nothing_in_adds_nothing() {
+    use chrono::TimeZone;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("span-aside.axil");
+    let db = open_timed(&path);
+    april_distractors(&db);
+    let best = db
+        .insert_at(
+            "decisions",
+            json!({"summary": "connection pool timeout"}),
+            Utc.with_ymd_and_hms(2026, 4, 3, 9, 0, 0).unwrap(),
+        )
+        .unwrap();
+    // The only record in March, unrelated to the query.
+    let unrelated = db
+        .insert_at(
+            "context",
+            json!({"summary": "the retry budget for hosts"}),
+            Utc.with_ymd_and_hms(2026, 3, 20, 9, 0, 0).unwrap(),
+        )
+        .unwrap();
+    let cfg = RecallConfig {
+        now: Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap(),
+        ..no_qtc()
+    };
+
+    // Everything the searches found is outside March: the span is set
+    // aside, and a record only in it for its date does not take over.
+    let top = ids(&db, "connection pool timeout in March", 10, cfg);
+    assert_eq!(top.first(), Some(&best.id.to_string()));
+    assert!(!top.contains(&unrelated.id.to_string()), "{top:?}");
+}
+
+#[test]
+fn with_no_match_at_all_a_span_answers_with_its_records() {
+    use axil_timeseries::AxilBuilderTimeSeriesExt;
+    use chrono::TimeZone;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("span-only.axil");
+    // Full-text search and time only: nothing to match "happened".
+    let db = Axil::open(&path)
+        .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+        .with_timeseries_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    let in_march = db
+        .insert_at(
+            "decisions",
+            json!({"summary": "raise the pool size"}),
+            Utc.with_ymd_and_hms(2026, 3, 12, 9, 0, 0).unwrap(),
+        )
+        .unwrap();
+    db.insert_at(
+        "decisions",
+        json!({"summary": "drop the cache"}),
+        Utc.with_ymd_and_hms(2026, 4, 2, 9, 0, 0).unwrap(),
+    )
+    .unwrap();
+    let cfg = RecallConfig {
+        now: Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap(),
+        ..no_qtc()
+    };
+
+    assert!(ids(&db, "what happened", 5, cfg.clone()).is_empty());
+    assert_eq!(
+        ids(&db, "what happened in March", 5, cfg),
+        vec![in_march.id.to_string()]
+    );
 }
 
 #[test]
