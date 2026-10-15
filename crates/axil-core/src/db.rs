@@ -5471,6 +5471,14 @@ impl Axil {
             cfg.query_keywords = crate::scoring::extract_keywords(&effective_query);
         }
 
+        // A source masked off takes the signals only it supplies with it.
+        // The phrase that named a span still leaves the query: it says
+        // when, not what.
+        let sources = cfg.sources;
+        if !sources.time {
+            cfg.temporal_target = None;
+        }
+
         // A fixed candidate pool, so the ranking does not depend on how many
         // results were asked for: recall(q, 10) is the first 10 of
         // recall(q, 25) for any top_k up to the pool. Graph proximity scores a
@@ -5479,9 +5487,11 @@ impl Axil {
         let fetch_k = RECALL_CANDIDATE_POOL.max(top_k);
         // Step 1: Vector search when an embedder + vector index are available.
         // Fall back to other retrieval signals instead of erroring out.
-        let query_vec = if let (Some(embedder), Some(vi)) =
-            (self.embedder.as_ref(), self.vector_index.as_ref())
-        {
+        let query_vec = if let (true, Some(embedder), Some(vi)) = (
+            sources.vector,
+            self.embedder.as_ref(),
+            self.vector_index.as_ref(),
+        ) {
             match embedder.embed_query(&effective_query) {
                 Ok(query_vec) => {
                     let vector_results = self.recall_vector_hits(
@@ -5506,11 +5516,11 @@ impl Axil {
 
         // Step 2: Compute FTS scores and merge FTS-only candidates into results
         // (runs even if vector is empty — FTS can provide standalone results)
-        let fts_results = if let Some(ref fi) = self.fts_index {
-            fi.search_text(&effective_query, fetch_k.saturating_mul(2))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
+        let fts_results = match self.fts_index.as_ref() {
+            Some(fi) if sources.fts => fi
+                .search_text(&effective_query, fetch_k.saturating_mul(2))
+                .unwrap_or_default(),
+            _ => Vec::new(),
         };
 
         // RRF constant — standard value from Cormack et al. (2009).
@@ -5578,7 +5588,7 @@ impl Axil {
         // record one link away from the answer is scored even when neither
         // search reached it. Joining adds nothing to a score: each is scored
         // on its own vector similarity and signals, like any other candidate.
-        if let Some(gi) = self.graph_index.as_ref() {
+        if let (true, Some(gi)) = (sources.graph, self.graph_index.as_ref()) {
             let linked =
                 self.recall_graph_hits(gi.as_ref(), &candidates, query_vec.as_deref(), fetch_k)?;
             for (rank, (id, record, vector_score)) in linked.into_iter().enumerate() {
@@ -5642,11 +5652,11 @@ impl Axil {
         // how well connected a record is, which lifted hubs over answers.
         let graph_scores: std::collections::HashMap<String, f32> =
             match self.graph_index.as_ref() {
-                Some(gi) => {
+                Some(gi) if sources.graph => {
                     let named = self.query_entity_ids(&effective_query);
                     compute_graph_proximity(gi.as_ref(), &candidate_vector_results, &named)
                 }
-                None => std::collections::HashMap::new(),
+                _ => std::collections::HashMap::new(),
             };
 
         // Step 4: Compute feedback boosts from provided store

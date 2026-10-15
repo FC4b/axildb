@@ -204,6 +204,107 @@ pub struct RecallConfig {
     pub qtc: Option<QtcConfig>,
     /// Near-duplicate collapse before truncation to `top_k`.
     pub dedup: DedupConfig,
+    /// The sources recall draws candidates from, each with the signals
+    /// that read the same evidence. All of them by default; `axil ask
+    /// --strategy` turns some off.
+    pub sources: RecallSources,
+}
+
+/// Which of recall's sources run. Masking one off drops its candidates and
+/// the signals only it supplies, so recall ranks as it would on a database
+/// without that engine; `time`, which needs no engine, is the exception.
+/// The signals every candidate gets from its own record (recency, keyword
+/// overlap, preference, activation, importance) and the near-duplicate
+/// collapse apply under every mask.
+///
+/// `#[non_exhaustive]`: start from [`RecallSources::ALL`],
+/// [`RecallSources::NONE`] or [`RecallSources::parse`] and set fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RecallSources {
+    /// Vector search: its candidates, the vector-similarity signal, the
+    /// query-time chunk blend, and the query embedding that relevance
+    /// feedback is matched by.
+    pub vector: bool,
+    /// Full-text search: its candidates, their BM25 score and the
+    /// exact-identifier tilt.
+    pub fts: bool,
+    /// The graph: the records linked to the strongest candidates, and graph
+    /// proximity.
+    pub graph: bool,
+    /// The span or point in time a query names: the records stored inside
+    /// the span, the filter to it, and the temporal boost. Off, the query's
+    /// time phrase still leaves the text that is searched.
+    pub time: bool,
+}
+
+impl RecallSources {
+    /// Every source: what plain recall uses.
+    pub const ALL: Self = Self {
+        vector: true,
+        fts: true,
+        graph: true,
+        time: true,
+    };
+
+    /// No source. Recall finds nothing until one is turned on.
+    pub const NONE: Self = Self {
+        vector: false,
+        fts: false,
+        graph: false,
+        time: false,
+    };
+
+    /// The sources a strategy list names: `vector`, `fts`, `graph`, `time`,
+    /// or `recall` for all of them. Names may repeat; an unknown name or an
+    /// empty list is an error that names the valid ones.
+    pub fn parse<S: AsRef<str>>(names: &[S]) -> std::result::Result<Self, String> {
+        let mut sources = Self::NONE;
+        let mut named = false;
+        for name in names {
+            let name = name.as_ref().trim();
+            if name.is_empty() {
+                continue;
+            }
+            named = true;
+            match name {
+                "recall" => sources = Self::ALL,
+                "vector" => sources.vector = true,
+                "fts" => sources.fts = true,
+                "graph" => sources.graph = true,
+                "time" => sources.time = true,
+                other => {
+                    return Err(format!(
+                        "unknown strategy `{other}`: expected recall, vector, fts, graph or time"
+                    ))
+                }
+            }
+        }
+        if !named {
+            return Err("no strategy named: expected recall, vector, fts, graph or time".into());
+        }
+        Ok(sources)
+    }
+
+    /// The names of the sources that are on, in a fixed order.
+    pub fn names(&self) -> Vec<&'static str> {
+        [
+            ("vector", self.vector),
+            ("fts", self.fts),
+            ("graph", self.graph),
+            ("time", self.time),
+        ]
+        .into_iter()
+        .filter(|(_, on)| *on)
+        .map(|(name, _)| name)
+        .collect()
+    }
+}
+
+impl Default for RecallSources {
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 /// Near-duplicate collapse configuration for recall.
@@ -298,6 +399,7 @@ impl Default for RecallConfig {
             min_importance: None,
             qtc: None,
             dedup: DedupConfig::default(),
+            sources: RecallSources::ALL,
         }
     }
 }
@@ -650,6 +752,30 @@ mod tests {
         assert!(qtc.stride_chars > 0 && qtc.stride_chars <= qtc.chunk_chars);
         // alpha must be a valid blending weight
         assert!((0.0..=1.0).contains(&qtc.alpha));
+    }
+
+    #[test]
+    fn a_strategy_list_names_the_sources() {
+        assert_eq!(RecallSources::parse(&["recall"]), Ok(RecallSources::ALL));
+        assert_eq!(RecallSources::default(), RecallSources::ALL);
+        let fts = RecallSources::parse(&["fts"]).unwrap();
+        assert_eq!(fts.names(), vec!["fts"]);
+        let two = RecallSources::parse(&[" vector", "time ", "vector"]).unwrap();
+        assert_eq!(two.names(), vec!["vector", "time"]);
+        // `recall` covers the rest of the list.
+        assert_eq!(
+            RecallSources::parse(&["graph", "recall"]),
+            Ok(RecallSources::ALL)
+        );
+        assert_eq!(
+            RecallSources::ALL.names(),
+            vec!["vector", "fts", "graph", "time"]
+        );
+        assert!(RecallSources::parse(&["vector", "bm25"])
+            .unwrap_err()
+            .contains("`bm25`"));
+        assert!(RecallSources::parse::<&str>(&[]).is_err());
+        assert!(RecallSources::parse(&["", " "]).is_err());
     }
 
     #[test]

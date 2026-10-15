@@ -142,8 +142,8 @@ pub use remember::{
     DecisionInput, ErrorInput, RememberResult, ResolveInput, ResolveResult, WriteSource,
 };
 pub use scoring::{
-    DedupConfig, QtcConfig, RecallConfig, RecallResult, ScoreExplanation, ScoreWeights,
-    SignalValues,
+    DedupConfig, QtcConfig, RecallConfig, RecallResult, RecallSources, ScoreExplanation,
+    ScoreWeights, SignalValues,
 };
 pub use storage::{EntityKeyIndexRebuild, EntityKeyIndexStatus, EntityKeyLookup, Storage};
 #[cfg(feature = "cdc")]
