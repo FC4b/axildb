@@ -167,12 +167,11 @@ From `ScoreWeights::default()`:
 | `preference` | 0.05   | Matches against `axil prefer` keys |
 | `activation` | 0.0    | Access-frequency × decay (Phase 8b.4, off by default) |
 | `importance` | 0.0    | Auto-importance score (Phase 10.1, off by default) |
-| `rrf`        | 0.0    | Raw RRF score, plumbed for tuning — see note below |
 
-The `rrf` weight is intentionally `0.0`: RRF scores live on a `1/(60+rank)`
-scale, which is too small to contribute meaningfully alongside signals
-on `[0, 1]` unless rescaled. RRF already governs the candidate order in
-Step 2; adaptive weight renormalization handles the final ranking.
+`Axil::recall` has no rank-fusion term. An `rrf` weight sat in this table at
+`0.0`, with no caller setting it, and the candidates recall adds from graph
+links and from a span of time come from no ranked list to fuse; every
+candidate is scored on the signals above alone.
 
 ### Why these signals
 
@@ -197,6 +196,46 @@ a record's `event_time` field (a date or RFC 3339) when it has one, else when it
 was stored. When none are, the span is set aside and relevance alone decides. A point in time (`yesterday`,
 `3 days ago`, `March 15`) only boosts. `before`/`after` followed by anything but
 a date ("after the release") name no span.
+
+### Recall's candidate sources
+
+`Axil::recall` scores one pool of candidates, drawn from four sources:
+
+- **Vector search**: the 160 nearest vectors (twice the pool of 80), each
+  resolved to its record; a record scores its best vector.
+- **Full-text search**: the 160 best BM25 hits.
+- **Graph links** (with the graph engine): the records one link away from the
+  ten strongest candidates (closest by vector, then first by full-text rank),
+  up to 80, each scored on its own best stored vector as vector search would
+  score it. Only records recall could find by searching join: rows of user
+  tables and of the internal tables recall embeds (dependency docs,
+  checkpoints), never entity rows, code-index rows or recall units. Being
+  linked adds nothing to a score; graph proximity above still needs an
+  entity the query names.
+- **The span a query names** (with the time-series index): the records stored
+  inside it, the 80 closest to the query of its 2,000 newest. They join only
+  when the searches found something inside the span, or found nothing at all;
+  when everything they found lies outside it, the span is set aside and
+  relevance decides. The index knows store times, so a record whose
+  `event_time` falls in the span joins only if a search reaches it.
+
+Every candidate goes through the same scorer, whichever source found it.
+
+`RecallConfig::sources` (`RecallSources`) masks them. A source masked off
+takes its candidates and the signals only it supplies with it (vector:
+similarity, query-time chunks, and the query embedding feedback matches by;
+full-text: BM25 and the identifier tilt; graph: linked records and graph
+proximity), so recall ranks as on a database without that engine. `time`,
+which needs no engine, turns off the span's records, the filter to it and the
+temporal boost. Recency, keyword overlap, preference and near-duplicate
+collapse apply under every mask.
+
+`axil ask --strategy <list>` is that mask: `vector`, `fts`, `graph`, `time`,
+or `recall` for all of them, ranked by `Axil::recall` with the configuration
+every `ask` route uses. `graph` alone finds nothing (it follows links from
+what the searches found); `time` alone answers with the span's records. The
+older `--parallel` flag is hidden and only prints a deprecation note; before,
+it ran each strategy on its own and fused the lists by rank beside recall.
 
 ### Inspecting scores
 
