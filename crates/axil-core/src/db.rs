@@ -5574,6 +5574,25 @@ impl Axil {
             });
         }
 
+        // The records linked to the strongest candidates join the pool, so a
+        // record one link away from the answer is scored even when neither
+        // search reached it. Joining adds nothing to a score: each is scored
+        // on its own vector similarity and signals, like any other candidate.
+        if let Some(gi) = self.graph_index.as_ref() {
+            let linked =
+                self.recall_graph_hits(gi.as_ref(), &candidates, query_vec.as_deref(), fetch_k)?;
+            for (rank, (id, record, vector_score)) in linked.into_iter().enumerate() {
+                candidates.entry(id).or_insert(RecallCandidate {
+                    record,
+                    vector_score,
+                    fts_score: 0.0,
+                    first_rank: fetch_k.saturating_mul(3) + rank,
+                    rrf_score: 0.0,
+                    fts_rank: None,
+                });
+            }
+        }
+
         if candidates.is_empty() {
             timer.finish();
             return Ok(Vec::new());
@@ -8146,6 +8165,94 @@ impl Axil {
             fetch = fetch.saturating_mul(4);
         }
     }
+
+    /// Recall's graph candidates: the records one link away from the
+    /// [`GRAPH_SEEDS`] strongest candidates in `pool` (closest to the query
+    /// by vector, then first in full-text rank), that the pool does not hold
+    /// yet and that recall can return (see [`recall_can_return`]). Each comes
+    /// with its vector similarity to `query_vec`, the way vector search would
+    /// have scored it; the `want` closest are kept.
+    fn recall_graph_hits(
+        &self,
+        gi: &dyn GraphIndex,
+        pool: &std::collections::HashMap<RecordId, RecallCandidate>,
+        query_vec: Option<&[f32]>,
+        want: usize,
+    ) -> Result<Vec<(RecordId, Record, f32)>> {
+        let mut seeds: Vec<(&RecordId, &RecallCandidate)> = pool.iter().collect();
+        seeds.sort_by(|a, b| {
+            b.1.vector_score
+                .partial_cmp(&a.1.vector_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.first_rank.cmp(&b.1.first_rank))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        seeds.truncate(GRAPH_SEEDS);
+
+        let mut seen = std::collections::HashSet::new();
+        let mut linked = Vec::new();
+        for (seed, _) in seeds {
+            let mut neighbours = gi
+                .neighbors(seed.clone(), None, Direction::Both)
+                .unwrap_or_default();
+            neighbours.sort();
+            for id in neighbours {
+                if pool.contains_key(&id) || !seen.insert(id.clone()) {
+                    continue;
+                }
+                let Some(record) = self.storage.get(&id)? else {
+                    continue;
+                };
+                if !recall_can_return(&record) {
+                    continue;
+                }
+                let similarity = query_vec.map_or(0.0, |q| self.stored_similarity(&record, q));
+                linked.push((id, record, similarity));
+            }
+        }
+        linked.sort_by(|a, b| {
+            b.2.partial_cmp(&a.2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        linked.truncate(want);
+        Ok(linked)
+    }
+
+    /// A record's similarity to the query as vector search scores it: the
+    /// best cosine over its own stored vector and its recall units'. 0 when
+    /// it has none.
+    fn stored_similarity(&self, record: &Record, query_vec: &[f32]) -> f32 {
+        let Some(vi) = self.vector_index.as_ref() else {
+            return 0.0;
+        };
+        let q_norm = l2_norm(query_vec);
+        let own = vi
+            .get_vector(&record.id)
+            .ok()
+            .flatten()
+            .map(|v| cosine(query_vec, q_norm, &v));
+        let units = self
+            .qtc_best_cosine_from_stored_chunks(record, query_vec, q_norm)
+            .map(|(best, _)| best);
+        own.into_iter()
+            .chain(units)
+            .filter(|s| s.is_finite())
+            .fold(0.0, f32::max)
+    }
+}
+
+/// Whether recall's own searches can return `record`: a row of a user table,
+/// or of an internal table whose rows are embedded for recall (dependency
+/// docs, checkpoints). Not a code-index row (code-search's), nor a recall
+/// unit, which stands for its record. A source that reaches records another
+/// way (graph links, a time window) keeps to these, so recall never returns
+/// an entity row or an index row it would not have found by searching.
+fn recall_can_return(record: &Record) -> bool {
+    !record.table.starts_with('_')
+        || (Axil::embedded_internal_text(record).is_some()
+            && !record.table.starts_with(CODE_INDEX_TABLE_PREFIX)
+            && record.table != RECALL_CHUNKS_TABLE)
 }
 
 /// Pull the first file-path value out of a record's data, if any.

@@ -527,6 +527,101 @@ fn graph_proximity_needs_an_entity_the_query_names() {
     assert_eq!(lifted("AuthService connection pool timeout"), expected);
 }
 
+/// A store where vector search cannot reach `target`: 200 old records share
+/// one word with the query, filling the vector candidates, and `target` shares
+/// none. It is new, so it outscores them once it is a candidate. `best`
+/// matches the query outright. Returns `(best, target)`.
+fn out_of_reach(db: &Axil) -> (axil_core::RecordId, axil_core::RecordId) {
+    let now = Utc::now();
+    for i in 0..200 {
+        db.insert_at(
+            "notes",
+            json!({ "summary": format!("connection alpha{i} beta{i} gamma{i} delta{i} eps{i}") }),
+            now - Duration::days(1000),
+        )
+        .unwrap();
+    }
+    let best = db
+        .insert_at(
+            "decisions",
+            json!({"summary": "connection pool timeout"}),
+            now - Duration::days(1000),
+        )
+        .unwrap();
+    let target = db
+        .insert_at("context", json!({"summary": "the retry budget for hosts"}), now)
+        .unwrap();
+    (best.id, target.id)
+}
+
+/// Recall without the query-time chunk blend, which only rescores the
+/// candidates that match the query, and `target` matches nothing.
+fn no_qtc() -> RecallConfig {
+    RecallConfig {
+        qtc: None,
+        ..cli_config()
+    }
+}
+
+#[test]
+fn a_record_linked_to_a_strong_candidate_is_a_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("linked.axil");
+    let db = open(&path, Arc::default(), true);
+    let (best, target) = out_of_reach(&db);
+    let query = "connection pool timeout";
+
+    let top = ids(&db, query, 5, no_qtc());
+    assert_eq!(top.first(), Some(&best.to_string()));
+    assert!(!top.contains(&target.to_string()), "unlinked, it is no candidate: {top:?}");
+
+    db.relate(&best, "relates_to", &target, None).unwrap();
+    let top = ids(&db, query, 5, no_qtc());
+    assert_eq!(
+        top[..2],
+        [best.to_string(), target.to_string()],
+        "linked to the best match, it is scored, and its recency lifts it"
+    );
+    // Its vector similarity is its own, as vector search would score it.
+    let hit = db
+        .recall(query, 5, Some(no_qtc()))
+        .unwrap()
+        .into_iter()
+        .find(|r| r.record.id == target)
+        .unwrap();
+    let similarity = hit
+        .explanation
+        .signals
+        .iter()
+        .find(|(name, _)| name == "vector_similarity")
+        .map(|(_, v)| *v);
+    assert_eq!(similarity, Some(0.0));
+}
+
+#[test]
+fn recall_returns_no_entity_rows_its_candidates_link_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entities.axil");
+    let db = open(&path, Arc::default(), true);
+    for i in 0..5 {
+        db.insert(
+            "decisions",
+            json!({ "summary": format!("AuthService raises the connection pool timeout {i}") }),
+        )
+        .unwrap();
+    }
+    assert!(
+        !db.list("_entities").unwrap().is_empty(),
+        "insert linked the records to an entity"
+    );
+
+    let results = db
+        .recall("AuthService connection pool timeout", 20, Some(cli_config()))
+        .unwrap();
+    let tables: Vec<&str> = results.iter().map(|r| r.record.table.as_str()).collect();
+    assert_eq!(tables, vec!["decisions"; 5]);
+}
+
 #[test]
 fn a_long_record_gets_a_vector_per_turn() {
     let dir = tempfile::tempdir().unwrap();
