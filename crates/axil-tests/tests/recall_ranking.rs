@@ -553,7 +553,11 @@ fn out_of_reach(db: &Axil) -> (axil_core::RecordId, axil_core::RecordId) {
         )
         .unwrap();
     let target = db
-        .insert_at("context", json!({"summary": "the retry budget for hosts"}), now)
+        .insert_at(
+            "context",
+            json!({"summary": "the retry budget for hosts"}),
+            now,
+        )
         .unwrap();
     (best.id, target.id)
 }
@@ -577,7 +581,10 @@ fn a_record_linked_to_a_strong_candidate_is_a_candidate() {
 
     let top = ids(&db, query, 5, no_qtc());
     assert_eq!(top.first(), Some(&best.to_string()));
-    assert!(!top.contains(&target.to_string()), "unlinked, it is no candidate: {top:?}");
+    assert!(
+        !top.contains(&target.to_string()),
+        "unlinked, it is no candidate: {top:?}"
+    );
 
     db.relate(&best, "relates_to", &target, None).unwrap();
     let top = ids(&db, query, 5, no_qtc());
@@ -620,7 +627,11 @@ fn recall_returns_no_entity_rows_its_candidates_link_to() {
     );
 
     let results = db
-        .recall("AuthService connection pool timeout", 20, Some(cli_config()))
+        .recall(
+            "AuthService connection pool timeout",
+            20,
+            Some(cli_config()),
+        )
         .unwrap();
     let tables: Vec<&str> = results.iter().map(|r| r.record.table.as_str()).collect();
     assert_eq!(tables, vec!["decisions"; 5]);
@@ -662,18 +673,28 @@ fn a_named_span_adds_the_records_stored_inside_it() {
     april_distractors(&db);
     let march = |day| Utc.with_ymd_and_hms(2026, 3, day, 9, 0, 0).unwrap();
     let found = db
-        .insert_at("decisions", json!({"summary": "connection pool timeout"}), march(12))
+        .insert_at(
+            "decisions",
+            json!({"summary": "connection pool timeout"}),
+            march(12),
+        )
         .unwrap();
     // Shares no word with the query: vector search does not reach it.
     let unreached = db
-        .insert_at("context", json!({"summary": "the retry budget for hosts"}), march(20))
+        .insert_at(
+            "context",
+            json!({"summary": "the retry budget for hosts"}),
+            march(20),
+        )
         .unwrap();
     let cfg = RecallConfig {
         now: Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap(),
         ..no_qtc()
     };
 
-    assert!(!ids(&db, "connection pool timeout", 10, cfg.clone()).contains(&unreached.id.to_string()));
+    assert!(
+        !ids(&db, "connection pool timeout", 10, cfg.clone()).contains(&unreached.id.to_string())
+    );
     assert_eq!(
         ids(&db, "connection pool timeout in March", 10, cfg),
         vec![found.id.to_string(), unreached.id.to_string()],
