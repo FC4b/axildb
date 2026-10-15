@@ -5523,14 +5523,11 @@ impl Axil {
             _ => Vec::new(),
         };
 
-        // RRF constant — standard value from Cormack et al. (2009).
-        const RRF_K: f32 = 60.0;
-
         // Identifier-aware query classification. When the query is an exact
         // identifier (UUID / path / code symbol / hostname / long numeric id),
         // the FTS list gets a tilt below so an exact lexical match isn't diluted
         // by semantic neighbors. Natural-language queries classify as
-        // NaturalLanguage and the tilt is exactly zero — fusion stays pure RRF.
+        // NaturalLanguage and get no tilt.
         let query_class = crate::query_class::classify_query(&effective_query);
 
         let mut candidates: std::collections::HashMap<RecordId, RecallCandidate> =
@@ -5539,7 +5536,6 @@ impl Axil {
             let Some((source_id, source_record)) = resolved else {
                 continue;
             };
-            let rrf = 1.0 / (RRF_K + rank as f32);
             let entry = candidates
                 .entry(source_id.clone())
                 .or_insert_with(|| RecallCandidate {
@@ -5547,20 +5543,17 @@ impl Axil {
                     vector_score: vec_score,
                     fts_score: 0.0,
                     first_rank: rank,
-                    rrf_score: 0.0,
                     fts_rank: None,
                 });
             if vec_score > entry.vector_score {
                 entry.vector_score = vec_score;
             }
             entry.first_rank = entry.first_rank.min(rank);
-            entry.rrf_score += rrf;
         }
         for (rank, (rid, fts_score)) in fts_results.iter().enumerate() {
             let Some((source_id, source_record)) = self.resolve_recall_candidate(rid)? else {
                 continue;
             };
-            let rrf = 1.0 / (RRF_K + rank as f32);
             let entry = candidates
                 .entry(source_id.clone())
                 .or_insert_with(|| RecallCandidate {
@@ -5568,14 +5561,12 @@ impl Axil {
                     vector_score: 0.0,
                     fts_score: *fts_score,
                     first_rank: fetch_k + rank,
-                    rrf_score: 0.0,
                     fts_rank: Some(rank),
                 });
             if *fts_score > entry.fts_score {
                 entry.fts_score = *fts_score;
             }
             entry.first_rank = entry.first_rank.min(fetch_k + rank);
-            entry.rrf_score += rrf;
             // Keep the best (smallest) FTS rank when a record appears multiple
             // times after canonical resolution.
             entry.fts_rank = Some(match entry.fts_rank {
@@ -5597,7 +5588,6 @@ impl Axil {
                     vector_score,
                     fts_score: 0.0,
                     first_rank: fetch_k.saturating_mul(3) + rank,
-                    rrf_score: 0.0,
                     fts_rank: None,
                 });
             }
@@ -5630,7 +5620,6 @@ impl Axil {
                         vector_score,
                         fts_score: 0.0,
                         first_rank: fetch_k.saturating_mul(4) + rank,
-                        rrf_score: 0.0,
                         fts_rank: None,
                     });
                 }
@@ -5694,7 +5683,6 @@ impl Axil {
                 feedback_boost: feedback_score,
                 preference_match: 0.0,
                 activation: 0.0,
-                rrf: candidate.rrf_score,
             };
 
             let (mut score, mut explanation) =
@@ -5706,8 +5694,7 @@ impl Axil {
             // shrinks, so the top FTS hit gets a large bump while lower FTS ranks
             // fall off quickly — exactly the "exact match first" behavior the
             // task wants, without touching the vector/graph/recency signals. For
-            // natural-language queries this branch never runs, so fusion is
-            // byte-identical to pure RRF.
+            // natural-language queries this branch never runs.
             if query_class.is_identifier() {
                 if let Some(fr) = candidate.fts_rank {
                     // Shrunk FTS RRF constant — top FTS hit ≈ 0.10 here vs
@@ -7616,12 +7603,9 @@ struct RecallCandidate {
     vector_score: f32,
     fts_score: f32,
     first_rank: usize,
-    /// Reciprocal Rank Fusion score combining vector + FTS rank positions.
-    /// rrf_score = sum(1/(k + rank)) across each list the candidate appears in.
-    rrf_score: f32,
     /// 0-based rank of this candidate in the FTS list, if it appeared there.
-    /// Used to apply the identifier tilt — an extra RRF term computed with a
-    /// shrunk constant so exact lexical matches dominate identifier lookups.
+    /// Used to apply the identifier tilt, a reciprocal-rank term computed with
+    /// a small constant so exact lexical matches dominate identifier lookups.
     fts_rank: Option<usize>,
 }
 
@@ -9643,8 +9627,8 @@ mod tests {
     /// a UUID token; `id_recent` is created *more recently* (recency-favored) and
     /// carries distinctive natural-language words. The UUID also appears verbatim
     /// in `id_recent`'s text so that, for the identifier query, BOTH records are
-    /// FTS candidates and `id_recent` would otherwise win on recency under pure
-    /// RRF — the tilt is what promotes the exact rank-0 FTS hit (`id_exact`).
+    /// FTS candidates and `id_recent` would otherwise win on recency — the
+    /// tilt is what promotes the exact rank-0 FTS hit (`id_exact`).
     fn fts_tilt_fixture() -> (Axil, RecordId, RecordId) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tilt.axil");
@@ -9665,8 +9649,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
             // Recent record: ALSO mentions the UUID (so the bare-UUID query has
             // the SAME term count for both → equal keyword_match), but is newer
-            // so recency favors it. Under pure RRF (rrf weight 0, no vector
-            // index) recency breaks the tie and this newer record wins; the
+            // so recency favors it. Without a vector index recency breaks the
+            // tie and this newer record wins; the
             // identifier tilt — which keys off FTS *rank*, where the exact record
             // sits at rank 0 — must override that. It also carries distinctive NL
             // words for the natural-language query.
@@ -9728,8 +9712,8 @@ mod tests {
     fn natural_language_query_is_unaffected_by_tilt() {
         let (db, id_exact, id_recent) = fts_tilt_fixture();
 
-        // Same corpus, but a natural-language query → NO tilt. With rrf weight 0
-        // and no vector index, recency dominates, so the newer record wins and
+        // Same corpus, but a natural-language query → NO tilt. With no vector
+        // index, recency dominates, so the newer record wins and
         // the tilt signal is absent.
         let results = db
             .recall(

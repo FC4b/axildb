@@ -21,6 +21,11 @@ use crate::temporal::TemporalTarget;
 ///             + w_temporal * temporal_proximity
 ///             + w_preference * preference_match
 /// ```
+///
+/// There is no rank-fusion term. One sat here at weight 0 (no caller set
+/// it), and the candidates recall adds from graph links and the span a query
+/// names come from no ranked list to fuse; every candidate is scored on its
+/// signals alone.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScoreWeights {
     pub vector: f32,
@@ -36,9 +41,6 @@ pub struct ScoreWeights {
     /// Weight for importance scoring.
     #[serde(default = "default_importance_weight")]
     pub importance: f32,
-    /// Weight for reciprocal rank fusion (combines vector + FTS rank agreement).
-    #[serde(default = "default_rrf_weight")]
-    pub rrf: f32,
 }
 
 fn default_activation_weight() -> f32 {
@@ -49,17 +51,8 @@ fn default_importance_weight() -> f32 {
     0.0
 }
 
-fn default_rrf_weight() -> f32 {
-    0.0
-}
-
 impl Default for ScoreWeights {
     fn default() -> Self {
-        // RRF weight intentionally 0 at default — RRF values live on
-        // 1/(60+rank) scale, which is too small to contribute meaningfully
-        // alongside similarity/recency (both on [0,1]) unless rescaled.
-        // Adaptive weight renormalization is the primary ranking improvement;
-        // RRF stays plumbed for future tuning but off by default.
         Self {
             vector: 0.40,
             recency: 0.15,
@@ -70,7 +63,6 @@ impl Default for ScoreWeights {
             preference: 0.05,
             activation: 0.0,
             importance: 0.0,
-            rrf: 0.0,
         }
     }
 }
@@ -419,9 +411,6 @@ pub struct SignalValues {
     pub preference_match: f32,
     /// Activation-level score (0.0–1.0), based on access frequency and decay.
     pub activation: f32,
-    /// Reciprocal Rank Fusion of vector + FTS ranks (0.0–1.0 after normalization).
-    /// Captures rank-agreement across retrievers and is robust to score-scale drift.
-    pub rrf: f32,
 }
 
 /// Compute recency decay using a true half-life curve.
@@ -556,8 +545,7 @@ pub fn fuse_signals(
         + w.temporal * temporal
         + w.preference * signals.preference_match
         + w.activation * activation_score
-        + w.importance * importance_score
-        + w.rrf * signals.rrf;
+        + w.importance * importance_score;
     let relevance = w.vector * signals.vector_similarity
         + w.graph * signals.graph_proximity
         + w.keyword * keyword_score
@@ -565,8 +553,7 @@ pub fn fuse_signals(
         + w.temporal * temporal
         + w.preference * signals.preference_match
         + w.activation * activation_score
-        + w.importance * importance_score
-        + w.rrf * signals.rrf;
+        + w.importance * importance_score;
 
     // Build explanation
     let mut signal_list = Vec::new();
@@ -593,9 +580,6 @@ pub fn fuse_signals(
     if importance_score > 0.0 && w.importance > 0.0 {
         signal_list.push(("importance".to_string(), importance_score));
     }
-    if signals.rrf > 0.0 {
-        signal_list.push(("rrf".to_string(), signals.rrf));
-    }
 
     // Build human-readable summary
     let top_signals: Vec<String> = {
@@ -608,7 +592,6 @@ pub fn fuse_signals(
             ("temporal".into(), w.temporal * temporal),
             ("preference".into(), w.preference * signals.preference_match),
             ("activation".into(), w.activation * activation_score),
-            ("rrf".into(), w.rrf * signals.rrf),
         ];
         weighted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         weighted
@@ -648,7 +631,6 @@ mod tests {
         let w = ScoreWeights::default();
         let sum =
             w.vector + w.recency + w.graph + w.keyword + w.feedback + w.temporal + w.preference;
-        // rrf defaults to 0 and is excluded from the normalization invariant.
         assert!((sum - 1.0).abs() < 0.001, "weights sum to {sum}");
     }
 
