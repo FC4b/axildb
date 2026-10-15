@@ -5,6 +5,8 @@
 //! - `graph` adds the records linked to what the searches found, so alone it
 //!   finds nothing; `time` alone answers with the span's records, and without
 //!   it a span filters nothing.
+//! - `ask --strategy` answers with recall under that mask: the same records,
+//!   order and scores. No second fusion.
 
 use std::sync::Arc;
 
@@ -243,4 +245,44 @@ fn graph_alone_finds_nothing_and_time_alone_answers_with_the_span() {
     let filtered = ranked(&db, query, mask(&["vector", "fts", "time"]));
     assert!(!filtered.is_empty());
     assert!(inside(&filtered).iter().all(|i| *i));
+}
+
+#[test]
+fn ask_with_a_strategy_list_is_recall_under_that_mask() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ask.axil");
+    seed(&path);
+    let db = open(&path, ALL_ENGINES);
+    for list in [
+        vec!["vector"],
+        vec!["fts"],
+        vec!["vector", "fts", "graph", "time"],
+        vec!["recall"],
+    ] {
+        for query in QUERIES {
+            let asked = axil_indexer::ask_with_strategies(&db, query, 5, &list).unwrap();
+            let asked: Vec<String> = asked
+                .results
+                .iter()
+                .map(|v| v["id"].as_str().unwrap().to_string())
+                .collect();
+            // The configuration every ask route uses.
+            let cfg = RecallConfig {
+                qtc: Some(QtcConfig::default()),
+                dedup: axil_core::DedupConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                sources: mask(&list),
+                ..Default::default()
+            };
+            let recalled: Vec<String> = db
+                .recall(query, 5, Some(cfg))
+                .unwrap()
+                .into_iter()
+                .map(|r| r.record.id.to_string())
+                .collect();
+            assert_eq!(asked, recalled, "{list:?} {query}");
+        }
+    }
 }

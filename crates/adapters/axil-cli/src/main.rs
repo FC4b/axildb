@@ -2102,7 +2102,8 @@ enum Command {
     /// Smart query: ranks by relevance (the same scorer as `recall`), then
     /// adjusts by intent — a time question narrows the window, a graph or
     /// "why" question adds linked records, a rule question puts matching rules
-    /// first, and an exact-text question uses full-text search.
+    /// first, and an exact-text question uses full-text search. With
+    /// `--strategy`, the same scorer ranks with only the sources listed.
     #[cfg(feature = "indexer")]
     Ask {
         /// Natural language question.
@@ -2110,12 +2111,13 @@ enum Command {
         /// Number of results.
         #[arg(long, default_value = "5")]
         top_k: usize,
-        /// With `--strategy`, run those strategies in parallel and fuse them by
-        /// rank (Reciprocal Rank Fusion). Without it, the same as plain `ask`.
-        #[arg(long)]
+        /// Deprecated and hidden: `--strategy` needs it no more. Kept so old
+        /// command lines still run, with a note on stderr.
+        #[arg(long, hide = true)]
         parallel: bool,
-        /// Strategies for `--parallel` (comma-separated: recall,vector,fts,graph,time).
-        /// `time` narrows the fused results to the query's window.
+        /// Rank with only these of recall's sources, skipping the intent
+        /// router (comma-separated: vector, fts, graph, time; `recall` for
+        /// all). `time` keeps the results inside the span the query names.
         #[arg(long)]
         strategy: Option<String>,
         /// Decompose the query into a multi-step plan and execute sequentially.
@@ -12181,34 +12183,22 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             plan,
             rerank,
         } => {
+            if parallel {
+                errln!(
+                    "axil: --parallel is deprecated and changes nothing: `--strategy` alone \
+                     ranks with those of recall's sources. Drop the flag."
+                );
+            }
             let db_path = require_db(&db_opt)?;
             let db = open_with_best_effort(&db_path)?;
-            let db = std::sync::Arc::new(db);
 
             let mut result = if plan {
                 let qp = axil_indexer::plan_query(&query);
                 axil_indexer::ask::execute_plan(&db, &qp, &query, top_k)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
-            } else if parallel {
-                let allowed =
-                    strategy.map(|s| s.split(',').map(|s| s.trim().to_string()).collect());
-                // Use existing runtime or create one that stays alive through block_on.
-                let owned_rt;
-                let handle = match tokio::runtime::Handle::try_current() {
-                    Ok(h) => h,
-                    Err(_) => {
-                        owned_rt = tokio::runtime::Runtime::new()
-                            .context("failed to create tokio runtime")?;
-                        owned_rt.handle().clone()
-                    }
-                };
-                handle
-                    .block_on(axil_indexer::ask::ask_parallel(
-                        std::sync::Arc::clone(&db),
-                        &query,
-                        top_k,
-                        allowed,
-                    ))
+            } else if let Some(strategy) = strategy {
+                let strategies: Vec<&str> = strategy.split(',').collect();
+                axil_indexer::ask::ask_with_strategies(&db, &query, top_k, &strategies)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             } else {
                 axil_indexer::ask::ask(&db, &query, top_k).map_err(|e| anyhow::anyhow!("{e}"))?

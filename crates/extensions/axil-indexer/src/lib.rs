@@ -40,8 +40,8 @@ pub use analytics::{
     get_analytics, log_query, AnalyticsRecord, TABLE_ANALYTICS, TOKENS_SERVED_BASIS,
 };
 pub use ask::{
-    ask, detect_intent, execute_plan, parse_duration_from_query, plan_query, AskResult,
-    QueryIntent, QueryPlan, QueryStep,
+    ask, ask_with_strategies, detect_intent, execute_plan, parse_duration_from_query, plan_query,
+    AskResult, QueryIntent, QueryPlan, QueryStep,
 };
 pub use axil_core::IndexConfig;
 pub use config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};

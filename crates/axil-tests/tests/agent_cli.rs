@@ -2170,3 +2170,52 @@ fn test_scip_refresh_root_flag_scopes_scan() {
         "should report 'no language detected' when --root is empty: out={out} err={err}"
     );
 }
+
+// ─── ask --strategy ────────────────────────────────────────────────────────
+
+#[test]
+fn ask_strategy_masks_recall_and_parallel_is_a_deprecated_alias() {
+    let (_dir, db) = temp_db();
+    let db_str = db.to_str().unwrap();
+    run_axil(&["init", db_str]);
+    for summary in [
+        "raise the connection pool timeout",
+        "retry budget for flaky hosts",
+    ] {
+        let data = format!(r#"{{"summary":"{summary}"}}"#);
+        let (_, err, code) = run_axil(&["--db", db_str, "store", "decisions", &data]);
+        assert_eq!(code, 0, "{err}");
+    }
+
+    let ask = |extra: &[&str]| -> (Value, String) {
+        let mut args = vec!["--db", db_str, "ask", "connection pool"];
+        args.extend_from_slice(extra);
+        let (out, err, code) = run_axil(&args);
+        assert_eq!(code, 0, "ask {extra:?}: {err}");
+        (parse_json(&out), err)
+    };
+
+    let (masked, err) = ask(&["--strategy", "fts"]);
+    assert!(!err.contains("deprecated"), "{err}");
+    assert_eq!(masked["strategies_used"], serde_json::json!(["fts"]));
+    let summaries: Vec<&str> = masked["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(summaries, vec!["raise the connection pool timeout"]);
+
+    // The old spelling still runs, says so, and answers the same.
+    let (alias, err) = ask(&["--parallel", "--strategy", "fts"]);
+    assert!(err.contains("--parallel is deprecated"), "{err}");
+    assert_eq!(alias["results"], masked["results"]);
+
+    let (_, err, code) = run_axil(&["--db", db_str, "ask", "pool", "--strategy", "fts,rrf"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("unknown strategy `rrf`"), "{err}");
+
+    let (help, _, _) = run_axil(&["ask", "--help"]);
+    assert!(help.contains("--strategy"));
+    assert!(!help.contains("--parallel"), "{help}");
+}

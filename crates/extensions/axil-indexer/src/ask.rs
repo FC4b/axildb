@@ -5,6 +5,10 @@
 //! rescoring as `axil recall`), and then adjusts: a time question narrows the
 //! window, a graph or cause question adds linked records, a rule question puts
 //! matching rules first, and a literal search uses full-text search.
+//!
+//! An explicit strategy list (`axil ask --strategy vector,fts`) skips the
+//! router: it masks recall's sources, and the same scorer ranks what is left
+//! (see [`ask_with_strategies`]).
 
 use std::sync::{Arc, LazyLock};
 
@@ -571,19 +575,46 @@ pub fn ask(db: &Axil, query: &str, top_k: usize) -> axil_core::Result<AskResult>
     })
 }
 
-// ── Parallel Multi-Strategy Retrieval ───────────────────────────────
+// ── Explicit Strategy Lists ─────────────────────────────────────────
 
-/// A single strategy's results before fusion.
-#[derive(Debug, Clone)]
-struct StrategyResult {
-    name: String,
-    items: Vec<Value>,
+/// Answer with only the sources an explicit strategy list names, for
+/// `axil ask --strategy`: `vector`, `fts`, `graph`, `time`, or `recall` for
+/// all of them (see [`axil_core::RecallSources`]). The list masks
+/// `Axil::recall`'s sources and the signals only they supply; the one scorer
+/// ranks what is left, with the configuration every route uses (query-time
+/// chunks, near-duplicate collapse). An unknown name is an error.
+pub fn ask_with_strategies<S: AsRef<str>>(
+    db: &Axil,
+    query: &str,
+    top_k: usize,
+    strategies: &[S],
+) -> axil_core::Result<AskResult> {
+    let sources =
+        axil_core::RecallSources::parse(strategies).map_err(axil_core::AxilError::InvalidQuery)?;
+    let config = axil_core::RecallConfig {
+        sources,
+        ..recall_config()
+    };
+    let results: Vec<Value> = db
+        .recall(query, top_k, Some(config))?
+        .iter()
+        .map(|r| record_to_value(&r.record, r.score, "recall"))
+        .collect();
+    let tokens: usize = results.iter().map(token::estimate_json_tokens).sum();
+    Ok(AskResult {
+        intent: QueryIntent::Combined,
+        query: query.to_string(),
+        results,
+        tokens,
+        strategies_used: sources.names().into_iter().map(String::from).collect(),
+        plan: None,
+    })
 }
 
-/// Run multiple retrieval strategies in parallel and fuse with Reciprocal Rank Fusion.
-///
-/// `allowed_strategies` limits which strategies run. Pass `None` to run all.
-/// Returns fused results with RRF scores, sorted descending.
+/// [`ask`] without a strategy list, [`ask_with_strategies`] with one, on a
+/// blocking thread. Nothing runs in parallel any more: an explicit list masks
+/// recall's sources instead of running each strategy on its own and fusing
+/// the lists by rank, which threw the scores away.
 pub async fn ask_parallel(
     db: Arc<Axil>,
     query: &str,
@@ -591,216 +622,33 @@ pub async fn ask_parallel(
     allowed_strategies: Option<Vec<String>>,
 ) -> axil_core::Result<AskResult> {
     let q = query.to_string();
-    // No explicit strategy list: the router is the answer. The core scorer
-    // already fuses vector, keyword and graph signals, so running them again
-    // separately and fusing by rank only loses the scores.
-    if allowed_strategies.is_none() {
-        return tokio::task::spawn_blocking(move || ask(&db, &q, top_k))
-            .await
-            .map_err(|e| axil_core::AxilError::plugin(format!("ask task failed: {e}")))?;
-    }
-    let should_run = |name: &str| -> bool {
-        allowed_strategies
-            .as_ref()
-            .map(|a| a.iter().any(|s| s == name))
-            .unwrap_or(true)
-    };
-
-    let mut handles = Vec::new();
-    let mut strategy_names = Vec::new();
-
-    // Spawn each strategy as a blocking task.
-    if should_run("vector") {
-        let db = Arc::clone(&db);
-        let q = q.clone();
-        strategy_names.push("vector".to_string());
-        handles.push(tokio::task::spawn_blocking(move || {
-            let mut items = Vec::new();
-            if let Ok(hits) = db.similar_to(&q, top_k) {
-                for (record, score) in hits {
-                    items.push(record_to_value(&record, score, "vector"));
-                }
-            }
-            StrategyResult {
-                name: "vector".to_string(),
-                items,
-            }
-        }));
-    }
-
-    if should_run("fts") {
-        let db = Arc::clone(&db);
-        let q = q.clone();
-        strategy_names.push("fts".to_string());
-        handles.push(tokio::task::spawn_blocking(move || {
-            let mut items = Vec::new();
-            if let Ok(hits) = db.search_text(&q, top_k) {
-                for (record, score) in hits {
-                    items.push(record_to_value(&record, score, "fts"));
-                }
-            }
-            StrategyResult {
-                name: "fts".to_string(),
-                items,
-            }
-        }));
-    }
-
-    if should_run("graph") {
-        let db = Arc::clone(&db);
-        let q = q.clone();
-        strategy_names.push("graph".to_string());
-        handles.push(tokio::task::spawn_blocking(move || {
-            let mut items = Vec::new();
-            let seeds = find_seed_records(&db, &q, 3);
-            let mut seen = std::collections::HashSet::new();
-            for (seed, score) in &seeds {
-                if seen.insert(seed.id.to_string()) {
-                    items.push(record_to_value(seed, *score, "graph_seed"));
-                }
-                if let Ok(neighbors) = db.neighbors(&seed.id, None, Direction::Both) {
-                    for n in neighbors {
-                        if seen.insert(n.id.to_string()) {
-                            items.push(record_to_value(&n, score * 0.8, "graph_neighbor"));
-                        }
-                    }
-                }
-                if items.len() >= top_k {
-                    break;
-                }
-            }
-            items.truncate(top_k);
-            StrategyResult {
-                name: "graph".to_string(),
-                items,
-            }
-        }));
-    }
-
-    if should_run("recall") {
-        let db = Arc::clone(&db);
-        let q = q.clone();
-        strategy_names.push("recall".to_string());
-        handles.push(tokio::task::spawn_blocking(move || {
-            let items = recall_hits(&db, &q, top_k)
-                .iter()
-                .map(|(record, score)| record_to_value(record, *score, "recall"))
-                .collect();
-            StrategyResult {
-                name: "recall".to_string(),
-                items,
-            }
-        }));
-    }
-
-    // Collect all results.
-    let mut strategy_results: Vec<StrategyResult> = Vec::new();
-    for handle in handles {
-        if let Ok(result) = handle.await {
-            strategy_results.push(result);
-        }
-    }
-
-    // Apply Reciprocal Rank Fusion. `time` is not a ranked list — the newest
-    // records are not more relevant — so it narrows the fused list instead.
-    let mut fused = reciprocal_rank_fusion(&strategy_results, top_k.saturating_mul(4));
-    let mut strategies_used: Vec<String> = strategy_results
-        .iter()
-        .filter(|s| !s.items.is_empty())
-        .map(|s| s.name.clone())
-        .collect();
-    if should_run("time") {
-        let window = time_window(&q, chrono::Utc::now());
-        fused.retain(|v| created_in(v, &window));
-        strategies_used.push("time_window".to_string());
-    }
-    fused.truncate(top_k);
-
-    let tokens: usize = fused.iter().map(token::estimate_json_tokens).sum();
-
-    Ok(AskResult {
-        intent: QueryIntent::Combined,
-        query: query.to_string(),
-        results: fused,
-        tokens,
-        strategies_used,
-        plan: None,
+    tokio::task::spawn_blocking(move || match allowed_strategies {
+        None => ask(&db, &q, top_k),
+        Some(strategies) => ask_with_strategies(&db, &q, top_k, &strategies),
     })
-}
-
-/// Reciprocal Rank Fusion: merge ranked lists from multiple strategies.
-///
-/// For each item across all strategy lists, its RRF score is:
-///   `sum over strategies of 1 / (k + rank_in_strategy)`
-/// where `k` is a constant (default 60).
-///
-/// Ties (equal RRF score) are broken by ascending item `id`, so the fused
-/// order is deterministic regardless of `HashMap` iteration order.
-fn reciprocal_rank_fusion(strategy_results: &[StrategyResult], top_k: usize) -> Vec<Value> {
-    const K: f64 = 60.0;
-    let mut scores: std::collections::HashMap<String, (f64, Value)> =
-        std::collections::HashMap::new();
-
-    for strategy in strategy_results {
-        for (rank, item) in strategy.items.iter().enumerate() {
-            let id = item
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let rrf_score = 1.0 / (K + rank as f64 + 1.0);
-
-            let entry = scores.entry(id).or_insert((0.0, item.clone()));
-            entry.0 += rrf_score;
-        }
-    }
-
-    let mut fused: Vec<(String, f64, Value)> = scores
-        .into_iter()
-        .map(|(id, (score, item))| (id, score, item))
-        .collect();
-    // Sort descending by RRF score; break ties on ascending id so the fused
-    // order is deterministic across HashMap iteration orders.
-    fused.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    fused.truncate(top_k);
-
-    fused
-        .into_iter()
-        .map(|(_id, rrf_score, mut item)| {
-            // The fused rank is the result's score: backends score on
-            // different scales, so a consumer that re-sorts by `score` must
-            // get this order back, not one backend's.
-            if let Some(o) = item.as_object_mut() {
-                let fused = json!((rrf_score * 10000.0).round() / 10000.0);
-                if let Some(backend) = o.remove("score") {
-                    o.insert("backend_score".to_string(), backend);
-                }
-                o.insert("score".to_string(), fused.clone());
-                o.insert("rrf_score".to_string(), fused);
-            }
-            item
-        })
-        .collect()
+    .await
+    .map_err(|e| axil_core::AxilError::plugin(format!("ask task failed: {e}")))?
 }
 
 // ── Strategy Runners ────────────────────────────────────────────────
 
-/// Relevance from the core multi-signal scorer: the path, weights and
-/// query-time chunk rescoring `axil recall` uses. Every route starts here.
-fn recall_hits(db: &Axil, query: &str, k: usize) -> Vec<(Record, f32)> {
-    let config = axil_core::RecallConfig {
+/// The recall configuration every route uses: query-time chunk rescoring
+/// and near-duplicate collapse on, as `axil recall` has them.
+fn recall_config() -> axil_core::RecallConfig {
+    axil_core::RecallConfig {
         qtc: Some(axil_core::QtcConfig::default()),
         dedup: axil_core::DedupConfig {
             enabled: true,
             ..Default::default()
         },
         ..Default::default()
-    };
-    db.recall(query, k, Some(config))
+    }
+}
+
+/// Relevance from the core multi-signal scorer: the path, weights and
+/// query-time chunk rescoring `axil recall` uses. Every route starts here.
+fn recall_hits(db: &Axil, query: &str, k: usize) -> Vec<(Record, f32)> {
+    db.recall(query, k, Some(recall_config()))
         .map(|results| results.into_iter().map(|r| (r.record, r.score)).collect())
         .unwrap_or_default()
 }
@@ -1114,21 +962,28 @@ mod tests {
         assert_eq!(ids(&serial), ids(&parallel));
     }
 
-    /// Fused results carry the fused rank as `score`, so re-sorting by score
-    /// (the LongMemEval harness does) keeps the fused order.
+    /// A strategy list is a mask over recall; the list's sources are what
+    /// the result says it used.
     #[test]
-    fn rrf_score_is_the_fused_order() {
-        let a = StrategyResult {
-            name: "vector".into(),
-            items: vec![
-                json!({"id": "x", "score": 0.1}),
-                json!({"id": "y", "score": 0.9}),
-            ],
-        };
-        let fused = reciprocal_rank_fusion(&[a], 2);
-        assert_eq!(fused[0]["id"], "x");
-        assert!(fused[0]["score"].as_f64() > fused[1]["score"].as_f64());
-        assert_eq!(fused[0]["backend_score"], 0.1);
+    fn a_strategy_list_answers_with_recall() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("mask.axil")).build().unwrap();
+        db.insert("decisions", json!({ "summary": "auth token refresh" }))
+            .unwrap();
+        let masked = ask_with_strategies(&db, "auth token", 3, &["fts"]).unwrap();
+        assert_eq!(masked.strategies_used, vec!["fts"]);
+        // No engines attached: recall has nothing to search.
+        assert!(masked.results.is_empty());
+        let all = ask_with_strategies(&db, "auth token", 3, &["recall"]).unwrap();
+        assert_eq!(all.strategies_used, vec!["vector", "fts", "graph", "time"]);
+    }
+
+    #[test]
+    fn an_unknown_strategy_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("bad.axil")).build().unwrap();
+        let err = ask_with_strategies(&db, "auth", 3, &["vector", "rrf"]).unwrap_err();
+        assert!(err.to_string().contains("`rrf`"), "{err}");
     }
 
     // ── detect_intent ───────────────────────────────────────────
@@ -1318,93 +1173,6 @@ mod tests {
     #[test]
     fn duration_last_month() {
         assert_eq!(parse_duration_from_query("last month"), Some(30 * 86400));
-    }
-
-    // ── RRF tests ──────────────────────────────────────────────
-
-    #[test]
-    fn rrf_single_strategy() {
-        let results = vec![StrategyResult {
-            name: "vector".to_string(),
-            items: vec![
-                json!({"id": "a", "score": 0.9}),
-                json!({"id": "b", "score": 0.7}),
-            ],
-        }];
-        let fused = reciprocal_rank_fusion(&results, 5);
-        assert_eq!(fused.len(), 2);
-        // First item should have higher RRF score.
-        let s0 = fused[0]["rrf_score"].as_f64().unwrap();
-        let s1 = fused[1]["rrf_score"].as_f64().unwrap();
-        assert!(s0 > s1);
-    }
-
-    #[test]
-    fn rrf_two_strategies_boost_overlap() {
-        let results = vec![
-            StrategyResult {
-                name: "vector".to_string(),
-                items: vec![
-                    json!({"id": "a", "score": 0.9}),
-                    json!({"id": "b", "score": 0.7}),
-                ],
-            },
-            StrategyResult {
-                name: "fts".to_string(),
-                items: vec![
-                    json!({"id": "b", "score": 0.95}),
-                    json!({"id": "c", "score": 0.6}),
-                ],
-            },
-        ];
-        let fused = reciprocal_rank_fusion(&results, 5);
-        assert_eq!(fused.len(), 3);
-        // "b" appears in both lists, so it should be ranked highest by RRF.
-        assert_eq!(fused[0]["id"], "b");
-    }
-
-    #[test]
-    fn rrf_respects_top_k() {
-        let results = vec![StrategyResult {
-            name: "vector".to_string(),
-            items: (0..10)
-                .map(|i| json!({"id": format!("item_{i}"), "score": 0.5}))
-                .collect(),
-        }];
-        let fused = reciprocal_rank_fusion(&results, 3);
-        assert_eq!(fused.len(), 3);
-    }
-
-    #[test]
-    fn rrf_empty_strategies() {
-        let results: Vec<StrategyResult> = vec![];
-        let fused = reciprocal_rank_fusion(&results, 5);
-        assert!(fused.is_empty());
-    }
-
-    #[test]
-    fn rrf_ties_break_by_id_ascending() {
-        // Three disjoint single-item strategies → every item ties on RRF
-        // (1/61). Feed them in descending id order; output must be ascending.
-        let results = vec![
-            StrategyResult {
-                name: "vector".to_string(),
-                items: vec![json!({"id": "c", "score": 0.1})],
-            },
-            StrategyResult {
-                name: "fts".to_string(),
-                items: vec![json!({"id": "b", "score": 0.2})],
-            },
-            StrategyResult {
-                name: "graph".to_string(),
-                items: vec![json!({"id": "a", "score": 0.3})],
-            },
-        ];
-        let fused = reciprocal_rank_fusion(&results, 5);
-        assert_eq!(fused.len(), 3);
-        assert_eq!(fused[0]["id"], "a");
-        assert_eq!(fused[1]["id"], "b");
-        assert_eq!(fused[2]["id"], "c");
     }
 
     // ── Query planner tests ────────────────────────────────────
