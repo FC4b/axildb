@@ -26,6 +26,7 @@ axil-core = { path = "../../crates/axil-core" }
 axil-vector = { path = "../../crates/engines/axil-vector", features = ["embed"] }
 axil-fts = { path = "../../crates/engines/axil-fts" }
 axil-graph = { path = "../../crates/engines/axil-graph" }
+axil-timeseries = { path = "../../crates/engines/axil-timeseries" }
 axil-indexer = { path = "../../crates/extensions/axil-indexer" }
 axil-memory = { path = "../../crates/extensions/axil-memory" }
 serde = { version = "1", features = ["derive"] }

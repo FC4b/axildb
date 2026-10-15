@@ -220,6 +220,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "axil-timeseries"
+version = "2.1.4"
+dependencies = [
+ "axil-core",
+ "chrono",
+ "parking_lot",
+ "redb",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "axil-vector"
 version = "2.3.0"
 dependencies = [
@@ -1201,6 +1214,7 @@ dependencies = [
  "axil-graph",
  "axil-indexer",
  "axil-memory",
+ "axil-timeseries",
  "axil-vector",
  "chrono",
  "clap",

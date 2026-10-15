@@ -17,6 +17,9 @@
 //!   --rerank-weight W[,W..] Cross-encoder share when blending with recall's score (default 0.3)
 //!   --compare-no-rerank     With --rerank, also report the unreranked order of the same candidates
 //!   --top-k N               Results per query (default: 5)
+//!   --engines fts,graph,ts  Also attach these engines (recall strategies run on vectors alone)
+//!   --ask-strategy LIST     With --strategy ask, the list `axil ask --strategy` takes
+//!   --per-question FILE     One JSON line per question, to compare two runs question by question
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -46,6 +49,8 @@ use serde_json::{json, Value};
 use axil_core::plugin::TextEmbedder;
 use axil_core::Axil;
 use axil_fts::AxilBuilderFtsExt;
+use axil_graph::AxilBuilderGraphExt;
+use axil_timeseries::AxilBuilderTimeSeriesExt;
 use axil_vector::embed::Embedder;
 use axil_vector::models::EmbeddingModel;
 use axil_vector::AxilBuilderVectorExt;
@@ -180,6 +185,25 @@ struct Args {
     /// Number of graph neighbors to expand per entity.
     #[arg(long, default_value = "3")]
     expand_neighbors: usize,
+
+    /// Engines to attach on top of the ones the strategy needs,
+    /// comma-separated: `fts`, `graph`, `ts` (timeseries). The recall
+    /// strategies otherwise run on vectors alone, so recall's full-text,
+    /// graph and time-window sources have nothing to read.
+    #[arg(long, value_delimiter = ',')]
+    engines: Vec<String>,
+
+    /// With `--strategy ask`, the strategy list `axil ask --strategy` takes
+    /// (comma-separated: recall, vector, fts, graph, time). Without it, the
+    /// `ask` router answers.
+    #[arg(long)]
+    ask_strategy: Option<String>,
+
+    /// Write one JSON line per question (id, category, recall, NDCG@10 and
+    /// the ranked sessions) to this file, so two runs can be compared
+    /// question by question.
+    #[arg(long)]
+    per_question: Option<PathBuf>,
 }
 
 /// Replicated from axil-cli/src/main.rs::expand_query — same algorithm, but
@@ -283,6 +307,12 @@ struct BenchmarkReport {
     model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     weights: Option<String>,
+    /// Engines attached on top of the strategy's (`--engines`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    engines: Vec<String>,
+    /// The `ask --strategy` list (`--ask-strategy`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ask_strategy: Option<String>,
     rerank: String,
     /// The blend weight of a reranked run (`--rerank-weight`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -428,6 +458,9 @@ struct MissReport {
 
 #[derive(Debug)]
 struct QuestionResult {
+    question_id: String,
+    /// This question's `--per-question` line.
+    line: Value,
     category: String,
     recall: f64,
     precision: f64,
@@ -467,6 +500,18 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if let Some(unknown) = args
+        .engines
+        .iter()
+        .find(|e| !matches!(e.as_str(), "fts" | "graph" | "ts"))
+    {
+        eprintln!("unknown --engines entry {unknown:?}: expected fts, graph or ts");
+        std::process::exit(2);
+    }
+    if args.ask_strategy.is_some() && args.strategy != "ask" {
+        eprintln!("--ask-strategy needs --strategy ask");
+        std::process::exit(2);
+    }
     let data_file = args.data_dir.join(match args.variant.as_str() {
         "s" => "longmemeval_s_cleaned.json",
         "m" => "longmemeval_m_cleaned.json",
@@ -486,6 +531,12 @@ fn main() {
     if matches!(args.rerank, BenchRerankMode::CrossEncoder) {
         let weights: Vec<String> = args.rerank_weight.iter().map(f32::to_string).collect();
         eprintln!("║  Weight:   {:<38}║", weights.join(","));
+    }
+    if !args.engines.is_empty() {
+        eprintln!("║  Engines:  {:<38}║", args.engines.join(","));
+    }
+    if let Some(list) = &args.ask_strategy {
+        eprintln!("║  Ask list: {:<38}║", list);
     }
     eprintln!("║  Top-K:    {:<38}║", args.top_k);
     eprintln!("║  Data:     {:<38}║", data_file.display());
@@ -612,12 +663,29 @@ fn main() {
     eprintln!();
     let mut reports = Vec::with_capacity(variants.len());
     let mut contexts: Vec<QaContext> = Vec::new();
+    let mut per_question: Vec<(String, Value)> = Vec::new();
     for (i, (variant, results)) in variants.iter().zip(per_variant).enumerate() {
+        if i == 0 {
+            per_question = results
+                .iter()
+                .map(|r| (r.question_id.clone(), r.line.clone()))
+                .collect();
+        }
         let (report, variant_contexts) = build_report(&args, *variant, results, total);
         if i == 0 {
             contexts = variant_contexts;
         }
         reports.push(report);
+    }
+
+    if let Some(path) = &args.per_question {
+        let mut lines: Vec<(String, String)> = per_question
+            .iter()
+            .map(|(id, line)| (id.clone(), serde_json::to_string(line).unwrap()))
+            .collect();
+        lines.sort();
+        let text: String = lines.into_iter().map(|(_, l)| l + "\n").collect();
+        std::fs::write(path, text).expect("write --per-question file");
     }
 
     if let Some(path) = &args.dump_context {
@@ -676,6 +744,8 @@ fn build_report(
     let mut misses = Vec::new();
     for result in results {
         let QuestionResult {
+            question_id: _,
+            line: _,
             category,
             recall,
             precision,
@@ -715,6 +785,8 @@ fn build_report(
         strategy: args.strategy.clone(),
         model: args.model.clone(),
         weights: args.weights.clone(),
+        engines: args.engines.clone(),
+        ask_strategy: args.ask_strategy.clone(),
         rerank: match variant {
             None => "off".to_string(),
             Some(_) => format!("{:?}", args.rerank).to_lowercase(),
@@ -783,9 +855,26 @@ fn evaluate_question(
     // FTS is only consulted by the `fts` and `ask` strategies. For
     // `vector`/`recall` the index is never read — building it just burns
     // insert time (Tantivy add + commit per record) on dead weight.
-    let needs_fts = matches!(args.strategy.as_str(), "fts" | "ask");
+    let engine = |name: &str| args.engines.iter().any(|e| e == name);
+    let needs_fts = matches!(args.strategy.as_str(), "fts" | "ask") || engine("fts");
     let builder = if needs_fts {
         match builder.with_fts_engine() {
+            Ok(b) => b,
+            Err(_) => return failed(),
+        }
+    } else {
+        builder
+    };
+    let builder = if engine("graph") {
+        match builder.with_graph_engine() {
+            Ok(b) => b,
+            Err(_) => return failed(),
+        }
+    } else {
+        builder
+    };
+    let builder = if engine("ts") {
+        match builder.with_timeseries_engine() {
             Ok(b) => b,
             Err(_) => return failed(),
         }
@@ -892,8 +981,12 @@ fn evaluate_question(
         ),
         "ask" => {
             let db_arc = Arc::new(db);
+            let strategies = args
+                .ask_strategy
+                .as_ref()
+                .map(|list| list.split(',').map(|s| s.trim().to_string()).collect());
             let result = ask_runtime().block_on(axil_indexer::ask::ask_parallel(
-                Arc::clone(&db_arc), q_text, fetch_k, None,
+                Arc::clone(&db_arc), q_text, fetch_k, strategies,
             ));
             same_for_all(match result {
                 Ok(r) => r.results.iter()
@@ -1019,10 +1112,23 @@ fn score_retrieval(
 
     let context = (with_context && args.dump_context.is_some())
         .then(|| qa_context(q, session_texts, &retrieved_sessions));
+    let line = |recall: f64| {
+        json!({
+            "question_id": q.question_id,
+            "question_type": q.question_type,
+            "recall": recall,
+            "recall_all": harder.recall_all,
+            "ndcg_at_10": harder.ndcg,
+            "ranked": ranked,
+            "answer_sessions": answer_session_tags,
+        })
+    };
 
     // Compute recall and precision
     if answer_session_tags.is_empty() {
         return QuestionResult {
+            question_id: q.question_id.clone(),
+            line: line(1.0),
             category: q.question_type.clone(),
             recall: 1.0,
             precision: 0.0,
@@ -1064,6 +1170,8 @@ fn score_retrieval(
     };
 
     QuestionResult {
+        question_id: q.question_id.clone(),
+        line: line(recall),
         category: q.question_type.clone(),
         recall,
         precision,
@@ -1257,6 +1365,12 @@ fn harder_metrics(
 
 fn question_failure(q: &Question, retrieved_sessions: Vec<String>, answer_sessions: Vec<String>) -> QuestionResult {
     QuestionResult {
+        question_id: q.question_id.clone(),
+        line: json!({
+            "question_id": q.question_id,
+            "question_type": q.question_type,
+            "failed": true,
+        }),
         category: q.question_type.clone(),
         recall: 0.0,
         precision: 0.0,
