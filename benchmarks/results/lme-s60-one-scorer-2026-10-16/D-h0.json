@@ -1,0 +1,843 @@
+{
+  "benchmark": "LongMemEval",
+  "variant": "s",
+  "strategy": "ask",
+  "model": "bge-small",
+  "engines": [
+    "graph",
+    "ts"
+  ],
+  "ask_strategy": "vector,fts,graph,time",
+  "rerank": "off",
+  "top_k": 5,
+  "total_questions": 60,
+  "overall": {
+    "hit_rate": 0.0,
+    "avg_recall": 0.0,
+    "avg_precision": 0.0,
+    "recall_all": 0.0,
+    "ndcg_at_10": 0.0,
+    "turn_recall_compact": 0.0,
+    "turn_recall_full": 0.0,
+    "tokens_compact": 0.0,
+    "tokens_full": 0.0,
+    "evidence_per_1k_tokens_compact": 0.0,
+    "evidence_per_1k_tokens_full": 0.0,
+    "turn_recall_snippet": 0.0,
+    "tokens_snippet": 0.0,
+    "turn_recall_piece": 0.0,
+    "tokens_piece": 0.0
+  },
+  "by_category": {
+    "knowledge-update": {
+      "total": 10,
+      "hits": 0,
+      "hit_rate": 0.0,
+      "avg_recall": 0.0,
+      "avg_precision": 0.0,
+      "recall_all": 0.0,
+      "ndcg_at_10": 0.0,
+      "turn_recall_compact": 0.0,
+      "turn_recall_full": 0.0,
+      "tokens_compact": 0.0,
+      "tokens_full": 0.0,
+      "evidence_per_1k_tokens_compact": 0.0,
+      "evidence_per_1k_tokens_full": 0.0,
+      "turn_recall_snippet": 0.0,
+      "tokens_snippet": 0.0,
+      "turn_recall_piece": 0.0,
+      "tokens_piece": 0.0
+    },
+    "single-session-assistant": {
+      "total": 10,
+      "hits": 0,
+      "hit_rate": 0.0,
+      "avg_recall": 0.0,
+      "avg_precision": 0.0,
+      "recall_all": 0.0,
+      "ndcg_at_10": 0.0,
+      "turn_recall_compact": 0.0,
+      "turn_recall_full": 0.0,
+      "tokens_compact": 0.0,
+      "tokens_full": 0.0,
+      "evidence_per_1k_tokens_compact": 0.0,
+      "evidence_per_1k_tokens_full": 0.0,
+      "turn_recall_snippet": 0.0,
+      "tokens_snippet": 0.0,
+      "turn_recall_piece": 0.0,
+      "tokens_piece": 0.0
+    },
+    "single-session-user": {
+      "total": 10,
+      "hits": 0,
+      "hit_rate": 0.0,
+      "avg_recall": 0.0,
+      "avg_precision": 0.0,
+      "recall_all": 0.0,
+      "ndcg_at_10": 0.0,
+      "turn_recall_compact": 0.0,
+      "turn_recall_full": 0.0,
+      "tokens_compact": 0.0,
+      "tokens_full": 0.0,
+      "evidence_per_1k_tokens_compact": 0.0,
+      "evidence_per_1k_tokens_full": 0.0,
+      "turn_recall_snippet": 0.0,
+      "tokens_snippet": 0.0,
+      "turn_recall_piece": 0.0,
+      "tokens_piece": 0.0
+    },
+    "temporal-reasoning": {
+      "total": 10,
+      "hits": 0,
+      "hit_rate": 0.0,
+      "avg_recall": 0.0,
+      "avg_precision": 0.0,
+      "recall_all": 0.0,
+      "ndcg_at_10": 0.0,
+      "turn_recall_compact": 0.0,
+      "turn_recall_full": 0.0,
+      "tokens_compact": 0.0,
+      "tokens_full": 0.0,
+      "evidence_per_1k_tokens_compact": 0.0,
+      "evidence_per_1k_tokens_full": 0.0,
+      "turn_recall_snippet": 0.0,
+      "tokens_snippet": 0.0,
+      "turn_recall_piece": 0.0,
+      "tokens_piece": 0.0
+    },
+    "single-session-preference": {
+      "total": 10,
+      "hits": 0,
+      "hit_rate": 0.0,
+      "avg_recall": 0.0,
+      "avg_precision": 0.0,
+      "recall_all": 0.0,
+      "ndcg_at_10": 0.0,
+      "turn_recall_compact": 0.0,
+      "turn_recall_full": 0.0,
+      "tokens_compact": 0.0,
+      "tokens_full": 0.0,
+      "evidence_per_1k_tokens_compact": 0.0,
+      "evidence_per_1k_tokens_full": 0.0,
+      "turn_recall_snippet": 0.0,
+      "tokens_snippet": 0.0,
+      "turn_recall_piece": 0.0,
+      "tokens_piece": 0.0
+    },
+    "multi-session": {
+      "total": 10,
+      "hits": 0,
+      "hit_rate": 0.0,
+      "avg_recall": 0.0,
+      "avg_precision": 0.0,
+      "recall_all": 0.0,
+      "ndcg_at_10": 0.0,
+      "turn_recall_compact": 0.0,
+      "turn_recall_full": 0.0,
+      "tokens_compact": 0.0,
+      "tokens_full": 0.0,
+      "evidence_per_1k_tokens_compact": 0.0,
+      "evidence_per_1k_tokens_full": 0.0,
+      "turn_recall_snippet": 0.0,
+      "tokens_snippet": 0.0,
+      "turn_recall_piece": 0.0,
+      "tokens_piece": 0.0
+    }
+  },
+  "misses": [
+    {
+      "question_id": "e47becba",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 23:40",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_51"
+      ]
+    },
+    {
+      "question_id": "6f9b354f",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 22:42",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_37"
+      ]
+    },
+    {
+      "question_id": "726462e0",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 23:15",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_11"
+      ]
+    },
+    {
+      "question_id": "8ebdbe50",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 18:44",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_40"
+      ]
+    },
+    {
+      "question_id": "a06e4cfe",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 23:48",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_9"
+      ]
+    },
+    {
+      "question_id": "60d45044",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 20:46",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_32"
+      ]
+    },
+    {
+      "question_id": "bc8a6e93",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 13:46",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_29"
+      ]
+    },
+    {
+      "question_id": "8a137a7f",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 14:18",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_9"
+      ]
+    },
+    {
+      "question_id": "29f2956b",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 20:45",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_11"
+      ]
+    },
+    {
+      "question_id": "a82c026e",
+      "question_type": "single-session-user",
+      "question_date": "2023/05/30 (Tue) 21:26",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_31"
+      ]
+    },
+    {
+      "question_id": "0a995998",
+      "question_type": "multi-session",
+      "question_date": "2023/02/15 (Wed) 23:50",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_11",
+        "session_19",
+        "session_30"
+      ]
+    },
+    {
+      "question_id": "46a3abf7",
+      "question_type": "multi-session",
+      "question_date": "2023/05/30 (Tue) 21:36",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_8",
+        "session_17",
+        "session_36"
+      ]
+    },
+    {
+      "question_id": "gpt4_2ba83207",
+      "question_type": "multi-session",
+      "question_date": "2023/05/30 (Tue) 22:59",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_30",
+        "session_32",
+        "session_44",
+        "session_48"
+      ]
+    },
+    {
+      "question_id": "gpt4_194be4b3",
+      "question_type": "multi-session",
+      "question_date": "2023/05/30 (Tue) 23:29",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_1",
+        "session_6",
+        "session_9",
+        "session_35"
+      ]
+    },
+    {
+      "question_id": "bf659f65",
+      "question_type": "multi-session",
+      "question_date": "2023/05/30 (Tue) 21:58",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_3",
+        "session_32",
+        "session_47"
+      ]
+    },
+    {
+      "question_id": "8a2466db",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 22:03",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_8"
+      ]
+    },
+    {
+      "question_id": "0edc2aef",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 20:23",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_39"
+      ]
+    },
+    {
+      "question_id": "195a1a1b",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 22:28",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_45"
+      ]
+    },
+    {
+      "question_id": "54026fce",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 23:48",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_26"
+      ]
+    },
+    {
+      "question_id": "1a1907b4",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 22:31",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_5"
+      ]
+    },
+    {
+      "question_id": "d24813b1",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 17:57",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_37"
+      ]
+    },
+    {
+      "question_id": "505af2f5",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 20:16",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_8"
+      ]
+    },
+    {
+      "question_id": "1da05512",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 15:33",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_38"
+      ]
+    },
+    {
+      "question_id": "a89d7624",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 21:17",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_34"
+      ]
+    },
+    {
+      "question_id": "07b6f563",
+      "question_type": "single-session-preference",
+      "question_date": "2023/05/30 (Tue) 21:46",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_40"
+      ]
+    },
+    {
+      "question_id": "a11281a2",
+      "question_type": "multi-session",
+      "question_date": "2023/05/30 (Tue) 23:16",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_23",
+        "session_37"
+      ]
+    },
+    {
+      "question_id": "60036106",
+      "question_type": "multi-session",
+      "question_date": "2023/05/30 (Tue) 11:00",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_38",
+        "session_39"
+      ]
+    },
+    {
+      "question_id": "77eafa52",
+      "question_type": "multi-session",
+      "question_date": "2023/05/30 (Tue) 20:07",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_1",
+        "session_34"
+      ]
+    },
+    {
+      "question_id": "61f8c8f8",
+      "question_type": "multi-session",
+      "question_date": "2023/10/01 (Sun) 23:53",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_23",
+        "session_31"
+      ]
+    },
+    {
+      "question_id": "f0e564bc",
+      "question_type": "multi-session",
+      "question_date": "2023/05/30 (Tue) 22:07",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_11",
+        "session_34"
+      ]
+    },
+    {
+      "question_id": "gpt4_59149c77",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/02/01 (Wed) 10:20",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_4",
+        "session_27"
+      ]
+    },
+    {
+      "question_id": "gpt4_1d80365e",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/06/01 (Thu) 17:17",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_13",
+        "session_32"
+      ]
+    },
+    {
+      "question_id": "gpt4_61e13b3c",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/04/01 (Sat) 00:57",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_31",
+        "session_44"
+      ]
+    },
+    {
+      "question_id": "bcbe585f",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/05/01 (Mon) 23:16",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_20"
+      ]
+    },
+    {
+      "question_id": "gpt4_7bc6cf22",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/04/01 (Sat) 08:36",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_5"
+      ]
+    },
+    {
+      "question_id": "9a707b82",
+      "question_type": "temporal-reasoning",
+      "question_date": "2022/04/12 (Tue) 22:57",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_12"
+      ]
+    },
+    {
+      "question_id": "08f4fc43",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/02/20 (Mon) 21:26",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_23",
+        "session_27"
+      ]
+    },
+    {
+      "question_id": "gpt4_65aabe59",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/05/25 (Thu) 11:29",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_19",
+        "session_36"
+      ]
+    },
+    {
+      "question_id": "gpt4_8c8961ae",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/05/28 (Sun) 13:10",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_5",
+        "session_19"
+      ]
+    },
+    {
+      "question_id": "6613b389",
+      "question_type": "temporal-reasoning",
+      "question_date": "2023/07/07 (Fri) 13:04",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_2",
+        "session_12"
+      ]
+    },
+    {
+      "question_id": "6a1eabeb",
+      "question_type": "knowledge-update",
+      "question_date": "2023/06/25 (Sun) 13:22",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_19",
+        "session_39"
+      ]
+    },
+    {
+      "question_id": "89941a93",
+      "question_type": "knowledge-update",
+      "question_date": "2023/10/27 (Fri) 13:00",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_6",
+        "session_29"
+      ]
+    },
+    {
+      "question_id": "4d6b87c8",
+      "question_type": "knowledge-update",
+      "question_date": "2023/06/03 (Sat) 15:47",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_17",
+        "session_47"
+      ]
+    },
+    {
+      "question_id": "45dc21b6",
+      "question_type": "knowledge-update",
+      "question_date": "2023/06/16 (Fri) 17:33",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_15",
+        "session_44"
+      ]
+    },
+    {
+      "question_id": "01493427",
+      "question_type": "knowledge-update",
+      "question_date": "2023/12/21 (Thu) 21:31",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_0",
+        "session_27"
+      ]
+    },
+    {
+      "question_id": "1cea1afa",
+      "question_type": "knowledge-update",
+      "question_date": "2023/06/14 (Wed) 13:43",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_2",
+        "session_47"
+      ]
+    },
+    {
+      "question_id": "7e974930",
+      "question_type": "knowledge-update",
+      "question_date": "2023/10/26 (Thu) 11:44",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_14",
+        "session_44"
+      ]
+    },
+    {
+      "question_id": "e66b632c",
+      "question_type": "knowledge-update",
+      "question_date": "2023/08/25 (Fri) 05:19",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_4",
+        "session_45"
+      ]
+    },
+    {
+      "question_id": "cf22b7bf",
+      "question_type": "knowledge-update",
+      "question_date": "2023/06/23 (Fri) 03:15",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_28",
+        "session_53"
+      ]
+    },
+    {
+      "question_id": "dad224aa",
+      "question_type": "knowledge-update",
+      "question_date": "2023/06/24 (Sat) 03:58",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_2",
+        "session_47"
+      ]
+    },
+    {
+      "question_id": "7161e7e2",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 20:16",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_11"
+      ]
+    },
+    {
+      "question_id": "6ae235be",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 23:41",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_34"
+      ]
+    },
+    {
+      "question_id": "0e5e2d1a",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 18:13",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_23"
+      ]
+    },
+    {
+      "question_id": "488d3006",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 23:03",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_44"
+      ]
+    },
+    {
+      "question_id": "8aef76bc",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 05:06",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_0"
+      ]
+    },
+    {
+      "question_id": "3249768e",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 18:11",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_14"
+      ]
+    },
+    {
+      "question_id": "d596882b",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 19:29",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_23"
+      ]
+    },
+    {
+      "question_id": "352ab8bd",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 23:31",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_10"
+      ]
+    },
+    {
+      "question_id": "5809eb10",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 23:23",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_51"
+      ]
+    },
+    {
+      "question_id": "b759caee",
+      "question_type": "single-session-assistant",
+      "question_date": "2023/05/30 (Tue) 23:50",
+      "recall": 0.0,
+      "precision": 0.0,
+      "retrieved_sessions": [],
+      "answer_sessions": [
+        "session_35"
+      ]
+    }
+  ]
+}
