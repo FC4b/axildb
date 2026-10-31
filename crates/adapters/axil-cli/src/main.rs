@@ -2119,9 +2119,9 @@ enum Command {
         /// router (comma-separated: vector, fts, graph, time; `recall` for
         /// all). `graph` adds the records linked to what vector or fts find,
         /// so it needs one of them. `time` keeps the results inside the span
-        /// the query names ("in March", "last week"); a query that names
-        /// none gets nothing from it, and `time` alone finds nothing. Used
-        /// without `--parallel`, the list now applies too.
+        /// the query names ("in March", "last week") and, alone, answers
+        /// with that span's records; for a query that names no span it does
+        /// nothing.
         #[arg(long)]
         strategy: Option<String>,
         /// Decompose the query into a multi-step plan and execute
