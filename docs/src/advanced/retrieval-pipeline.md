@@ -1,10 +1,14 @@
 # Retrieval Pipeline
 
-This page documents the end-to-end recall pipeline used by `db.recall()`,
-`axil recall`, `axil code-search`, `axil recall-for-file`, and
-`axil recall-for-entity`. It covers cascaded source execution, Reciprocal
-Rank Fusion (RRF), multi-signal scoring, Query-Time Chunking (QTC),
-optional cross-encoder rerank, and the code-aware layer added in Phase 13b.
+This page documents Axil's two retrieval paths and what they share.
+`Axil::recall` (`db.recall()`, behind `axil recall`, `axil ask`,
+`axil recall-for-file` and `axil recall-for-entity`) draws one pool of
+candidates from its sources and ranks it with multi-signal scoring and
+Query-Time Chunking (QTC); it fuses no rank lists. The `QueryBuilder`
+(`db.query()`) runs cascaded sources and merges their lists with Reciprocal
+Rank Fusion (RRF) before the same multi-signal rescoring. The page also
+covers the optional cross-encoder rerank and the code-aware layer added in
+Phase 13b, which `axil code-search` builds on.
 
 The authoritative implementation lives in
 [`crates/axil-core/src/query.rs`](../../../crates/axil-core/src/query.rs) and
@@ -33,6 +37,11 @@ recall is measured per change with the dogfood eval and LongMemEval, not
 claimed here.
 
 ## Pipeline overview
+
+The diagram is the `QueryBuilder` path. `Axil::recall` shares Step 4 and has
+Step 4c to itself; its candidates come from the sources in
+[Recall's candidate sources](#recalls-candidate-sources), not from Steps 1
+and 2.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -63,7 +72,7 @@ claimed here.
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## Step 1 — Cascaded retrieval
+## Step 1 — Cascaded retrieval (`QueryBuilder`)
 
 Sources run cheapest-first so later stages see fewer candidates. Each
 source produces a ranked list of `(RecordId, score)` for the fusion step.
@@ -101,9 +110,10 @@ a query is "fast" — symbol-exact lookups never pay the HNSW cost.
 Per-source `fetch_k` is `(limit + offset) * 4`, with a minimum floor, so
 fusion always has enough candidates to reorder.
 
-## Step 2 — Reciprocal Rank Fusion
+## Step 2 — Reciprocal Rank Fusion (`QueryBuilder`)
 
-All ranked lists are merged with classic RRF:
+The `QueryBuilder` merges its ranked lists with classic RRF (`Axil::recall`
+does not: each of its candidates is scored on its own signals in Step 4):
 
 ```
 RRF_score(d) = Σ  1 / (k + rank_i(d))
@@ -137,8 +147,9 @@ score — a no-op).
 
 ## Step 4 — Multi-signal rescoring
 
-This is the layer most other embedded RAG stores skip. After fusion, each
-candidate is scored with up to 9 signals and combined:
+This is the layer most other embedded RAG stores skip. After fusion in the
+`QueryBuilder`, and once `Axil::recall` has drawn its pool, each candidate is
+scored with up to 9 signals and combined:
 
 ```
 final_score = w_vector     * vector_similarity
@@ -199,25 +210,46 @@ a date ("after the release") name no span.
 
 ### Recall's candidate sources
 
-`Axil::recall` scores one pool of candidates, drawn from four sources:
+`Axil::recall` scores one pool of candidates, drawn from four sources. The
+pool size is the larger of 80 and the `top_k` asked for (the CLI asks for
+more than `--top-k` when it post-filters or reranks: 5 × `--top-k`, or the
+rerank pool); below, *pool* is that size.
 
-- **Vector search**: the 160 nearest vectors (twice the pool of 80), each
-  resolved to its record; a record scores its best vector.
-- **Full-text search**: the 160 best BM25 hits.
+- **Vector search**: the nearest vectors, twice the pool (160 for any `top_k`
+  up to 80), each resolved to its record; a record scores its best vector.
+- **Full-text search**: the best BM25 hits, twice the pool.
 - **Graph links** (with the graph engine): the records one link away from the
-  ten strongest candidates (closest by vector, then first by full-text rank),
-  up to 80, each scored on its own best stored vector as vector search would
-  score it. Only records recall could find by searching join: rows of user
-  tables and of the internal tables recall embeds (dependency docs,
-  checkpoints), never entity rows, code-index rows or recall units. Being
-  linked adds nothing to a score; graph proximity above still needs an
-  entity the query names.
+  ten strongest candidates that pass recall's filters (closest by vector,
+  then first by full-text rank), up to the pool, each scored on its own best
+  stored vector as vector search would score it. At most 200 links per
+  candidate are looked at, the closest to the query by stored vector (the
+  newest without a query vector).
 - **The span a query names** (with the time-series index): the records stored
-  inside it, the 80 closest to the query of its 2,000 newest. They join only
-  when the searches found something inside the span, or found nothing at all;
-  when everything they found lies outside it, the span is set aside and
-  relevance decides. The index knows store times, so a record whose
-  `event_time` falls in the span joins only if a search reaches it.
+  inside it, up to the pool, the closest to the query of its 2,000 newest.
+  They join only when the searches found something inside the span; when
+  everything they found lies outside it, the span is set aside and relevance
+  decides. The index knows store times, so a record whose `event_time` falls
+  in the span joins only if a search reaches it.
+
+A record joins through a link or the span only when the query has evidence
+for it: a stored vector that is not orthogonal to the query's, or one of the
+query's keywords in its text. A link or a date alone is no evidence; without
+it a joined record has no relevance to rank on, and its recency would put it
+over the hits that matched (most of all without a query vector: no vector
+store, the `vector` source masked off, an embedder that failed to load). The
+one exception: when the searches found nothing at all, the span's records are
+the answer and join without evidence. Either way only records recall could
+find by searching join: rows with text, of user tables and of the internal
+tables recall embeds (dependency docs, checkpoints), never entity rows,
+code-index rows or recall units, and only those that pass recall's scope,
+confidence and importance filters.
+
+Only search hits decide whether a span holds what the query is about: a
+record that joined through a link neither lets the span's records join nor,
+by lying inside the span, makes the span filter drop the hits outside it.
+`--explain` names how a joined record came in (`"joined_via": "graph"` or
+`"window"`); a search hit has no `joined_via`. Being joined adds nothing to a
+score; graph proximity above still needs an entity the query names.
 
 Every candidate goes through the same scorer, whichever source found it.
 
@@ -232,10 +264,20 @@ collapse apply under every mask.
 
 `axil ask --strategy <list>` is that mask: `vector`, `fts`, `graph`, `time`,
 or `recall` for all of them, ranked by `Axil::recall` with the configuration
-every `ask` route uses. `graph` alone finds nothing (it follows links from
-what the searches found); `time` alone answers with the span's records. The
-older `--parallel` flag is hidden and only prints a deprecation note; before,
-it ran each strategy on its own and fused the lists by rank beside recall.
+every `ask` route uses. `graph` without `vector` or `fts` is an error (it
+follows links from what they find, so alone it would find nothing); `time`
+alone answers with the span's records, and finds nothing for a query that
+names no span. The older `--parallel` flag is hidden and only prints a
+deprecation note; before, it ran each strategy on its own and fused the lists
+by rank beside recall. Three behaviours changed with it:
+
+- `--strategy` without `--parallel` used to be ignored (the intent router
+  answered); now the list applies.
+- `time` used to keep the results stored in the last 7 days when the query
+  named no span; now it takes nothing from such a query, so `recall,time`
+  ranks like `recall` there.
+- `--plan` ignores `--strategy`, as before (each plan step picks its own
+  route); the CLI now says so on stderr.
 
 ### Inspecting scores
 
@@ -380,9 +422,10 @@ The piece that scored best comes back with the hit
 (`ScoreExplanation::best_chunk`, `snippet` in the CLI's JSON). A database written before the splitter changed keeps its old
 pieces until `axil heal --rechunk` re-splits them.
 
-`Axil::recall` also draws a fixed candidate pool (80 per source, doubled for
-the fetch) instead of one scaled by `top_k`, so a smaller `top_k` returns a
-prefix of a larger one.
+`Axil::recall` also draws a fixed candidate pool (80, each search fetching
+twice that) instead of one scaled by `top_k`, so a smaller `top_k` returns a
+prefix of a larger one, for any `top_k` up to 80; above it the pool is
+`top_k`.
 
 `top_k=20` and `alpha=0.7` were tuned on LongMemEval-S.
 

@@ -3,10 +3,11 @@
 //! A cheap, high-precision classifier that decides whether a recall query is an
 //! *exact-identifier lookup* (a UUID, a file path, a code symbol, a hostname/URL,
 //! or a long numeric/hex id) rather than a natural-language question. The result
-//! lets [`crate::db::Axil::recall`] tilt Reciprocal Rank Fusion toward the
-//! full-text-search list for identifier queries, so an exact lexical match is not
-//! diluted by its semantic neighbors. Natural-language queries classify as
-//! [`QueryClass::NaturalLanguage`] and leave fusion byte-identical to pure RRF.
+//! lets [`crate::db::Axil::recall`] tilt its scores toward the full-text-search
+//! list for identifier queries (a reciprocal-rank term on the FTS rank), so an
+//! exact lexical match is not diluted by its semantic neighbors.
+//! Natural-language queries classify as [`QueryClass::NaturalLanguage`] and get
+//! no tilt: their scores are unchanged.
 //!
 //! Precision is the design priority: a false positive (firing on prose) would
 //! silently re-rank ordinary recall, so every rule errs toward *not* firing when
@@ -51,9 +52,9 @@ impl IdentifierKind {
 /// Classification of a recall query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryClass {
-    /// An exact-identifier lookup. FTS is tilted up during fusion.
+    /// An exact-identifier lookup. FTS hits get a rank tilt in recall's score.
     Identifier(IdentifierKind),
-    /// Ordinary natural-language query. Fusion is unchanged (pure RRF).
+    /// Ordinary natural-language query. Recall's scores get no tilt.
     NaturalLanguage,
 }
 
