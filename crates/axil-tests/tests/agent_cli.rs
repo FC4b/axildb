@@ -2215,6 +2215,19 @@ fn ask_strategy_masks_recall_and_parallel_is_a_deprecated_alias() {
     assert_ne!(code, 0);
     assert!(err.contains("unknown strategy `rrf`"), "{err}");
 
+    // The graph only follows links from what a search found: alone it is
+    // refused rather than answering with nothing.
+    let (_, err, code) = run_axil(&["--db", db_str, "ask", "pool", "--strategy", "graph"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("`graph` needs `vector` or `fts`"), "{err}");
+
+    // A plan picks a route per step and says the list does not apply.
+    let (_, err) = ask(&["--plan", "--strategy", "fts"]);
+    assert!(
+        err.contains("--strategy does not apply with --plan"),
+        "{err}"
+    );
+
     let (help, _, _) = run_axil(&["ask", "--help"]);
     assert!(help.contains("--strategy"));
     assert!(!help.contains("--parallel"), "{help}");

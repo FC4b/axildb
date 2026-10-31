@@ -268,7 +268,7 @@ enum BriefFormat {
 /// Rerank mode (12.4). Opt-in — default is `off` so the query engine stays fast.
 #[derive(Clone, ValueEnum, Default, PartialEq, Eq)]
 enum RerankMode {
-    /// No reranking — use RRF fusion score only (default).
+    /// No reranking: recall's own score and order (default).
     #[default]
     Off,
     /// Cross-encoder ONNX model (requires `rerank` feature + local model).
@@ -2117,10 +2117,16 @@ enum Command {
         parallel: bool,
         /// Rank with only these of recall's sources, skipping the intent
         /// router (comma-separated: vector, fts, graph, time; `recall` for
-        /// all). `time` keeps the results inside the span the query names.
+        /// all). `graph` adds the records linked to what vector or fts find,
+        /// so it needs one of them. `time` keeps the results inside the span
+        /// the query names ("in March", "last week"); a query that names
+        /// none gets nothing from it, and `time` alone finds nothing. Used
+        /// without `--parallel`, the list now applies too.
         #[arg(long)]
         strategy: Option<String>,
-        /// Decompose the query into a multi-step plan and execute sequentially.
+        /// Decompose the query into a multi-step plan and execute
+        /// sequentially. Each step picks its own route, so `--strategy` does
+        /// not apply.
         #[arg(long)]
         plan: bool,
         /// Apply cross-encoder reranking to improve result ordering.
@@ -10088,7 +10094,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     };
                     errln!("[recall] query_class={} ({note})", qc.tag());
                 } else {
-                    errln!("[recall] query_class={} (pure RRF, no tilt)", qc.tag());
+                    errln!("[recall] query_class={} (no tilt)", qc.tag());
                 }
                 if rerank != RerankMode::Off {
                     errln!(
@@ -10119,6 +10125,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             "summary": rr.explanation.summary,
                             "query_class": rr.explanation.query_class,
                         });
+                        // A record no search found: how it joined.
+                        if let Some(via) = &rr.explanation.joined_via {
+                            v["explanation"]["joined_via"] = json!(via);
+                        }
                     }
                     // Include feedback flag when --feedback is set
                     if _feedback_flag {
@@ -10163,7 +10173,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             if let Err(e) =
                                 axil_indexer::rerank::rerank(&query, &mut vals, &rerank_config)
                             {
-                                errln!("[rerank] cross-encoder failed: {e} — returning RRF order");
+                                errln!(
+                                    "[rerank] cross-encoder failed: {e} — returning recall's order"
+                                );
                             }
                             vals
                         }
@@ -10177,11 +10189,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         let mut vals = values;
                         if !db.has_llm() {
                             errln!(
-                                "[rerank] no LLM configured — returning RRF order. \
+                                "[rerank] no LLM configured — returning recall's order. \
                                    Run `axil llm config` to configure."
                             );
                         } else if let Err(e) = rerank_via_llm(&db, &query, &mut vals) {
-                            errln!("[rerank] LLM rerank failed: {e} — returning RRF order");
+                            errln!("[rerank] LLM rerank failed: {e} — returning recall's order");
                         }
                         vals
                     }
@@ -12187,6 +12199,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 errln!(
                     "axil: --parallel is deprecated and changes nothing: `--strategy` alone \
                      ranks with those of recall's sources. Drop the flag."
+                );
+            }
+            if plan && strategy.is_some() {
+                errln!(
+                    "axil: --strategy does not apply with --plan: each step of the plan picks \
+                     its own route."
                 );
             }
             let db_path = require_db(&db_opt)?;
@@ -18840,7 +18858,7 @@ fn expand_query(db: &axil_core::Axil, query: &str, neighbors: usize) -> String {
 /// Strategy: send a single numbered list to the LLM, ask for a JSON array of
 /// indices ordered by relevance. Cost-tracked and rate-limited by the DB's
 /// `llm_call_guarded` path. On any failure (no LLM, bad JSON, limit hit)
-/// returns `Err` — caller falls back to RRF order.
+/// returns `Err` — caller falls back to recall's order.
 fn rerank_via_llm(db: &axil_core::Axil, query: &str, results: &mut Vec<Value>) -> Result<()> {
     if results.len() < 2 {
         return Ok(());
