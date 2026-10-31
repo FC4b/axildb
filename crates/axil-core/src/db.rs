@@ -35,11 +35,21 @@ const RECALL_CANDIDATE_POOL: usize = 80;
 /// links to (see `compute_graph_proximity`).
 const GRAPH_SEEDS: usize = 10;
 
-/// Records recall looks at inside the span a query names, newest first, when
-/// it adds the span's records to its candidates. A bound on one query's work
-/// (a record read and a few cosines each) for a span as wide as the store,
-/// not a tuned value.
+/// Records recall looks at inside the span a query names, the newest in it,
+/// when it adds the span's records to its candidates. A bound on one query's
+/// work for a span as wide as the store, not a tuned value: each costs a
+/// cosine against its stored vector, and only the closest are read.
 const WINDOW_SCAN_MAX: usize = 2_000;
+
+/// Links recall looks at per graph seed when it adds the records linked to
+/// its strongest candidates: the closest to the query by stored vector (the
+/// newest without one). A bound on one query's work for a hub with thousands
+/// of links, not a tuned value.
+const LINKS_PER_SEED: usize = 200;
+
+/// Records read per storage transaction when recall reads the candidates a
+/// graph link or a span reached.
+const JOINED_READ_BATCH: usize = 64;
 
 /// Table-name prefix of the code index: proxies, file / module / project
 /// summaries and the code-ref reverse index. Its writers embed rows into the
@@ -5544,6 +5554,7 @@ impl Axil {
                     fts_score: 0.0,
                     first_rank: rank,
                     fts_rank: None,
+                    joined: None,
                 });
             if vec_score > entry.vector_score {
                 entry.vector_score = vec_score;
@@ -5562,6 +5573,7 @@ impl Axil {
                     fts_score: *fts_score,
                     first_rank: fetch_k + rank,
                     fts_rank: Some(rank),
+                    joined: None,
                 });
             if *fts_score > entry.fts_score {
                 entry.fts_score = *fts_score;
@@ -5575,13 +5587,35 @@ impl Axil {
             });
         }
 
+        // What the searches found decides whether a span the query names
+        // holds what it is about: the records joined below never do. One
+        // joined only for a link, or only for its date, says nothing about
+        // where in time the answer lies.
+        let span = cfg.temporal_target.as_ref().and_then(|t| t.range);
+        let searched_nothing = candidates.is_empty();
+        let searched_inside = span.is_some_and(|range| {
+            candidates.values().any(|c| {
+                range.contains(&crate::temporal::record_time(&c.record))
+                    && passes_recall_filters(&c.record, &cfg)
+            })
+        });
+
         // The records linked to the strongest candidates join the pool, so a
         // record one link away from the answer is scored even when neither
-        // search reached it. Joining adds nothing to a score: each is scored
-        // on its own vector similarity and signals, like any other candidate.
+        // search reached it. Only those the query has evidence for: a stored
+        // vector that is not orthogonal to the query's, or a query keyword in
+        // their text. A link alone is no evidence, and a record without any
+        // would be ranked on recency, over the hits that matched. Joining adds
+        // nothing to a score: each is scored on its own signals, like any
+        // other candidate.
         if let (true, Some(gi)) = (sources.graph, self.graph_index.as_ref()) {
-            let linked =
-                self.recall_graph_hits(gi.as_ref(), &candidates, query_vec.as_deref(), fetch_k)?;
+            let linked = self.recall_graph_hits(
+                gi.as_ref(),
+                &candidates,
+                query_vec.as_deref(),
+                &cfg,
+                fetch_k,
+            )?;
             for (rank, (id, record, vector_score)) in linked.into_iter().enumerate() {
                 candidates.entry(id).or_insert(RecallCandidate {
                     record,
@@ -5589,6 +5623,7 @@ impl Axil {
                     fts_score: 0.0,
                     first_rank: fetch_k.saturating_mul(3) + rank,
                     fts_rank: None,
+                    joined: Some(JoinedVia::Graph),
                 });
             }
         }
@@ -5596,22 +5631,21 @@ impl Axil {
         // A query that names a span of time: the records stored inside it
         // join the pool, the closest to the query first, so an answer from
         // that span that neither search reached is scored. Only when the
-        // searches found something inside the span, or found nothing at all.
-        // When everything they found lies outside it, the span is set aside
-        // below and relevance alone decides; records joined only for being
-        // inside the span would decide instead.
-        let span = cfg.temporal_target.as_ref().and_then(|t| t.range);
+        // searches found something inside the span, and then only those the
+        // query has evidence for, as for links. When everything they found
+        // lies outside it, the span is set aside below and relevance alone
+        // decides; records joined only for being inside the span would decide
+        // instead. When the searches found nothing at all, the span's records
+        // are the answer, evidence or not.
         if let (Some(range), Some(tsi)) = (span, self.timeseries_index.as_ref()) {
-            let found_inside = candidates.values().any(|c| {
-                range.contains(&crate::temporal::record_time(&c.record))
-                    && passes_recall_filters(&c.record, &cfg)
-            });
-            if candidates.is_empty() || found_inside {
+            if searched_nothing || searched_inside {
                 let in_span = self.recall_window_hits(
                     tsi.as_ref(),
                     &range,
                     &candidates,
                     query_vec.as_deref(),
+                    &cfg,
+                    !searched_nothing,
                     fetch_k,
                 )?;
                 for (rank, (id, record, vector_score)) in in_span.into_iter().enumerate() {
@@ -5621,6 +5655,7 @@ impl Axil {
                         fts_score: 0.0,
                         first_rank: fetch_k.saturating_mul(4) + rank,
                         fts_rank: None,
+                        joined: Some(JoinedVia::Window),
                     });
                 }
             }
@@ -5688,17 +5723,17 @@ impl Axil {
             let (mut score, mut explanation) =
                 crate::scoring::fuse_signals(&record, &signals, &cfg);
 
-            // Identifier tilt: for exact-identifier queries only, add an extra
-            // RRF term for the candidate's FTS rank computed with a *shrunk*
-            // constant (RRF_K_FTS_IDENTIFIER ≪ 60). 1/(k+rank) grows fast as k
-            // shrinks, so the top FTS hit gets a large bump while lower FTS ranks
-            // fall off quickly — exactly the "exact match first" behavior the
-            // task wants, without touching the vector/graph/recency signals. For
-            // natural-language queries this branch never runs.
+            // Identifier tilt: for exact-identifier queries only, add a
+            // reciprocal-rank term 1/(k + rank) for the candidate's FTS rank,
+            // with a small k. It grows fast as k shrinks, so the top FTS hit
+            // gets a large bump while lower FTS ranks fall off quickly: an
+            // exact match comes first, without touching the vector, graph or
+            // recency signals. For natural-language queries this branch never
+            // runs.
             if query_class.is_identifier() {
                 if let Some(fr) = candidate.fts_rank {
-                    // Shrunk FTS RRF constant — top FTS hit ≈ 0.10 here vs
-                    // ≈0.017 at the default k=60, an ~6× tilt at rank 0.
+                    // The top FTS hit gets 1/10 = 0.10, about 6× what the
+                    // conventional k = 60 would give it.
                     const RRF_K_FTS_IDENTIFIER: f32 = 10.0;
                     let tilt = 1.0 / (RRF_K_FTS_IDENTIFIER + fr as f32);
                     score += tilt;
@@ -5712,6 +5747,7 @@ impl Axil {
             }
 
             explanation.query_class = Some(query_class.tag());
+            explanation.joined_via = candidate.joined.map(|via| via.name().to_string());
 
             scored_results.push(crate::scoring::RecallResult {
                 record,
@@ -5724,11 +5760,19 @@ impl Axil {
         // keeps the candidates inside it, by when their event happened
         // (`event_time`, else the store time). When none are, the span is
         // set aside and relevance alone decides, as for a query without one.
+        // Search hits decide which: a record that joined for a link or its
+        // date does not. Only when there is no search hit at all do the
+        // joined records decide.
         if let Some(range) = cfg.temporal_target.as_ref().and_then(|t| t.range) {
             let inside = |r: &crate::scoring::RecallResult| {
                 range.contains(&crate::temporal::record_time(&r.record))
             };
-            if scored_results.iter().any(inside) {
+            let searched = |r: &crate::scoring::RecallResult| r.explanation.joined_via.is_none();
+            let any_searched = scored_results.iter().any(searched);
+            if scored_results
+                .iter()
+                .any(|r| (searched(r) || !any_searched) && inside(r))
+            {
                 scored_results.retain(inside);
             }
         }
@@ -7607,6 +7651,28 @@ struct RecallCandidate {
     /// Used to apply the identifier tilt, a reciprocal-rank term computed with
     /// a small constant so exact lexical matches dominate identifier lookups.
     fts_rank: Option<usize>,
+    /// How a candidate no search found joined the pool; `None` for a search
+    /// hit. Only search hits decide whether a span holds what the query is
+    /// about, and `--explain` names the way a joined record came in.
+    joined: Option<JoinedVia>,
+}
+
+/// The ways a record joins recall's candidates without a search finding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinedVia {
+    /// Linked to one of the strongest candidates.
+    Graph,
+    /// Stored inside the span the query names.
+    Window,
+}
+
+impl JoinedVia {
+    fn name(self) -> &'static str {
+        match self {
+            JoinedVia::Graph => "graph",
+            JoinedVia::Window => "window",
+        }
+    }
 }
 
 impl Axil {
@@ -8165,19 +8231,23 @@ impl Axil {
     }
 
     /// Recall's graph candidates: the records one link away from the
-    /// [`GRAPH_SEEDS`] strongest candidates in `pool` (closest to the query
-    /// by vector, then first in full-text rank), that the pool does not hold
-    /// yet and that recall can return (see [`recall_can_return`]). Each comes
-    /// with its vector similarity to `query_vec`, the way vector search would
-    /// have scored it; the `want` closest are kept.
+    /// [`GRAPH_SEEDS`] strongest candidates in `pool` that pass recall's
+    /// filters (closest to the query by vector, then first in full-text
+    /// rank). At most [`LINKS_PER_SEED`] links per seed are looked at, and
+    /// only those the query has evidence for join (see
+    /// [`Axil::admit_joined`]); the `want` closest are kept.
     fn recall_graph_hits(
         &self,
         gi: &dyn GraphIndex,
         pool: &std::collections::HashMap<RecordId, RecallCandidate>,
         query_vec: Option<&[f32]>,
+        cfg: &crate::scoring::RecallConfig,
         want: usize,
     ) -> Result<Vec<(RecordId, Record, f32)>> {
-        let mut seeds: Vec<(&RecordId, &RecallCandidate)> = pool.iter().collect();
+        let mut seeds: Vec<(&RecordId, &RecallCandidate)> = pool
+            .iter()
+            .filter(|(_, c)| passes_recall_filters(&c.record, cfg))
+            .collect();
         seeds.sort_by(|a, b| {
             b.1.vector_score
                 .partial_cmp(&a.1.vector_score)
@@ -8187,48 +8257,44 @@ impl Axil {
         });
         seeds.truncate(GRAPH_SEEDS);
 
+        let q_norm = query_vec.map(l2_norm);
         let mut seen = std::collections::HashSet::new();
         let mut linked = Vec::new();
         for (seed, _) in seeds {
-            let mut neighbours = gi
+            let mut neighbours: Vec<(RecordId, f32)> = gi
                 .neighbors(seed.clone(), None, Direction::Both)
-                .unwrap_or_default();
-            neighbours.sort();
-            for id in neighbours {
-                if pool.contains_key(&id) || !seen.insert(id.clone()) {
-                    continue;
-                }
-                let Some(record) = self.storage.get(&id)? else {
-                    continue;
-                };
-                if !recall_can_return(&record) {
-                    continue;
-                }
-                let similarity = query_vec.map_or(0.0, |q| self.stored_similarity(&record, q));
-                linked.push((id, record, similarity));
-            }
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|id| !pool.contains_key(id) && seen.insert(id.clone()))
+                .map(|id| {
+                    let similarity = self.own_similarity(&id, query_vec.zip(q_norm));
+                    (id, similarity)
+                })
+                .collect();
+            neighbours.sort_by(closest_then_newest);
+            neighbours.truncate(LINKS_PER_SEED);
+            linked.extend(neighbours);
         }
-        linked.sort_by(|a, b| {
-            b.2.partial_cmp(&a.2)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        linked.truncate(want);
-        Ok(linked)
+        linked.sort_by(closest_then_newest);
+        self.admit_joined(&linked, query_vec, cfg, true, want)
     }
 
     /// Recall's time-window candidates: records stored inside `range` (the
-    /// time-series index knows store times, not `event_time`) that recall
-    /// can return (see [`recall_can_return`]) and the pool does not hold yet.
-    /// The [`WINDOW_SCAN_MAX`] newest in the span are looked at; the `want`
-    /// closest to `query_vec` by vector similarity are kept, newest first
-    /// among equals (all of them equal without a query vector).
+    /// time-series index knows store times, not `event_time`) that the pool
+    /// does not hold yet. The [`WINDOW_SCAN_MAX`] newest in the span are
+    /// looked at, closest to `query_vec` first (newest first among equals,
+    /// and without a query vector); with `need_evidence`, only those the
+    /// query has evidence for join (see [`Axil::admit_joined`]). The `want`
+    /// closest are kept.
+    #[allow(clippy::too_many_arguments)]
     fn recall_window_hits(
         &self,
         tsi: &dyn TimeSeriesIndex,
         range: &crate::temporal::TimeRange,
         pool: &std::collections::HashMap<RecordId, RecallCandidate>,
         query_vec: Option<&[f32]>,
+        cfg: &crate::scoring::RecallConfig,
+        need_evidence: bool,
         want: usize,
     ) -> Result<Vec<(RecordId, Record, f32)>> {
         // The index's range is inclusive at both ends; a span's end is not.
@@ -8236,31 +8302,89 @@ impl Axil {
         let end = range
             .end
             .map_or(i64::MAX, |t| t.timestamp_micros().saturating_sub(1));
-        let mut ids = tsi.range(None, start, end)?;
-        ids.reverse();
-        ids.truncate(WINDOW_SCAN_MAX);
+        let q_norm = query_vec.map(l2_norm);
+        let mut in_span: Vec<(RecordId, f32)> = tsi
+            .newest_in_range(None, start, end, WINDOW_SCAN_MAX)?
+            .into_iter()
+            .filter(|id| !pool.contains_key(id))
+            .map(|id| {
+                let similarity = self.own_similarity(&id, query_vec.zip(q_norm));
+                (id, similarity)
+            })
+            .collect();
+        // Stable: equals stay in the index's order, newest stored first.
+        in_span.sort_by(closest);
+        self.admit_joined(&in_span, query_vec, cfg, need_evidence, want)
+    }
 
-        let mut in_span = Vec::new();
-        for id in ids {
-            if pool.contains_key(&id) {
-                continue;
+    /// Read the records a graph link or a span reached, in the order given
+    /// (closest to the query first), and keep the first `want` that can
+    /// join recall's candidates: recall can return them (see
+    /// [`recall_can_return`]), they have text a search could have matched,
+    /// they pass recall's filters, and, with `need_evidence`, the query has
+    /// evidence for them: a stored vector that is not orthogonal to
+    /// `query_vec`, or a query keyword in their text. Each comes with its
+    /// vector similarity to `query_vec`, the way vector search would have
+    /// scored it, and the list comes back closest first, equals in the order
+    /// given. Records are read a batch per transaction, and only until
+    /// `want` have joined.
+    fn admit_joined(
+        &self,
+        ordered: &[(RecordId, f32)],
+        query_vec: Option<&[f32]>,
+        cfg: &crate::scoring::RecallConfig,
+        need_evidence: bool,
+        want: usize,
+    ) -> Result<Vec<(RecordId, Record, f32)>> {
+        let mut admitted = Vec::new();
+        for batch in ordered.chunks(JOINED_READ_BATCH) {
+            let ids: Vec<RecordId> = batch.iter().map(|(id, _)| id.clone()).collect();
+            let records = self.storage.get_many(&ids)?;
+            for (id, record) in ids.into_iter().zip(records) {
+                let Some(record) = record else {
+                    continue;
+                };
+                if !recall_can_return(&record) || !passes_recall_filters(&record, cfg) {
+                    continue;
+                }
+                let text = crate::util::searchable_text(&record.data);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let similarity = query_vec.map_or(0.0, |q| self.stored_similarity(&record, q));
+                if need_evidence
+                    && similarity <= 0.0
+                    && crate::scoring::keyword_overlap(&cfg.query_keywords, &text) <= 0.0
+                {
+                    continue;
+                }
+                admitted.push((id, record, similarity));
+                if admitted.len() == want {
+                    break;
+                }
             }
-            let Some(record) = self.storage.get(&id)? else {
-                continue;
-            };
-            if !recall_can_return(&record) {
-                continue;
+            if admitted.len() == want {
+                break;
             }
-            let similarity = query_vec.map_or(0.0, |q| self.stored_similarity(&record, q));
-            in_span.push((id, record, similarity));
         }
-        in_span.sort_by(|a, b| {
-            b.2.partial_cmp(&a.2)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.0.cmp(&a.0))
-        });
-        in_span.truncate(want);
-        Ok(in_span)
+        admitted.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(admitted)
+    }
+
+    /// The cosine between `query` (a vector and its norm) and the vector
+    /// stored under `id` itself, without reading the record: the measure
+    /// recall orders the records a link or a span reached by before it reads
+    /// any. 0 without a query, without a stored vector, or when negative.
+    fn own_similarity(&self, id: &RecordId, query: Option<(&[f32], f32)>) -> f32 {
+        let (Some((query_vec, q_norm)), Some(vi)) = (query, self.vector_index.as_ref()) else {
+            return 0.0;
+        };
+        vi.get_vector(id)
+            .ok()
+            .flatten()
+            .map(|v| cosine(query_vec, q_norm, &v))
+            .filter(|s| s.is_finite())
+            .map_or(0.0, |s| s.max(0.0))
     }
 
     /// A record's similarity to the query as vector search scores it: the
@@ -8284,6 +8408,17 @@ impl Axil {
             .filter(|s| s.is_finite())
             .fold(0.0, f32::max)
     }
+}
+
+/// Closest to the query first, by the similarity paired with each id.
+fn closest(a: &(RecordId, f32), b: &(RecordId, f32)) -> std::cmp::Ordering {
+    b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+}
+
+/// Closest to the query first, then the newest record (the greater id)
+/// among equals, as the time window orders its equals.
+fn closest_then_newest(a: &(RecordId, f32), b: &(RecordId, f32)) -> std::cmp::Ordering {
+    closest(a, b).then_with(|| b.0.cmp(&a.0))
 }
 
 /// Whether `record` passes recall's scope, confidence and importance
@@ -8875,6 +9010,7 @@ mod tests {
                 summary: String::new(),
                 query_class: None,
                 best_chunk: None,
+                joined_via: None,
                 relevance: None,
             },
         }
@@ -9363,6 +9499,7 @@ mod tests {
                     summary: String::new(),
                     query_class: None,
                     best_chunk: None,
+                    joined_via: None,
                     relevance: None,
                 },
             })

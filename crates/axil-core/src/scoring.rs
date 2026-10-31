@@ -109,6 +109,12 @@ pub struct ScoreExplanation {
     /// from serialization when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub best_chunk: Option<String>,
+    /// How a record no search found joined recall's candidates: `"graph"`,
+    /// linked to one of the strongest candidates, or `"window"`, stored
+    /// inside the span the query names. `None` for a vector or full-text
+    /// hit. Skipped from serialization when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_via: Option<String>,
     /// The score without its recency term, summed the same way for every
     /// record: two records that differ only in age get exactly the same
     /// value. Taking recency back out of the final score instead left a
@@ -130,6 +136,7 @@ impl ScoreExplanation {
             summary,
             query_class: None,
             best_chunk: None,
+            joined_via: None,
             relevance: None,
         }
     }
@@ -249,7 +256,11 @@ impl RecallSources {
 
     /// The sources a strategy list names: `vector`, `fts`, `graph`, `time`,
     /// or `recall` for all of them. Names may repeat; an unknown name or an
-    /// empty list is an error that names the valid ones.
+    /// empty list is an error that names the valid ones. So is `graph`
+    /// without `vector` or `fts`: it follows links from what those find, so
+    /// on its own it would find nothing. (`time` alone answers only a query
+    /// that names a span; without one it finds nothing either, but whether
+    /// a query names one is not known here.)
     pub fn parse<S: AsRef<str>>(names: &[S]) -> std::result::Result<Self, String> {
         let mut sources = Self::NONE;
         let mut named = false;
@@ -274,6 +285,13 @@ impl RecallSources {
         }
         if !named {
             return Err("no strategy named: expected recall, vector, fts, graph or time".into());
+        }
+        if sources.graph && !sources.vector && !sources.fts {
+            return Err(
+                "strategy `graph` needs `vector` or `fts` too: it adds the records linked to \
+                 what they find, so without them it finds nothing"
+                    .into(),
+            );
         }
         Ok(sources)
     }
@@ -615,6 +633,7 @@ pub fn fuse_signals(
         // itself is query-class agnostic.
         query_class: None,
         best_chunk: None,
+        joined_via: None,
         relevance: Some(relevance),
     };
 
@@ -758,6 +777,16 @@ mod tests {
             .contains("`bm25`"));
         assert!(RecallSources::parse::<&str>(&[]).is_err());
         assert!(RecallSources::parse(&["", " "]).is_err());
+        // The graph follows links from what the searches find.
+        for alone in [&["graph"][..], &["graph", "time"]] {
+            assert!(RecallSources::parse(alone)
+                .unwrap_err()
+                .contains("`vector` or `fts`"));
+        }
+        assert_eq!(
+            RecallSources::parse(&["fts", "graph"]).unwrap().names(),
+            vec!["fts", "graph"]
+        );
     }
 
     #[test]

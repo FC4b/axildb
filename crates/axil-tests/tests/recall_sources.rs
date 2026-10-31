@@ -2,9 +2,9 @@
 //!
 //! - Masking a source off ranks as recall does on a database without that
 //!   engine; `recall` (every source) is plain recall.
-//! - `graph` adds the records linked to what the searches found, so alone it
-//!   finds nothing; `time` alone answers with the span's records, and without
-//!   it a span filters nothing.
+//! - `graph` adds the records linked to what the searches found, so a list
+//!   naming it without `vector` or `fts` is refused; `time` alone answers with
+//!   the span's records, and without it a span filters nothing.
 //! - `ask --strategy` answers with recall under that mask: the same records,
 //!   order and scores. No second fusion.
 
@@ -157,6 +157,8 @@ fn a_masked_source_ranks_as_a_database_without_its_engine() {
         mask(&["fts"]),
         mask(&["vector", "fts"]),
         mask(&["vector", "fts", "graph"]),
+        mask(&["fts", "graph"]),
+        mask(&["vector", "graph"]),
     ]
     .iter()
     .map(|m| QUERIES.iter().map(|q| ranked(&full, q, *m)).collect())
@@ -197,6 +199,8 @@ fn a_masked_source_ranks_as_a_database_without_its_engine() {
         only(false, true, false),
         only(true, true, false),
         only(true, true, true),
+        only(false, true, true),
+        only(true, false, true),
     ]
     .into_iter()
     .zip(&masked)
@@ -212,13 +216,18 @@ fn a_masked_source_ranks_as_a_database_without_its_engine() {
 }
 
 #[test]
-fn graph_alone_finds_nothing_and_time_alone_answers_with_the_span() {
+fn graph_alone_is_refused_and_time_alone_answers_with_the_span() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("alone.axil");
     seed(&path);
     let db = open(&path, ALL_ENGINES);
 
-    assert!(ranked(&db, "connection pool timeout", mask(&["graph"])).is_empty());
+    for alone in [&["graph"][..], &["graph", "time"]] {
+        let err = RecallSources::parse(alone).unwrap_err();
+        assert!(err.contains("`graph` needs `vector` or `fts`"), "{err}");
+    }
+    // A query that names no span: `time` alone has nothing to give.
+    assert!(ranked(&db, "connection pool timeout", mask(&["time"])).is_empty());
 
     let inside = |hits: &[(String, f32)]| -> Vec<bool> {
         hits.iter()

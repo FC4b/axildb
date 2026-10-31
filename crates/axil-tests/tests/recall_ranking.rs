@@ -19,9 +19,16 @@
 //!   ranks on relevance alone when none are. A record's `event_time`, when
 //!   it has one, says where in time it falls.
 //! - The records linked to the strongest candidates are candidates too,
-//!   scored like the rest; entity rows they link to never come back.
+//!   scored like the rest, when the query has evidence for them (a stored
+//!   vector not orthogonal to the query's, or a query keyword); entity rows
+//!   they link to never come back. A hub's links are looked at closest first.
 //! - The records stored inside a named span are candidates when the searches
-//!   found something inside it, or found nothing at all.
+//!   found something inside it, with the same evidence, or when they found
+//!   nothing at all, without it.
+//! - Without a query vector (full-text search only), a linked or in-span
+//!   record with no match never displaces a hit.
+//! - Only search hits decide whether a span holds the answer: a record joined
+//!   through a link does not make the span filter drop them.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -531,11 +538,23 @@ fn graph_proximity_needs_an_entity_the_query_names() {
     assert_eq!(lifted("AuthService connection pool timeout"), expected);
 }
 
+/// Shares one word ("pool") with "connection pool timeout" among many, so its
+/// cosine to the query is positive but below every record that shares one
+/// word in six: the query has evidence for it, and vector search does not
+/// reach it past 200 of those.
+const FAINT_MATCH: &str = "the retry budget for hosts behind the shared pool of slow \
+                           workers in staging east west north south region";
+
+/// Shares no word with "connection pool timeout": its cosine to the query is
+/// 0 and it holds none of the query's keywords.
+const NO_MATCH: &str = "friday lunch order";
+
 /// A store where vector search cannot reach `target`: 200 old records share
-/// one word with the query, filling the vector candidates, and `target` shares
-/// none. It is new, so it outscores them once it is a candidate. `best`
-/// matches the query outright. Returns `(best, target)`.
-fn out_of_reach(db: &Axil) -> (axil_core::RecordId, axil_core::RecordId) {
+/// one word with the query, filling the vector candidates, and `target`
+/// matches the query only faintly. It is new, so it outscores them once it
+/// is a candidate. `best` matches the query outright; `unmatched` matches
+/// nothing and is newest of all. Returns `(best, target, unmatched)`.
+fn out_of_reach(db: &Axil) -> [axil_core::RecordId; 3] {
     let now = Utc::now();
     for i in 0..200 {
         db.insert_at(
@@ -553,17 +572,16 @@ fn out_of_reach(db: &Axil) -> (axil_core::RecordId, axil_core::RecordId) {
         )
         .unwrap();
     let target = db
-        .insert_at(
-            "context",
-            json!({"summary": "the retry budget for hosts"}),
-            now,
-        )
+        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
         .unwrap();
-    (best.id, target.id)
+    let unmatched = db
+        .insert_at("context", json!({ "summary": NO_MATCH }), now)
+        .unwrap();
+    [best.id, target.id, unmatched.id]
 }
 
 /// Recall without the query-time chunk blend, which only rescores the
-/// candidates that match the query, and `target` matches nothing.
+/// candidates that match the query best.
 fn no_qtc() -> RecallConfig {
     RecallConfig {
         qtc: None,
@@ -571,12 +589,22 @@ fn no_qtc() -> RecallConfig {
     }
 }
 
+/// The signal `name` in a result's explanation.
+fn signal(result: &axil_core::RecallResult, name: &str) -> Option<f32> {
+    result
+        .explanation
+        .signals
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| *v)
+}
+
 #[test]
-fn a_record_linked_to_a_strong_candidate_is_a_candidate() {
+fn a_linked_record_the_query_has_evidence_for_is_a_candidate() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("linked.axil");
     let db = open(&path, Arc::default(), true);
-    let (best, target) = out_of_reach(&db);
+    let [best, target, unmatched] = out_of_reach(&db);
     let query = "connection pool timeout";
 
     let top = ids(&db, query, 5, no_qtc());
@@ -587,26 +615,152 @@ fn a_record_linked_to_a_strong_candidate_is_a_candidate() {
     );
 
     db.relate(&best, "relates_to", &target, None).unwrap();
-    let top = ids(&db, query, 5, no_qtc());
+    db.relate(&best, "relates_to", &unmatched, None).unwrap();
+    let results = db.recall(query, 20, Some(no_qtc())).unwrap();
+    let top: Vec<String> = results.iter().map(|r| r.record.id.to_string()).collect();
     assert_eq!(
         top[..2],
         [best.to_string(), target.to_string()],
-        "linked to the best match, it is scored, and its recency lifts it"
+        "linked to the best match and matching faintly, it is scored, and its \
+         recency lifts it"
     );
-    // Its vector similarity is its own, as vector search would score it.
-    let hit = db
-        .recall(query, 5, Some(no_qtc()))
-        .unwrap()
-        .into_iter()
-        .find(|r| r.record.id == target)
+    assert!(
+        !top.contains(&unmatched.to_string()),
+        "a link is no evidence: a record that matches nothing stays out, \
+         however new: {top:?}"
+    );
+    // Its vector similarity is its own, as vector search would score it, and
+    // the explanation says how it came in.
+    let hit = results.iter().find(|r| r.record.id == target).unwrap();
+    let similarity = signal(hit, "vector_similarity").unwrap();
+    assert!(similarity > 0.0 && similarity < 0.2, "{similarity}");
+    assert_eq!(hit.explanation.joined_via.as_deref(), Some("graph"));
+    assert_eq!(results[0].explanation.joined_via, None, "a search hit");
+}
+
+#[test]
+fn a_hubs_links_are_looked_at_closest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.axil");
+    let db = open(&path, Arc::default(), true);
+    let [best, target, _] = out_of_reach(&db);
+    // Linked first, so the oldest of the hub's links; then far more links
+    // than are looked at per candidate, none of them matching.
+    db.relate(&best, "relates_to", &target, None).unwrap();
+    let now = Utc::now();
+    for i in 0..300 {
+        let noise = db
+            .insert_at(
+                "context",
+                json!({ "summary": format!("{NO_MATCH} {i}") }),
+                now,
+            )
+            .unwrap();
+        db.relate(&best, "relates_to", &noise.id, None).unwrap();
+    }
+
+    let top = ids(&db, "connection pool timeout", 5, no_qtc());
+    assert_eq!(top[..2], [best.to_string(), target.to_string()]);
+}
+
+#[test]
+fn without_a_query_vector_a_linked_record_with_no_match_stays_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fts-graph.axil");
+    // Full-text search and the graph: every joined record has similarity 0,
+    // so only a keyword could be evidence for it.
+    let db = Axil::open(&path)
+        .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+        .with_graph_index(Arc::new(GraphEngine::open(&path).unwrap()))
+        .build()
         .unwrap();
-    let similarity = hit
-        .explanation
-        .signals
-        .iter()
-        .find(|(name, _)| name == "vector_similarity")
-        .map(|(_, v)| *v);
-    assert_eq!(similarity, Some(0.0));
+    let now = Utc::now();
+    let hit = db
+        .insert_at(
+            "decisions",
+            json!({"summary": "connection pool timeout raised to 30s"}),
+            now - Duration::days(60),
+        )
+        .unwrap();
+    for i in 0..20 {
+        db.insert_at(
+            "notes",
+            json!({ "summary": format!("unrelated note number {i} about lunch") }),
+            now - Duration::days(i + 1),
+        )
+        .unwrap();
+    }
+    let fresh = db
+        .insert_at(
+            "context",
+            json!({ "summary": NO_MATCH }),
+            now - Duration::hours(1),
+        )
+        .unwrap();
+    db.relate(&hit.id, "relates_to", &fresh.id, None).unwrap();
+    // A row with no text at all, linked too: nothing a search could match.
+    let textless = db.insert("context", json!({"n": 5})).unwrap();
+    db.relate(&hit.id, "relates_to", &textless.id, None)
+        .unwrap();
+
+    assert_eq!(
+        ids(&db, "connection pool timeout", 5, no_qtc()),
+        vec![hit.id.to_string()],
+        "recency alone would rank the new record over the hit"
+    );
+}
+
+#[test]
+fn a_record_joined_through_a_link_does_not_decide_the_span() {
+    use chrono::TimeZone;
+
+    for timed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("link-span.axil");
+        let mut builder = Axil::open(&path)
+            .with_vector_index(Box::new(VectorEngine::open(&path, DIMS).unwrap()))
+            .with_embedder(Box::new(SharedBag(Arc::default())))
+            .with_graph_index(Arc::new(GraphEngine::open(&path).unwrap()));
+        if timed {
+            use axil_timeseries::AxilBuilderTimeSeriesExt;
+            builder = builder.with_timeseries_engine().unwrap();
+        }
+        let db = builder.build().unwrap();
+        april_distractors(&db);
+        let best = db
+            .insert_at(
+                "decisions",
+                json!({"summary": "connection pool timeout"}),
+                Utc.with_ymd_and_hms(2026, 4, 3, 9, 0, 0).unwrap(),
+            )
+            .unwrap();
+        // In March, linked to the best hit, and matching the query faintly:
+        // it joins, but no search found it.
+        let march = db
+            .insert_at(
+                "context",
+                json!({ "summary": FAINT_MATCH }),
+                Utc.with_ymd_and_hms(2026, 3, 20, 9, 0, 0).unwrap(),
+            )
+            .unwrap();
+        db.relate(&best.id, "relates_to", &march.id, None).unwrap();
+        let cfg = RecallConfig {
+            now: Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap(),
+            ..no_qtc()
+        };
+
+        // Everything the searches found is in April: the span is set aside
+        // and the hits stay, the joined March record among them.
+        let results = db
+            .recall("connection pool timeout in March", 5, Some(cfg))
+            .unwrap();
+        let top: Vec<String> = results.iter().map(|r| r.record.id.to_string()).collect();
+        assert_eq!(top.len(), 5, "timed={timed}: {top:?}");
+        assert_eq!(top[0], best.id.to_string(), "timed={timed}");
+        if let Some(joined) = results.iter().find(|r| r.record.id == march.id) {
+            assert_eq!(joined.explanation.joined_via.as_deref(), Some("graph"));
+        }
+    }
 }
 
 #[test]
@@ -679,13 +833,13 @@ fn a_named_span_adds_the_records_stored_inside_it() {
             march(12),
         )
         .unwrap();
-    // Shares no word with the query: vector search does not reach it.
+    // Matches the query faintly: vector search does not reach it.
     let unreached = db
-        .insert_at(
-            "context",
-            json!({"summary": "the retry budget for hosts"}),
-            march(20),
-        )
+        .insert_at("context", json!({ "summary": FAINT_MATCH }), march(20))
+        .unwrap();
+    // Matches nothing: being in the span is no evidence for it.
+    let unmatched = db
+        .insert_at("context", json!({ "summary": NO_MATCH }), march(25))
         .unwrap();
     let cfg = RecallConfig {
         now: Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap(),
@@ -695,10 +849,54 @@ fn a_named_span_adds_the_records_stored_inside_it() {
     assert!(
         !ids(&db, "connection pool timeout", 10, cfg.clone()).contains(&unreached.id.to_string())
     );
+    let results = db
+        .recall("connection pool timeout in March", 10, Some(cfg))
+        .unwrap();
+    let top: Vec<String> = results.iter().map(|r| r.record.id.to_string()).collect();
     assert_eq!(
-        ids(&db, "connection pool timeout in March", 10, cfg),
+        top,
         vec![found.id.to_string(), unreached.id.to_string()],
-        "the span's records are candidates, ranked by the scorer"
+        "the span's records the query has evidence for are candidates, ranked \
+         by the scorer; {} is not",
+        unmatched.id
+    );
+    assert_eq!(results[1].explanation.joined_via.as_deref(), Some("window"));
+}
+
+#[test]
+fn without_a_query_vector_an_in_span_record_with_no_match_stays_out() {
+    use axil_timeseries::AxilBuilderTimeSeriesExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fts-ts.axil");
+    let db = Axil::open(&path)
+        .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+        .with_timeseries_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    let now = Utc::now();
+    let hit = db
+        .insert_at(
+            "decisions",
+            json!({"summary": "connection pool timeout raised to 30s"}),
+            now - Duration::days(20),
+        )
+        .unwrap();
+    for i in 0..50 {
+        db.insert_at(
+            "notes",
+            json!({ "summary": format!("standup notes {i} about the offsite") }),
+            now - Duration::hours(i + 1),
+        )
+        .unwrap();
+    }
+    let cfg = RecallConfig { now, ..no_qtc() };
+
+    assert_eq!(
+        ids(&db, "connection pool timeout in the last 30 days", 5, cfg),
+        vec![hit.id.to_string()],
+        "fifty newer records in the span, none matching, would push the hit out"
     );
 }
 
@@ -762,6 +960,13 @@ fn with_no_match_at_all_a_span_answers_with_its_records() {
         "decisions",
         json!({"summary": "drop the cache"}),
         Utc.with_ymd_and_hms(2026, 4, 2, 9, 0, 0).unwrap(),
+    )
+    .unwrap();
+    // In March too, but with no text: no search could return it.
+    db.insert_at(
+        "decisions",
+        json!({"n": 5}),
+        Utc.with_ymd_and_hms(2026, 3, 14, 9, 0, 0).unwrap(),
     )
     .unwrap();
     let cfg = RecallConfig {
