@@ -1,0 +1,929 @@
+{
+  "what": "The review's library probe on the one-scorer branch: ranking scenarios for the graph and span candidate sources, and recall latency on a synthetic store",
+  "probe": {
+    "source": "review-latency (main.rs sha256 1c6f4f07e188573c2fbca4d2a034fc23b7ffad41758974d0010800893b32fe1d, Cargo.toml sha256 baf430400dce70596ec6a335870b60131a202a545bd953b14268a4a5757c3222), written for the review and not in the repository; built with `cargo build --release` (`--features head` past the base) against each build's crates",
+    "embedder": "a hashed bag of words, 384 dimensions: cosine 0 between texts that share no word",
+    "scenarios": {
+      "A": "vector + fts + graph, no time series: 200 April distractors, an April 'connection pool timeout' and a March 'quarterly budget offsite agenda'; the March record is then linked to the April hit; query 'connection pool timeout in March', now 2026-04-10",
+      "B": "fts + graph, no vectors: a 60-day-old 'connection pool timeout raised to 30s' linked to a 1-hour-old 'friday lunch order'; query 'connection pool timeout'",
+      "C": "fts + time series, no vectors: a 20-day-old hit and 50 unrelated notes from the last 50 hours; query 'connection pool timeout in the last 30 days'",
+      "D": "C with every engine attached",
+      "mask-vs-absent": "a masked source against a database opened without that engine, five queries; the last two name a span, and a mask without `time` turns the span off while a database without the time-series engine still filters to it (time needs no engine), so false there is expected"
+    },
+    "latency": "5,000 records over 180 days in four tables, two links each, plus a hub linked to 3,000 of them (built once by the base probe and copied for each run); 40 timed recalls per query after 5 warm-up calls, the CLI's recall config with a fixed clock; base, head, fixed and final interleaved, two rounds"
+  },
+  "builds": {
+    "base": {
+      "commit": "ffed2c5",
+      "what": "the branch base"
+    },
+    "head": {
+      "commit": "1f47813",
+      "what": "the branch before the review fixes (after the reword, 2478906: same tree)"
+    },
+    "fixed": {
+      "commit": "1f1b95b",
+      "what": "the review fixes (after the reword, 02f9597: same tree); the build the B-fix and E-fix LongMemEval runs measure"
+    },
+    "final": {
+      "commit": "31f6ec8",
+      "what": "plus one-pass cosines and the per-seed link scan bound"
+    }
+  },
+  "scenarios": {
+    "base": [
+      {
+        "err": null,
+        "loads": true,
+        "scenario": "weights-with-rrf"
+      },
+      {
+        "query": "connection pool timeout in March",
+        "results": [
+          "0.722 connection pool timeout",
+          "0.407 pool timeout raised for slow hosts",
+          "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+          "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+          "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+        ],
+        "scenario": "A-unlinked"
+      },
+      {
+        "query": "connection pool timeout in March",
+        "results": [
+          "0.722 connection pool timeout",
+          "0.407 pool timeout raised for slow hosts",
+          "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+          "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+          "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+        ],
+        "scenario": "A-linked"
+      },
+      {
+        "query": "connection pool timeout",
+        "results": [
+          "0.100 connection pool timeout raised to 30s"
+        ],
+        "scenario": "B-fts-graph"
+      },
+      {
+        "query": "connection pool timeout in the last 30 days",
+        "results": [
+          "0.163 connection pool timeout raised to 30s"
+        ],
+        "scenario": "C-fts-ts"
+      },
+      {
+        "query": "connection pool timeout in the last 30 days",
+        "results": [
+          "0.559 connection pool timeout raised to 30s",
+          "0.192 standup notes 19 about the offsite",
+          "0.191 standup notes 20 about the offsite",
+          "0.191 standup notes 21 about the offsite",
+          "0.190 standup notes 22 about the offsite"
+        ],
+        "scenario": "D-all"
+      }
+    ],
+    "head": [
+      {
+        "err": null,
+        "loads": true,
+        "scenario": "weights-with-rrf"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "fts",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "vector",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "fts",
+          "graph",
+          "time"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "vector",
+          "fts",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "query": "connection pool timeout in March",
+        "results": [
+          "0.722 connection pool timeout",
+          "0.407 pool timeout raised for slow hosts",
+          "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+          "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+          "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+        ],
+        "scenario": "A-unlinked"
+      },
+      {
+        "query": "connection pool timeout in March",
+        "results": [
+          "0.018 quarterly budget offsite agenda"
+        ],
+        "scenario": "A-linked"
+      },
+      {
+        "query": "connection pool timeout",
+        "results": [
+          "0.164 friday lunch order",
+          "0.100 connection pool timeout raised to 30s"
+        ],
+        "scenario": "B-fts-graph"
+      },
+      {
+        "query": "connection pool timeout in the last 30 days",
+        "results": [
+          "0.204 standup notes 0 about the offsite",
+          "0.204 standup notes 1 about the offsite",
+          "0.203 standup notes 2 about the offsite",
+          "0.202 standup notes 3 about the offsite",
+          "0.202 standup notes 4 about the offsite"
+        ],
+        "scenario": "C-fts-ts"
+      },
+      {
+        "query": "connection pool timeout in the last 30 days",
+        "results": [
+          "0.559 connection pool timeout raised to 30s",
+          "0.192 standup notes 19 about the offsite",
+          "0.191 standup notes 20 about the offsite",
+          "0.191 standup notes 21 about the offsite",
+          "0.190 standup notes 22 about the offsite"
+        ],
+        "scenario": "D-all"
+      }
+    ],
+    "fixed": [
+      {
+        "err": null,
+        "loads": true,
+        "scenario": "weights-with-rrf"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "fts",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "vector",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "fts",
+          "graph",
+          "time"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "vector",
+          "fts",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "query": "connection pool timeout in March",
+        "results": [
+          "0.722 connection pool timeout",
+          "0.407 pool timeout raised for slow hosts",
+          "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+          "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+          "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+        ],
+        "scenario": "A-unlinked"
+      },
+      {
+        "query": "connection pool timeout in March",
+        "results": [
+          "0.722 connection pool timeout",
+          "0.407 pool timeout raised for slow hosts",
+          "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+          "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+          "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+        ],
+        "scenario": "A-linked"
+      },
+      {
+        "query": "connection pool timeout",
+        "results": [
+          "0.100 connection pool timeout raised to 30s"
+        ],
+        "scenario": "B-fts-graph"
+      },
+      {
+        "query": "connection pool timeout in the last 30 days",
+        "results": [
+          "0.163 connection pool timeout raised to 30s"
+        ],
+        "scenario": "C-fts-ts"
+      },
+      {
+        "query": "connection pool timeout in the last 30 days",
+        "results": [
+          "0.559 connection pool timeout raised to 30s",
+          "0.192 standup notes 19 about the offsite",
+          "0.191 standup notes 20 about the offsite",
+          "0.191 standup notes 21 about the offsite",
+          "0.190 standup notes 22 about the offsite"
+        ],
+        "scenario": "D-all"
+      }
+    ],
+    "final": [
+      {
+        "err": null,
+        "loads": true,
+        "scenario": "weights-with-rrf"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "fts",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "vector",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "fts",
+          "graph",
+          "time"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "equal_per_query": [
+          true,
+          true,
+          true,
+          false,
+          false
+        ],
+        "lens": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "mask": [
+          "vector",
+          "fts",
+          "graph"
+        ],
+        "scenario": "mask-vs-absent"
+      },
+      {
+        "query": "connection pool timeout in March",
+        "results": [
+          "0.722 connection pool timeout",
+          "0.407 pool timeout raised for slow hosts",
+          "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+          "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+          "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+        ],
+        "scenario": "A-unlinked"
+      },
+      {
+        "query": "connection pool timeout in March",
+        "results": [
+          "0.722 connection pool timeout",
+          "0.407 pool timeout raised for slow hosts",
+          "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+          "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+          "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+        ],
+        "scenario": "A-linked"
+      },
+      {
+        "query": "connection pool timeout",
+        "results": [
+          "0.100 connection pool timeout raised to 30s"
+        ],
+        "scenario": "B-fts-graph"
+      },
+      {
+        "query": "connection pool timeout in the last 30 days",
+        "results": [
+          "0.163 connection pool timeout raised to 30s"
+        ],
+        "scenario": "C-fts-ts"
+      },
+      {
+        "query": "connection pool timeout in the last 30 days",
+        "results": [
+          "0.559 connection pool timeout raised to 30s",
+          "0.192 standup notes 19 about the offsite",
+          "0.191 standup notes 20 about the offsite",
+          "0.191 standup notes 21 about the offsite",
+          "0.190 standup notes 22 about the offsite"
+        ],
+        "scenario": "D-all"
+      }
+    ]
+  },
+  "latency": {
+    "quiet": {
+      "load_average": "about 2 (one other agent idle)",
+      "measured": "2026-11-01 00:26",
+      "by_query": {
+        "plain": {
+          "base": {
+            "p50_ms": [
+              7.74,
+              9.2
+            ],
+            "p95_ms": [
+              8.31,
+              13.72
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              8.36,
+              9.5
+            ],
+            "p95_ms": [
+              12.17,
+              11.35
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              8.24,
+              10.1
+            ],
+            "p95_ms": [
+              9.06,
+              13.9
+            ],
+            "top5_same_as_base": true
+          },
+          "final": {
+            "p50_ms": [
+              9.66,
+              8.25
+            ],
+            "p95_ms": [
+              12.96,
+              10.05
+            ],
+            "top5_same_as_base": true
+          }
+        },
+        "span_7d": {
+          "base": {
+            "p50_ms": [
+              2.43,
+              3.56
+            ],
+            "p95_ms": [
+              2.97,
+              6.18
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              15.7,
+              16.55
+            ],
+            "p95_ms": [
+              26.77,
+              20.21
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              7.17,
+              8.6
+            ],
+            "p95_ms": [
+              8.2,
+              16.12
+            ],
+            "top5_same_as_base": true
+          },
+          "final": {
+            "p50_ms": [
+              6.31,
+              5.06
+            ],
+            "p95_ms": [
+              8.68,
+              6.46
+            ],
+            "top5_same_as_base": true
+          }
+        },
+        "span_month": {
+          "base": {
+            "p50_ms": [
+              2.65,
+              3.24
+            ],
+            "p95_ms": [
+              2.95,
+              4.73
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              25.74,
+              18.45
+            ],
+            "p95_ms": [
+              38.85,
+              26.21
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              9.29,
+              10.92
+            ],
+            "p95_ms": [
+              10.5,
+              13.07
+            ],
+            "top5_same_as_base": true
+          },
+          "final": {
+            "p50_ms": [
+              6.89,
+              6.57
+            ],
+            "p95_ms": [
+              8.45,
+              7.56
+            ],
+            "top5_same_as_base": true
+          }
+        },
+        "span_all": {
+          "base": {
+            "p50_ms": [
+              3.85,
+              5.52
+            ],
+            "p95_ms": [
+              5.9,
+              9.73
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              24.74,
+              24.11
+            ],
+            "p95_ms": [
+              34.42,
+              26.52
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              10.93,
+              11.14
+            ],
+            "p95_ms": [
+              13.36,
+              14.73
+            ],
+            "top5_same_as_base": true
+          },
+          "final": {
+            "p50_ms": [
+              8.38,
+              8.16
+            ],
+            "p95_ms": [
+              10.49,
+              9.82
+            ],
+            "top5_same_as_base": true
+          }
+        },
+        "hub": {
+          "base": {
+            "p50_ms": [
+              5.05,
+              5.03
+            ],
+            "p95_ms": [
+              10.99,
+              7.15
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              16.48,
+              19.31
+            ],
+            "p95_ms": [
+              19.55,
+              23.18
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              11.28,
+              9.79
+            ],
+            "p95_ms": [
+              24.91,
+              12.23
+            ],
+            "top5_same_as_base": true
+          },
+          "final": {
+            "p50_ms": [
+              10.12,
+              9.31
+            ],
+            "p95_ms": [
+              13.25,
+              14.45
+            ],
+            "top5_same_as_base": true
+          }
+        }
+      }
+    },
+    "busy": {
+      "load_average": "about 20 (two LongMemEval runs and a test suite beside it)",
+      "measured": "2026-10-31 23:25",
+      "by_query": {
+        "plain": {
+          "base": {
+            "p50_ms": [
+              25.32,
+              29.57
+            ],
+            "p95_ms": [
+              29.93,
+              72.6
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              25.95,
+              40.87
+            ],
+            "p95_ms": [
+              38.97,
+              74.57
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              33.22,
+              25.27
+            ],
+            "p95_ms": [
+              58.72,
+              57.54
+            ],
+            "top5_same_as_base": true
+          }
+        },
+        "span_7d": {
+          "base": {
+            "p50_ms": [
+              12.3,
+              13.52
+            ],
+            "p95_ms": [
+              24.24,
+              42.12
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              50.62,
+              58.22
+            ],
+            "p95_ms": [
+              59.99,
+              71.71
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              59.11,
+              25.33
+            ],
+            "p95_ms": [
+              101.46,
+              36.81
+            ],
+            "top5_same_as_base": true
+          }
+        },
+        "span_month": {
+          "base": {
+            "p50_ms": [
+              18.72,
+              14.81
+            ],
+            "p95_ms": [
+              34.66,
+              20.37
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              54.35,
+              63.21
+            ],
+            "p95_ms": [
+              61.68,
+              125.08
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              39.94,
+              26.7
+            ],
+            "p95_ms": [
+              80.41,
+              38.36
+            ],
+            "top5_same_as_base": true
+          }
+        },
+        "span_all": {
+          "base": {
+            "p50_ms": [
+              16.17,
+              18.52
+            ],
+            "p95_ms": [
+              22.21,
+              24.43
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              67.5,
+              77.62
+            ],
+            "p95_ms": [
+              80.07,
+              143.19
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              41.01,
+              36.34
+            ],
+            "p95_ms": [
+              56.54,
+              46.08
+            ],
+            "top5_same_as_base": true
+          }
+        },
+        "hub": {
+          "base": {
+            "p50_ms": [
+              22.77,
+              17.33
+            ],
+            "p95_ms": [
+              31.19,
+              28.59
+            ],
+            "top5_same_as_base": true
+          },
+          "head": {
+            "p50_ms": [
+              50.89,
+              54.84
+            ],
+            "p95_ms": [
+              62.64,
+              90.24
+            ],
+            "top5_same_as_base": true
+          },
+          "fixed": {
+            "p50_ms": [
+              48.45,
+              32.92
+            ],
+            "p95_ms": [
+              95.52,
+              39.7
+            ],
+            "top5_same_as_base": true
+          }
+        }
+      }
+    }
+  }
+}
