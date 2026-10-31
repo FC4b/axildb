@@ -127,6 +127,29 @@ impl TimeIndex {
             .collect()
     }
 
+    /// The newest `limit` record IDs with created_at in [start_us, end_us],
+    /// newest first, optionally filtered by table. Walks the range backwards
+    /// and stops at `limit`.
+    fn newest_created(
+        &self,
+        table: Option<&str>,
+        start_us: i64,
+        end_us: i64,
+        limit: usize,
+    ) -> Vec<RecordId> {
+        if start_us > end_us || limit == 0 {
+            return Vec::new();
+        }
+        let bounds = Self::created_bounds(start_us, end_us);
+        self.by_created
+            .range(bounds)
+            .rev()
+            .filter(|((_, rid), _)| self.matches_table(rid, table))
+            .take(limit)
+            .map(|((_, rid), _)| rid.clone())
+            .collect()
+    }
+
     /// Get record IDs with updated_at >= threshold_us, optionally filtered by table.
     fn changed_since(&self, table: Option<&str>, threshold_us: i64) -> Vec<RecordId> {
         use std::ops::Bound;
@@ -374,6 +397,19 @@ impl TimeSeriesIndex for TimeSeriesEngine {
         Ok(self.index.read().range_created(table, start_us, end_us))
     }
 
+    fn newest_in_range(
+        &self,
+        table: Option<&str>,
+        start_us: i64,
+        end_us: i64,
+        limit: usize,
+    ) -> Result<Vec<RecordId>> {
+        Ok(self
+            .index
+            .read()
+            .newest_created(table, start_us, end_us, limit))
+    }
+
     fn since(&self, table: Option<&str>, duration_secs: u64) -> Result<Vec<RecordId>> {
         let now_us = Utc::now().timestamp_micros();
         let delta_us = i64::try_from(duration_secs)
@@ -549,6 +585,44 @@ mod tests {
         // Range that excludes the record.
         let ids = ts.range(None, created_us + 1, created_us + 2).unwrap();
         assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn newest_in_range_is_the_reversed_range_cut_to_the_limit() {
+        let (ts, _dir) = temp_ts();
+        let base = chrono::Utc::now() - chrono::Duration::days(10);
+        let mut records = Vec::new();
+        for day in 0..6 {
+            let mut r = make_record(if day % 2 == 0 {
+                "sessions"
+            } else {
+                "decisions"
+            });
+            r.created_at = base + chrono::Duration::days(day);
+            ts.on_record_insert(&r).unwrap();
+            records.push(r);
+        }
+        let us = |day: usize| records[day].created_at.timestamp_micros();
+        for (table, start, end, limit) in [
+            (None, us(1), us(4), 2),
+            (None, us(1), us(4), 10),
+            (Some("sessions"), us(0), i64::MAX, 2),
+            (None, i64::MIN, i64::MAX, 0),
+            (None, us(4), us(1), 3),
+        ] {
+            let mut expected = ts.range(table, start, end).unwrap();
+            expected.reverse();
+            expected.truncate(limit);
+            assert_eq!(
+                ts.newest_in_range(table, start, end, limit).unwrap(),
+                expected,
+                "{table:?} {start} {end} {limit}"
+            );
+        }
+        assert_eq!(
+            ts.newest_in_range(None, us(1), us(4), 2).unwrap(),
+            vec![records[4].id.clone(), records[3].id.clone()]
+        );
     }
 
     #[test]

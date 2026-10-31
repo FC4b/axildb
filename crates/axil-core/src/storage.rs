@@ -714,6 +714,23 @@ impl Storage {
         }
     }
 
+    /// Get several records by ID in one read transaction, in the order
+    /// asked; `None` where a record does not exist. Cheaper than a
+    /// [`Storage::get`] per id, which opens a transaction each.
+    pub fn get_many(&self, ids: &[RecordId]) -> Result<Vec<Option<Record>>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let txn = self.begin_read()?;
+        let table = txn.open_table(RECORDS)?;
+        ids.iter()
+            .map(|id| match table.get(id.as_str())? {
+                Some(guard) => Ok(Some(self.decode_body(id.as_str(), guard.value())?)),
+                None => Ok(None),
+            })
+            .collect()
+    }
+
     /// Delete a record by ID. Returns `true` if the record existed.
     ///
     /// Uses a single write transaction to ensure atomicity between

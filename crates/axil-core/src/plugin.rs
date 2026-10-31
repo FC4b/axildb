@@ -700,6 +700,23 @@ pub trait TimeSeriesIndex: Engine {
     /// If `table` is `None`, searches across all tables.
     fn range(&self, table: Option<&str>, start_us: i64, end_us: i64) -> Result<Vec<RecordId>>;
 
+    /// The newest `limit` record IDs created in `[start_us, end_us]`, newest
+    /// first. The default takes [`TimeSeriesIndex::range`] and cuts it; an
+    /// index that can walk its range backwards should stop at `limit`
+    /// instead, so a wide span costs no more than a narrow one.
+    fn newest_in_range(
+        &self,
+        table: Option<&str>,
+        start_us: i64,
+        end_us: i64,
+        limit: usize,
+    ) -> Result<Vec<RecordId>> {
+        let mut ids = self.range(table, start_us, end_us)?;
+        ids.reverse();
+        ids.truncate(limit);
+        Ok(ids)
+    }
+
     /// Get record IDs created within the last `duration_secs` seconds.
     fn since(&self, table: Option<&str>, duration_secs: u64) -> Result<Vec<RecordId>>;
 
