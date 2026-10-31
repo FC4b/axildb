@@ -41,10 +41,15 @@ const GRAPH_SEEDS: usize = 10;
 /// cosine against its stored vector, and only the closest are read.
 const WINDOW_SCAN_MAX: usize = 2_000;
 
-/// Links recall looks at per graph seed when it adds the records linked to
-/// its strongest candidates: the closest to the query by stored vector (the
-/// newest without one). A bound on one query's work for a hub with thousands
-/// of links, not a tuned value.
+/// Links of one graph seed recall looks at when it adds the records linked
+/// to its strongest candidates: the newest, each costing a cosine against
+/// its stored vector. A bound on one query's work for a hub with thousands
+/// of links, as [`WINDOW_SCAN_MAX`] is for a span, not a tuned value.
+const LINK_SCAN_PER_SEED: usize = 2_000;
+
+/// Of the links looked at, those recall keeps per graph seed: the closest
+/// to the query by stored vector (the newest without one). Not a tuned
+/// value.
 const LINKS_PER_SEED: usize = 200;
 
 /// Records read per storage transaction when recall reads the candidates a
@@ -8233,7 +8238,8 @@ impl Axil {
     /// Recall's graph candidates: the records one link away from the
     /// [`GRAPH_SEEDS`] strongest candidates in `pool` that pass recall's
     /// filters (closest to the query by vector, then first in full-text
-    /// rank). At most [`LINKS_PER_SEED`] links per seed are looked at, and
+    /// rank). Of each seed's [`LINK_SCAN_PER_SEED`] newest links, the
+    /// [`LINKS_PER_SEED`] closest to the query by stored vector go on, and
     /// only those the query has evidence for join (see
     /// [`Axil::admit_joined`]); the `want` closest are kept.
     fn recall_graph_hits(
@@ -8257,20 +8263,21 @@ impl Axil {
         });
         seeds.truncate(GRAPH_SEEDS);
 
-        let q_norm = query_vec.map(l2_norm);
         let mut seen = std::collections::HashSet::new();
         let mut linked = Vec::new();
         for (seed, _) in seeds {
-            let mut neighbours: Vec<(RecordId, f32)> = gi
+            let mut links = gi
                 .neighbors(seed.clone(), None, Direction::Both)
-                .unwrap_or_default()
+                .unwrap_or_default();
+            if links.len() > LINK_SCAN_PER_SEED {
+                links.sort_unstable_by(|a, b| b.cmp(a));
+                links.truncate(LINK_SCAN_PER_SEED);
+            }
+            let new: Vec<RecordId> = links
                 .into_iter()
                 .filter(|id| !pool.contains_key(id) && seen.insert(id.clone()))
-                .map(|id| {
-                    let similarity = self.own_similarity(&id, query_vec.zip(q_norm));
-                    (id, similarity)
-                })
                 .collect();
+            let mut neighbours = self.with_own_similarity(new, query_vec);
             neighbours.sort_by(closest_then_newest);
             neighbours.truncate(LINKS_PER_SEED);
             linked.extend(neighbours);
@@ -8302,16 +8309,12 @@ impl Axil {
         let end = range
             .end
             .map_or(i64::MAX, |t| t.timestamp_micros().saturating_sub(1));
-        let q_norm = query_vec.map(l2_norm);
-        let mut in_span: Vec<(RecordId, f32)> = tsi
+        let new: Vec<RecordId> = tsi
             .newest_in_range(None, start, end, WINDOW_SCAN_MAX)?
             .into_iter()
             .filter(|id| !pool.contains_key(id))
-            .map(|id| {
-                let similarity = self.own_similarity(&id, query_vec.zip(q_norm));
-                (id, similarity)
-            })
             .collect();
+        let mut in_span = self.with_own_similarity(new, query_vec);
         // Stable: equals stay in the index's order, newest stored first.
         in_span.sort_by(closest);
         self.admit_joined(&in_span, query_vec, cfg, need_evidence, want)
@@ -8371,20 +8374,27 @@ impl Axil {
         Ok(admitted)
     }
 
-    /// The cosine between `query` (a vector and its norm) and the vector
-    /// stored under `id` itself, without reading the record: the measure
+    /// Each of `ids` with the cosine between `query_vec` and the vector
+    /// stored under the id itself, without reading any record: the measure
     /// recall orders the records a link or a span reached by before it reads
-    /// any. 0 without a query, without a stored vector, or when negative.
-    fn own_similarity(&self, id: &RecordId, query: Option<(&[f32], f32)>) -> f32 {
-        let (Some((query_vec, q_norm)), Some(vi)) = (query, self.vector_index.as_ref()) else {
-            return 0.0;
+    /// them. 0 without a query vector, without a stored vector, or when
+    /// negative.
+    fn with_own_similarity(
+        &self,
+        ids: Vec<RecordId>,
+        query_vec: Option<&[f32]>,
+    ) -> Vec<(RecordId, f32)> {
+        let similarities = match (query_vec, self.vector_index.as_ref()) {
+            (Some(query_vec), Some(vi)) => vi.cosines(&ids, query_vec).unwrap_or_default(),
+            _ => Vec::new(),
         };
-        vi.get_vector(id)
-            .ok()
-            .flatten()
-            .map(|v| cosine(query_vec, q_norm, &v))
-            .filter(|s| s.is_finite())
-            .map_or(0.0, |s| s.max(0.0))
+        let mut similarities = similarities.into_iter();
+        ids.into_iter()
+            .map(|id| {
+                let similarity = similarities.next().flatten().map_or(0.0, |s| s.max(0.0));
+                (id, similarity)
+            })
+            .collect()
     }
 
     /// A record's similarity to the query as vector search scores it: the

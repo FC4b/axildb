@@ -177,6 +177,39 @@ pub fn value_text_legacy(data: &serde_json::Value) -> String {
     }
 }
 
+/// Cosine similarity between `query`, whose L2 norm the caller computed once
+/// as `query_norm`, and `v`. Not clamped: in [-1, 1]. `None` for mismatched
+/// lengths, a zero vector on either side, or a result that is not finite.
+pub fn cosine_with_norm(query: &[f32], query_norm: f32, v: &[f32]) -> Option<f32> {
+    if query.len() != v.len() || query.is_empty() || query_norm == 0.0 {
+        return None;
+    }
+    // Eight independent sums, so the compiler can keep them in one vector
+    // register instead of waiting on each add: recall computes this for
+    // thousands of stored vectors a query.
+    const LANES: usize = 8;
+    let mut dot = [0.0f32; LANES];
+    let mut norm = [0.0f32; LANES];
+    let (q_body, q_tail) = query.split_at(query.len() - query.len() % LANES);
+    let (v_body, v_tail) = v.split_at(q_body.len());
+    for (q, x) in q_body.chunks_exact(LANES).zip(v_body.chunks_exact(LANES)) {
+        for i in 0..LANES {
+            dot[i] += q[i] * x[i];
+            norm[i] += x[i] * x[i];
+        }
+    }
+    let mut dot: f32 = dot.iter().sum();
+    let mut norm: f32 = norm.iter().sum();
+    for (q, x) in q_tail.iter().zip(v_tail) {
+        dot += q * x;
+        norm += x * x;
+    }
+    if norm == 0.0 {
+        return None;
+    }
+    Some(dot / (query_norm * norm.sqrt())).filter(|s| s.is_finite())
+}
+
 /// Cosine similarity between two vectors.
 ///
 /// Returns 0.0 for mismatched lengths, empty vectors, or zero-norm vectors.
@@ -291,6 +324,31 @@ pub mod edge_types {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cosine_with_norm_is_the_cosine() {
+        let naive = |a: &[f32], b: &[f32]| {
+            let dot: f64 = a.iter().zip(b).map(|(x, y)| f64::from(x * y)).sum();
+            let na: f64 = a.iter().map(|x| f64::from(x * x)).sum::<f64>().sqrt();
+            let nb: f64 = b.iter().map(|x| f64::from(x * x)).sum::<f64>().sqrt();
+            dot / (na * nb)
+        };
+        let norm = |a: &[f32]| a.iter().map(|x| x * x).sum::<f32>().sqrt();
+        // Lengths with and without a remainder past the eight lanes.
+        for len in [1usize, 7, 8, 13, 384, 389] {
+            let a: Vec<f32> = (0..len).map(|i| ((i * 7 % 11) as f32) - 4.5).collect();
+            let b: Vec<f32> = (0..len).map(|i| ((i * 5 % 13) as f32) - 6.0).collect();
+            let got = cosine_with_norm(&a, norm(&a), &b).unwrap();
+            assert!((f64::from(got) - naive(&a, &b)).abs() < 1e-5, "{len}");
+        }
+        assert_eq!(cosine_with_norm(&[1.0, 2.0], 5f32.sqrt(), &[1.0]), None);
+        assert_eq!(
+            cosine_with_norm(&[1.0, 2.0], 5f32.sqrt(), &[0.0, 0.0]),
+            None
+        );
+        assert_eq!(cosine_with_norm(&[0.0, 0.0], 0.0, &[1.0, 0.0]), None);
+        assert_eq!(cosine_with_norm(&[], 0.0, &[]), None);
+    }
 
     #[test]
     fn record_text_prefers_summary() {

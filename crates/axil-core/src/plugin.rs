@@ -198,6 +198,25 @@ pub trait VectorIndex: Engine {
         Ok(None)
     }
 
+    /// The cosine similarity between `query` and the vector stored for each
+    /// of `ids`, in order; `None` for an id with no vector (or a zero one).
+    ///
+    /// The default reads each vector through
+    /// [`get_vector`](Self::get_vector). An index that holds its vectors in
+    /// memory should override it to answer under one lock without copying
+    /// them: recall asks this of thousands of ids for a hub's links or a wide
+    /// span.
+    fn cosines(&self, ids: &[RecordId], query: &[f32]) -> Result<Vec<Option<f32>>> {
+        let q_norm = query.iter().map(|x| x * x).sum::<f32>().sqrt();
+        ids.iter()
+            .map(|id| {
+                Ok(self
+                    .get_vector(id)?
+                    .and_then(|v| crate::util::cosine_with_norm(query, q_norm, &v)))
+            })
+            .collect()
+    }
+
     /// Rebuild the vector index from scratch (compact tombstones).
     /// Returns the number of vectors in the rebuilt index.
     fn rebuild(&self) -> Result<usize> {

@@ -221,9 +221,9 @@ rerank pool); below, *pool* is that size.
 - **Graph links** (with the graph engine): the records one link away from the
   ten strongest candidates that pass recall's filters (closest by vector,
   then first by full-text rank), up to the pool, each scored on its own best
-  stored vector as vector search would score it. At most 200 links per
-  candidate are looked at, the closest to the query by stored vector (the
-  newest without a query vector).
+  stored vector as vector search would score it. Of each candidate's 2,000
+  newest links, the 200 closest to the query by stored vector go on (the
+  newest 200 without a query vector).
 - **The span a query names** (with the time-series index): the records stored
   inside it, up to the pool, the closest to the query of its 2,000 newest.
   They join only when the searches found something inside the span; when

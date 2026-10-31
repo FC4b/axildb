@@ -503,6 +503,20 @@ impl VectorIndex for VectorEngine {
         Ok(self.index.read().vectors().get(id).cloned())
     }
 
+    fn cosines(&self, ids: &[RecordId], query: &[f32]) -> axil_core::Result<Vec<Option<f32>>> {
+        let q_norm = query.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let index = self.index.read();
+        let vectors = index.vectors();
+        Ok(ids
+            .iter()
+            .map(|id| {
+                vectors
+                    .get(id)
+                    .and_then(|v| axil_core::util::cosine_with_norm(query, q_norm, v))
+            })
+            .collect())
+    }
+
     fn rebuild(&self) -> axil_core::Result<usize> {
         let mut idx = self.index.write();
         idx.rebuild_if_needed();
