@@ -904,9 +904,41 @@ fn without_a_query_vector_an_in_span_record_with_no_match_stays_out() {
     );
 }
 
-/// Full-text search fills its list with old records holding both query
-/// words; fresh records in the span hold only the common one ("fix").
-/// Returns the answer, which holds both and lies in the span.
+const WORDS_DIMS: usize = 384;
+
+/// A bag of words with a dimension per word (FNV-1a hashed into 384), so
+/// cosines follow word overlap with next to no collisions. The 32-dimension
+/// bag folds the old notes' other words onto the query's and ranks them
+/// over "auth fix shipped", so vector search would not find the answer.
+struct Words;
+
+impl TextEmbedder for Words {
+    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+        let mut v = vec![0.0f32; WORDS_DIMS];
+        for word in text.split_whitespace() {
+            let w = word
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            if w.is_empty() {
+                continue;
+            }
+            let hash = w.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            v[(hash % WORDS_DIMS as u64) as usize] += 1.0;
+        }
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if norm > 0.0 {
+            v.iter_mut().for_each(|x| *x /= norm);
+        }
+        Ok(v)
+    }
+}
+
+/// Full-text search (vector search, without it) fills its list with old
+/// records holding both query words; fresh records in the span hold only
+/// the common one ("fix"). Returns the answer, which holds both and lies in
+/// the span.
 fn common_word_store(db: &Axil, now: chrono::DateTime<Utc>) -> axil_core::RecordId {
     let old: Vec<_> = (0..300)
         .map(|i| {
@@ -942,12 +974,23 @@ fn one_common_query_word_is_no_evidence_where_the_search_found_records_with_all(
 
     let dir = tempfile::tempdir().unwrap();
     let fts_ts = dir.path().join("common-fts-ts.axil");
+    let vec_ts = dir.path().join("common-vec-ts.axil");
     let every = dir.path().join("common-every.axil");
     let stores = [
         (
             "full-text and time",
             Axil::open(&fts_ts)
                 .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&fts_ts).unwrap()))
+                .with_timeseries_engine()
+                .unwrap()
+                .build()
+                .unwrap(),
+        ),
+        (
+            "vectors and time",
+            Axil::open(&vec_ts)
+                .with_vector_index(Box::new(VectorEngine::open(&vec_ts, WORDS_DIMS).unwrap()))
+                .with_embedder(Box::new(Words))
                 .with_timeseries_engine()
                 .unwrap()
                 .build()

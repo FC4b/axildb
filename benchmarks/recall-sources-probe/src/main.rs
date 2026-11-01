@@ -737,13 +737,23 @@ fn scenarios2() {
 
     // N1b: fresh unrelated notes in the span share one common query word
     // ("fix"), while full-text search fills its list with old records that
-    // hold both words; the answer holds both and is 20 days old.
+    // hold both words; the answer holds both and is 20 days old. Without a
+    // full-text engine, vector search's hits are the ones that hold words.
     for (label, engines) in [
         (
             "N1b-common-word-fts-ts",
             Engines {
                 vector: false,
                 fts: true,
+                graph: false,
+                ts: true,
+            },
+        ),
+        (
+            "N1b-common-word-vec-ts",
+            Engines {
+                vector: true,
+                fts: false,
                 graph: false,
                 ts: true,
             },
@@ -1000,18 +1010,23 @@ fn bge() {
         show_ex(&db, "bge-W2-paraphrase-unspanned", "connection pool timeout", cfg(), 5);
         show_ex(&db, "bge-W2-paraphrase-span", "connection pool timeout in the last 30 days", cfg(), 5);
     }
-    // 5. N1b under bge-small, every engine on.
+    // 5. N1b under bge-small, every engine on, and with vectors and time
+    // only.
     if !only_weak {
-        let dir = tempfile::tempdir().unwrap();
-        let db = open_bge(&dir.path().join("n1b.axil"), true, true, true);
-        common_word_store(&db, now);
-        show_ex(
-            &db,
-            "bge-N1b-common-word",
-            "auth fix in the last 30 days",
-            cfg(),
-            5,
-        );
+        for (label, fts_and_graph) in [
+            ("bge-N1b-common-word", true),
+            ("bge-N1b-common-word-vec-ts", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = open_bge(
+                &dir.path().join("n1b.axil"),
+                fts_and_graph,
+                true,
+                fts_and_graph,
+            );
+            common_word_store(&db, now);
+            show_ex(&db, label, "auth fix in the last 30 days", cfg(), 5);
+        }
     }
 }
 

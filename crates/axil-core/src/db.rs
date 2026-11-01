@@ -8541,8 +8541,9 @@ struct JoinEvidence<'a> {
     /// The similarity of the least similar record vector search kept; `None`
     /// when it kept none (or did not run).
     vector_floor: Option<f32>,
-    /// The fewest query keywords a full-text hit holds as whole words (see
-    /// [`keyword_bar`]); at least 1.
+    /// The fewest query keywords a full-text hit holds as whole words, or a
+    /// vector hit without full-text search (see [`keyword_bar`]); at least
+    /// 1.
     keyword_bar: usize,
 }
 
@@ -8550,7 +8551,8 @@ impl JoinEvidence<'_> {
     /// Whether the query has evidence for a record with this similarity (by
     /// its best stored vector) and this searchable text: it is as close to
     /// the query as a record vector search kept, or it holds as many of
-    /// `keywords` as whole words as a record full-text search kept.
+    /// `keywords` as whole words as a record full-text search kept (vector
+    /// search, without full-text search).
     ///
     /// Both bars are relative to what the search kept, not absolute. Under
     /// a real embedding model every text has a clearly positive cosine to
@@ -8558,8 +8560,9 @@ impl JoinEvidence<'_> {
     /// eval store, unrelated text 0.36 to 0.52), so "not orthogonal"
     /// admitted every record a link or a span reached. And one keyword, a
     /// common one ("fix"), admitted every fresh record that held it while
-    /// full-text search had filled its list with records holding every
-    /// keyword; recency then lifted them over the answer. As vector search
+    /// full-text search (or vector search, without it) had filled its list
+    /// with records holding every keyword; recency then lifted them over
+    /// the answer. As vector search
     /// keeps the nearest vectors, a record that clears the floor is one its
     /// approximate index passed over; most records join on keywords.
     fn holds(&self, similarity: f32, text: &str, keywords: &[String]) -> bool {
@@ -8570,30 +8573,38 @@ impl JoinEvidence<'_> {
 
 /// The fewest of `keywords` that a full-text hit in `pool` (one recall can
 /// return) holds as whole words of its searchable text, counted as
-/// [`JoinEvidence::holds`] counts them; 1 when none holds any (no full-text
-/// search, no hit, or a query without keywords).
+/// [`JoinEvidence::holds`] counts them. Where no full-text hit holds any (no
+/// full-text engine, or it found nothing), the fewest a vector hit holds;
+/// 1 when no hit of either search holds any, or the query has no keywords.
 ///
 /// A hit holding none of them matched on what keywords leave out (a stop
-/// word, another field) and sets no bar: counted, it would set the bar at
-/// one keyword for nearly every natural-language query. The bar is a count,
-/// not weighted by how rare each keyword is: full-text search ranks on
-/// weights the search index does not hand out, and the count needs nothing
-/// but the hits. So where the weakest hit holds one rare keyword, a record
-/// holding one common keyword still clears the bar.
+/// word, another field, meaning alone) and sets no bar: counted, it would
+/// set the bar at one keyword for nearly every natural-language query.
+/// Without full-text search the vector hits set it, or one common keyword
+/// would admit every fresh record holding it where vector search kept only
+/// records holding every keyword. The bar is a count, not weighted by how
+/// rare each keyword is: full-text search ranks on weights the search index
+/// does not hand out, and the count needs nothing but the hits. So where
+/// the weakest hit holds one rare keyword, a record holding one common
+/// keyword still clears the bar.
 fn keyword_bar(
     pool: &std::collections::HashMap<RecordId, RecallCandidate>,
     keywords: &[String],
 ) -> usize {
-    pool.values()
-        .filter(|c| c.fts_rank.is_some() && recall_can_return(&c.record))
-        .map(|c| {
-            crate::scoring::keyword_word_count(
-                keywords,
-                &crate::util::searchable_text(&c.record.data),
-            )
-        })
-        .filter(|&held| held > 0)
-        .min()
+    let fewest = |found_by: fn(&RecallCandidate) -> bool| {
+        pool.values()
+            .filter(|c| found_by(c) && recall_can_return(&c.record))
+            .map(|c| {
+                crate::scoring::keyword_word_count(
+                    keywords,
+                    &crate::util::searchable_text(&c.record.data),
+                )
+            })
+            .filter(|&held| held > 0)
+            .min()
+    };
+    fewest(|c| c.fts_rank.is_some())
+        .or_else(|| fewest(|c| c.vector_hit))
         .unwrap_or(1)
 }
 

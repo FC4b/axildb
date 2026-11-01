@@ -258,9 +258,13 @@ holding every keyword: with 300 old notes holding "auth" and "fix", a fresh
 "quick fix for the flaky test" holds "fix" and joined the span of "auth fix
 in the last 30 days", 60 of them, and recency put them over the answer
 ([`recall-sources-probe`](../../../benchmarks/recall-sources-probe/), scenario
-N1b). The count is not weighted by how rare a keyword is: where the weakest
-hit holds one rare keyword, a record holding one common keyword still
-clears the bar.
+N1b). Without full-text search (no engine, or no hit holding a keyword)
+the vector hits set the bar the same way: on a store with vectors and the
+time index only, the fresh notes joined the span on "fix" beside the
+answer, where vector search had kept the old notes holding both words.
+The count is not weighted by how rare a keyword is: where the weakest hit
+holds one rare keyword, a record holding one common keyword still clears
+the bar.
 "Any positive similarity" is no bar: over a store built from this repository
 (1,657 records, 29 labelled queries), the lowest bge-small cosine between any
 query and any record was 0.32
