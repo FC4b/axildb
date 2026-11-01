@@ -58,6 +58,7 @@ exclude = [
     "benchmarks/vector-latency",
     "benchmarks/sqlite-compare",
     "benchmarks/typed-decisions/heuristic",
+    "benchmarks/recall-sources-probe",
 ]
 resolver = "2"
 

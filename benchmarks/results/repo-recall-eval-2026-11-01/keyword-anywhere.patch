@@ -1,0 +1,112 @@
+diff --git a/crates/axil-core/src/db.rs b/crates/axil-core/src/db.rs
+index ee8f183..295b452 100644
+--- a/crates/axil-core/src/db.rs
++++ b/crates/axil-core/src/db.rs
+@@ -8538,7 +8538,7 @@ impl JoinEvidence<'_> {
+     /// keyword.
+     fn holds(&self, similarity: f32, text: &str, keywords: &[String]) -> bool {
+         let close = similarity > 0.0 && self.vector_floor.is_some_and(|floor| similarity >= floor);
+-        close || crate::scoring::keyword_overlap(keywords, text) > 0.0
++        close || crate::scoring::keyword_word_overlap(keywords, text) > 0.0
+     }
+ }
+ 
+diff --git a/crates/axil-core/src/scoring.rs b/crates/axil-core/src/scoring.rs
+index b2832a5..d22b2d2 100644
+--- a/crates/axil-core/src/scoring.rs
++++ b/crates/axil-core/src/scoring.rs
+@@ -458,11 +458,34 @@ pub fn recency_decay(
+ /// Uses the multiplicative fusion validated by MemPalace (+1.2% on LongMemEval):
+ /// `keyword_overlap = count(matching_keywords) / count(query_keywords)`
+ ///
+-/// A keyword counts only where it is a whole word of the text (see
+-/// [`holds_word`]), as full-text search matches it: `db` is no word of
+-/// "feedback", nor `id` of "decided". Matching inside words let a short
+-/// keyword count for most texts.
++/// A keyword counts wherever it occurs, inside a longer word too: an
++/// inflected form ("complete" in "completed", "pool" in "pools") counts, as
++/// it does not for full-text search, which does not stem; so does a word
++/// that only contains it ("lease" in "release"). Counting whole words only
++/// moved as many rankings down as up (see
++/// `benchmarks/results/repo-recall-eval-2026-11-01.json` and
++/// `lme-s60-one-scorer-2026-10-16.json`), so this ranking signal keeps
++/// matching inside words. Whether a record no search found is evidence for
++/// the query asks for whole words: [`keyword_word_overlap`].
+ pub fn keyword_overlap(query_keywords: &[String], record_text: &str) -> f32 {
++    overlap(query_keywords, record_text, |text, kw| text.contains(kw))
++}
++
++/// [`keyword_overlap`], with a keyword counting only where it is a whole
++/// word of the text (see [`holds_word`]), as full-text search matches it:
++/// `db` is no word of "feedback", nor `id` of "decided". Matching inside
++/// words lets a short keyword count for most texts.
++pub fn keyword_word_overlap(query_keywords: &[String], record_text: &str) -> f32 {
++    overlap(query_keywords, record_text, holds_word)
++}
++
++/// The fraction of `query_keywords` that `counts` finds in the best of the
++/// record text's overlapping chunks, each lowercased.
++fn overlap(
++    query_keywords: &[String],
++    record_text: &str,
++    counts: impl Fn(&str, &str) -> bool,
++) -> f32 {
+     if query_keywords.is_empty() {
+         return 0.0;
+     }
+@@ -472,7 +495,7 @@ pub fn keyword_overlap(query_keywords: &[String], record_text: &str) -> f32 {
+             let lower = chunk.to_lowercase();
+             let matching = query_keywords
+                 .iter()
+-                .filter(|kw| holds_word(&lower, kw))
++                .filter(|kw| counts(&lower, kw))
+                 .count();
+             matching as f32 / query_keywords.len() as f32
+         })
+@@ -734,13 +757,13 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_short_keyword_inside_a_longer_word_does_not_count() {
++    fn a_short_keyword_inside_a_longer_word_is_no_whole_word() {
+         let keywords = vec!["db".into(), "migration".into()];
+         assert_eq!(
+-            keyword_overlap(&keywords, "Feedback from the standup about the offsite"),
++            keyword_word_overlap(&keywords, "Feedback from the standup about the offsite"),
+             0.0
+         );
+-        assert_eq!(keyword_overlap(&keywords, "DB migration plan"), 1.0);
++        assert_eq!(keyword_word_overlap(&keywords, "DB migration plan"), 1.0);
+         for (word, inside) in [
+             ("ci", "the decision"),
+             ("io", "a session"),
+@@ -769,6 +792,14 @@ mod tests {
+         assert!(!holds_word("x-dbx", "db"));
+     }
+ 
++    #[test]
++    fn the_keyword_overlap_signal_counts_a_keyword_inside_a_word() {
++        let keywords = vec!["certification".into(), "complete".into()];
++        let text = "I just completed my Data Science certification";
++        assert_eq!(keyword_overlap(&keywords, text), 1.0);
++        assert_eq!(keyword_word_overlap(&keywords, text), 0.5);
++    }
++
+     #[test]
+     fn keyword_overlap_uses_matching_chunk_for_long_text() {
+         let keywords = vec!["auth".into(), "timeout".into()];
+diff --git a/docs/src/advanced/retrieval-pipeline.md b/docs/src/advanced/retrieval-pipeline.md
+index 7c8b3f9..69d67aa 100644
+--- a/docs/src/advanced/retrieval-pipeline.md
++++ b/docs/src/advanced/retrieval-pipeline.md
+@@ -246,7 +246,9 @@ best stored vector it is at least as close to the query as the least close
+ record vector search kept, or one of the query's keywords is a whole word of
+ its text. Whole words as full-text search's tokenizer splits text, on
+ anything but letters and digits: `db` is no word of "feedback", nor `id` of
+-"decided" (recall's keyword-overlap signal counts keywords the same way).
++"decided". The keyword-overlap signal every candidate is ranked on still
++counts a keyword inside a word ("complete" in "completed", but also "lease"
++in "release"): counting whole words there moved as many rankings down as up.
+ "Any positive similarity" is no bar: over a store built from this repository
+ (1,657 records, 29 labelled queries), the lowest bge-small cosine between any
+ query and any record was 0.32

@@ -1,0 +1,1227 @@
+{
+  "what": "Recall on a store built from this repository (its commits and its docs), 29 queries labelled before any recall ran, on the branch base, on the one-scorer branch before and after its second review round, and under three keyword-overlap rules",
+  "measured": "2026-11-01, WSL2 Ubuntu 24.04, 16 threads, bge-small-en-v1.5 (CPU); LongMemEval runs beside it, so wall times here are not latency measurements",
+  "harness": "benchmarks/repo-recall-eval/ (gen_corpus.py, queries.json, run_queries.py, compare.py, deep_metrics.py, ftsonly.py, asym.py, cosdist.py, mcp_probe.py, latency.py, spanlat.py)",
+  "store": {
+    "corpus": "gen_corpus.py over a clone of the repository at ffed2c5: 658 commits (the commit hook's `commits` schema, created_at = author date) and 999 markdown sections of 116 tracked .md files (table `docs`, created_at = the last commit touching the file), plus 1,107 commit -touches-> section edges",
+    "import": "axil init, then axil import of the corpus with the a5e39c5 CLI (the insert path is the same in every build); each build queried on its own fresh copy of the imported store",
+    "import_report": {
+      "dry_run": false,
+      "edges_created": 1107,
+      "edges_remapped": 0,
+      "edges_skipped": 0,
+      "embeddings": {
+        "expected": 1657,
+        "indexed": 1657,
+        "missing": 0,
+        "status": "verified"
+      },
+      "id_remapped": 0,
+      "imported": 1657,
+      "interrupted": false,
+      "overwritten": 0,
+      "skipped_dup": 0,
+      "skipped_id": 0,
+      "superseded": 211
+    },
+    "now": "2026-11-01 (the machine clock): spans like 'in the past month' are relative to it"
+  },
+  "builds": {
+    "base": {
+      "commit": "ffed2c5",
+      "what": "the branch base",
+      "cli_sha256": "e5e0ea2dba2ddb5663ec5f8a499eb6cb75dae320885fc83dfa4ba54d3d335251"
+    },
+    "a5e39c5": {
+      "commit": "a5e39c5",
+      "what": "the branch before its second review round",
+      "cli_sha256": "c339a323acf1a18af19655920858f07b810364654c13dceaee922eec15cd8798"
+    },
+    "2c71b37": {
+      "commit": "2c71b37",
+      "what": "a5e39c5 plus whole-word keywords alone, for evidence and for the keyword-overlap signal",
+      "cli_sha256": "c7ef87c45330986d8b781dc79bedf642ed1331adc6c7bf329b96bc453411a451"
+    },
+    "bdd180c": {
+      "commit": "bdd180c",
+      "what": "the second review round, the keyword-overlap signal on whole words",
+      "cli_sha256": "f23db8afd029136e9a4e7c737161a83c9daf9ee50feb260f2f57996b979ef51a"
+    },
+    "anywhere": {
+      "commit": "bdd180c + keyword-anywhere.patch (in this folder; not a branch commit)",
+      "what": "bdd180c with the keyword-overlap signal matching a keyword anywhere, as on the base; evidence on whole words",
+      "cli_sha256": "5c1c70f53f658375530b7432a1c5624f96912866bc5ef9db9164fcbbaa332128"
+    },
+    "fixed": {
+      "commit": "42e2377",
+      "what": "the branch head's code: the keyword-overlap signal on word starts, evidence on whole words (built from a git archive of bdd180c with that change applied, a tree identical to 42e2377's)",
+      "cli_sha256": "8d6341093a28d336551a8f0d7dbca474cb87e8210afe90e4944af762def98ab5"
+    }
+  },
+  "commands": {
+    "top5": "axil --db <copy> recall <q> --top-k 5 --explain --recall-format full (run_queries.py, compare.py)",
+    "depth": "axil --db <copy> recall <q> --top-k K --explain --recall-format full for K = 5, 10, 20, scored against the labels (deep_metrics.py)",
+    "fts_only": "base's full-text hits with vector similarity 0 in its top 80 (--no-widen), and where the other build ranks them (ftsonly.py)",
+    "asym": "in a build's top 80: a joined record ranked above a full-text-only hit at least as close by stored vector and with at least its keyword match (asym.py)",
+    "cosines": "axil search <q> --top-k 5000: every record's best cosine to each query (cosdist.py)",
+    "mcp": "axil mcp over stdio, the recall tool, base against another build (mcp_probe.py)"
+  },
+  "top5": {
+    "base_vs_fixed": {
+      "summary": [
+        "ALL    n=29 hit@5 0.966 -> 0.966  ndcg@5 0.6402 -> 0.6459  p@5 0.524 -> 0.531",
+        "plain  n=15 hit@5 1.000 -> 1.000  ndcg@5 0.6783 -> 0.6884  p@5 0.467 -> 0.480",
+        "span   n=13 hit@5 0.923 -> 0.923  ndcg@5 0.5686 -> 0.5698  p@5 0.554 -> 0.554",
+        "point  n=1 hit@5 1.000 -> 1.000  ndcg@5 1.0000 -> 1.0000  p@5 1.000 -> 1.000",
+        "wall base: median 5.214s p90 7.475s max 9.322s",
+        "wall head: median 3.829s p90 5.979s max 6.628s"
+      ],
+      "queries_changed": [
+        "q01",
+        "t12"
+      ]
+    },
+    "base_vs_a5e39c5": {
+      "summary": [
+        "ALL    n=29 hit@5 0.966 -> 0.966  ndcg@5 0.6402 -> 0.6402  p@5 0.524 -> 0.524",
+        "plain  n=15 hit@5 1.000 -> 1.000  ndcg@5 0.6783 -> 0.6783  p@5 0.467 -> 0.467",
+        "span   n=13 hit@5 0.923 -> 0.923  ndcg@5 0.5686 -> 0.5686  p@5 0.554 -> 0.554",
+        "point  n=1 hit@5 1.000 -> 1.000  ndcg@5 1.0000 -> 1.0000  p@5 1.000 -> 1.000",
+        "wall base: median 5.214s p90 7.475s max 9.322s",
+        "wall head: median 4.986s p90 6.893s max 7.596s"
+      ],
+      "queries_changed": []
+    },
+    "a5e39c5_vs_2c71b37": {
+      "summary": [
+        "ALL    n=29 hit@5 0.966 -> 0.966  ndcg@5 0.6402 -> 0.6407  p@5 0.524 -> 0.524",
+        "plain  n=15 hit@5 1.000 -> 1.000  ndcg@5 0.6783 -> 0.6884  p@5 0.467 -> 0.480",
+        "span   n=13 hit@5 0.923 -> 0.923  ndcg@5 0.5686 -> 0.5711  p@5 0.554 -> 0.554",
+        "point  n=1 hit@5 1.000 -> 1.000  ndcg@5 1.0000 -> 0.8304  p@5 1.000 -> 0.800",
+        "wall base: median 4.986s p90 6.893s max 7.596s",
+        "wall head: median 5.108s p90 6.414s max 6.937s"
+      ],
+      "queries_changed": [
+        "q01",
+        "t04",
+        "p01"
+      ]
+    },
+    "base_vs_bdd180c": {
+      "summary": [
+        "ALL    n=29 hit@5 0.966 -> 0.966  ndcg@5 0.6402 -> 0.6471  p@5 0.524 -> 0.531",
+        "plain  n=15 hit@5 1.000 -> 1.000  ndcg@5 0.6783 -> 0.6884  p@5 0.467 -> 0.480",
+        "span   n=13 hit@5 0.923 -> 0.923  ndcg@5 0.5686 -> 0.5723  p@5 0.554 -> 0.554",
+        "point  n=1 hit@5 1.000 -> 1.000  ndcg@5 1.0000 -> 1.0000  p@5 1.000 -> 1.000",
+        "wall base: median 5.214s p90 7.475s max 9.322s",
+        "wall head: median 5.431s p90 7.947s max 8.390s"
+      ],
+      "queries_changed": [
+        "q01",
+        "t04",
+        "t12"
+      ]
+    },
+    "base_vs_anywhere": {
+      "summary": [
+        "ALL    n=29 hit@5 0.966 -> 0.966  ndcg@5 0.6402 -> 0.6407  p@5 0.524 -> 0.524",
+        "plain  n=15 hit@5 1.000 -> 1.000  ndcg@5 0.6783 -> 0.6783  p@5 0.467 -> 0.467",
+        "span   n=13 hit@5 0.923 -> 0.923  ndcg@5 0.5686 -> 0.5698  p@5 0.554 -> 0.554",
+        "point  n=1 hit@5 1.000 -> 1.000  ndcg@5 1.0000 -> 1.0000  p@5 1.000 -> 1.000",
+        "wall base: median 5.214s p90 7.475s max 9.322s",
+        "wall head: median 4.245s p90 6.164s max 7.285s"
+      ],
+      "queries_changed": [
+        "t12"
+      ]
+    },
+    "bdd180c_vs_fixed": {
+      "summary": [
+        "ALL    n=29 hit@5 0.966 -> 0.966  ndcg@5 0.6471 -> 0.6459  p@5 0.531 -> 0.531",
+        "plain  n=15 hit@5 1.000 -> 1.000  ndcg@5 0.6884 -> 0.6884  p@5 0.480 -> 0.480",
+        "span   n=13 hit@5 0.923 -> 0.923  ndcg@5 0.5723 -> 0.5698  p@5 0.554 -> 0.554",
+        "point  n=1 hit@5 1.000 -> 1.000  ndcg@5 1.0000 -> 1.0000  p@5 1.000 -> 1.000",
+        "wall base: median 5.431s p90 7.947s max 8.390s",
+        "wall head: median 3.829s p90 5.979s max 6.628s"
+      ],
+      "queries_changed": [
+        "t04"
+      ]
+    },
+    "bdd180c_vs_anywhere": {
+      "summary": [
+        "ALL    n=29 hit@5 0.966 -> 0.966  ndcg@5 0.6471 -> 0.6407  p@5 0.531 -> 0.524",
+        "plain  n=15 hit@5 1.000 -> 1.000  ndcg@5 0.6884 -> 0.6783  p@5 0.480 -> 0.467",
+        "span   n=13 hit@5 0.923 -> 0.923  ndcg@5 0.5723 -> 0.5698  p@5 0.554 -> 0.554",
+        "point  n=1 hit@5 1.000 -> 1.000  ndcg@5 1.0000 -> 1.0000  p@5 1.000 -> 1.000",
+        "wall base: median 5.431s p90 7.947s max 8.390s",
+        "wall head: median 4.245s p90 6.164s max 7.285s"
+      ],
+      "queries_changed": [
+        "q01",
+        "t04"
+      ]
+    }
+  },
+  "depth": {
+    "base_vs_fixed": {
+      "summary": {
+        "k=5": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.7478,
+              0.7644
+            ],
+            "ndcg": [
+              0.6783,
+              0.6884
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.5744,
+              0.5744
+            ],
+            "ndcg": [
+              0.5686,
+              0.5698
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              1.0,
+              1.0
+            ],
+            "ndcg": [
+              1.0,
+              1.0
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.6787,
+              0.6874
+            ],
+            "ndcg": [
+              0.6402,
+              0.6459
+            ]
+          }
+        },
+        "k=10": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.8738,
+              0.8738
+            ],
+            "ndcg": [
+              0.7386,
+              0.7398
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.6365,
+              0.6519
+            ],
+            "ndcg": [
+              0.6006,
+              0.6105
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.6,
+              0.6
+            ],
+            "ndcg": [
+              0.7273,
+              0.7273
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.758,
+              0.7649
+            ],
+            "ndcg": [
+              0.6764,
+              0.6814
+            ]
+          }
+        },
+        "k=20": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.9667,
+              0.9667
+            ],
+            "ndcg": [
+              0.7761,
+              0.7776
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.7402,
+              0.7354
+            ],
+            "ndcg": [
+              0.6462,
+              0.6522
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.65,
+              0.6
+            ],
+            "ndcg": [
+              0.7132,
+              0.6797
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.8542,
+              0.8503
+            ],
+            "ndcg": [
+              0.7157,
+              0.718
+            ]
+          }
+        }
+      },
+      "changed": [
+        "q01 k=10 len 10->10 ndcg 0.626->0.644 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "q01 k=20 len 20->20 ndcg 0.626->0.644 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "q15 k=20 len 20->20 ndcg 0.500->0.503 rec 0.75->0.75 joined_rel=0/0 displaced=[]",
+        "t03 k=10 len 10->10 ndcg 0.638->0.638 rec 0.70->0.70 joined_rel=0/0 displaced=['Merge pull request #7 from FC4b/release-plz-2026-06-25T05-15-20Z']",
+        "t03 k=20 len 20->20 ndcg 0.590->0.518 rec 0.61->0.50 joined_rel=0/0 displaced=['Merge pull request #7 from FC4b/release-plz-2026-06-25T05-15-20Z', 'chore(release): prepare workspace for crates.io publishing', 'Merge pull request #3 from FC4b/release-plz-2026-06-23T18-08-14Z']",
+        "t05 k=20 len 20->20 ndcg 0.875->0.837 rec 0.87->0.80 joined_rel=0/0 displaced=['feat(cli): Wave 3 \u2014 OpenCode integration via a local plugin (no npm)']",
+        "t09 k=10 len 10->10 ndcg 0.870->0.870 rec 0.80->0.80 joined_rel=0/0 displaced=['bench(typed-decisions): commit the U1 batch and session-setting checks']",
+        "t09 k=20 len 20->20 ndcg 0.580->0.805 rec 0.42->0.74 joined_rel=0/0 displaced=['bench(typed-decisions): commit the U1 batch and session-setting checks']",
+        "t11 k=20 len 20->20 ndcg 0.182->0.102 rec 0.40->0.20 joined_rel=0/0 displaced=['fix(ql): fold every matching row in AGG and filtered COUNT']",
+        "t12 k=10 len 10->10 ndcg 0.470->0.485 rec 0.40->0.40 joined_rel=0/0 displaced=[]",
+        "t12 k=20 len 20->20 ndcg 0.637->0.657 rec 0.80->0.80 joined_rel=0/0 displaced=[]",
+        "t13 k=10 len 10->10 ndcg 0.844->0.957 rec 0.80->1.00 joined_rel=0/0 displaced=[]",
+        "t13 k=20 len 20->20 ndcg 0.933->0.957 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "p01 k=20 len 20->20 ndcg 0.713->0.680 rec 0.65->0.60 joined_rel=0/0 displaced=['fix(cli,core): CLI recall weights sum to 1 and follow --alpha as docum']"
+      ]
+    },
+    "base_vs_a5e39c5": {
+      "summary": {
+        "k=5": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.7478,
+              0.7478
+            ],
+            "ndcg": [
+              0.6783,
+              0.6783
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.5744,
+              0.5744
+            ],
+            "ndcg": [
+              0.5686,
+              0.5686
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              1.0,
+              1.0
+            ],
+            "ndcg": [
+              1.0,
+              1.0
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.6787,
+              0.6787
+            ],
+            "ndcg": [
+              0.6402,
+              0.6402
+            ]
+          }
+        },
+        "k=10": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.8738,
+              0.8738
+            ],
+            "ndcg": [
+              0.7383,
+              0.7383
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.6365,
+              0.6288
+            ],
+            "ndcg": [
+              0.6006,
+              0.5955
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.6,
+              0.6
+            ],
+            "ndcg": [
+              0.7273,
+              0.7273
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.758,
+              0.7546
+            ],
+            "ndcg": [
+              0.6762,
+              0.6739
+            ]
+          }
+        },
+        "k=20": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.9667,
+              0.9667
+            ],
+            "ndcg": [
+              0.7758,
+              0.7758
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.7402,
+              0.7151
+            ],
+            "ndcg": [
+              0.6462,
+              0.6333
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.65,
+              0.65
+            ],
+            "ndcg": [
+              0.7132,
+              0.7132
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.8542,
+              0.843
+            ],
+            "ndcg": [
+              0.7155,
+              0.7098
+            ]
+          }
+        }
+      },
+      "changed": [
+        "t03 k=10 len 10->10 ndcg 0.638->0.572 rec 0.70->0.60 joined_rel=0/0 displaced=['Merge pull request #7 from FC4b/release-plz-2026-06-25T05-15-20Z']",
+        "t03 k=20 len 20->20 ndcg 0.590->0.512 rec 0.61->0.50 joined_rel=0/2 displaced=['Merge pull request #7 from FC4b/release-plz-2026-06-25T05-15-20Z', 'Merge pull request #3 from FC4b/release-plz-2026-06-23T18-08-14Z']",
+        "t05 k=20 len 20->20 ndcg 0.875->0.837 rec 0.87->0.80 joined_rel=0/1 displaced=['feat(cli): Wave 3 \u2014 OpenCode integration via a local plugin (no npm)']",
+        "t09 k=20 len 20->20 ndcg 0.580->0.619 rec 0.42->0.47 joined_rel=1/8 displaced=[]",
+        "t13 k=20 len 20->20 ndcg 0.933->0.844 rec 1.00->0.80 joined_rel=0/9 displaced=['ci: run semver gate via CLI with explicit --workspace']"
+      ]
+    },
+    "a5e39c5_vs_2c71b37": {
+      "summary": {
+        "k=5": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.7478,
+              0.7644
+            ],
+            "ndcg": [
+              0.6783,
+              0.6884
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.5744,
+              0.5744
+            ],
+            "ndcg": [
+              0.5686,
+              0.5711
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              1.0,
+              0.8
+            ],
+            "ndcg": [
+              1.0,
+              0.8304
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.6787,
+              0.6805
+            ],
+            "ndcg": [
+              0.6402,
+              0.6407
+            ]
+          }
+        },
+        "k=10": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.8738,
+              0.8738
+            ],
+            "ndcg": [
+              0.7386,
+              0.7398
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.6288,
+              0.6365
+            ],
+            "ndcg": [
+              0.5955,
+              0.6032
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.6,
+              0.7
+            ],
+            "ndcg": [
+              0.7273,
+              0.7601
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.7546,
+              0.7615
+            ],
+            "ndcg": [
+              0.6741,
+              0.6793
+            ]
+          }
+        },
+        "k=20": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.9667,
+              0.9667
+            ],
+            "ndcg": [
+              0.7761,
+              0.7774
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.7151,
+              0.7239
+            ],
+            "ndcg": [
+              0.6333,
+              0.6417
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.65,
+              0.75
+            ],
+            "ndcg": [
+              0.7132,
+              0.7733
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.843,
+              0.8504
+            ],
+            "ndcg": [
+              0.7099,
+              0.7164
+            ]
+          }
+        }
+      },
+      "changed": [
+        "q01 k=10 len 10->10 ndcg 0.626->0.644 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "q01 k=20 len 20->20 ndcg 0.626->0.644 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "t03 k=10 len 10->10 ndcg 0.572->0.644 rec 0.60->0.70 joined_rel=0/0 displaced=[]",
+        "t03 k=20 len 20->20 ndcg 0.512->0.523 rec 0.50->0.50 joined_rel=0/2 displaced=[]",
+        "t04 k=10 len 10->10 ndcg 0.551->0.583 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "t04 k=20 len 20->20 ndcg 0.551->0.583 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "t05 k=20 len 20->20 ndcg 0.837->0.875 rec 0.80->0.87 joined_rel=0/0 displaced=[]",
+        "t08 k=20 len 20->20 ndcg 0.645->0.713 rec 0.65->0.75 joined_rel=0/0 displaced=[]",
+        "t09 k=10 len 10->10 ndcg 0.870->0.864 rec 0.80->0.80 joined_rel=0/0 displaced=[]",
+        "t09 k=20 len 20->20 ndcg 0.619->0.576 rec 0.47->0.42 joined_rel=0/4 displaced=['bench(typed-decisions): record what U1 was fitted with; label report s']",
+        "t12 k=20 len 20->20 ndcg 0.637->0.639 rec 0.80->0.80 joined_rel=0/1 displaced=[]",
+        "p01 k=10 len 10->10 ndcg 0.727->0.760 rec 0.60->0.70 joined_rel=0/0 displaced=[]",
+        "p01 k=20 len 20->20 ndcg 0.713->0.773 rec 0.65->0.75 joined_rel=0/0 displaced=['feat(bench): a harder recall eval \u2014 LongMemEval beyond hit rate, and a']"
+      ]
+    },
+    "base_vs_bdd180c": {
+      "summary": {
+        "k=5": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.7478,
+              0.7644
+            ],
+            "ndcg": [
+              0.6783,
+              0.6884
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.5744,
+              0.5744
+            ],
+            "ndcg": [
+              0.5686,
+              0.5723
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              1.0,
+              1.0
+            ],
+            "ndcg": [
+              1.0,
+              1.0
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.6787,
+              0.6874
+            ],
+            "ndcg": [
+              0.6402,
+              0.6471
+            ]
+          }
+        },
+        "k=10": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.8738,
+              0.8738
+            ],
+            "ndcg": [
+              0.7383,
+              0.7395
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.6365,
+              0.6596
+            ],
+            "ndcg": [
+              0.6006,
+              0.6186
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.6,
+              0.7
+            ],
+            "ndcg": [
+              0.7273,
+              0.791
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.758,
+              0.7718
+            ],
+            "ndcg": [
+              0.6762,
+              0.6871
+            ]
+          }
+        },
+        "k=20": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.9667,
+              0.9667
+            ],
+            "ndcg": [
+              0.7758,
+              0.7773
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.7402,
+              0.7474
+            ],
+            "ndcg": [
+              0.6462,
+              0.6633
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.65,
+              0.65
+            ],
+            "ndcg": [
+              0.7132,
+              0.7296
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.8542,
+              0.8574
+            ],
+            "ndcg": [
+              0.7155,
+              0.7245
+            ]
+          }
+        }
+      },
+      "changed": [
+        "q01 k=10 len 10->10 ndcg 0.626->0.644 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "q01 k=20 len 20->20 ndcg 0.626->0.644 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "q15 k=20 len 20->20 ndcg 0.500->0.503 rec 0.75->0.75 joined_rel=0/0 displaced=[]",
+        "t03 k=10 len 10->10 ndcg 0.638->0.710 rec 0.70->0.80 joined_rel=0/0 displaced=['Merge pull request #7 from FC4b/release-plz-2026-06-25T05-15-20Z']",
+        "t03 k=20 len 20->20 ndcg 0.590->0.561 rec 0.61->0.56 joined_rel=0/0 displaced=['Merge pull request #7 from FC4b/release-plz-2026-06-25T05-15-20Z', 'chore(release): prepare workspace for crates.io publishing', 'Merge pull request #3 from FC4b/release-plz-2026-06-23T18-08-14Z']",
+        "t04 k=10 len 10->10 ndcg 0.551->0.583 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "t04 k=20 len 20->20 ndcg 0.551->0.583 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "t05 k=20 len 20->20 ndcg 0.875->0.837 rec 0.87->0.80 joined_rel=0/0 displaced=['feat(cli): Wave 3 \u2014 OpenCode integration via a local plugin (no npm)']",
+        "t08 k=20 len 20->20 ndcg 0.645->0.713 rec 0.65->0.75 joined_rel=0/0 displaced=[]",
+        "t09 k=10 len 10->10 ndcg 0.870->0.870 rec 0.80->0.80 joined_rel=0/0 displaced=['bench(typed-decisions): commit the U1 batch and session-setting checks']",
+        "t09 k=20 len 20->20 ndcg 0.580->0.805 rec 0.42->0.74 joined_rel=0/0 displaced=['bench(typed-decisions): commit the U1 batch and session-setting checks']",
+        "t11 k=20 len 20->20 ndcg 0.182->0.102 rec 0.40->0.20 joined_rel=0/0 displaced=['fix(ql): fold every matching row in AGG and filtered COUNT']",
+        "t12 k=10 len 10->10 ndcg 0.470->0.485 rec 0.40->0.40 joined_rel=0/0 displaced=[]",
+        "t12 k=20 len 20->20 ndcg 0.637->0.657 rec 0.80->0.80 joined_rel=0/0 displaced=[]",
+        "t13 k=10 len 10->10 ndcg 0.844->0.957 rec 0.80->1.00 joined_rel=0/0 displaced=[]",
+        "t13 k=20 len 20->20 ndcg 0.933->0.957 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "p01 k=10 len 10->10 ndcg 0.727->0.791 rec 0.60->0.70 joined_rel=0/0 displaced=[]",
+        "p01 k=20 len 20->20 ndcg 0.713->0.730 rec 0.65->0.65 joined_rel=0/0 displaced=['feat(bench): a harder recall eval \u2014 LongMemEval beyond hit rate, and a']"
+      ]
+    },
+    "a5e39c5_vs_bdd180c": {
+      "summary": {
+        "k=5": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.7478,
+              0.7644
+            ],
+            "ndcg": [
+              0.6783,
+              0.6884
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.5744,
+              0.5744
+            ],
+            "ndcg": [
+              0.5686,
+              0.5723
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              1.0,
+              1.0
+            ],
+            "ndcg": [
+              1.0,
+              1.0
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.6787,
+              0.6874
+            ],
+            "ndcg": [
+              0.6402,
+              0.6471
+            ]
+          }
+        },
+        "k=10": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.8738,
+              0.8738
+            ],
+            "ndcg": [
+              0.7386,
+              0.7398
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.6288,
+              0.6596
+            ],
+            "ndcg": [
+              0.5955,
+              0.6186
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.6,
+              0.7
+            ],
+            "ndcg": [
+              0.7273,
+              0.791
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.7546,
+              0.7718
+            ],
+            "ndcg": [
+              0.6741,
+              0.6872
+            ]
+          }
+        },
+        "k=20": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.9667,
+              0.9667
+            ],
+            "ndcg": [
+              0.7761,
+              0.7776
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.7151,
+              0.7474
+            ],
+            "ndcg": [
+              0.6333,
+              0.6633
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.65,
+              0.65
+            ],
+            "ndcg": [
+              0.7132,
+              0.7296
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.843,
+              0.8574
+            ],
+            "ndcg": [
+              0.7099,
+              0.7247
+            ]
+          }
+        }
+      },
+      "changed": [
+        "q01 k=10 len 10->10 ndcg 0.626->0.644 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "q01 k=20 len 20->20 ndcg 0.626->0.644 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "q15 k=20 len 20->20 ndcg 0.500->0.503 rec 0.75->0.75 joined_rel=0/0 displaced=[]",
+        "t03 k=10 len 10->10 ndcg 0.572->0.710 rec 0.60->0.80 joined_rel=0/0 displaced=[]",
+        "t03 k=20 len 20->20 ndcg 0.512->0.561 rec 0.50->0.56 joined_rel=0/0 displaced=['chore(release): prepare workspace for crates.io publishing']",
+        "t04 k=10 len 10->10 ndcg 0.551->0.583 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "t04 k=20 len 20->20 ndcg 0.551->0.583 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "t08 k=20 len 20->20 ndcg 0.645->0.713 rec 0.65->0.75 joined_rel=0/0 displaced=[]",
+        "t09 k=10 len 10->10 ndcg 0.870->0.870 rec 0.80->0.80 joined_rel=0/0 displaced=['bench(typed-decisions): commit the U1 batch and session-setting checks']",
+        "t09 k=20 len 20->20 ndcg 0.619->0.805 rec 0.47->0.74 joined_rel=0/0 displaced=['bench(typed-decisions): commit the U1 batch and session-setting checks', 'bench(typed-decisions): record what U1 was fitted with; label report s']",
+        "t11 k=20 len 20->20 ndcg 0.182->0.102 rec 0.40->0.20 joined_rel=0/0 displaced=['fix(ql): fold every matching row in AGG and filtered COUNT']",
+        "t12 k=10 len 10->10 ndcg 0.470->0.485 rec 0.40->0.40 joined_rel=0/0 displaced=[]",
+        "t12 k=20 len 20->20 ndcg 0.637->0.657 rec 0.80->0.80 joined_rel=0/0 displaced=[]",
+        "t13 k=10 len 10->10 ndcg 0.844->0.957 rec 0.80->1.00 joined_rel=0/0 displaced=[]",
+        "t13 k=20 len 20->20 ndcg 0.844->0.957 rec 0.80->1.00 joined_rel=0/0 displaced=[]",
+        "p01 k=10 len 10->10 ndcg 0.727->0.791 rec 0.60->0.70 joined_rel=0/0 displaced=[]",
+        "p01 k=20 len 20->20 ndcg 0.713->0.730 rec 0.65->0.65 joined_rel=0/0 displaced=['feat(bench): a harder recall eval \u2014 LongMemEval beyond hit rate, and a']"
+      ]
+    },
+    "base_vs_anywhere": {
+      "summary": {
+        "k=5": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.7478,
+              0.7478
+            ],
+            "ndcg": [
+              0.6783,
+              0.6783
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.5744,
+              0.5744
+            ],
+            "ndcg": [
+              0.5686,
+              0.5698
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              1.0,
+              1.0
+            ],
+            "ndcg": [
+              1.0,
+              1.0
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.6787,
+              0.6787
+            ],
+            "ndcg": [
+              0.6402,
+              0.6407
+            ]
+          }
+        },
+        "k=10": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.8738,
+              0.8738
+            ],
+            "ndcg": [
+              0.7386,
+              0.7386
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.6365,
+              0.6519
+            ],
+            "ndcg": [
+              0.6006,
+              0.6105
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.6,
+              0.6
+            ],
+            "ndcg": [
+              0.7273,
+              0.7273
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.758,
+              0.7649
+            ],
+            "ndcg": [
+              0.6764,
+              0.6808
+            ]
+          }
+        },
+        "k=20": {
+          "plain": {
+            "n": 15,
+            "recall": [
+              0.9667,
+              0.9667
+            ],
+            "ndcg": [
+              0.7761,
+              0.7763
+            ]
+          },
+          "span": {
+            "n": 13,
+            "recall": [
+              0.7402,
+              0.7354
+            ],
+            "ndcg": [
+              0.6462,
+              0.6522
+            ]
+          },
+          "point": {
+            "n": 1,
+            "recall": [
+              0.65,
+              0.6
+            ],
+            "ndcg": [
+              0.7132,
+              0.6797
+            ]
+          },
+          "ALL": {
+            "n": 29,
+            "recall": [
+              0.8542,
+              0.8503
+            ],
+            "ndcg": [
+              0.7157,
+              0.7173
+            ]
+          }
+        }
+      },
+      "changed": [
+        "q15 k=20 len 20->20 ndcg 0.500->0.503 rec 0.75->0.75 joined_rel=0/0 displaced=[]",
+        "t03 k=10 len 10->10 ndcg 0.638->0.638 rec 0.70->0.70 joined_rel=0/0 displaced=['Merge pull request #7 from FC4b/release-plz-2026-06-25T05-15-20Z']",
+        "t03 k=20 len 20->20 ndcg 0.590->0.518 rec 0.61->0.50 joined_rel=0/0 displaced=['Merge pull request #7 from FC4b/release-plz-2026-06-25T05-15-20Z', 'chore(release): prepare workspace for crates.io publishing', 'Merge pull request #3 from FC4b/release-plz-2026-06-23T18-08-14Z']",
+        "t05 k=20 len 20->20 ndcg 0.875->0.837 rec 0.87->0.80 joined_rel=0/0 displaced=['feat(cli): Wave 3 \u2014 OpenCode integration via a local plugin (no npm)']",
+        "t09 k=10 len 10->10 ndcg 0.870->0.870 rec 0.80->0.80 joined_rel=0/0 displaced=['bench(typed-decisions): commit the U1 batch and session-setting checks']",
+        "t09 k=20 len 20->20 ndcg 0.580->0.805 rec 0.42->0.74 joined_rel=0/0 displaced=['bench(typed-decisions): commit the U1 batch and session-setting checks']",
+        "t11 k=20 len 20->20 ndcg 0.182->0.102 rec 0.40->0.20 joined_rel=0/0 displaced=['fix(ql): fold every matching row in AGG and filtered COUNT']",
+        "t12 k=10 len 10->10 ndcg 0.470->0.485 rec 0.40->0.40 joined_rel=0/0 displaced=[]",
+        "t12 k=20 len 20->20 ndcg 0.637->0.657 rec 0.80->0.80 joined_rel=0/0 displaced=[]",
+        "t13 k=10 len 10->10 ndcg 0.844->0.957 rec 0.80->1.00 joined_rel=0/0 displaced=[]",
+        "t13 k=20 len 20->20 ndcg 0.933->0.957 rec 1.00->1.00 joined_rel=0/0 displaced=[]",
+        "p01 k=20 len 20->20 ndcg 0.713->0.680 rec 0.65->0.60 joined_rel=0/0 displaced=['fix(cli,core): CLI recall weights sum to 1 and follow --alpha as docum']"
+      ]
+    }
+  },
+  "fts_only": {
+    "base_vs_fixed": [
+      "{'fts_only': 209, 'fts_only_rel': 28, 'fts_only_rel_top10_base': 0, 'fts_only_rel_top10_head': 2, 'gone': 0, 'gone_rel': 0}"
+    ],
+    "base_vs_bdd180c": [
+      "{'fts_only': 209, 'fts_only_rel': 28, 'fts_only_rel_top10_base': 0, 'fts_only_rel_top10_head': 2, 'gone': 1, 'gone_rel': 0}"
+    ],
+    "base_vs_a5e39c5": [
+      "{'fts_only': 209, 'fts_only_rel': 28, 'fts_only_rel_top10_base': 0, 'fts_only_rel_top10_head': 0, 'gone': 209, 'gone_rel': 28}"
+    ]
+  },
+  "asym": {
+    "fixed": [
+      "queries with an inversion: 0 total inversions: 0"
+    ],
+    "bdd180c": [
+      "queries with an inversion: 0 total inversions: 0"
+    ],
+    "a5e39c5": [
+      "queries with an inversion: 0 total inversions: 0"
+    ],
+    "note": "a5e39c5 shows none because no full-text-only hit is left in its top 80 to be ranked below a joined record (fts_only: all 209 gone)"
+  },
+  "cosines": [
+    "q01 1657 min 0.398 p10 0.518 med 0.597 p90 0.664 max 0.808",
+    "q02 1657 min 0.350 p10 0.492 med 0.577 p90 0.653 max 0.837",
+    "q03 1657 min 0.404 p10 0.498 med 0.577 p90 0.672 max 0.850",
+    "q04 1657 min 0.422 p10 0.530 med 0.584 p90 0.647 max 0.861",
+    "q05 1657 min 0.370 p10 0.475 med 0.542 p90 0.613 max 0.797",
+    "q06 1657 min 0.368 p10 0.446 med 0.517 p90 0.581 max 0.745",
+    "q07 1657 min 0.371 p10 0.450 med 0.523 p90 0.609 max 0.743",
+    "q08 1657 min 0.422 p10 0.515 med 0.592 p90 0.683 max 0.830",
+    "q09 1657 min 0.387 p10 0.521 med 0.578 p90 0.646 max 0.973",
+    "q10 1657 min 0.380 p10 0.475 med 0.549 p90 0.643 max 0.974",
+    "q11 1657 min 0.321 p10 0.481 med 0.544 p90 0.612 max 0.811",
+    "q12 1657 min 0.346 p10 0.493 med 0.562 p90 0.654 max 0.827",
+    "q13 1657 min 0.394 p10 0.509 med 0.568 p90 0.624 max 0.783",
+    "q14 1657 min 0.364 p10 0.457 med 0.527 p90 0.590 max 0.795",
+    "q15 1657 min 0.424 p10 0.549 med 0.611 p90 0.674 max 0.818",
+    "t01 1657 min 0.408 p10 0.521 med 0.578 p90 0.638 max 0.742",
+    "t02 1657 min 0.394 p10 0.493 med 0.555 p90 0.616 max 0.700",
+    "t03 1657 min 0.416 p10 0.505 med 0.569 p90 0.641 max 0.731",
+    "t04 1657 min 0.368 p10 0.444 med 0.491 p90 0.544 max 0.684",
+    "t05 1657 min 0.446 p10 0.546 med 0.599 p90 0.650 max 0.776",
+    "t06 1657 min 0.425 p10 0.508 med 0.571 p90 0.643 max 0.754",
+    "t07 1657 min 0.357 p10 0.462 med 0.529 p90 0.607 max 0.728",
+    "t08 1657 min 0.416 p10 0.501 med 0.554 p90 0.613 max 0.750",
+    "t09 1657 min 0.361 p10 0.455 med 0.509 p90 0.578 max 0.721",
+    "t10 1657 min 0.376 p10 0.506 med 0.573 p90 0.636 max 0.767",
+    "t11 1657 min 0.408 p10 0.518 med 0.575 p90 0.638 max 0.716",
+    "t12 1657 min 0.392 p10 0.477 med 0.536 p90 0.594 max 0.766",
+    "t13 1657 min 0.329 p10 0.445 med 0.498 p90 0.555 max 0.615",
+    "p01 1657 min 0.383 p10 0.470 med 0.536 p90 0.613 max 0.719",
+    "global min 0.32120001316070557 records <= 0 over all queries: 0 median of medians 0.5616999864578247"
+  ],
+  "mcp": {
+    "base_vs_fixed": [
+      "how does the warm daemon lease the database | ids same: True | keys same: True ['created_at', 'data', 'id', 'score', 'table', 'updated_at'] | n 5",
+      "what changed in the daemon in October | ids same: True | keys same: True ['created_at', 'data', 'id', 'score', 'table', 'updated_at'] | n 5",
+      "semver gate in July | ids same: True | keys same: True ['created_at', 'data', 'id', 'score', 'table', 'updated_at'] | n 5"
+    ],
+    "base_vs_bdd180c": [
+      "how does the warm daemon lease the database | ids same: True | keys same: True ['created_at', 'data', 'id', 'score', 'table', 'updated_at'] | n 5",
+      "what changed in the daemon in October | ids same: True | keys same: True ['created_at', 'data', 'id', 'score', 'table', 'updated_at'] | n 5",
+      "semver gate in July | ids same: True | keys same: True ['created_at', 'data', 'id', 'score', 'table', 'updated_at'] | n 5"
+    ]
+  },
+  "hook_latency": {
+    "command": "latency.py: axil --db <copy> recall <q> --recall-format context-block --budget 2000 --timeout-ms 1800 --top-k 5, base and fixed interleaved, 6 runs each, on a quiet machine (uptime lines give the load)",
+    "result": [
+      "14:01:23 up  4:32,  1 user,  load average: 4.70, 8.08, 11.91",
+      "   1068 ms ->    1092 ms (  +24)  max  1211  context-block identical=False  how does the warm daemon lease the database to commands it does not run",
+      "    811 ms ->     826 ms (  +16)  max   869  context-block identical=True  split long records into recall units per turn or fact",
+      "    584 ms ->     590 ms (   +6)  max   601  context-block identical=True  what changed in the daemon in October",
+      "   1440 ms ->    1532 ms (  +92)  max  1620  context-block identical=True  boot budget changes since 2026-09-29",
+      "   1223 ms ->    1220 ms (   -3)  max  1283  context-block identical=True  entity extraction changes in the past month",
+      "    727 ms ->     827 ms ( +100)  max   855  context-block identical=False  everything we did in 2026",
+      "   1015 ms ->     884 ms ( -131)  max   897  context-block identical=True  what did we change in recall last month",
+      "ALL median 1015 -> 884 ms; timeouts {'base': 0, 'head': 0}",
+      " 14:02:54 up  4:33,  1 user,  load average: 4.90, 7.35, 11.31"
+    ]
+  },
+  "span_one_shot_latency": {
+    "command": "spanlat.py: the same hook-style call for three span queries, base, a5e39c5, bdd180c and fixed interleaved, 6 runs each, then each build top 80 (--no-widen) counted for joined records",
+    "result": [
+      "14:05:14 up  4:35,  1 user,  load average: 0.75, 4.90, 9.91",
+      "everything we did in 2026",
+      "  base     median    733 ms  min    702  max    755",
+      "  a5e39c5  median    751 ms  min    703  max    796",
+      "  bdd180c  median    813 ms  min    750  max    902",
+      "  fixed    median    800 ms  min    779  max    820",
+      "boot budget changes since 2026-09-29",
+      "  base     median   1447 ms  min   1371  max   1535",
+      "  a5e39c5  median   1463 ms  min   1415  max   1496",
+      "  bdd180c  median   1521 ms  min   1455  max   1623",
+      "  fixed    median   1507 ms  min   1423  max   1548",
+      "what changed in the daemon in October",
+      "  base     median    556 ms  min    548  max    587",
+      "  a5e39c5  median    565 ms  min    543  max    591",
+      "  bdd180c  median    596 ms  min    556  max    611",
+      "  fixed    median    592 ms  min    567  max    625",
+      "everything we did in 2026 | base: 80 results, joined {}, joined in top 5: 0",
+      "everything we did in 2026 | a5e39c5: 80 results, joined {'window': 12, 'graph': 1}, joined in top 5: 0",
+      "everything we did in 2026 | bdd180c: 80 results, joined {}, joined in top 5: 0",
+      "everything we did in 2026 | fixed: 80 results, joined {}, joined in top 5: 0",
+      "boot budget changes since 2026-09-29 | base: 80 results, joined {}, joined in top 5: 0",
+      "boot budget changes since 2026-09-29 | a5e39c5: 80 results, joined {'window': 26}, joined in top 5: 0",
+      "boot budget changes since 2026-09-29 | bdd180c: 80 results, joined {'window': 4}, joined in top 5: 0",
+      "boot budget changes since 2026-09-29 | fixed: 80 results, joined {'window': 4}, joined in top 5: 0",
+      "what changed in the daemon in October | base: 80 results, joined {}, joined in top 5: 0",
+      "what changed in the daemon in October | a5e39c5: 80 results, joined {'window': 4}, joined in top 5: 0",
+      "what changed in the daemon in October | bdd180c: 80 results, joined {}, joined in top 5: 0",
+      "what changed in the daemon in October | fixed: 80 results, joined {}, joined in top 5: 0",
+      " 14:06:38 up  4:37,  1 user,  load average: 4.55, 5.20, 9.60"
+    ]
+  }
+}

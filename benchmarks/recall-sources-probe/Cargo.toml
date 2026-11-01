@@ -1,0 +1,32 @@
+[package]
+name = "recall-sources-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Recall's candidate sources on hand-built stores, and recall latency, across builds of the recall core"
+
+# Its own workspace: excluded from the root one (see the root Cargo.toml).
+[workspace]
+
+[dependencies]
+axil-core = { path = "../../crates/axil-core" }
+axil-vector = { path = "../../crates/engines/axil-vector" }
+axil-fts = { path = "../../crates/engines/axil-fts" }
+axil-graph = { path = "../../crates/engines/axil-graph" }
+axil-timeseries = { path = "../../crates/engines/axil-timeseries" }
+serde_json = "1"
+chrono = "0.4"
+tempfile = "3"
+
+[features]
+# The recall source mask (RecallSources).
+sources = []
+# ScoreExplanation::joined_via.
+joined = ["sources"]
+# TimeSeriesIndex::newest_in_range, VectorIndex::cosines, Storage::get_many.
+edges = ["joined"]
+# Real bge-small embeddings (the model is fetched on first use).
+bge = ["axil-vector/embed"]
+
+[profile.release]
+debug = false
