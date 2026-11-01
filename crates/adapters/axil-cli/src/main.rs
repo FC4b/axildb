@@ -2119,9 +2119,11 @@ enum Command {
         /// router (comma-separated: vector, fts, graph, time; `recall` for
         /// all). `graph` adds the records linked to what vector or fts find,
         /// so it needs one of them. `time` keeps the results inside the span
-        /// the query names ("in March", "last week") and, alone, answers
-        /// with that span's records; for a query that names no span it does
-        /// nothing.
+        /// the query names ("in March", "in the last week", "last 3 days")
+        /// and, alone, answers with that span's records. A point in time
+        /// ("yesterday", "last week") names no span: it boosts the records
+        /// near it, and leaving `time` out drops that boost too. For a query
+        /// that names no time at all, `time` changes nothing.
         #[arg(long)]
         strategy: Option<String>,
         /// Decompose the query into a multi-step plan and execute

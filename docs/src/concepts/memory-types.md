@@ -56,7 +56,7 @@ The `remember()` function searches across all memory types simultaneously:
 axil --db ./db recall "authentication" --top-k 10
 ```
 
-Results are ranked using Reciprocal Rank Fusion (RRF), combining vector similarity, graph connectivity, recency, and keyword matches.
+Results are ranked by one multi-signal score, a weighted sum of vector similarity, keyword match, recency, graph proximity and the rest (see [Retrieval pipeline](../advanced/retrieval-pipeline.md)); no rank lists are fused.
 
 ## Multi-Agent Memory Model
 

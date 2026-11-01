@@ -31,8 +31,12 @@ The vector row is from an earlier build than the other two (vector search
 and fusion have changed since), so the table is not a head-to-head; no
 same-build vector run is committed.
 
-Recall strategy = `db.recall()` with RRF-style fusion of vector + FTS +
-recency + keyword overlap. Solid baseline for production agent use.
+Recall strategy = `db.recall()`: the candidates the attached engines find
+(the harness attaches the vector index alone unless `--engines` adds
+full-text, graph or time), each ranked by one weighted sum of vector
+similarity, recency, keyword overlap and the other signals. No rank lists are
+fused; the reciprocal-rank term recall once carried weighed 0 by default.
+Solid baseline for production agent use.
 
 **Recall-QTC** adds a query-time chunking pass: after session-level
 candidates are ranked, the text of the 20 most relevant ones (fused score

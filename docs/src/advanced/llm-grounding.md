@@ -51,7 +51,7 @@ it** — the LLM never fully replaces the baseline:
 |------|-------------|----------|
 | Entity extraction | Regex: code identifiers, file paths, commands; gazetteer: known tool and dependency names | Regex baseline **plus** LLM-found people, concepts, and names; results merged (LLM wins on conflicts) |
 | Consolidation | Template: latest value + prior-fact count | Prose summary noting what changed and when |
-| Recall rerank | RRF fusion order (or cross-encoder) | `axil recall --rerank llm` re-scores the top candidates through the provider |
+| Recall rerank | Recall's multi-signal order (or cross-encoder) | `axil recall --rerank llm` re-scores the top candidates through the provider |
 
 The extraction merge is additive by design: the algorithmic entities are
 always computed first as a baseline, then LLM-discovered entities that

@@ -1,14 +1,16 @@
 # Retrieval Pipeline
 
 This page documents Axil's two retrieval paths and what they share.
-`Axil::recall` (`db.recall()`, behind `axil recall`, `axil ask`,
-`axil recall-for-file` and `axil recall-for-entity`) draws one pool of
-candidates from its sources and ranks it with multi-signal scoring and
-Query-Time Chunking (QTC); it fuses no rank lists. The `QueryBuilder`
-(`db.query()`) runs cascaded sources and merges their lists with Reciprocal
-Rank Fusion (RRF) before the same multi-signal rescoring. The page also
-covers the optional cross-encoder rerank and the code-aware layer added in
-Phase 13b, which `axil code-search` builds on.
+`Axil::recall` (`db.recall()`, behind `axil recall` and `axil ask`) draws
+one pool of candidates from its sources and ranks it with multi-signal
+scoring and Query-Time Chunking (QTC); it fuses no rank lists. The
+`QueryBuilder` (`db.query()`) runs cascaded sources and merges their lists
+with Reciprocal Rank Fusion (RRF) before the same multi-signal rescoring.
+`axil recall-for-file` and `axil recall-for-entity` use neither: the first
+matches the file's path in stored text and runs a plain vector search, the
+second walks code-graph edges. The page also covers the optional
+cross-encoder rerank and the code-aware layer `axil code-search` builds
+on.
 
 The authoritative implementation lives in
 [`crates/axil-core/src/query.rs`](../../../crates/axil-core/src/query.rs) and
@@ -217,41 +219,69 @@ rerank pool); below, *pool* is that size.
 
 - **Vector search**: the nearest vectors, twice the pool (160 for any `top_k`
   up to 80), each resolved to its record; a record scores its best vector.
-- **Full-text search**: the best BM25 hits, twice the pool.
+- **Full-text search**: the best BM25 hits, twice the pool. A hit vector
+  search did not return is scored on its stored vectors all the same (the
+  best of its own and its recall units'), as vector search would have scored
+  it; it used to get a vector similarity of 0.
 - **Graph links** (with the graph engine): the records one link away from the
-  ten strongest candidates that pass recall's filters (closest by vector,
-  then first by full-text rank), up to the pool, each scored on its own best
-  stored vector as vector search would score it. Of each candidate's 2,000
-  newest links, the 200 closest to the query by stored vector go on (the
-  newest 200 without a query vector).
+  ten strongest search hits that pass recall's filters (closest to the query
+  by stored vector, then first in recall's candidate order: vector rank, then
+  full-text rank), up to the pool, each scored on its own best stored vector
+  as vector search would score it. The same ten are the seeds graph proximity
+  above is measured to. Of each hit's links, entity rows left out (the entity
+  key index lists them), up to the 20,000 newest are looked at, and the 200
+  closest to the query by their own stored vector go on (the newest 200
+  without a query vector).
 - **The span a query names** (with the time-series index): the records stored
-  inside it, up to the pool, the closest to the query of its 2,000 newest.
-  They join only when the searches found something inside the span; when
-  everything they found lies outside it, the span is set aside and relevance
-  decides. The index knows store times, so a record whose `event_time` falls
-  in the span joins only if a search reaches it.
+  inside it, of the tables recall can return, up to the pool: the closest to
+  the query of its 20,000 newest. They join only when the searches found
+  something inside the span; when everything they found lies outside it, the
+  span is set aside and relevance decides. The index knows store times, so a
+  record whose `event_time` falls in the span joins only if a search reaches
+  it.
 
-A record joins through a link or the span only when the query has evidence
-for it: a stored vector that is not orthogonal to the query's, or one of the
-query's keywords in its text. A link or a date alone is no evidence; without
-it a joined record has no relevance to rank on, and its recency would put it
-over the hits that matched (most of all without a query vector: no vector
-store, the `vector` source masked off, an embedder that failed to load). The
-one exception: when the searches found nothing at all, the span's records are
-the answer and join without evidence. Either way only records recall could
-find by searching join: rows with text, of user tables and of the internal
-tables recall embeds (dependency docs, checkpoints), never entity rows,
-code-index rows or recall units, and only those that pass recall's scope,
-confidence and importance filters.
+Of the records a link or the span reached, recall reads at most 2,000,
+closest first. One joins only when the query has evidence for it: by its
+best stored vector it is at least as close to the query as the least close
+record vector search kept, or one of the query's keywords is a whole word of
+its text. Whole words as full-text search's tokenizer splits text, on
+anything but letters and digits: `db` is no word of "feedback", nor `id` of
+"decided" (recall's keyword-overlap signal counts keywords the same way).
+"Any positive similarity" is no bar: over a store built from this repository
+(1,657 records, 29 labelled queries), the lowest bge-small cosine between any
+query and any record was 0.32
+([`repo-recall-eval`](../../../benchmarks/repo-recall-eval/)), and unrelated
+one-line texts score 0.36 to 0.52 against a query
+([`recall-sources-probe`](../../../benchmarks/recall-sources-probe/)), so it
+let in every record a link or the span reached. As vector search keeps the
+nearest vectors, a record past the bar is one its approximate index passed
+over; most joined records come in on a keyword.
+
+A link or a date alone is no evidence; without it a joined record has no
+relevance to rank on, and its recency would put it over the hits that matched
+(most of all without a query vector: no vector store, the `vector` source
+masked off, an embedder that failed to load). The one exception: when the
+searches found nothing at all, the span's records are the answer and join
+without evidence. Either way only records recall could find by searching
+join: rows with text, of user tables and of the internal tables recall embeds
+(dependency docs, checkpoints), never entity rows, code-index rows or recall
+units, and only those that pass recall's scope, confidence and importance
+filters.
 
 Only search hits decide whether a span holds what the query is about: a
 record that joined through a link neither lets the span's records join nor,
 by lying inside the span, makes the span filter drop the hits outside it.
-`--explain` names how a joined record came in (`"joined_via": "graph"` or
-`"window"`); a search hit has no `joined_via`. Being joined adds nothing to a
-score; graph proximity above still needs an entity the query names.
+`--explain` names the searches that found a hit (`"found_by": ["vector",
+"fts"]`) or how a joined record came in (`"joined_via": "graph"` or
+`"window"`). Joining changes no other candidate's score: graph proximity is
+measured to seeds that are search hits (and still needs an entity the query
+names), and query-time chunking rescores search hits first, a joined record
+taking one of its 20 places only when fewer hits than that are left. Where
+near-duplicate collapse is on (the CLI and `ask` turn it on), a joined record
+that scores higher than a near-duplicate hit still takes that hit's place.
 
-Every candidate goes through the same scorer, whichever source found it.
+Every candidate goes through the same scorer, whichever source found it, its
+vector similarity read from its best stored vector either way.
 
 `RecallConfig::sources` (`RecallSources`) masks them. A source masked off
 takes its candidates and the signals only it supplies with it (vector:
@@ -278,6 +308,13 @@ by rank beside recall. Three behaviours changed with it:
   ranks like `recall` there.
 - `--plan` ignores `--strategy`, as before (each plan step picks its own
   route); the CLI now says so on stderr.
+
+Each result's `strategy` names the sources it owes something to, joined by
+`+`: the searches that returned it (`vector`, `fts`), `graph` for a record
+that joined through a link or that graph proximity scored, and `time` for one
+that joined from the span or that the span or point in time boosted.
+`strategies_used` lists the sources of the list that some result owes
+something to; a source the list turned on that gave nothing is left out.
 
 ### Inspecting scores
 
@@ -399,7 +436,9 @@ new_score = alpha * best_chunk_cosine + (1 - alpha) * fused_score
 ```
 
 "Most relevant" means ranked by fused score with the recency term taken
-out. Recency still counts in every final score, but it does not decide who
+out, search hits before the records that joined through a link or a span
+(a joined record takes a place only when fewer hits than places are left).
+Recency still counts in every final score, but it does not decide who
 gets the blend: when the window followed the plain fused order, a fresh
 record could crowd out an old one that matched the query best, and the old
 one was never rescored. The window itself stays: blending every candidate

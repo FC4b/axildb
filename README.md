@@ -230,7 +230,7 @@ Everything below normally means standing up a vector DB **and** Neo4j **and** El
 
 **🧠 Cognitive memory (no LLM required)** — 5 memory types (working, semantic, episodic, procedural, preference) · auto-importance scoring · active forgetting (decay + reinforcement) · belief system · auto-capture of errors & decisions · near-duplicate superseding & conflict candidates.
 
-**🔎 Multi-model retrieval** — HNSW vector search (local ONNX/BGE) · a **temporal knowledge graph** (typed edges, traversal, entity extraction + inference, time-aware `as_of` queries — no Neo4j) · Tantivy full-text · time-series. One `recall()` fuses them all (RRF) with per-result score explanations.
+**🔎 Multi-model retrieval** — HNSW vector search (local ONNX/BGE) · a **temporal knowledge graph** (typed edges, traversal, entity extraction + inference, time-aware `as_of` queries — no Neo4j) · Tantivy full-text · time-series. One `recall()` draws candidates from all of them and ranks every one with the same multi-signal scorer, with per-result score explanations.
 
 **💻 Built for code agents** — structural code index + `code-search` / `code-context` (pointer-shaped, token-frugal) · SCIP cross-reference graph · version-pinned dependency-doc memory · structured session checkpoints · a **semantic answer cache** that invalidates itself when the referenced code changes (not just a TTL) · portable memory **export/import** (mergeable JSONL — share memory with a teammate or another machine) · AxilQL · MCP server (full CLI parity).
 
