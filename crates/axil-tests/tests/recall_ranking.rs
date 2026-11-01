@@ -19,14 +19,18 @@
 //!   ranks on relevance alone when none are. A record's `event_time`, when
 //!   it has one, says where in time it falls.
 //! - The records linked to the strongest candidates are candidates too,
-//!   scored like the rest, when the query has evidence for them (a stored
-//!   vector not orthogonal to the query's, or a query keyword); entity rows
-//!   they link to never come back. A hub's links are looked at closest first.
+//!   scored like the rest, when the query has evidence for them: by its best
+//!   stored vector a record is as close to the query as a vector hit, or a
+//!   query keyword is a whole word of its text. A positive cosine is none:
+//!   under a real embedding model nearly every text has one. Entity rows they
+//!   link to never come back, nor take a share of the links looked at. A
+//!   hub's links are looked at closest first, its oldest among thousands too.
 //! - The records stored inside a named span are candidates when the searches
 //!   found something inside it, with the same evidence, or when they found
 //!   nothing at all, without it.
 //! - Without a query vector (full-text search only), a linked or in-span
-//!   record with no match never displaces a hit.
+//!   record with no match never displaces a hit, nor one that holds a query
+//!   keyword only inside a longer word ("db" in "feedback").
 //! - Only search hits decide whether a span holds the answer: a record joined
 //!   through a link does not make the span filter drop them.
 
@@ -1054,4 +1058,186 @@ fn a_short_keyword_inside_a_longer_word_is_no_evidence() {
         vec![hit.id.to_string()],
         "newer in-span notes that only hold the keyword inside a word would push the hit out"
     );
+}
+
+/// Dimensions of [`realistic`]: the bag's and one every text shares.
+const REALISTIC_DIMS: usize = DIMS + 1;
+
+/// The bag of words plus a dimension every text shares, so that two texts
+/// with no word in common have a cosine of 0.5, as unrelated texts score
+/// about 0.4 to 0.5 under a real embedding model, never 0.
+fn realistic(text: &str) -> Vec<f32> {
+    let mut v = bag(text);
+    v.push(1.0);
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    v.iter_mut().for_each(|x| *x /= norm);
+    v
+}
+
+struct Realistic;
+
+impl TextEmbedder for Realistic {
+    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+        Ok(realistic(text))
+    }
+}
+
+#[test]
+fn under_realistic_cosines_a_record_that_matches_nothing_still_does_not_join() {
+    use axil_timeseries::AxilBuilderTimeSeriesExt;
+    use chrono::TimeZone;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("realistic.axil");
+    let db = Axil::open(&path)
+        .with_vector_index(Box::new(VectorEngine::open(&path, REALISTIC_DIMS).unwrap()))
+        .with_embedder(Box::new(Realistic))
+        .with_graph_index(Arc::new(GraphEngine::open(&path).unwrap()))
+        .with_timeseries_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    let query = "connection pool timeout";
+    assert!(
+        (realistic(query)
+            .iter()
+            .zip(realistic(NO_MATCH))
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            - 0.5)
+            .abs()
+            < 1e-3,
+        "no word in common: a cosine of 0.5, not 0"
+    );
+    april_distractors(&db);
+    let at = |month, day| Utc.with_ymd_and_hms(2026, month, day, 9, 0, 0).unwrap();
+    let best = db
+        .insert_at("decisions", json!({ "summary": query }), at(3, 12))
+        .unwrap();
+    // Each pair: one matching faintly (a keyword), one matching nothing.
+    let linked_faint = db
+        .insert_at("context", json!({ "summary": FAINT_MATCH }), at(4, 9))
+        .unwrap();
+    let linked_unmatched = db
+        .insert_at("context", json!({ "summary": NO_MATCH }), at(4, 9))
+        .unwrap();
+    db.relate(&best.id, "relates_to", &linked_faint.id, None)
+        .unwrap();
+    db.relate(&best.id, "relates_to", &linked_unmatched.id, None)
+        .unwrap();
+    let in_march_faint = db
+        .insert_at("context", json!({ "summary": FAINT_MATCH }), at(3, 20))
+        .unwrap();
+    let in_march_unmatched = db
+        .insert_at("context", json!({ "summary": NO_MATCH }), at(3, 25))
+        .unwrap();
+    let cfg = RecallConfig {
+        now: Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap(),
+        ..no_qtc()
+    };
+
+    let linked: Vec<String> = ids(&db, query, 20, cfg.clone());
+    assert!(linked.contains(&linked_faint.id.to_string()), "{linked:?}");
+    assert!(
+        !linked.contains(&linked_unmatched.id.to_string()),
+        "a cosine of 0.5 is below every vector hit's: no evidence"
+    );
+
+    let results = db
+        .recall("connection pool timeout in March", 10, Some(cfg))
+        .unwrap();
+    let in_span: Vec<String> = results.iter().map(|r| r.record.id.to_string()).collect();
+    assert_eq!(in_span[0], best.id.to_string());
+    assert!(
+        in_span.contains(&in_march_faint.id.to_string()),
+        "{in_span:?}"
+    );
+    assert!(
+        !in_span.contains(&in_march_unmatched.id.to_string()),
+        "being in the span is no evidence: {in_span:?}"
+    );
+}
+
+#[test]
+fn a_hubs_oldest_link_is_looked_at_among_thousands() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big-hub.axil");
+    let db = open(&path, Arc::default(), true);
+    let [best, target, _] = out_of_reach(&db);
+    // The one link that matches is the oldest; more links follow than
+    // recall used to look at per seed (the newest 2,000).
+    db.relate(&best, "relates_to", &target, None).unwrap();
+    let now = Utc::now();
+    let noise: Vec<_> = (0..2_100)
+        .map(|i| (json!({ "summary": format!("{NO_MATCH} {i}") }), now))
+        .collect();
+    for record in db.insert_batch_at("context", noise).unwrap() {
+        db.relate(&best, "relates_to", &record.id, None).unwrap();
+    }
+
+    let top = ids(&db, "connection pool timeout", 5, no_qtc());
+    assert_eq!(top[..2], [best.to_string(), target.to_string()]);
+}
+
+#[test]
+fn entity_rows_take_no_place_among_a_seeds_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entity-links.axil");
+    // No vectors: a seed's links are looked at newest first.
+    let db = Axil::open(&path)
+        .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+        .with_graph_index(Arc::new(GraphEngine::open(&path).unwrap()))
+        .build()
+        .unwrap();
+    let now = Utc::now();
+    // Old full-text hits enough to fill the search's 160 places ahead of a
+    // record that holds one query word among many.
+    let distractors: Vec<_> = (0..170)
+        .map(|i| {
+            (
+                json!({ "summary": format!("connection pool timeout note {i}") }),
+                now - Duration::days(1000),
+            )
+        })
+        .collect();
+    db.insert_batch_at("notes", distractors).unwrap();
+    let hit = db
+        .insert_at(
+            "decisions",
+            json!({"summary": "connection pool timeout"}),
+            now - Duration::days(1),
+        )
+        .unwrap();
+    // Linked first, so older than every entity row below; out of the
+    // search's reach.
+    let linked = db
+        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
+        .unwrap();
+    db.relate(&hit.id, "relates_to", &linked.id, None).unwrap();
+    // Built, as the first entity lookup of an insert builds it.
+    db.storage().ensure_entity_key_index().unwrap();
+    for i in 0..300 {
+        let entity = db
+            .insert(
+                "_entities",
+                json!({ "canonical_id": format!("entity-{i}"), "name": format!("entity {i}") }),
+            )
+            .unwrap();
+        db.relate(&hit.id, "mentions", &entity.id, None).unwrap();
+    }
+
+    let results = db
+        .recall("connection pool timeout", 5, Some(no_qtc()))
+        .unwrap();
+    let joined = results.iter().find(|r| r.record.id == linked.id);
+    assert_eq!(
+        joined.and_then(|r| r.explanation.joined_via.as_deref()),
+        Some("graph"),
+        "300 newer entity rows would fill the seed's share of its links: {:?}",
+        results
+            .iter()
+            .map(|r| (&r.record.data["summary"], &r.explanation.joined_via))
+            .collect::<Vec<_>>()
+    );
+    assert!(results.iter().all(|r| r.record.table != "_entities"));
 }

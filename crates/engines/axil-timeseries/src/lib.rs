@@ -127,12 +127,12 @@ impl TimeIndex {
             .collect()
     }
 
-    /// The newest `limit` record IDs with created_at in [start_us, end_us],
-    /// newest first, optionally filtered by table. Walks the range backwards
-    /// and stops at `limit`.
+    /// The newest `limit` record IDs with created_at in [start_us, end_us]
+    /// that `keep` accepts, given each ID and its table, newest first. Walks
+    /// the range backwards and stops at `limit`.
     fn newest_created(
         &self,
-        table: Option<&str>,
+        keep: &dyn Fn(&RecordId, Option<&str>) -> bool,
         start_us: i64,
         end_us: i64,
         limit: usize,
@@ -144,7 +144,9 @@ impl TimeIndex {
         self.by_created
             .range(bounds)
             .rev()
-            .filter(|((_, rid), _)| self.matches_table(rid, table))
+            .filter(|((_, rid), _)| {
+                keep(rid, self.entries.get(rid).map(|entry| entry.table.as_str()))
+            })
             .take(limit)
             .map(|((_, rid), _)| rid.clone())
             .collect()
@@ -399,7 +401,7 @@ impl TimeSeriesIndex for TimeSeriesEngine {
 
     fn newest_in_range(
         &self,
-        table: Option<&str>,
+        keep: &dyn Fn(&RecordId, Option<&str>) -> bool,
         start_us: i64,
         end_us: i64,
         limit: usize,
@@ -407,7 +409,7 @@ impl TimeSeriesIndex for TimeSeriesEngine {
         Ok(self
             .index
             .read()
-            .newest_created(table, start_us, end_us, limit))
+            .newest_created(keep, start_us, end_us, limit))
     }
 
     fn since(&self, table: Option<&str>, duration_secs: u64) -> Result<Vec<RecordId>> {
@@ -613,15 +615,27 @@ mod tests {
             let mut expected = ts.range(table, start, end).unwrap();
             expected.reverse();
             expected.truncate(limit);
+            let keep = |_: &RecordId, t: Option<&str>| table.is_none() || t == table;
             assert_eq!(
-                ts.newest_in_range(table, start, end, limit).unwrap(),
+                ts.newest_in_range(&keep, start, end, limit).unwrap(),
                 expected,
                 "{table:?} {start} {end} {limit}"
             );
         }
+        let all = |_: &RecordId, _: Option<&str>| true;
         assert_eq!(
-            ts.newest_in_range(None, us(1), us(4), 2).unwrap(),
+            ts.newest_in_range(&all, us(1), us(4), 2).unwrap(),
             vec![records[4].id.clone(), records[3].id.clone()]
+        );
+        // `keep` sees each record's table and id; the limit counts only
+        // what it keeps.
+        let not_day_3 = |id: &RecordId, t: Option<&str>| {
+            assert!(t.is_some());
+            *id != records[3].id
+        };
+        assert_eq!(
+            ts.newest_in_range(&not_day_3, us(1), us(4), 2).unwrap(),
+            vec![records[4].id.clone(), records[2].id.clone()]
         );
     }
 

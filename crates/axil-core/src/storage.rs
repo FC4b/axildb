@@ -1519,6 +1519,26 @@ impl Storage {
         Ok(Some(diff.rows_affected()))
     }
 
+    /// For each of `ids`, in order, whether the entity key index lists it as
+    /// an `_entities` row, answered from the index alone, without reading
+    /// any record. All `false` when the index is off or was never built. The
+    /// index can lag rows an older writer added, so `false` does not mean a
+    /// record is no entity row; `true` means the entity list holds the id.
+    pub fn listed_entity_rows(&self, ids: &[RecordId]) -> Result<Vec<bool>> {
+        if ids.is_empty() || !self.entity_key_index_enabled() {
+            return Ok(vec![false; ids.len()]);
+        }
+        let txn = self.begin_read()?;
+        let members = match txn.open_table(ENTITY_KEY_MEMBERS) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(vec![false; ids.len()]),
+            Err(e) => return Err(e.into()),
+        };
+        ids.iter()
+            .map(|id| Ok(members.get(id.as_str())?.is_some()))
+            .collect()
+    }
+
     /// Resolve entity lookup keys to `_entities` record ids through the index.
     ///
     /// The answer is the one a full scan gives when it walks
