@@ -3,6 +3,10 @@
 FTS-only search hits get vector_similarity 0: in head's top-K, a joined record
 ranked above an FTS-only hit whose true cosine (axil search, per-record best)
 is >= the joined record's and whose keyword_match is >= the joined record's.
+No evidence that a build has none: it sees only the full-text-only hits still
+in the list, and a5e39c5, which scored those hits 0, pushed all 209 of them
+out of its top 80 (ftsonly.py counts that), so it finds none there
+either. Use ftsonly.py.
 Usage: asym.py HEAD_BIN HEAD_DB PROBE_DB QUERIES K"""
 import json, re, subprocess, sys
 hb, hdb, pdb, qp, k = sys.argv[1:6]
