@@ -1392,6 +1392,12 @@ enum Command {
         /// `query_class=identifier:uuid (FTS tilt applied)`).
         #[arg(long)]
         profile: bool,
+        /// Recall as of this instant (RFC 3339) instead of the clock:
+        /// recency, the span a query names ("last week") and feedback are
+        /// measured from it. For evaluations that must rank the same on
+        /// every run; hidden from help.
+        #[arg(long, hide = true, value_name = "RFC3339", value_parser = parse_rfc3339_utc)]
+        now: Option<DateTime<Utc>>,
     },
 
     /// Search structural code proxies and return compact pointers.
@@ -6185,6 +6191,11 @@ fn parse_datetime_us(s: &str) -> Result<i64> {
     anyhow::bail!("invalid date: {s} (expected ISO 8601, e.g. 2026-03-24 or 2026-03-24T00:00:00Z)")
 }
 
+/// Parse an RFC 3339 instant (`2026-11-01T00:58:00+07:00`) as UTC.
+fn parse_rfc3339_utc(s: &str) -> std::result::Result<DateTime<Utc>, chrono::ParseError> {
+    chrono::DateTime::parse_from_rfc3339(s).map(|t| t.with_timezone(&Utc))
+}
+
 /// Check if a path has a `.json` extension.
 fn is_json_file(path: &Path) -> bool {
     path.extension().map(|e| e == "json").unwrap_or(false)
@@ -9662,6 +9673,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             expand_neighbors,
             no_cascade,
             profile,
+            now,
         } => {
             let db_path = require_db(&db_opt)?;
             if top_k > MAX_RESULT_LIMIT {
@@ -9772,6 +9784,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     completeness_widen: !no_widen,
                     ..Default::default()
                 },
+                now: now.unwrap_or_else(Utc::now),
                 ..Default::default()
             };
             // Keep a copy for cascade fallbacks — the primary recall consumes `cfg`.
