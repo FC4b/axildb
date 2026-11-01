@@ -1016,3 +1016,42 @@ fn a_long_record_gets_a_vector_per_turn() {
     // The piece that matched comes back with the hit.
     assert_eq!(hits[0].explanation.best_chunk.as_deref(), Some(turns[3].as_str()));
 }
+
+#[test]
+fn a_short_keyword_inside_a_longer_word_is_no_evidence() {
+    use axil_timeseries::AxilBuilderTimeSeriesExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("substring.axil");
+    // No vectors: a keyword is the only evidence there is.
+    let db = Axil::open(&path)
+        .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+        .with_timeseries_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    let now = Utc::now();
+    let hit = db
+        .insert_at(
+            "decisions",
+            json!({"summary": "db migration rollback plan approved"}),
+            now - Duration::days(20),
+        )
+        .unwrap();
+    // "db" is inside "feedback", but no word of it.
+    for i in 0..50 {
+        db.insert_at(
+            "notes",
+            json!({ "summary": format!("feedback from the standup {i} about the offsite") }),
+            now - Duration::hours(i + 1),
+        )
+        .unwrap();
+    }
+    let cfg = RecallConfig { now, ..no_qtc() };
+
+    assert_eq!(
+        ids(&db, "db migration in the last 30 days", 5, cfg),
+        vec![hit.id.to_string()],
+        "newer in-span notes that only hold the keyword inside a word would push the hit out"
+    );
+}

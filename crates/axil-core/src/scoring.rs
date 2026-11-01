@@ -450,6 +450,11 @@ pub fn recency_decay(
 ///
 /// Uses the multiplicative fusion validated by MemPalace (+1.2% on LongMemEval):
 /// `keyword_overlap = count(matching_keywords) / count(query_keywords)`
+///
+/// A keyword counts only where it is a whole word of the text (see
+/// [`holds_word`]), as full-text search matches it: `db` is no word of
+/// "feedback", nor `id` of "decided". Matching inside words let a short
+/// keyword count for most texts.
 pub fn keyword_overlap(query_keywords: &[String], record_text: &str) -> f32 {
     if query_keywords.is_empty() {
         return 0.0;
@@ -460,11 +465,36 @@ pub fn keyword_overlap(query_keywords: &[String], record_text: &str) -> f32 {
             let lower = chunk.to_lowercase();
             let matching = query_keywords
                 .iter()
-                .filter(|kw| lower.contains(kw.as_str()))
+                .filter(|kw| holds_word(&lower, kw))
                 .count();
             matching as f32 / query_keywords.len() as f32
         })
         .fold(0.0, f32::max)
+}
+
+/// Whether `word` occurs in `text` as a whole word: with no letter or digit
+/// right before or right after it, the boundaries full-text search's
+/// tokenizer splits text on. Both are expected lowercase. A word with
+/// punctuation inside (`auth-token`, `v1.2`) matches where that whole
+/// sequence does.
+pub fn holds_word(text: &str, word: &str) -> bool {
+    if word.is_empty() {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(found) = text[from..].find(word) {
+        let at = from + found;
+        let end = at + word.len();
+        let before = text[..at].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric) {
+            return true;
+        }
+        // On by one character, not past the match: a word with a border
+        // (`a-a` in "ba-a-a") can occur again inside it.
+        from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
 }
 
 /// Extract non-stop-word keywords from a query string.
@@ -702,6 +732,42 @@ mod tests {
         let text = format!("{long_prefix}fixed auth timeout in pool tuning");
         let overlap = keyword_overlap(&keywords, &text);
         assert!((overlap - 1.0).abs() < 0.01, "overlap = {overlap}");
+    }
+
+    #[test]
+    fn a_short_keyword_inside_a_longer_word_does_not_count() {
+        let keywords = vec!["db".into(), "migration".into()];
+        assert_eq!(
+            keyword_overlap(&keywords, "Feedback from the standup about the offsite"),
+            0.0
+        );
+        assert_eq!(keyword_overlap(&keywords, "DB migration plan"), 1.0);
+        for (word, inside) in [
+            ("ci", "the decision"),
+            ("io", "a session"),
+            ("id", "we decided"),
+            ("api", "rapid growth"),
+            ("log", "the catalog"),
+            ("auth", "the author"),
+            ("pool", "pools"),
+        ] {
+            assert!(!holds_word(inside, word), "{word} in {inside:?}");
+        }
+        for (word, text) in [
+            ("db", "db"),
+            ("db", "the db, again"),
+            ("ci", "(ci)"),
+            ("axil_enc_key", "set axil_enc_key=1"),
+            ("enc", "axil_enc_key"),
+            ("auth-token", "an auth-token expired"),
+            ("v1.2", "since v1.2."),
+            ("a-a", "ba-a-a"),
+            ("café", "le café noir"),
+        ] {
+            assert!(holds_word(text, word), "{word} in {text:?}");
+        }
+        assert!(!holds_word("anything", ""));
+        assert!(!holds_word("x-dbx", "db"));
     }
 
     #[test]
