@@ -904,6 +904,99 @@ fn without_a_query_vector_an_in_span_record_with_no_match_stays_out() {
     );
 }
 
+/// Full-text search fills its list with old records holding both query
+/// words; fresh records in the span hold only the common one ("fix").
+/// Returns the answer, which holds both and lies in the span.
+fn common_word_store(db: &Axil, now: chrono::DateTime<Utc>) -> axil_core::RecordId {
+    let old: Vec<_> = (0..300)
+        .map(|i| {
+            (
+                json!({ "summary": format!("auth fix note {i} for the login service") }),
+                now - Duration::days(100 + i % 100),
+            )
+        })
+        .collect();
+    db.insert_batch_at("notes", old).unwrap();
+    let answer = db
+        .insert_at(
+            "decisions",
+            json!({"summary": "auth fix shipped"}),
+            now - Duration::days(20),
+        )
+        .unwrap();
+    let fresh: Vec<_> = (0..60)
+        .map(|i| {
+            (
+                json!({ "summary": format!("quick fix for the flaky test {i}") }),
+                now - Duration::hours(i + 1),
+            )
+        })
+        .collect();
+    db.insert_batch_at("context", fresh).unwrap();
+    answer.id
+}
+
+#[test]
+fn one_common_query_word_is_no_evidence_where_the_search_found_records_with_all() {
+    use axil_timeseries::AxilBuilderTimeSeriesExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fts_ts = dir.path().join("common-fts-ts.axil");
+    let every = dir.path().join("common-every.axil");
+    let stores = [
+        (
+            "full-text and time",
+            Axil::open(&fts_ts)
+                .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&fts_ts).unwrap()))
+                .with_timeseries_engine()
+                .unwrap()
+                .build()
+                .unwrap(),
+        ),
+        (
+            "every engine",
+            Axil::open(&every)
+                .with_vector_index(Box::new(VectorEngine::open(&every, DIMS).unwrap()))
+                .with_embedder(Box::new(SharedBag(Arc::default())))
+                .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&every).unwrap()))
+                .with_graph_index(Arc::new(GraphEngine::open(&every).unwrap()))
+                .with_timeseries_engine()
+                .unwrap()
+                .build()
+                .unwrap(),
+        ),
+    ];
+    let now = Utc::now();
+    for (engines, db) in &stores {
+        let answer = common_word_store(db, now);
+        let results = db
+            .recall(
+                "auth fix in the last 30 days",
+                5,
+                Some(RecallConfig {
+                    now,
+                    ..cli_config()
+                }),
+            )
+            .unwrap();
+        let top: Vec<_> = results
+            .iter()
+            .map(|r| {
+                (
+                    r.record.data["summary"].as_str().unwrap(),
+                    &r.explanation.joined_via,
+                )
+            })
+            .collect();
+        assert_eq!(results[0].record.id, answer, "{engines}: {top:?}");
+        assert!(
+            results.iter().all(|r| r.explanation.joined_via.is_none()),
+            "{engines}: a record holding one of two words joined while every hit \
+             held both: {top:?}"
+        );
+    }
+}
+
 #[test]
 fn a_span_the_searches_found_nothing_in_adds_nothing() {
     use chrono::TimeZone;
@@ -1191,7 +1284,7 @@ fn entity_rows_take_no_place_among_a_seeds_links() {
         .unwrap();
     let now = Utc::now();
     // Old full-text hits enough to fill the search's 160 places ahead of a
-    // record that holds one query word among many.
+    // record that holds the query's words among many more.
     let distractors: Vec<_> = (0..170)
         .map(|i| {
             (
@@ -1209,9 +1302,15 @@ fn entity_rows_take_no_place_among_a_seeds_links() {
         )
         .unwrap();
     // Linked first, so older than every entity row below; out of the
-    // search's reach.
+    // search's reach, its text longer than every hit's. It holds every
+    // query word, as the search's weakest hit does: fewer would be no
+    // evidence while the search found records holding them all.
     let linked = db
-        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
+        .insert_at(
+            "context",
+            json!({ "summary": format!("connection pool timeout: {FAINT_MATCH}") }),
+            now,
+        )
         .unwrap();
     db.relate(&hit.id, "relates_to", &linked.id, None).unwrap();
     // Built, as the first entity lookup of an insert builds it.

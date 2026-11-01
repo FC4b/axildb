@@ -734,6 +734,56 @@ fn scenarios2() {
             show_ex(&db, "E-edges", q, cfg(), 5);
         }
     }
+
+    // N1b: fresh unrelated notes in the span share one common query word
+    // ("fix"), while full-text search fills its list with old records that
+    // hold both words; the answer holds both and is 20 days old.
+    for (label, engines) in [
+        (
+            "N1b-common-word-fts-ts",
+            Engines {
+                vector: false,
+                fts: true,
+                graph: false,
+                ts: true,
+            },
+        ),
+        ("N1b-common-word-all", ALL),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("n1b.axil"), engines);
+        common_word_store(&db, now);
+        show_ex(&db, label, "auth fix in the last 30 days", cfg(), 5);
+    }
+}
+
+/// The N1b store: 300 old notes holding both query words, the answer, and
+/// 60 fresh notes holding one.
+fn common_word_store(db: &Axil, now: DateTime<Utc>) {
+    let old: Vec<_> = (0..300)
+        .map(|i| {
+            (
+                json!({"summary": format!("auth fix note {i} for the login service")}),
+                now - Duration::days(100 + (i % 100) as i64),
+            )
+        })
+        .collect();
+    db.insert_batch_at("notes", old).unwrap();
+    db.insert_at(
+        "decisions",
+        json!({"summary": "auth fix shipped"}),
+        now - Duration::days(20),
+    )
+    .unwrap();
+    let fresh: Vec<_> = (0..60)
+        .map(|i| {
+            (
+                json!({"summary": format!("quick fix for the flaky test {i}")}),
+                now - Duration::hours(i as i64 + 1),
+            )
+        })
+        .collect();
+    db.insert_batch_at("context", fresh).unwrap();
 }
 
 /// Direct checks of the index and storage calls recall's sources use, at
@@ -949,6 +999,19 @@ fn bge() {
         db.insert_batch_at("context", notes).unwrap();
         show_ex(&db, "bge-W2-paraphrase-unspanned", "connection pool timeout", cfg(), 5);
         show_ex(&db, "bge-W2-paraphrase-span", "connection pool timeout in the last 30 days", cfg(), 5);
+    }
+    // 5. N1b under bge-small, every engine on.
+    if !only_weak {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_bge(&dir.path().join("n1b.axil"), true, true, true);
+        common_word_store(&db, now);
+        show_ex(
+            &db,
+            "bge-N1b-common-word",
+            "auth fix in the last 30 days",
+            cfg(),
+            5,
+        );
     }
 }
 

@@ -241,14 +241,26 @@ rerank pool); below, *pool* is that size.
   it.
 
 Of the records a link or the span reached, recall reads at most 2,000,
-closest first. One joins only when the query has evidence for it: by its
-best stored vector it is at least as close to the query as the least close
-record vector search kept, or one of the query's keywords is a whole word of
-its text. Whole words as full-text search's tokenizer splits text, on
+closest first. One joins only when
+the query has evidence for it, measured against the weakest hit each search
+kept: by its best stored vector it is at least as close to the query as the
+least close record vector search kept, or it holds as many of the query's
+keywords, as whole words, as the full-text hit holding the fewest (counted
+in the best chunk of each record's searchable text, as the keyword-overlap
+signal takes it; a hit holding none sets no bar, and the bar is never below
+one keyword). Whole words as full-text search's tokenizer splits text, on
 anything but letters and digits: `db` is no word of "feedback", nor `id` of
 "decided". The keyword-overlap signal every candidate is ranked on counts a
 keyword where a word starts with it: "complete" in "completed", but not
 "lease" in "release".
+One keyword is no bar while full-text search fills its list with records
+holding every keyword: with 300 old notes holding "auth" and "fix", a fresh
+"quick fix for the flaky test" holds "fix" and joined the span of "auth fix
+in the last 30 days", 60 of them, and recency put them over the answer
+([`recall-sources-probe`](../../../benchmarks/recall-sources-probe/), scenario
+N1b). The count is not weighted by how rare a keyword is: where the weakest
+hit holds one rare keyword, a record holding one common keyword still
+clears the bar.
 "Any positive similarity" is no bar: over a store built from this repository
 (1,657 records, 29 labelled queries), the lowest bge-small cosine between any
 query and any record was 0.32

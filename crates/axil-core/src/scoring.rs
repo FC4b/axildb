@@ -465,40 +465,45 @@ pub fn recency_decay(
 /// "release", `db` in "feedback"). Whole words only would lose the
 /// inflections, matching anywhere would keep the words that merely contain
 /// it. Whether a record no search found is evidence for the query asks for
-/// whole words: [`keyword_word_overlap`].
+/// whole words: [`keyword_word_count`].
 pub fn keyword_overlap(query_keywords: &[String], record_text: &str) -> f32 {
-    overlap(query_keywords, record_text, starts_word)
+    if query_keywords.is_empty() {
+        return 0.0;
+    }
+    best_chunk_matches(query_keywords, record_text, starts_word) as f32
+        / query_keywords.len() as f32
 }
 
-/// [`keyword_overlap`], with a keyword counting only where it is a whole
-/// word of the text (see [`holds_word`]), as full-text search matches it:
-/// `db` is no word of "feedback", nor `id` of "decided". Matching inside
-/// words lets a short keyword count for most texts.
-pub fn keyword_word_overlap(query_keywords: &[String], record_text: &str) -> f32 {
-    overlap(query_keywords, record_text, holds_word)
+/// How many of `query_keywords` are whole words of the record text (see
+/// [`holds_word`]), as full-text search matches them, in the best of its
+/// chunks as [`keyword_overlap`] takes them: `db` is no word of "feedback",
+/// nor `id` of "decided". Matching inside words lets a short keyword count
+/// for most texts.
+pub fn keyword_word_count(query_keywords: &[String], record_text: &str) -> usize {
+    best_chunk_matches(query_keywords, record_text, holds_word)
 }
 
-/// The fraction of `query_keywords` that `counts` finds in the best of the
-/// record text's overlapping chunks, each lowercased.
-fn overlap(
+/// The most of `query_keywords` that `counts` finds in one of the record
+/// text's overlapping chunks, each lowercased.
+fn best_chunk_matches(
     query_keywords: &[String],
     record_text: &str,
     counts: impl Fn(&str, &str) -> bool,
-) -> f32 {
+) -> usize {
     if query_keywords.is_empty() {
-        return 0.0;
+        return 0;
     }
     crate::util::overlapping_chunks(record_text, 1600, 400)
         .into_iter()
         .map(|chunk| {
             let lower = chunk.to_lowercase();
-            let matching = query_keywords
+            query_keywords
                 .iter()
                 .filter(|kw| counts(&lower, kw))
-                .count();
-            matching as f32 / query_keywords.len() as f32
+                .count()
         })
-        .fold(0.0, f32::max)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Whether `word` occurs in `text` as a whole word: with no letter or digit
@@ -774,10 +779,10 @@ mod tests {
     fn a_short_keyword_inside_a_longer_word_is_no_whole_word() {
         let keywords = vec!["db".into(), "migration".into()];
         assert_eq!(
-            keyword_word_overlap(&keywords, "Feedback from the standup about the offsite"),
-            0.0
+            keyword_word_count(&keywords, "Feedback from the standup about the offsite"),
+            0
         );
-        assert_eq!(keyword_word_overlap(&keywords, "DB migration plan"), 1.0);
+        assert_eq!(keyword_word_count(&keywords, "DB migration plan"), 2);
         for (word, inside) in [
             ("ci", "the decision"),
             ("io", "a session"),
@@ -811,7 +816,7 @@ mod tests {
         let keywords = vec!["certification".into(), "complete".into()];
         let text = "I just completed my Data Science certification";
         assert_eq!(keyword_overlap(&keywords, text), 1.0);
-        assert_eq!(keyword_word_overlap(&keywords, text), 0.5);
+        assert_eq!(keyword_word_count(&keywords, text), 1);
         let keywords = vec!["lease".into(), "db".into()];
         assert_eq!(keyword_overlap(&keywords, "release feedback"), 0.0);
         assert_eq!(keyword_overlap(&keywords, "leases, DB-backed"), 1.0);
