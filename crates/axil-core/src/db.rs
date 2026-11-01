@@ -8538,7 +8538,7 @@ impl JoinEvidence<'_> {
     /// keyword.
     fn holds(&self, similarity: f32, text: &str, keywords: &[String]) -> bool {
         let close = similarity > 0.0 && self.vector_floor.is_some_and(|floor| similarity >= floor);
-        close || crate::scoring::keyword_overlap(keywords, text) > 0.0
+        close || crate::scoring::keyword_word_overlap(keywords, text) > 0.0
     }
 }
 

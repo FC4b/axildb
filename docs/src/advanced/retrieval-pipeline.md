@@ -246,7 +246,9 @@ best stored vector it is at least as close to the query as the least close
 record vector search kept, or one of the query's keywords is a whole word of
 its text. Whole words as full-text search's tokenizer splits text, on
 anything but letters and digits: `db` is no word of "feedback", nor `id` of
-"decided" (recall's keyword-overlap signal counts keywords the same way).
+"decided". The keyword-overlap signal every candidate is ranked on counts a
+keyword where a word starts with it: "complete" in "completed", but not
+"lease" in "release".
 "Any positive similarity" is no bar: over a store built from this repository
 (1,657 records, 29 labelled queries), the lowest bge-small cosine between any
 query and any record was 0.32

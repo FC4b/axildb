@@ -458,11 +458,33 @@ pub fn recency_decay(
 /// Uses the multiplicative fusion validated by MemPalace (+1.2% on LongMemEval):
 /// `keyword_overlap = count(matching_keywords) / count(query_keywords)`
 ///
-/// A keyword counts only where it is a whole word of the text (see
-/// [`holds_word`]), as full-text search matches it: `db` is no word of
-/// "feedback", nor `id` of "decided". Matching inside words let a short
-/// keyword count for most texts.
+/// A keyword counts where a word of the text starts with it (see
+/// [`starts_word`]): an inflected form counts ("complete" in "completed",
+/// "pool" in "pools"), which full-text search, unstemmed, does not match,
+/// while a word that only contains the keyword does not ("lease" in
+/// "release", `db` in "feedback"). Whole words only would lose the
+/// inflections, matching anywhere would keep the words that merely contain
+/// it. Whether a record no search found is evidence for the query asks for
+/// whole words: [`keyword_word_overlap`].
 pub fn keyword_overlap(query_keywords: &[String], record_text: &str) -> f32 {
+    overlap(query_keywords, record_text, starts_word)
+}
+
+/// [`keyword_overlap`], with a keyword counting only where it is a whole
+/// word of the text (see [`holds_word`]), as full-text search matches it:
+/// `db` is no word of "feedback", nor `id` of "decided". Matching inside
+/// words lets a short keyword count for most texts.
+pub fn keyword_word_overlap(query_keywords: &[String], record_text: &str) -> f32 {
+    overlap(query_keywords, record_text, holds_word)
+}
+
+/// The fraction of `query_keywords` that `counts` finds in the best of the
+/// record text's overlapping chunks, each lowercased.
+fn overlap(
+    query_keywords: &[String],
+    record_text: &str,
+    counts: impl Fn(&str, &str) -> bool,
+) -> f32 {
     if query_keywords.is_empty() {
         return 0.0;
     }
@@ -472,7 +494,7 @@ pub fn keyword_overlap(query_keywords: &[String], record_text: &str) -> f32 {
             let lower = chunk.to_lowercase();
             let matching = query_keywords
                 .iter()
-                .filter(|kw| holds_word(&lower, kw))
+                .filter(|kw| counts(&lower, kw))
                 .count();
             matching as f32 / query_keywords.len() as f32
         })
@@ -485,6 +507,19 @@ pub fn keyword_overlap(query_keywords: &[String], record_text: &str) -> f32 {
 /// punctuation inside (`auth-token`, `v1.2`) matches where that whole
 /// sequence does.
 pub fn holds_word(text: &str, word: &str) -> bool {
+    occurs_bounded(text, word, true)
+}
+
+/// Whether a word of `text` starts with `word`: it occurs with no letter or
+/// digit right before it. "complete" starts "completed"; "lease" starts no
+/// word of "release". Both are expected lowercase.
+pub fn starts_word(text: &str, word: &str) -> bool {
+    occurs_bounded(text, word, false)
+}
+
+/// Whether `word` occurs in `text` with no letter or digit right before it
+/// and, with `whole`, none right after it either.
+fn occurs_bounded(text: &str, word: &str, whole: bool) -> bool {
     if word.is_empty() {
         return false;
     }
@@ -494,7 +529,9 @@ pub fn holds_word(text: &str, word: &str) -> bool {
         let end = at + word.len();
         let before = text[..at].chars().next_back();
         let after = text[end..].chars().next();
-        if !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric) {
+        if !before.is_some_and(char::is_alphanumeric)
+            && !(whole && after.is_some_and(char::is_alphanumeric))
+        {
             return true;
         }
         // On by one character, not past the match: a word with a border
@@ -734,13 +771,13 @@ mod tests {
     }
 
     #[test]
-    fn a_short_keyword_inside_a_longer_word_does_not_count() {
+    fn a_short_keyword_inside_a_longer_word_is_no_whole_word() {
         let keywords = vec!["db".into(), "migration".into()];
         assert_eq!(
-            keyword_overlap(&keywords, "Feedback from the standup about the offsite"),
+            keyword_word_overlap(&keywords, "Feedback from the standup about the offsite"),
             0.0
         );
-        assert_eq!(keyword_overlap(&keywords, "DB migration plan"), 1.0);
+        assert_eq!(keyword_word_overlap(&keywords, "DB migration plan"), 1.0);
         for (word, inside) in [
             ("ci", "the decision"),
             ("io", "a session"),
@@ -767,6 +804,23 @@ mod tests {
         }
         assert!(!holds_word("anything", ""));
         assert!(!holds_word("x-dbx", "db"));
+    }
+
+    #[test]
+    fn the_keyword_overlap_signal_counts_a_word_a_keyword_starts() {
+        let keywords = vec!["certification".into(), "complete".into()];
+        let text = "I just completed my Data Science certification";
+        assert_eq!(keyword_overlap(&keywords, text), 1.0);
+        assert_eq!(keyword_word_overlap(&keywords, text), 0.5);
+        let keywords = vec!["lease".into(), "db".into()];
+        assert_eq!(keyword_overlap(&keywords, "release feedback"), 0.0);
+        assert_eq!(keyword_overlap(&keywords, "leases, DB-backed"), 1.0);
+        for (word, text) in [("pool", "pools"), ("a-a", "ba-a-a"), ("log", "logging")] {
+            assert!(starts_word(text, word), "{word} in {text:?}");
+        }
+        for (word, text) in [("log", "the catalog"), ("io", "a session"), ("x", "")] {
+            assert!(!starts_word(text, word), "{word} in {text:?}");
+        }
     }
 
     #[test]
