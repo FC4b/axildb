@@ -10125,7 +10125,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             "summary": rr.explanation.summary,
                             "query_class": rr.explanation.query_class,
                         });
-                        // A record no search found: how it joined.
+                        // The searches that found it, or, for a record no
+                        // search found, how it joined.
+                        if !rr.explanation.found_by.is_empty() {
+                            v["explanation"]["found_by"] = json!(rr.explanation.found_by);
+                        }
                         if let Some(via) = &rr.explanation.joined_via {
                             v["explanation"]["joined_via"] = json!(via);
                         }

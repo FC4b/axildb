@@ -115,6 +115,12 @@ pub struct ScoreExplanation {
     /// hit. Skipped from serialization when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined_via: Option<String>,
+    /// The searches that returned the record: `"vector"`, `"fts"` or both,
+    /// in that order. Empty for a record that joined through a link or a
+    /// span (see `joined_via`), and outside recall. Skipped from
+    /// serialization when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub found_by: Vec<String>,
     /// The score without its recency term, summed the same way for every
     /// record: two records that differ only in age get exactly the same
     /// value. Taking recency back out of the final score instead left a
@@ -137,6 +143,7 @@ impl ScoreExplanation {
             query_class: None,
             best_chunk: None,
             joined_via: None,
+            found_by: Vec::new(),
             relevance: None,
         }
     }
@@ -664,6 +671,7 @@ pub fn fuse_signals(
         query_class: None,
         best_chunk: None,
         joined_via: None,
+        found_by: Vec::new(),
         relevance: Some(relevance),
     };
 
@@ -726,15 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn keyword_overlap_uses_matching_chunk_for_long_text() {
-        let keywords = vec!["auth".into(), "timeout".into()];
-        let long_prefix = "noise ".repeat(500);
-        let text = format!("{long_prefix}fixed auth timeout in pool tuning");
-        let overlap = keyword_overlap(&keywords, &text);
-        assert!((overlap - 1.0).abs() < 0.01, "overlap = {overlap}");
-    }
-
-    #[test]
     fn a_short_keyword_inside_a_longer_word_does_not_count() {
         let keywords = vec!["db".into(), "migration".into()];
         assert_eq!(
@@ -768,6 +767,15 @@ mod tests {
         }
         assert!(!holds_word("anything", ""));
         assert!(!holds_word("x-dbx", "db"));
+    }
+
+    #[test]
+    fn keyword_overlap_uses_matching_chunk_for_long_text() {
+        let keywords = vec!["auth".into(), "timeout".into()];
+        let long_prefix = "noise ".repeat(500);
+        let text = format!("{long_prefix}fixed auth timeout in pool tuning");
+        let overlap = keyword_overlap(&keywords, &text);
+        assert!((overlap - 1.0).abs() < 0.01, "overlap = {overlap}");
     }
 
     #[test]

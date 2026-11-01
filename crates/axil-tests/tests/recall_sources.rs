@@ -295,3 +295,50 @@ fn ask_with_a_strategy_list_is_recall_under_that_mask() {
         }
     }
 }
+
+#[test]
+fn ask_names_the_sources_each_result_and_the_answer_owe_something_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owed.axil");
+    seed(&path);
+    let db = open(&path, ALL_ENGINES);
+    let order = ["vector", "fts", "graph", "time"];
+
+    // One source on: every result came from it, and it is all the answer
+    // owes anything to.
+    for only in ["vector", "fts"] {
+        let asked = axil_indexer::ask_with_strategies(&db, "retry hosts", 5, &[only]).unwrap();
+        assert!(!asked.results.is_empty(), "{only}");
+        for result in &asked.results {
+            assert_eq!(result["strategy"], only, "{only}");
+        }
+        assert_eq!(asked.strategies_used, vec![only]);
+    }
+
+    // Every source on, a query that names no span: `time` gave nothing, so
+    // it is not listed, and the list is what the results name.
+    let asked = axil_indexer::ask_with_strategies(&db, "retry hosts", 5, &["recall"]).unwrap();
+    assert!(!asked.results.is_empty());
+    let mut named: Vec<&str> = Vec::new();
+    for result in &asked.results {
+        let label = result["strategy"].as_str().unwrap();
+        for name in label.split('+') {
+            assert!(order[..3].contains(&name), "{label}");
+            if !named.contains(&name) {
+                named.push(name);
+            }
+        }
+    }
+    named.sort_by_key(|n| order.iter().position(|o| o == n));
+    assert_eq!(asked.strategies_used, named);
+
+    // `time` alone, a query naming a span: the span's records, owed to it.
+    // (`ask` recalls at the real clock, so the span names dates.)
+    let asked =
+        axil_indexer::ask_with_strategies(&db, "anything in April 2026", 5, &["time"]).unwrap();
+    assert!(!asked.results.is_empty());
+    for result in &asked.results {
+        assert_eq!(result["strategy"], "time");
+    }
+    assert_eq!(asked.strategies_used, vec!["time"]);
+}

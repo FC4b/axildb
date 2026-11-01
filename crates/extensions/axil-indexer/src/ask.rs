@@ -595,20 +595,61 @@ pub fn ask_with_strategies<S: AsRef<str>>(
         sources,
         ..recall_config()
     };
-    let results: Vec<Value> = db
-        .recall(query, top_k, Some(config))?
+    let recalled = db.recall(query, top_k, Some(config))?;
+    let results: Vec<Value> = recalled
         .iter()
-        .map(|r| record_to_value(&r.record, r.score, "recall"))
+        .map(|r| record_to_value(&r.record, r.score, &owed_to(r).join("+")))
         .collect();
     let tokens: usize = results.iter().map(token::estimate_json_tokens).sum();
+    // The sources the answer owes something to, in the list's order: one
+    // the list turned on that neither found nor scored a result is left out.
+    let used: Vec<String> = sources
+        .names()
+        .into_iter()
+        .filter(|name| recalled.iter().any(|r| owed_to(r).contains(name)))
+        .map(String::from)
+        .collect();
     Ok(AskResult {
         intent: QueryIntent::Combined,
         query: query.to_string(),
         results,
         tokens,
-        strategies_used: sources.names().into_iter().map(String::from).collect(),
+        strategies_used: used,
         plan: None,
     })
+}
+
+/// The sources of a strategy list a recall result owes something to, named
+/// as the list names them: the searches that returned it (`vector`, `fts`);
+/// `graph` when it joined through a link, or a link to an entity the query
+/// names scored it; `time` when it joined for being inside the span the
+/// query names, or the span or point in time boosted it.
+fn owed_to(result: &axil_core::scoring::RecallResult) -> Vec<&'static str> {
+    let explanation = &result.explanation;
+    let signal = |name: &str| {
+        explanation
+            .signals
+            .iter()
+            .any(|(n, v)| n == name && *v > 0.0)
+    };
+    let found = |name: &str| explanation.found_by.iter().any(|s| s == name);
+    let joined = explanation.joined_via.as_deref();
+    [
+        ("vector", found("vector")),
+        ("fts", found("fts")),
+        (
+            "graph",
+            joined == Some("graph") || signal("graph_proximity"),
+        ),
+        (
+            "time",
+            joined == Some("window") || signal("temporal_proximity"),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, owed)| *owed)
+    .map(|(name, _)| name)
+    .collect()
 }
 
 /// [`ask`] without a strategy list, [`ask_with_strategies`] with one, on a
@@ -962,20 +1003,22 @@ mod tests {
         assert_eq!(ids(&serial), ids(&parallel));
     }
 
-    /// A strategy list is a mask over recall; the list's sources are what
-    /// the result says it used.
+    /// A strategy list is a mask over recall; the result lists only the
+    /// sources the answer owes something to (the integration tests attach
+    /// engines and check the names).
     #[test]
     fn a_strategy_list_answers_with_recall() {
         let dir = tempfile::tempdir().unwrap();
         let db = Axil::open(dir.path().join("mask.axil")).build().unwrap();
         db.insert("decisions", json!({ "summary": "auth token refresh" }))
             .unwrap();
+        // No engines attached: recall has nothing to search, and no source
+        // the lists turn on gave anything.
         let masked = ask_with_strategies(&db, "auth token", 3, &["fts"]).unwrap();
-        assert_eq!(masked.strategies_used, vec!["fts"]);
-        // No engines attached: recall has nothing to search.
         assert!(masked.results.is_empty());
+        assert!(masked.strategies_used.is_empty());
         let all = ask_with_strategies(&db, "auth token", 3, &["recall"]).unwrap();
-        assert_eq!(all.strategies_used, vec!["vector", "fts", "graph", "time"]);
+        assert!(all.strategies_used.is_empty());
     }
 
     #[test]

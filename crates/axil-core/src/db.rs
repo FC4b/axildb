@@ -5793,6 +5793,14 @@ impl Axil {
 
             explanation.query_class = Some(query_class.tag());
             explanation.joined_via = candidate.joined.map(|via| via.name().to_string());
+            explanation.found_by = [
+                (candidate.vector_hit, "vector"),
+                (candidate.fts_rank.is_some(), "fts"),
+            ]
+            .into_iter()
+            .filter(|(found, _)| *found)
+            .map(|(_, name)| name.to_string())
+            .collect();
 
             scored_results.push(crate::scoring::RecallResult {
                 record,
@@ -9170,6 +9178,7 @@ mod tests {
                 query_class: None,
                 best_chunk: None,
                 joined_via: None,
+                found_by: Vec::new(),
                 relevance: None,
             },
         }
@@ -9659,6 +9668,7 @@ mod tests {
                     query_class: None,
                     best_chunk: None,
                     joined_via: None,
+                    found_by: Vec::new(),
                     relevance: None,
                 },
             })
