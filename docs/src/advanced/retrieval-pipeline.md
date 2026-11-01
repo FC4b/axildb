@@ -228,10 +228,10 @@ rerank pool); below, *pool* is that size.
   by stored vector, then first in recall's candidate order: vector rank, then
   full-text rank), up to the pool, each scored on its own best stored vector
   as vector search would score it. The same ten are the seeds graph proximity
-  above is measured to. Of each hit's links, entity rows left out (the entity
-  key index lists them), up to the 20,000 newest are looked at, and the 200
-  closest to the query by their own stored vector go on (the newest 200
-  without a query vector).
+  above is measured to. Of each hit's links, up to the 20,000 newest are
+  looked at, and the 200 closest to the query by their own stored vector (the
+  newest 200 without a query vector) that are not entity rows go on; the
+  entity key index is asked about those links only, not every link of a hub.
 - **The span a query names** (with the time-series index): the records stored
   inside it, of the tables recall can return, up to the pool: the closest to
   the query of its 20,000 newest. They join only when the searches found
@@ -240,8 +240,8 @@ rerank pool); below, *pool* is that size.
   record whose `event_time` falls in the span joins only if a search reaches
   it.
 
-Of the records a link or the span reached, recall reads at most 2,000,
-closest first. One joins only when
+Of the records a link or the span reached, recall reads at most four for
+each it wants (320 for the pool of 80), closest first. One joins only when
 the query has evidence for it, measured against the weakest hit each search
 kept: by its best stored vector it is at least as close to the query as the
 least close record vector search kept, or it holds as many of the query's

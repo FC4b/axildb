@@ -39,7 +39,7 @@ const GRAPH_SEEDS: usize = 10;
 /// when it adds the span's records to its candidates. A bound on one query's
 /// work for a span as wide as the store, not a tuned value: each costs a
 /// cosine against its stored vector, and only the closest are read (see
-/// [`JOINED_READ_MAX`]).
+/// [`JOINED_READS_PER_WANTED`]).
 const WINDOW_SCAN_MAX: usize = 20_000;
 
 /// Links of one graph seed recall looks at when it adds the records linked
@@ -58,10 +58,13 @@ const LINKS_PER_SEED: usize = 200;
 /// graph link or a span reached.
 const JOINED_READ_BATCH: usize = 64;
 
-/// Records recall reads, at most, of those a graph link or a span reached,
-/// closest to the query first: reading a record costs far more than a
-/// cosine. As many as ten seeds' [`LINKS_PER_SEED`]; not a tuned value.
-const JOINED_READ_MAX: usize = 2_000;
+/// Records recall reads, at most, for each record it wants to join of those
+/// a graph link or a span reached, closest to the query first: reading a
+/// record costs far more than a cosine. When few of the records reached
+/// have evidence, recall reads up to this bound without filling its share:
+/// with a fixed 2,000, a span as wide as a 5,000-record probe store spent
+/// 3.9 ms of its 12.4 ms in reads. Not a tuned value.
+const JOINED_READS_PER_WANTED: usize = 4;
 
 /// Table-name prefix of the code index: proxies, file / module / project
 /// summaries and the code-ref reverse index. Its writers embed rows into the
@@ -8293,12 +8296,12 @@ impl Axil {
     }
 
     /// Recall's graph candidates: the records one link away from `seeds`
-    /// (see [`graph_seeds`]). Of each seed's links, those outside `pool` that
-    /// the entity key index does not list as entity rows are looked at, up to
-    /// its [`LINK_SCAN_PER_SEED`] newest; the [`LINKS_PER_SEED`] closest to
-    /// the query by stored vector go on (the newest without a query vector),
-    /// and of those, closest first, the first `want` the query has evidence
-    /// for join (see [`Axil::admit_joined`]).
+    /// (see [`graph_seeds`]). Of each seed's links, those outside `pool` are
+    /// looked at, up to its [`LINK_SCAN_PER_SEED`] newest; the
+    /// [`LINKS_PER_SEED`] closest to the query by stored vector (the newest
+    /// without a query vector) that the entity key index does not list as
+    /// entity rows go on, and of those, closest first, the first `want` the
+    /// query has evidence for join (see [`Axil::admit_joined`]).
     fn recall_graph_hits(
         &self,
         gi: &dyn GraphIndex,
@@ -8311,41 +8314,55 @@ impl Axil {
         let mut seen = std::collections::HashSet::new();
         let mut linked = Vec::new();
         for seed in seeds {
-            let links: Vec<RecordId> = gi
+            let mut links: Vec<RecordId> = gi
                 .neighbors(seed.clone(), None, Direction::Both)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|id| !pool.contains_key(id) && seen.insert(id.clone()))
                 .collect();
-            let mut links = self.without_entity_rows(links);
             if links.len() > LINK_SCAN_PER_SEED {
                 links.sort_unstable_by(|a, b| b.cmp(a));
                 links.truncate(LINK_SCAN_PER_SEED);
             }
             let mut neighbours = self.with_own_similarity(links, evidence.query_vec);
             neighbours.sort_by(closest_then_newest);
-            neighbours.truncate(LINKS_PER_SEED);
-            linked.extend(neighbours);
+            linked.extend(self.first_not_entity_rows(neighbours, LINKS_PER_SEED));
         }
         linked.sort_by(closest_then_newest);
         self.admit_joined(&linked, evidence, cfg, true, want)
     }
 
-    /// `ids` without those the entity key index lists as `_entities` rows,
-    /// which recall never returns: a seed's links are mostly the entities it
-    /// mentions, and they would fill its share of the links looked at. Kept
-    /// whole when the index cannot answer; [`Axil::admit_joined`] still
-    /// reads and checks every record.
-    fn without_entity_rows(&self, ids: Vec<RecordId>) -> Vec<RecordId> {
-        match self.storage.listed_entity_rows(&ids) {
-            Ok(listed) if listed.len() == ids.len() => ids
-                .into_iter()
-                .zip(listed)
-                .filter(|(_, entity)| !entity)
-                .map(|(id, _)| id)
-                .collect(),
-            _ => ids,
+    /// The first `keep` of `ordered` that the entity key index does not list
+    /// as `_entities` rows, which recall never returns: a seed's links are
+    /// mostly the entities it mentions, and they would fill its share of the
+    /// links looked at. The index is asked `keep` links at a time and only
+    /// until `keep` are found, so a hub's links cost about `keep` lookups,
+    /// not one each. Kept whole where the index cannot answer;
+    /// [`Axil::admit_joined`] still reads and checks every record.
+    fn first_not_entity_rows(
+        &self,
+        ordered: Vec<(RecordId, f32)>,
+        keep: usize,
+    ) -> Vec<(RecordId, f32)> {
+        let mut kept = Vec::with_capacity(keep.min(ordered.len()));
+        for chunk in ordered.chunks(keep.max(1)) {
+            let ids: Vec<RecordId> = chunk.iter().map(|(id, _)| id.clone()).collect();
+            match self.storage.listed_entity_rows(&ids) {
+                Ok(listed) if listed.len() == ids.len() => kept.extend(
+                    chunk
+                        .iter()
+                        .zip(listed)
+                        .filter(|(_, entity)| !entity)
+                        .map(|(link, _)| link.clone()),
+                ),
+                _ => kept.extend_from_slice(chunk),
+            }
+            if kept.len() >= keep {
+                kept.truncate(keep);
+                break;
+            }
         }
+        kept
     }
 
     /// Recall's time-window candidates: records stored inside `range` (the
@@ -8391,7 +8408,8 @@ impl Axil {
     /// similarity to the query by its best stored vector, the way vector
     /// search would have scored it, and the list comes back closest first,
     /// equals in the order given. Records are read a batch per transaction,
-    /// only until `want` have joined, and no more than [`JOINED_READ_MAX`].
+    /// only until `want` have joined, and no more than
+    /// [`JOINED_READS_PER_WANTED`] for each wanted.
     fn admit_joined(
         &self,
         ordered: &[(RecordId, f32)],
@@ -8401,7 +8419,8 @@ impl Axil {
         want: usize,
     ) -> Result<Vec<(RecordId, Record, f32)>> {
         let mut admitted = Vec::new();
-        let readable = &ordered[..ordered.len().min(JOINED_READ_MAX)];
+        let reads = want.saturating_mul(JOINED_READS_PER_WANTED);
+        let readable = &ordered[..ordered.len().min(reads)];
         for batch in readable.chunks(JOINED_READ_BATCH) {
             let ids: Vec<RecordId> = batch.iter().map(|(id, _)| id.clone()).collect();
             let records = self.storage.get_many(&ids)?;
