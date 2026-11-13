@@ -267,8 +267,9 @@ are enough depends on the source:
 - **The span**: as many as the search hit inside the span holding the
   most, of the hits recall can return that pass its filters; every keyword
   when none of those holds one (they matched on meaning alone). A query
-  whose words only name the span ("what did we do last week") has no
-  keywords, and every record inside qualifies, closest first.
+  whose every word is a stop word once the phrase naming the span is taken
+  out ("what did we do last week") has no keywords, and every record
+  inside qualifies, closest first (scenario `keywordless-span`).
 
 One keyword is no bar for a span: with 300 old notes holding "auth" and
 "fix", a fresh "quick fix for the flaky test" holds "fix" and joined the
@@ -283,13 +284,40 @@ search lists hold every keyword, as it matches any of them (scenario
 (`filtered-out-hit`). The hit holding the most, not the fewest: where one
 fresh hit inside holds "auth" alone, the fewest is one keyword, and the
 fresh notes holding "fix" joined and, with full-text search alone, pushed
-the answer out (`weak-hit-in-span`). The cost is a record inside the span
-that holds fewer keywords than the best hit there: it joins only by its
-vector. The count is not weighted by how rare a keyword is (the search
-index hands out no term weights): where the best hit inside holds one rare
-keyword, a record holding one common keyword clears the bar, and where it
-holds a rare and a common one, a record holding the rare one alone does
-not.
+the answer out (`weak-hit-in-span`). The count is not weighted by how rare
+a keyword is (the search index hands out no term weights): where the best
+hit inside holds one rare keyword, a record holding one common keyword
+clears the bar, and where it holds a rare and a common one, a record
+holding the rare one alone does not. Nor does the hit holding the most help
+where the only hit inside the span holds one common keyword and neither
+search reaches the answer: the bar is one keyword, and the fresh records
+holding the common one join (scenario `only-weak-hit-inside`: the only hit
+inside is a fresh note "auth", and with full-text search four fresh "quick
+fix" notes are in the top 5 and the answer is 8th). Every bar measured so
+far does the same there.
+
+The cost is a record inside the span that holds fewer keywords than the
+best hit there. It can join only by its vector, and in practice it does
+not: vector search keeps the records nearest the query, so a record it did
+not keep is less similar than the least similar it kept, unless the
+approximate index passed the record over. Measured against a bar of the
+fewest keywords any full-text hit holds:
+
+- Over the repository eval's 13 span queries, that bar let 182 records
+  join through the span into the top 80, two of them relevant (at #48 and
+  #50); this bar lets 2 join, neither relevant. The top 20 of the
+  unfiltered lists is the same under both.
+- A table filter lifts the joined tail into view. Over the same 13 queries
+  and 4 more phrasings, with `--table commits` or `--table docs` at top 10
+  and top 20, that bar put a span-joined record into a list 31 times,
+  never a relevant one; this bar, 2 times. `axil boot --topic` filters by
+  table the same way, recalling 8 times as many records as a section shows
+  (at least 40) and keeping that section's table, so a joined tail can
+  reach a topic's boot sections too (reasoned from the code, not
+  measured).
+- Where the answer inside the span holds two of three keywords, beyond both
+  searches' reach, and the hit inside holds all three, the answer went
+  from 2nd to out of the top 20 (scenario `two-of-three-beyond-reach`).
 
 "Any positive similarity" is no bar: over a store built from this repository
 (1,657 records, 29 labelled queries), the lowest bge-small cosine between any
@@ -305,11 +333,19 @@ A link or a date alone is no evidence; without it a joined record has no
 relevance to rank on, and its recency would put it over the hits that matched
 (most of all without a query vector: no vector store, the `vector` source
 masked off, an embedder that failed to load). The one exception: when the
-searches found nothing at all, the span's records are the answer and join
-without evidence. A question about a span ("what happened in March", or the
-`time` source alone) has no words a record must hold, and keywords no
-search matched would shut out every record. Either way only records recall
-could find by searching join: rows with text, of user tables and of the
+searches found nothing at all (the `time` source alone, or full-text search
+alone matching none of the query's keywords), the span's records are the
+answer and join without evidence, as keywords no search matched would shut
+out every record. Only then, or when every word of the question is a stop
+word, is a span's bar none. "What happened in March" keeps "happened" as a
+keyword, and with a vector index vector search always returns hits: where
+one lies inside March, the bar is that one keyword, which records seldom
+hold, and the rest of March would join only by its vector, which, as above,
+it does not (scenario `one-keyword-no-hit-holds`). Counting only the query
+keywords some search hit holds would give such a question the bar of none;
+recall does not, and that is a known limit, not measured. Whatever the bar,
+only records recall could find by searching join: rows with text, of user
+tables and of the
 internal tables recall embeds (dependency docs, checkpoints), never entity
 rows, code-index rows or recall units, and only those that pass recall's
 scope, confidence and importance filters.

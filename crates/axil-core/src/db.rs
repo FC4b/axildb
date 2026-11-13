@@ -5703,11 +5703,13 @@ impl Axil {
         // inside it (see `window_keyword_bar`). When everything they found
         // lies outside it, the span is set aside below and relevance alone
         // decides; records joined only for being inside the span would decide
-        // instead. When the searches found nothing at all, the span's records
-        // are the answer, evidence or not: a question about a span ("what
-        // happened in March", the `time` source alone) has no words a record
-        // must hold, and keywords no search matched would shut out every
-        // record.
+        // instead. When the searches found nothing at all (the `time` source
+        // alone, or full-text search alone matching none of the keywords),
+        // the span's records are the answer, evidence or not: keywords no
+        // search matched would shut out every record. Not so "what happened
+        // in March" with a vector index: vector search returns hits and
+        // "happened" is a keyword, so where a hit lies inside March the bar
+        // is that one word.
         if let (Some(range), Some(tsi)) = (span, self.timeseries_index.as_ref()) {
             if searched_nothing || searched_inside {
                 let span_evidence = JoinEvidence {
@@ -8596,10 +8598,12 @@ impl JoinEvidence<'_> {
 /// span holding the most, of the hits recall can return that pass its
 /// filters. Every keyword where none of them holds one (those inside
 /// matched on meaning alone, or recall could not return them). A query
-/// whose words only name the span has no keywords, and then every record
-/// inside qualifies, closest first. Asked only when the searches found
-/// something inside the span; when they found nothing at all, recall takes
-/// the span's records without a bar.
+/// whose every word is a stop word once the span's phrase is out has no
+/// keywords, and then every record inside qualifies, closest first; one
+/// with a keyword no hit inside holds ("what happened in March", where
+/// vector search found something in March) gets a bar of one. Asked only
+/// when the searches found something inside the span; when they found
+/// nothing at all, recall takes the span's records without a bar.
 ///
 /// Only the hits inside the span are a measure of what the span holds, and
 /// only those recall could return: a bar taken from every full-text hit was
@@ -8610,10 +8614,17 @@ impl JoinEvidence<'_> {
 /// record holding that keyword join and, lifted by recency, push out the
 /// answer, though the searches' own find holds every keyword (probe
 /// scenario `weak-hit-in-span`). The cost is a record inside the span that
-/// holds fewer keywords than the best hit there: it joins only by its
-/// vector. The bar is a count, not weighted by how rare each keyword is:
-/// the search index hands out no term weights, and the count needs nothing
-/// but the hits.
+/// holds fewer keywords than the best hit there: it can join only by its
+/// vector, and in practice does not, as vector search keeps the records
+/// nearest the query and one it did not keep is less similar than the
+/// least similar it kept, unless the approximate index passed it over. On
+/// the repository eval, against the fewest keywords a full-text hit holds,
+/// that dropped 180 of 182 span joins in the top 80, the two relevant ones
+/// (at #48 and #50) among them. Where the only hit inside holds one common
+/// keyword, the bar is one and fresh records holding that keyword still
+/// join (probe scenario `only-weak-hit-inside`). The bar is a count, not
+/// weighted by how rare each keyword is: the search index hands out no
+/// term weights, and the count needs nothing but the hits.
 fn window_keyword_bar(
     pool: &std::collections::HashMap<RecordId, RecallCandidate>,
     range: &crate::temporal::TimeRange,
