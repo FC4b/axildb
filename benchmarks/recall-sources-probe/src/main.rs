@@ -13,8 +13,8 @@
 //!   of three words); and, ranked in the top 20, the only hit inside the
 //!   span holding one common word, an answer holding two of three words
 //!   beyond both searches' reach, span questions without a keyword or with
-//!   one no hit holds, and a hub hit linked to fresh records holding the
-//!   common query word.
+//!   one no hit holds, and a hub hit holding both query words or only the
+//!   common one, linked to fresh records holding the common one.
 //! - `bge` (feature `bge`): the same questions under bge-small, whose
 //!   cosines between unrelated texts are far from 0.
 //! - `edges` (feature `edges`): the index calls recall's sources use, at
@@ -1553,7 +1553,10 @@ type HubStore = (&'static str, fn(&Axil, DateTime<Utc>));
 
 const HUB_STORES: [HubStore; 2] = [
     ("hub-common-word", hub_common_word_store),
-    ("hub-holding-one-common-word", hub_one_common_word_store),
+    (
+        "hub-holding-only-the-common-word",
+        hub_only_common_word_store,
+    ),
 ];
 
 /// 300 old notes holding both words, the answer, and the hub "auth fix
@@ -1563,25 +1566,22 @@ fn hub_common_word_store(db: &Axil, now: DateTime<Utc>) {
     hub_with_fresh_links(db, now, "auth fix session");
 }
 
-/// Five old notes holding both words, 300 holding "auth" alone and 300
-/// "fix" alone, the answer, and the hub "fix session", which holds "fix"
-/// alone: a seed that holds one common query word.
-fn hub_one_common_word_store(db: &Axil, now: DateTime<Utc>) {
+/// 300 old notes holding "fix" alone, two holding both words, the answer,
+/// and the hub "fix session", which holds "fix" alone. Few records hold
+/// "auth", so the hub is among the strongest hits: a seed holding only the
+/// common query word, whose fresh links hold as many words as it does.
+fn hub_only_common_word_store(db: &Axil, now: DateTime<Utc>) {
     let mut v = Vec::new();
-    for i in 0..5 {
-        v.push((
-            json!({"summary": format!("auth fix note {i} for the login service")}),
-            now - Duration::days(100 + i as i64),
-        ));
-    }
     for i in 0..300 {
-        v.push((
-            json!({"summary": format!("auth login note {i}")}),
-            now - Duration::days(100 + (i % 100) as i64),
-        ));
         v.push((
             json!({"summary": format!("fix build {i}")}),
             now - Duration::days(100 + (i % 100) as i64),
+        ));
+    }
+    for i in 0..2 {
+        v.push((
+            json!({"summary": format!("auth fix note {i} for the login service")}),
+            now - Duration::days(100),
         ));
     }
     db.insert_batch_at("notes", v).unwrap();
