@@ -1040,6 +1040,99 @@ fn one_common_query_word_is_no_evidence_where_the_search_found_records_with_all(
     }
 }
 
+/// Each result's summary and the way it joined, for assertion messages.
+fn joins(results: &[axil_core::RecallResult]) -> Vec<(String, Option<String>)> {
+    results
+        .iter()
+        .map(|r| {
+            (
+                r.record.data["summary"].as_str().unwrap_or("").to_string(),
+                r.explanation.joined_via.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_link_from_a_hit_joins_on_one_query_word_where_every_hit_holds_all() {
+    // 200 old hits hold all three words; the record linked to the best hit
+    // holds two. Measured against the hits, it was no evidence, though the
+    // link from a hit that passed the filters relates it to the query.
+    let dir = tempfile::tempdir().unwrap();
+    let fts_graph = dir.path().join("link-fts-graph.axil");
+    let vec_graph = dir.path().join("link-vec-graph.axil");
+    let every = dir.path().join("link-every.axil");
+    let stores = [
+        (
+            "full-text and graph",
+            Axil::open(&fts_graph)
+                .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&fts_graph).unwrap()))
+                .with_graph_index(Arc::new(GraphEngine::open(&fts_graph).unwrap()))
+                .build()
+                .unwrap(),
+        ),
+        (
+            "vectors and graph",
+            Axil::open(&vec_graph)
+                .with_vector_index(Box::new(
+                    VectorEngine::open(&vec_graph, WORDS_DIMS).unwrap(),
+                ))
+                .with_embedder(Box::new(Words))
+                .with_graph_index(Arc::new(GraphEngine::open(&vec_graph).unwrap()))
+                .build()
+                .unwrap(),
+        ),
+        (
+            "every engine",
+            Axil::open(&every)
+                .with_vector_index(Box::new(VectorEngine::open(&every, WORDS_DIMS).unwrap()))
+                .with_embedder(Box::new(Words))
+                .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&every).unwrap()))
+                .with_graph_index(Arc::new(GraphEngine::open(&every).unwrap()))
+                .build()
+                .unwrap(),
+        ),
+    ];
+    let now = Utc::now();
+    for (engines, db) in &stores {
+        let hits: Vec<_> = (0..200)
+            .map(|i| {
+                let filler: Vec<String> = (0..20).map(|k| format!("f{i}y{k}")).collect();
+                (
+                    json!({ "summary": format!("connection pool timeout {}", filler.join(" ")) }),
+                    now - Duration::days(1000),
+                )
+            })
+            .collect();
+        db.insert_batch_at("notes", hits).unwrap();
+        let best = db
+            .insert_at(
+                "decisions",
+                json!({"summary": "connection pool timeout"}),
+                now - Duration::days(1000),
+            )
+            .unwrap();
+        let linked = db
+            .insert_at(
+                "context",
+                json!({ "summary": "pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit" }),
+                now,
+            )
+            .unwrap();
+        db.relate(&best.id, "relates_to", &linked.id, None).unwrap();
+        let results = db
+            .recall("connection pool timeout", 5, Some(no_qtc()))
+            .unwrap();
+        let joined = results.iter().find(|r| r.record.id == linked.id);
+        assert_eq!(
+            joined.and_then(|r| r.explanation.joined_via.as_deref()),
+            Some("graph"),
+            "{engines}: {:?}",
+            joins(&results)
+        );
+    }
+}
+
 #[test]
 fn a_span_the_searches_found_nothing_in_adds_nothing() {
     use chrono::TimeZone;
@@ -1327,7 +1420,7 @@ fn entity_rows_take_no_place_among_a_seeds_links() {
         .unwrap();
     let now = Utc::now();
     // Old full-text hits enough to fill the search's 160 places ahead of a
-    // record that holds the query's words among many more.
+    // record that holds one query word among many.
     let distractors: Vec<_> = (0..170)
         .map(|i| {
             (
@@ -1345,15 +1438,10 @@ fn entity_rows_take_no_place_among_a_seeds_links() {
         )
         .unwrap();
     // Linked first, so older than every entity row below; out of the
-    // search's reach, its text longer than every hit's. It holds every
-    // query word, as the search's weakest hit does: fewer would be no
-    // evidence while the search found records holding them all.
+    // search's reach. It holds one query word ("pool"), which is enough for
+    // a link from a search hit, while every hit holds all three.
     let linked = db
-        .insert_at(
-            "context",
-            json!({ "summary": format!("connection pool timeout: {FAINT_MATCH}") }),
-            now,
-        )
+        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
         .unwrap();
     db.relate(&hit.id, "relates_to", &linked.id, None).unwrap();
     // Built, as the first entity lookup of an insert builds it.

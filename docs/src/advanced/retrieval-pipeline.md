@@ -264,7 +264,12 @@ time index only, the fresh notes joined the span on "fix" beside the
 answer, where vector search had kept the old notes holding both words.
 The count is not weighted by how rare a keyword is: where the weakest hit
 holds one rare keyword, a record holding one common keyword still clears
-the bar.
+the bar. That count is the bar for a record the span reached; one a graph
+link reached needs one keyword. Its seed is a search hit that passed
+recall's filters, so the link already relates it to what the query found:
+measured against the hits, a record linked to the best of 200 hits holding
+all of "connection pool timeout" did not join on two of the three words
+(scenario `hub-link-two-of-three`).
 "Any positive similarity" is no bar: over a store built from this repository
 (1,657 records, 29 labelled queries), the lowest bge-small cosine between any
 query and any record was 0.32

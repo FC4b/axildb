@@ -5659,15 +5659,29 @@ impl Axil {
         // search reached it. Only those the query has evidence for (see
         // `admit_joined`): a link alone is no evidence, and a record without
         // any would be ranked on recency, over the hits that matched. Each is
-        // scored on its own signals, like any other candidate.
-        let evidence = JoinEvidence {
+        // scored on its own signals, like any other candidate. A link from
+        // a seed, a search hit that passed recall's filters, already relates
+        // the record to what the query found, so one whole query word on it
+        // is enough (see `JoinEvidence::keyword_bar`).
+        let link_evidence = JoinEvidence {
+            query_vec: query_vec.as_deref(),
+            vector_floor,
+            keyword_bar: 1,
+        };
+        let span_evidence = JoinEvidence {
             query_vec: query_vec.as_deref(),
             vector_floor,
             keyword_bar: keyword_bar(&candidates, &cfg.query_keywords),
         };
         if let (true, Some(gi)) = (sources.graph, self.graph_index.as_ref()) {
-            let linked =
-                self.recall_graph_hits(gi.as_ref(), &seeds, &candidates, &evidence, &cfg, fetch_k)?;
+            let linked = self.recall_graph_hits(
+                gi.as_ref(),
+                &seeds,
+                &candidates,
+                &link_evidence,
+                &cfg,
+                fetch_k,
+            )?;
             for (rank, (id, record, vector_score)) in linked.into_iter().enumerate() {
                 candidates.entry(id).or_insert(RecallCandidate {
                     record,
@@ -5696,7 +5710,7 @@ impl Axil {
                     tsi.as_ref(),
                     &range,
                     &candidates,
-                    &evidence,
+                    &span_evidence,
                     &cfg,
                     !searched_nothing,
                     fetch_k,
@@ -8533,36 +8547,37 @@ impl Axil {
 }
 
 /// What a record a graph link or a span reached is measured against before
-/// it joins recall's candidates (see [`Axil::admit_joined`]): the weakest
-/// hit each search kept, measured the way the record is.
+/// it joins recall's candidates (see [`Axil::admit_joined`]).
 struct JoinEvidence<'a> {
     /// The query's embedding, when vector search ran.
     query_vec: Option<&'a [f32]>,
     /// The similarity of the least similar record vector search kept; `None`
     /// when it kept none (or did not run).
     vector_floor: Option<f32>,
-    /// The fewest query keywords a full-text hit holds as whole words, or a
-    /// vector hit without full-text search (see [`keyword_bar`]); at least
-    /// 1.
+    /// How many of the query's keywords a record must hold as whole words to
+    /// join on keywords: one for a graph link, whose seed is a search hit
+    /// that passed recall's filters, so the link already relates the record
+    /// to what the query found; for a span, the fewest a full-text hit
+    /// holds, or a vector hit without full-text search (see
+    /// [`keyword_bar`]), at least 1.
     keyword_bar: usize,
 }
 
 impl JoinEvidence<'_> {
     /// Whether the query has evidence for a record with this similarity (by
     /// its best stored vector) and this searchable text: it is as close to
-    /// the query as a record vector search kept, or it holds as many of
-    /// `keywords` as whole words as a record full-text search kept (vector
-    /// search, without full-text search).
+    /// the query as a record vector search kept, or it holds
+    /// [`JoinEvidence::keyword_bar`] of `keywords` as whole words.
     ///
-    /// Both bars are relative to what the search kept, not absolute. Under
-    /// a real embedding model every text has a clearly positive cosine to
-    /// every query (0.32 at the lowest for bge-small over the repository
-    /// eval store, unrelated text 0.36 to 0.52), so "not orthogonal"
-    /// admitted every record a link or a span reached. And one keyword, a
-    /// common one ("fix"), admitted every fresh record that held it while
-    /// full-text search (or vector search, without it) had filled its list
-    /// with records holding every keyword; recency then lifted them over
-    /// the answer. As vector search
+    /// The vector bar and a span's keyword bar are relative to what the
+    /// searches kept, not absolute. Under a real embedding model every text
+    /// has a clearly positive cosine to every query (0.32 at the lowest for
+    /// bge-small over the repository eval store, unrelated text 0.36 to
+    /// 0.52), so "not orthogonal" admitted every record a link or a span
+    /// reached. And one keyword, a common one ("fix"), admitted every fresh
+    /// record in a span that held it while full-text search (or vector
+    /// search, without it) had filled its list with records holding every
+    /// keyword; recency then lifted them over the answer. As vector search
     /// keeps the nearest vectors, a record that clears the floor is one its
     /// approximate index passed over; most records join on keywords.
     fn holds(&self, similarity: f32, text: &str, keywords: &[String]) -> bool {
@@ -8576,6 +8591,8 @@ impl JoinEvidence<'_> {
 /// [`JoinEvidence::holds`] counts them. Where no full-text hit holds any (no
 /// full-text engine, or it found nothing), the fewest a vector hit holds;
 /// 1 when no hit of either search holds any, or the query has no keywords.
+/// The bar for a record a span reached; one a graph link reached needs one
+/// keyword.
 ///
 /// A hit holding none of them matched on what keywords leave out (a stop
 /// word, another field, meaning alone) and sets no bar: counted, it would
