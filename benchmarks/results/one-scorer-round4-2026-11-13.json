@@ -1,0 +1,4271 @@
+{
+ "what": "Round 4 of the one-scorer review: what a record a span or a graph link reached is measured against before it joins. base = ffed2c5, a601bd2 = the round-3 head, head = this round's (its CLI, LongMemEval harness and probe were built from a WIP tree whose crates/ and benchmarks/ equal 1915902's), head-fewest = the head with the span bar from the weakest in-span hit instead of the strongest (span-bar-fewest.patch; probe and repository eval).",
+ "builds": {
+  "base": {
+   "commit": "ffed2c5",
+   "what": "branch base",
+   "probe_sha256": "c656c250929d952d743cc42cf946140f88223b64da5dc5442742e129e442d388",
+   "cli_sha256": "e5e0ea2dba2ddb5663ec5f8a499eb6cb75dae320885fc83dfa4ba54d3d335251"
+  },
+  "a601bd2": {
+   "commit": "a601bd2",
+   "what": "round-3 head (cbf314c's code)",
+   "probe_sha256": "5fd227a075c12f7c9a1da14c4fbd9ea1af70dfcb8936e2205447e498e520b1c1",
+   "cli_sha256": "82d9983f27a0c74289d31cf0da74aa9448c3e53d504d076e3340f3c4f55dff91",
+   "lme_note": "A ran on 604532d, whose recall is a601bd2's wherever full-text search is attached (cbf314c changed only stores without it)"
+  },
+  "head": {
+   "commit": "1915902",
+   "what": "round-4 head",
+   "probe_sha256": "2a38dc75e689d3571609630110d3360c93bb1e01c380dfbe7e49896463ed36f8",
+   "cli_sha256": "b15fbb204849f8995395df4666d553a8bfa662ab404d54f1ed5ae96831440e07"
+  },
+  "head-fewest": {
+   "commit": "1915902 + span-bar-fewest.patch",
+   "what": "the head with the span bar taken from the in-span hit holding the fewest keywords (probe and repository eval)",
+   "probe_sha256": "1ea96546f0b6da14232cf7b0b2d3d03368f1a8b1e4b9428189e7a0d774567de0",
+   "cli_sha256": "0ad29ed36ed5276c7c987e91440033e9bbb90318031c6104f1c3a4a486cf6789"
+  }
+ },
+ "probe_scenarios": {
+  "base": [
+   {
+    "err": null,
+    "loads": true,
+    "scenario": "weights-with-rrf"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.722 connection pool timeout",
+     "0.407 pool timeout raised for slow hosts",
+     "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "A-unlinked"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.722 connection pool timeout",
+     "0.407 pool timeout raised for slow hosts",
+     "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "A-linked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.100 connection pool timeout raised to 30s"
+    ],
+    "scenario": "B-fts-graph"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.163 connection pool timeout raised to 30s"
+    ],
+    "scenario": "C-fts-ts"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.559 connection pool timeout raised to 30s",
+     "0.192 standup notes 19 about the offsite",
+     "0.191 standup notes 20 about the offsite",
+     "0.191 standup notes 21 about the offsite",
+     "0.190 standup notes 22 about the offsite"
+    ],
+    "scenario": "D-all"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.141 sim=0.000 [-] quarterly budget offsite agenda for the shared pool of slow workers in staging east west north south"
+    ],
+    "scenario": "A2-linked-faint"
+   },
+   {
+    "query": "db migration in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [-] db migration rollback plan approved"
+    ],
+    "scenario": "C2-substring"
+   },
+   {
+    "query": "connection pool timeout raised in the last 30 days",
+    "results": [
+     "0.229 sim=0.000 [-] standup notes 0: a concern was raised about the offsite",
+     "0.229 sim=0.000 [-] standup notes 1: a concern was raised about the offsite",
+     "0.228 sim=0.000 [-] standup notes 2: a concern was raised about the offsite",
+     "0.227 sim=0.000 [-] standup notes 3: a concern was raised about the offsite",
+     "0.227 sim=0.000 [-] standup notes 4: a concern was raised about the offsite"
+    ],
+    "scenario": "C3-one-word"
+   },
+   {
+    "distractor_cos": 0.235702246427536,
+    "hub_links": 2101,
+    "scenario": "H-setup",
+    "target_cos": 0.15430334210395813
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.688 sim=1.000 [-] connection pool timeout",
+     "0.350 sim=0.471 [-] connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.350 sim=0.471 [-] connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.350 sim=0.471 [-] connection alpha169 beta169 gamma169 delta169 eps169",
+     "0.350 sim=0.471 [-] connection alpha145 beta145 gamma145 delta145 eps145"
+    ],
+    "scenario": "H-hub-oldest-link"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [-] connection pool timeout",
+     "0.215 sim=0.471 [-] connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.215 sim=0.471 [-] connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.215 sim=0.471 [-] connection alpha169 beta169 gamma169 delta169 eps169",
+     "0.215 sim=0.471 [-] connection alpha145 beta145 gamma145 delta145 eps145"
+    ],
+    "scenario": "H-hub-oldest-link-noqtc"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.724 sim=1.000 [-] connection pool timeout",
+     "0.289 sim=0.000 [-] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout in March 2020",
+    "results": [
+     "0.724 sim=1.000 [-] connection pool timeout",
+     "0.289 sim=0.000 [-] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout since 2026-01-01",
+    "results": [
+     "0.736 sim=1.000 [-] connection pool timeout",
+     "0.301 sim=0.000 [-] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout between 2026-04-09 and 2026-04-08",
+    "results": [
+     "0.301 sim=0.000 [-] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout after 2027-01-01",
+    "results": [
+     "0.724 sim=1.000 [-] connection pool timeout",
+     "0.289 sim=0.000 [-] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [-] auth fix shipped"
+    ],
+    "scenario": "common-word-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [-] auth fix shipped"
+    ],
+    "scenario": "common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [-] auth fix shipped"
+    ],
+    "scenario": "common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.100 sim=0.000 [-] auth fix note 0 for the login service",
+     "0.100 sim=0.000 [-] auth fix note 1 for the login service",
+     "0.100 sim=0.000 [-] auth fix note 5 for the login service",
+     "0.100 sim=0.000 [-] auth fix note 6 for the login service",
+     "0.100 sim=0.000 [-] auth fix note 7 for the login service"
+    ],
+    "scenario": "rare-and-common-word-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [-] auth fix shipped"
+    ],
+    "scenario": "rare-and-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [-] auth fix shipped"
+    ],
+    "scenario": "rare-and-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [-] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [-] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [-] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.304 sim=0.000 [-] auth",
+     "0.163 sim=0.000 [-] auth fix shipped"
+    ],
+    "scenario": "weak-hit-in-span-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [-] auth fix shipped"
+    ],
+    "scenario": "weak-hit-in-span-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [-] auth fix shipped",
+     "0.377 sim=0.000 [-] auth"
+    ],
+    "scenario": "weak-hit-in-span-all"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.100 sim=0.000 [-] pool timeout case 140",
+     "0.100 sim=0.000 [-] pool timeout case 0",
+     "0.100 sim=0.000 [-] pool timeout case 1",
+     "0.100 sim=0.000 [-] pool timeout case 2",
+     "0.100 sim=0.000 [-] pool timeout case 143"
+    ],
+    "scenario": "read-cap-fts-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.693 sim=1.000 [-] pool timeout"
+    ],
+    "scenario": "read-cap-vec-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.693 sim=1.000 [-] pool timeout"
+    ],
+    "scenario": "read-cap-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.100 sim=0.000 [-] connection pool timeout",
+     "0.100 sim=0.000 [-] connection pool timeout f151y0 f151y1 f151y2 f151y3 f151y4 f151y5 f151y6 f151y7 f151y8 f151y9 f151y10 f151y11 f151y12 f151y13 f151y14 f151y15 f151y16 f151y17 f151y18 f151y19",
+     "0.100 sim=0.000 [-] connection pool timeout f181y0 f181y1 f181y2 f181y3 f181y4 f181y5 f181y6 f181y7 f181y8 f181y9 f181y10 f181y11 f181y12 f181y13 f181y14 f181y15 f181y16 f181y17 f181y18 f181y19",
+     "0.100 sim=0.000 [-] connection pool timeout f72y0 f72y1 f72y2 f72y3 f72y4 f72y5 f72y6 f72y7 f72y8 f72y9 f72y10 f72y11 f72y12 f72y13 f72y14 f72y15 f72y16 f72y17 f72y18 f72y19",
+     "0.100 sim=0.000 [-] connection pool timeout f185y0 f185y1 f185y2 f185y3 f185y4 f185y5 f185y6 f185y7 f185y8 f185y9 f185y10 f185y11 f185y12 f185y13 f185y14 f185y15 f185y16 f185y17 f185y18 f185y19"
+    ],
+    "scenario": "hub-link-two-of-three-fts-graph"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [-] connection pool timeout",
+     "0.314 sim=0.556 [-] connection pool timeout f137y0 f137y1 f137y2 f137y3 f137y4 f137y5 f137y6 f137y7 f137y8 f137y9 f137y10 f137y11 f137y12 f137y13 f137y14 f137y15 f137y16 f137y17 f137y18 f137y19",
+     "0.278 sim=0.462 [-] connection pool timeout f163y0 f163y1 f163y2 f163y3 f163y4 f163y5 f163y6 f163y7 f163y8 f163y9 f163y10 f163y11 f163y12 f163y13 f163y14 f163y15 f163y16 f163y17 f163y18 f163y19",
+     "0.278 sim=0.462 [-] connection pool timeout f143y0 f143y1 f143y2 f143y3 f143y4 f143y5 f143y6 f143y7 f143y8 f143y9 f143y10 f143y11 f143y12 f143y13 f143y14 f143y15 f143y16 f143y17 f143y18 f143y19",
+     "0.278 sim=0.462 [-] connection pool timeout f189y0 f189y1 f189y2 f189y3 f189y4 f189y5 f189y6 f189y7 f189y8 f189y9 f189y10 f189y11 f189y12 f189y13 f189y14 f189y15 f189y16 f189y17 f189y18 f189y19"
+    ],
+    "scenario": "hub-link-two-of-three-vec-graph"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [-] connection pool timeout",
+     "0.314 sim=0.556 [-] connection pool timeout f137y0 f137y1 f137y2 f137y3 f137y4 f137y5 f137y6 f137y7 f137y8 f137y9 f137y10 f137y11 f137y12 f137y13 f137y14 f137y15 f137y16 f137y17 f137y18 f137y19",
+     "0.278 sim=0.462 [-] connection pool timeout f189y0 f189y1 f189y2 f189y3 f189y4 f189y5 f189y6 f189y7 f189y8 f189y9 f189y10 f189y11 f189y12 f189y13 f189y14 f189y15 f189y16 f189y17 f189y18 f189y19",
+     "0.278 sim=0.462 [-] connection pool timeout f180y0 f180y1 f180y2 f180y3 f180y4 f180y5 f180y6 f180y7 f180y8 f180y9 f180y10 f180y11 f180y12 f180y13 f180y14 f180y15 f180y16 f180y17 f180y18 f180y19",
+     "0.278 sim=0.462 [-] connection pool timeout f116y0 f116y1 f116y2 f116y3 f116y4 f116y5 f116y6 f116y7 f116y8 f116y9 f116y10 f116y11 f116y12 f116y13 f116y14 f116y15 f116y16 f116y17 f116y18 f116y19"
+    ],
+    "scenario": "hub-link-two-of-three-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "rows": [
+     "0.892 connection pool timeout raised to 30s",
+     "0.523 friday lunch order",
+     "0.496 quarterly budget offsite agenda",
+     "0.476 zzzz qqqq xxxx",
+     "0.474 renew the parking permit before june",
+     "0.429 birthday cake for the team",
+     "0.417 standup notes about the offsite",
+     "0.356 the cat sat on the mat"
+    ],
+    "scenario": "bge-cosines"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [-] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [-] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [-] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [-] timeout errors when the upstream is slow burst queue case 50",
+     "0.658 sim=0.788 [-] socket timeout on the payments gateway throttle queue case 294"
+    ],
+    "scenario": "bge-V-unlinked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [-] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [-] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [-] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [-] timeout errors when the upstream is slow burst queue case 50",
+     "0.658 sim=0.788 [-] socket timeout on the payments gateway throttle queue case 294"
+    ],
+    "scenario": "bge-V-linked"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.720 sim=0.861 [-] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-W-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [-] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [-] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [-] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [-] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [-] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.611 sim=0.727 [-] we bumped the db pool limit after the outage"
+    ],
+    "scenario": "bge-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.707 sim=0.861 [-] raised the connection pool timeout for the batch jobs",
+     "0.669 sim=0.803 [-] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [-] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [-] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [-] socket timeout on the payments gateway shard ticket case 294"
+    ],
+    "scenario": "bge-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.719 sim=0.861 [-] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-W2-paraphrase-span"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [-] auth fix shipped"
+    ],
+    "scenario": "bge-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [-] auth fix shipped"
+    ],
+    "scenario": "bge-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [-] auth fix shipped"
+    ],
+    "scenario": "bge-rare-and-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [-] auth fix shipped"
+    ],
+    "scenario": "bge-rare-and-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [-] auth fix shipped"
+    ],
+    "scenario": "bge-filtered-out-hit-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [-] auth fix shipped"
+    ],
+    "scenario": "bge-filtered-out-hit-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [-] auth fix shipped",
+     "0.627 sim=0.684 [-] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [-] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [-] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [-] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-weak-hit-in-span-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [-] auth fix shipped",
+     "0.627 sim=0.684 [-] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [-] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [-] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [-] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-weak-hit-in-span-vec-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.824 sim=1.000 [-] pool timeout"
+    ],
+    "scenario": "bge-read-cap-all"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.824 sim=1.000 [-] pool timeout"
+    ],
+    "scenario": "bge-read-cap-vec-ts"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [-] connection pool timeout",
+     "0.434 sim=0.868 [-] connection pool timeout f87y0 f87y1 f87y2 f87y3 f87y4 f87y5 f87y6 f87y7 f87y8 f87y9 f87y10 f87y11 f87y12 f87y13 f87y14 f87y15 f87y16 f87y17 f87y18 f87y19",
+     "0.434 sim=0.867 [-] connection pool timeout f78y0 f78y1 f78y2 f78y3 f78y4 f78y5 f78y6 f78y7 f78y8 f78y9 f78y10 f78y11 f78y12 f78y13 f78y14 f78y15 f78y16 f78y17 f78y18 f78y19",
+     "0.434 sim=0.867 [-] connection pool timeout f177y0 f177y1 f177y2 f177y3 f177y4 f177y5 f177y6 f177y7 f177y8 f177y9 f177y10 f177y11 f177y12 f177y13 f177y14 f177y15 f177y16 f177y17 f177y18 f177y19",
+     "0.433 sim=0.866 [-] connection pool timeout f67y0 f67y1 f67y2 f67y3 f67y4 f67y5 f67y6 f67y7 f67y8 f67y9 f67y10 f67y11 f67y12 f67y13 f67y14 f67y15 f67y16 f67y17 f67y18 f67y19"
+    ],
+    "scenario": "bge-hub-link-two-of-three-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "rows": [
+     "0.892 connection pool timeout raised to 30s",
+     "0.523 friday lunch order",
+     "0.496 quarterly budget offsite agenda",
+     "0.476 zzzz qqqq xxxx",
+     "0.474 renew the parking permit before june",
+     "0.429 birthday cake for the team",
+     "0.417 standup notes about the offsite",
+     "0.356 the cat sat on the mat"
+    ],
+    "scenario": "bge-weak-cosines"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [-] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [-] socket timeout on the payments gateway miss upstream case 118",
+     "0.667 sim=0.795 [-] socket timeout on the payments gateway window after case 358",
+     "0.662 sim=0.795 [-] socket timeout on the payments gateway window production case 102",
+     "0.661 sim=0.778 [-] timeout errors when the upstream is slow queue edge case 314"
+    ],
+    "scenario": "bge-weak-V-unlinked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [-] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [-] socket timeout on the payments gateway miss upstream case 118",
+     "0.667 sim=0.795 [-] socket timeout on the payments gateway window after case 358",
+     "0.662 sim=0.795 [-] socket timeout on the payments gateway window production case 102",
+     "0.661 sim=0.778 [-] timeout errors when the upstream is slow queue edge case 314"
+    ],
+    "scenario": "bge-weak-V-linked"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.720 sim=0.861 [-] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-weak-W-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [-] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [-] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [-] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [-] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [-] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [-] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [-] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [-] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [-] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [-] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [-] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [-] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [-] timeout errors when the upstream is slow queue nightly case 42",
+     "0.657 sim=0.774 [-] socket timeout on the payments gateway window replica case 118",
+     "0.655 sim=0.778 [-] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [-] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [-] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [-] timeout errors when the upstream is slow queue nightly case 42",
+     "0.657 sim=0.774 [-] socket timeout on the payments gateway window replica case 118",
+     "0.655 sim=0.778 [-] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [-] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [-] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [-] timeout errors when the upstream is slow queue nightly case 42",
+     "0.657 sim=0.774 [-] socket timeout on the payments gateway window replica case 118",
+     "0.655 sim=0.778 [-] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [-] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [-] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [-] timeout errors when the upstream is slow queue nightly case 42",
+     "0.657 sim=0.774 [-] socket timeout on the payments gateway window replica case 118",
+     "0.655 sim=0.778 [-] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   }
+  ],
+  "a601bd2": [
+   {
+    "err": null,
+    "loads": true,
+    "scenario": "weights-with-rrf"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "fts",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "vector",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "fts",
+     "graph",
+     "time"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "vector",
+     "fts",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.722 connection pool timeout",
+     "0.407 pool timeout raised for slow hosts",
+     "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "A-unlinked"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.722 connection pool timeout",
+     "0.407 pool timeout raised for slow hosts",
+     "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "A-linked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.100 connection pool timeout raised to 30s"
+    ],
+    "scenario": "B-fts-graph"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.163 connection pool timeout raised to 30s"
+    ],
+    "scenario": "C-fts-ts"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.559 connection pool timeout raised to 30s",
+     "0.192 standup notes 19 about the offsite",
+     "0.191 standup notes 20 about the offsite",
+     "0.191 standup notes 21 about the offsite",
+     "0.190 standup notes 22 about the offsite"
+    ],
+    "scenario": "D-all"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.157 sim=0.140 [search] quarterly budget offsite agenda for the shared pool of slow workers in staging east west north south"
+    ],
+    "scenario": "A2-linked-faint"
+   },
+   {
+    "query": "db migration in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [search] db migration rollback plan approved"
+    ],
+    "scenario": "C2-substring"
+   },
+   {
+    "query": "connection pool timeout raised in the last 30 days",
+    "results": [
+     "0.229 sim=0.000 [search] standup notes 0: a concern was raised about the offsite",
+     "0.229 sim=0.000 [search] standup notes 1: a concern was raised about the offsite",
+     "0.228 sim=0.000 [search] standup notes 2: a concern was raised about the offsite",
+     "0.227 sim=0.000 [search] standup notes 3: a concern was raised about the offsite",
+     "0.227 sim=0.000 [search] standup notes 4: a concern was raised about the offsite"
+    ],
+    "scenario": "C3-one-word"
+   },
+   {
+    "distractor_cos": 0.235702246427536,
+    "hub_links": 2101,
+    "scenario": "H-setup",
+    "target_cos": 0.15430334210395813
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.688 sim=1.000 [search] connection pool timeout",
+     "0.350 sim=0.471 [search] connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.350 sim=0.471 [search] connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.350 sim=0.471 [search] connection alpha169 beta169 gamma169 delta169 eps169",
+     "0.350 sim=0.471 [search] connection alpha145 beta145 gamma145 delta145 eps145"
+    ],
+    "scenario": "H-hub-oldest-link"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.258 sim=0.154 [graph] timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.215 sim=0.471 [search] connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.215 sim=0.471 [search] connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.215 sim=0.471 [search] connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "H-hub-oldest-link-noqtc"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout in March 2020",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout since 2026-01-01",
+    "results": [
+     "0.736 sim=1.000 [search] connection pool timeout",
+     "0.301 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout between 2026-04-09 and 2026-04-08",
+    "results": [
+     "0.301 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout after 2027-01-01",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.100 sim=0.000 [search] auth fix note 0 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 1 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 5 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 6 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 7 for the login service"
+    ],
+    "scenario": "rare-and-common-word-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped",
+     "0.357 sim=0.267 [window] quick fix for the flaky test 1",
+     "0.353 sim=0.267 [window] quick fix for the flaky test 7",
+     "0.351 sim=0.267 [window] quick fix for the flaky test 10",
+     "0.344 sim=0.267 [window] quick fix for the flaky test 20"
+    ],
+    "scenario": "rare-and-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped",
+     "0.357 sim=0.267 [window] quick fix for the flaky test 1",
+     "0.352 sim=0.267 [window] quick fix for the flaky test 8",
+     "0.351 sim=0.267 [window] quick fix for the flaky test 10",
+     "0.344 sim=0.267 [window] quick fix for the flaky test 20"
+    ],
+    "scenario": "rare-and-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.254 sim=0.000 [window] quick fix for the flaky test 0",
+     "0.248 sim=0.000 [window] quick fix for the flaky test 10",
+     "0.241 sim=0.000 [window] quick fix for the flaky test 20",
+     "0.238 sim=0.000 [window] quick fix for the flaky test 26",
+     "0.235 sim=0.000 [window] quick fix for the flaky test 30"
+    ],
+    "scenario": "filtered-out-hit-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped",
+     "0.357 sim=0.267 [window] quick fix for the flaky test 1",
+     "0.353 sim=0.267 [window] quick fix for the flaky test 7",
+     "0.351 sim=0.267 [window] quick fix for the flaky test 10",
+     "0.344 sim=0.267 [window] quick fix for the flaky test 20"
+    ],
+    "scenario": "filtered-out-hit-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.304 sim=0.000 [search] auth",
+     "0.254 sim=0.000 [window] quick fix for the flaky test 0",
+     "0.248 sim=0.000 [window] quick fix for the flaky test 10",
+     "0.241 sim=0.000 [window] quick fix for the flaky test 20",
+     "0.238 sim=0.000 [window] quick fix for the flaky test 26"
+    ],
+    "scenario": "weak-hit-in-span-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped",
+     "0.357 sim=0.267 [window] quick fix for the flaky test 0",
+     "0.350 sim=0.267 [window] quick fix for the flaky test 11",
+     "0.344 sim=0.267 [window] quick fix for the flaky test 20",
+     "0.341 sim=0.267 [window] quick fix for the flaky test 26"
+    ],
+    "scenario": "weak-hit-in-span-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped",
+     "0.377 sim=0.000 [search] auth",
+     "0.357 sim=0.267 [window] quick fix for the flaky test 0",
+     "0.351 sim=0.267 [window] quick fix for the flaky test 10",
+     "0.344 sim=0.267 [window] quick fix for the flaky test 20"
+    ],
+    "scenario": "weak-hit-in-span-all"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.100 sim=0.000 [search] pool timeout case 0",
+     "0.100 sim=0.000 [search] pool timeout case 141",
+     "0.100 sim=0.000 [search] pool timeout case 1",
+     "0.100 sim=0.000 [search] pool timeout case 142",
+     "0.100 sim=0.000 [search] pool timeout case 2"
+    ],
+    "scenario": "read-cap-fts-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.693 sim=1.000 [search] pool timeout"
+    ],
+    "scenario": "read-cap-vec-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.693 sim=1.000 [search] pool timeout"
+    ],
+    "scenario": "read-cap-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.100 sim=0.000 [search] connection pool timeout",
+     "0.100 sim=0.000 [search] connection pool timeout f177y0 f177y1 f177y2 f177y3 f177y4 f177y5 f177y6 f177y7 f177y8 f177y9 f177y10 f177y11 f177y12 f177y13 f177y14 f177y15 f177y16 f177y17 f177y18 f177y19",
+     "0.100 sim=0.000 [search] connection pool timeout f127y0 f127y1 f127y2 f127y3 f127y4 f127y5 f127y6 f127y7 f127y8 f127y9 f127y10 f127y11 f127y12 f127y13 f127y14 f127y15 f127y16 f127y17 f127y18 f127y19",
+     "0.100 sim=0.000 [search] connection pool timeout f135y0 f135y1 f135y2 f135y3 f135y4 f135y5 f135y6 f135y7 f135y8 f135y9 f135y10 f135y11 f135y12 f135y13 f135y14 f135y15 f135y16 f135y17 f135y18 f135y19",
+     "0.100 sim=0.000 [search] connection pool timeout f131y0 f131y1 f131y2 f131y3 f131y4 f131y5 f131y6 f131y7 f131y8 f131y9 f131y10 f131y11 f131y12 f131y13 f131y14 f131y15 f131y16 f131y17 f131y18 f131y19"
+    ],
+    "scenario": "hub-link-two-of-three-fts-graph"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.314 sim=0.556 [search] connection pool timeout f137y0 f137y1 f137y2 f137y3 f137y4 f137y5 f137y6 f137y7 f137y8 f137y9 f137y10 f137y11 f137y12 f137y13 f137y14 f137y15 f137y16 f137y17 f137y18 f137y19",
+     "0.278 sim=0.462 [search] connection pool timeout f157y0 f157y1 f157y2 f157y3 f157y4 f157y5 f157y6 f157y7 f157y8 f157y9 f157y10 f157y11 f157y12 f157y13 f157y14 f157y15 f157y16 f157y17 f157y18 f157y19",
+     "0.278 sim=0.462 [search] connection pool timeout f180y0 f180y1 f180y2 f180y3 f180y4 f180y5 f180y6 f180y7 f180y8 f180y9 f180y10 f180y11 f180y12 f180y13 f180y14 f180y15 f180y16 f180y17 f180y18 f180y19",
+     "0.278 sim=0.462 [search] connection pool timeout f150y0 f150y1 f150y2 f150y3 f150y4 f150y5 f150y6 f150y7 f150y8 f150y9 f150y10 f150y11 f150y12 f150y13 f150y14 f150y15 f150y16 f150y17 f150y18 f150y19"
+    ],
+    "scenario": "hub-link-two-of-three-vec-graph"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.314 sim=0.556 [search] connection pool timeout f137y0 f137y1 f137y2 f137y3 f137y4 f137y5 f137y6 f137y7 f137y8 f137y9 f137y10 f137y11 f137y12 f137y13 f137y14 f137y15 f137y16 f137y17 f137y18 f137y19",
+     "0.278 sim=0.462 [search] connection pool timeout f189y0 f189y1 f189y2 f189y3 f189y4 f189y5 f189y6 f189y7 f189y8 f189y9 f189y10 f189y11 f189y12 f189y13 f189y14 f189y15 f189y16 f189y17 f189y18 f189y19",
+     "0.278 sim=0.462 [search] connection pool timeout f183y0 f183y1 f183y2 f183y3 f183y4 f183y5 f183y6 f183y7 f183y8 f183y9 f183y10 f183y11 f183y12 f183y13 f183y14 f183y15 f183y16 f183y17 f183y18 f183y19",
+     "0.278 sim=0.462 [search] connection pool timeout f167y0 f167y1 f167y2 f167y3 f167y4 f167y5 f167y6 f167y7 f167y8 f167y9 f167y10 f167y11 f167y12 f167y13 f167y14 f167y15 f167y16 f167y17 f167y18 f167y19"
+    ],
+    "scenario": "hub-link-two-of-three-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "rows": [
+     "0.892 connection pool timeout raised to 30s",
+     "0.523 friday lunch order",
+     "0.496 quarterly budget offsite agenda",
+     "0.476 zzzz qqqq xxxx",
+     "0.474 renew the parking permit before june",
+     "0.429 birthday cake for the team",
+     "0.417 standup notes about the offsite",
+     "0.356 the cat sat on the mat"
+    ],
+    "scenario": "bge-cosines"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.661 sim=0.778 [search] timeout errors when the upstream is slow queue edge case 314",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50"
+    ],
+    "scenario": "bge-V-unlinked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.661 sim=0.778 [search] timeout errors when the upstream is slow queue edge case 314",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50"
+    ],
+    "scenario": "bge-V-linked"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.720 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-W-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.660 sim=0.787 [search] socket timeout on the payments gateway warm latency case 326"
+    ],
+    "scenario": "bge-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.611 sim=0.727 [search] we bumped the db pool limit after the outage"
+    ],
+    "scenario": "bge-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.707 sim=0.861 [search] raised the connection pool timeout for the batch jobs",
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294"
+    ],
+    "scenario": "bge-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.719 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-W2-paraphrase-span"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [window] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [window] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [window] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [window] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-rare-and-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [window] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [window] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [window] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [window] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-rare-and-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [window] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [window] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [window] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [window] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-filtered-out-hit-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-filtered-out-hit-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [search] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [search] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [search] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [search] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-weak-hit-in-span-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [search] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [search] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [search] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [search] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-weak-hit-in-span-vec-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.824 sim=1.000 [search] pool timeout",
+     "0.719 sim=0.828 [window] we raised the pool timeout w0x w1x w2x w3x w4x w5x w6x w7x w8x w9x w10x w11x w12x w13x w14x w15x w16x w17x w18x w19x w20x w21x w22x w23x w24x w25x w26x w27x w28x w29x w30x w31x w32x w33x w34x w35x w36x w37x w38x w39x"
+    ],
+    "scenario": "bge-read-cap-all"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.824 sim=1.000 [search] pool timeout",
+     "0.719 sim=0.828 [window] we raised the pool timeout w0x w1x w2x w3x w4x w5x w6x w7x w8x w9x w10x w11x w12x w13x w14x w15x w16x w17x w18x w19x w20x w21x w22x w23x w24x w25x w26x w27x w28x w29x w30x w31x w32x w33x w34x w35x w36x w37x w38x w39x"
+    ],
+    "scenario": "bge-read-cap-vec-ts"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.434 sim=0.868 [search] connection pool timeout f87y0 f87y1 f87y2 f87y3 f87y4 f87y5 f87y6 f87y7 f87y8 f87y9 f87y10 f87y11 f87y12 f87y13 f87y14 f87y15 f87y16 f87y17 f87y18 f87y19",
+     "0.434 sim=0.867 [search] connection pool timeout f78y0 f78y1 f78y2 f78y3 f78y4 f78y5 f78y6 f78y7 f78y8 f78y9 f78y10 f78y11 f78y12 f78y13 f78y14 f78y15 f78y16 f78y17 f78y18 f78y19",
+     "0.434 sim=0.867 [search] connection pool timeout f177y0 f177y1 f177y2 f177y3 f177y4 f177y5 f177y6 f177y7 f177y8 f177y9 f177y10 f177y11 f177y12 f177y13 f177y14 f177y15 f177y16 f177y17 f177y18 f177y19",
+     "0.433 sim=0.866 [search] connection pool timeout f67y0 f67y1 f67y2 f67y3 f67y4 f67y5 f67y6 f67y7 f67y8 f67y9 f67y10 f67y11 f67y12 f67y13 f67y14 f67y15 f67y16 f67y17 f67y18 f67y19"
+    ],
+    "scenario": "bge-hub-link-two-of-three-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "rows": [
+     "0.892 connection pool timeout raised to 30s",
+     "0.523 friday lunch order",
+     "0.496 quarterly budget offsite agenda",
+     "0.476 zzzz qqqq xxxx",
+     "0.474 renew the parking permit before june",
+     "0.429 birthday cake for the team",
+     "0.417 standup notes about the offsite",
+     "0.356 the cat sat on the mat"
+    ],
+    "scenario": "bge-weak-cosines"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50",
+     "0.658 sim=0.788 [search] socket timeout on the payments gateway throttle queue case 294"
+    ],
+    "scenario": "bge-weak-V-unlinked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50",
+     "0.658 sim=0.788 [search] socket timeout on the payments gateway throttle queue case 294"
+    ],
+    "scenario": "bge-weak-V-linked"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.720 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-weak-W-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118",
+     "0.655 sim=0.778 [search] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118",
+     "0.655 sim=0.778 [search] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "after_delete_newest": [
+     3,
+     2
+    ],
+    "cosines": "[Some(1.0), Some(-1.0), None, Some(1.0)]",
+    "cosines_after_delete": "[None, Some(-1.0)]",
+    "cosines_dim_mismatch": "[None]",
+    "cosines_zero_query": "[None]",
+    "empty_span": [],
+    "end_max_minus_1": [
+     3,
+     2,
+     1,
+     0
+    ],
+    "end_minus_1": [
+     2,
+     1
+    ],
+    "get_many": [
+     null,
+     "one",
+     null,
+     "one"
+    ],
+    "get_many_empty": 0,
+    "inclusive_end": [
+     3,
+     2,
+     1
+    ],
+    "keep_skips_r1": [
+     3,
+     2
+    ],
+    "limit0": [],
+    "open_both": [
+     4,
+     3,
+     2
+    ],
+    "zero_vector_add_ok": false
+   }
+  ],
+  "head": [
+   {
+    "err": null,
+    "loads": true,
+    "scenario": "weights-with-rrf"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "fts",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "vector",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "fts",
+     "graph",
+     "time"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "vector",
+     "fts",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.722 connection pool timeout",
+     "0.407 pool timeout raised for slow hosts",
+     "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "A-unlinked"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.722 connection pool timeout",
+     "0.407 pool timeout raised for slow hosts",
+     "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "A-linked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.100 connection pool timeout raised to 30s"
+    ],
+    "scenario": "B-fts-graph"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.163 connection pool timeout raised to 30s"
+    ],
+    "scenario": "C-fts-ts"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.559 connection pool timeout raised to 30s",
+     "0.192 standup notes 19 about the offsite",
+     "0.191 standup notes 20 about the offsite",
+     "0.191 standup notes 21 about the offsite",
+     "0.190 standup notes 22 about the offsite"
+    ],
+    "scenario": "D-all"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.157 sim=0.140 [search] quarterly budget offsite agenda for the shared pool of slow workers in staging east west north south"
+    ],
+    "scenario": "A2-linked-faint"
+   },
+   {
+    "query": "db migration in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [search] db migration rollback plan approved"
+    ],
+    "scenario": "C2-substring"
+   },
+   {
+    "query": "connection pool timeout raised in the last 30 days",
+    "results": [
+     "0.229 sim=0.000 [search] standup notes 0: a concern was raised about the offsite",
+     "0.229 sim=0.000 [search] standup notes 1: a concern was raised about the offsite",
+     "0.228 sim=0.000 [search] standup notes 2: a concern was raised about the offsite",
+     "0.227 sim=0.000 [search] standup notes 3: a concern was raised about the offsite",
+     "0.227 sim=0.000 [search] standup notes 4: a concern was raised about the offsite"
+    ],
+    "scenario": "C3-one-word"
+   },
+   {
+    "distractor_cos": 0.235702246427536,
+    "hub_links": 2101,
+    "scenario": "H-setup",
+    "target_cos": 0.15430334210395813
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.688 sim=1.000 [search] connection pool timeout",
+     "0.350 sim=0.471 [search] connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.350 sim=0.471 [search] connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.350 sim=0.471 [search] connection alpha169 beta169 gamma169 delta169 eps169",
+     "0.350 sim=0.471 [search] connection alpha145 beta145 gamma145 delta145 eps145"
+    ],
+    "scenario": "H-hub-oldest-link"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.258 sim=0.154 [graph] timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.215 sim=0.471 [search] connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.215 sim=0.471 [search] connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.215 sim=0.471 [search] connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "H-hub-oldest-link-noqtc"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout in March 2020",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout since 2026-01-01",
+    "results": [
+     "0.736 sim=1.000 [search] connection pool timeout",
+     "0.301 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout between 2026-04-09 and 2026-04-08",
+    "results": [
+     "0.301 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout after 2027-01-01",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.100 sim=0.000 [search] auth fix note 0 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 1 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 5 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 6 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 7 for the login service"
+    ],
+    "scenario": "rare-and-common-word-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "rare-and-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "rare-and-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [search] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.304 sim=0.000 [search] auth",
+     "0.163 sim=0.000 [search] auth fix shipped"
+    ],
+    "scenario": "weak-hit-in-span-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "weak-hit-in-span-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped",
+     "0.377 sim=0.000 [search] auth"
+    ],
+    "scenario": "weak-hit-in-span-all"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.100 sim=0.000 [search] pool timeout case 0",
+     "0.100 sim=0.000 [search] pool timeout case 140",
+     "0.100 sim=0.000 [search] pool timeout case 1",
+     "0.100 sim=0.000 [search] pool timeout case 141",
+     "0.100 sim=0.000 [search] pool timeout case 2"
+    ],
+    "scenario": "read-cap-fts-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.693 sim=1.000 [search] pool timeout"
+    ],
+    "scenario": "read-cap-vec-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.693 sim=1.000 [search] pool timeout"
+    ],
+    "scenario": "read-cap-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.232 sim=0.000 [graph] pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.100 sim=0.000 [search] connection pool timeout",
+     "0.100 sim=0.000 [search] connection pool timeout f151y0 f151y1 f151y2 f151y3 f151y4 f151y5 f151y6 f151y7 f151y8 f151y9 f151y10 f151y11 f151y12 f151y13 f151y14 f151y15 f151y16 f151y17 f151y18 f151y19",
+     "0.100 sim=0.000 [search] connection pool timeout f186y0 f186y1 f186y2 f186y3 f186y4 f186y5 f186y6 f186y7 f186y8 f186y9 f186y10 f186y11 f186y12 f186y13 f186y14 f186y15 f186y16 f186y17 f186y18 f186y19",
+     "0.100 sim=0.000 [search] connection pool timeout f185y0 f185y1 f185y2 f185y3 f185y4 f185y5 f185y6 f185y7 f185y8 f185y9 f185y10 f185y11 f185y12 f185y13 f185y14 f185y15 f185y16 f185y17 f185y18 f185y19"
+    ],
+    "scenario": "hub-link-two-of-three-fts-graph"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.346 sim=0.298 [graph] pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.314 sim=0.556 [search] connection pool timeout f137y0 f137y1 f137y2 f137y3 f137y4 f137y5 f137y6 f137y7 f137y8 f137y9 f137y10 f137y11 f137y12 f137y13 f137y14 f137y15 f137y16 f137y17 f137y18 f137y19",
+     "0.278 sim=0.462 [search] connection pool timeout f157y0 f157y1 f157y2 f157y3 f157y4 f157y5 f157y6 f157y7 f157y8 f157y9 f157y10 f157y11 f157y12 f157y13 f157y14 f157y15 f157y16 f157y17 f157y18 f157y19",
+     "0.278 sim=0.462 [search] connection pool timeout f154y0 f154y1 f154y2 f154y3 f154y4 f154y5 f154y6 f154y7 f154y8 f154y9 f154y10 f154y11 f154y12 f154y13 f154y14 f154y15 f154y16 f154y17 f154y18 f154y19"
+    ],
+    "scenario": "hub-link-two-of-three-vec-graph"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.346 sim=0.298 [graph] pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.314 sim=0.556 [search] connection pool timeout f137y0 f137y1 f137y2 f137y3 f137y4 f137y5 f137y6 f137y7 f137y8 f137y9 f137y10 f137y11 f137y12 f137y13 f137y14 f137y15 f137y16 f137y17 f137y18 f137y19",
+     "0.278 sim=0.462 [search] connection pool timeout f167y0 f167y1 f167y2 f167y3 f167y4 f167y5 f167y6 f167y7 f167y8 f167y9 f167y10 f167y11 f167y12 f167y13 f167y14 f167y15 f167y16 f167y17 f167y18 f167y19",
+     "0.278 sim=0.462 [search] connection pool timeout f145y0 f145y1 f145y2 f145y3 f145y4 f145y5 f145y6 f145y7 f145y8 f145y9 f145y10 f145y11 f145y12 f145y13 f145y14 f145y15 f145y16 f145y17 f145y18 f145y19"
+    ],
+    "scenario": "hub-link-two-of-three-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "rows": [
+     "0.892 connection pool timeout raised to 30s",
+     "0.523 friday lunch order",
+     "0.496 quarterly budget offsite agenda",
+     "0.476 zzzz qqqq xxxx",
+     "0.474 renew the parking permit before june",
+     "0.429 birthday cake for the team",
+     "0.417 standup notes about the offsite",
+     "0.356 the cat sat on the mat"
+    ],
+    "scenario": "bge-cosines"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50",
+     "0.658 sim=0.788 [search] socket timeout on the payments gateway throttle queue case 294"
+    ],
+    "scenario": "bge-V-unlinked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50",
+     "0.658 sim=0.788 [search] socket timeout on the payments gateway throttle queue case 294"
+    ],
+    "scenario": "bge-V-linked"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.720 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-W-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.611 sim=0.727 [search] we bumped the db pool limit after the outage"
+    ],
+    "scenario": "bge-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.707 sim=0.861 [search] raised the connection pool timeout for the batch jobs",
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.655 sim=0.778 [search] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.719 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-W2-paraphrase-span"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-rare-and-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-rare-and-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-filtered-out-hit-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-filtered-out-hit-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [search] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [search] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [search] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [search] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-weak-hit-in-span-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [search] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [search] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [search] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [search] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-weak-hit-in-span-vec-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.824 sim=1.000 [search] pool timeout",
+     "0.719 sim=0.828 [window] we raised the pool timeout w0x w1x w2x w3x w4x w5x w6x w7x w8x w9x w10x w11x w12x w13x w14x w15x w16x w17x w18x w19x w20x w21x w22x w23x w24x w25x w26x w27x w28x w29x w30x w31x w32x w33x w34x w35x w36x w37x w38x w39x"
+    ],
+    "scenario": "bge-read-cap-all"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.824 sim=1.000 [search] pool timeout",
+     "0.719 sim=0.828 [window] we raised the pool timeout w0x w1x w2x w3x w4x w5x w6x w7x w8x w9x w10x w11x w12x w13x w14x w15x w16x w17x w18x w19x w20x w21x w22x w23x w24x w25x w26x w27x w28x w29x w30x w31x w32x w33x w34x w35x w36x w37x w38x w39x"
+    ],
+    "scenario": "bge-read-cap-vec-ts"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.546 sim=0.816 [graph] pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.434 sim=0.868 [search] connection pool timeout f87y0 f87y1 f87y2 f87y3 f87y4 f87y5 f87y6 f87y7 f87y8 f87y9 f87y10 f87y11 f87y12 f87y13 f87y14 f87y15 f87y16 f87y17 f87y18 f87y19",
+     "0.434 sim=0.867 [search] connection pool timeout f78y0 f78y1 f78y2 f78y3 f78y4 f78y5 f78y6 f78y7 f78y8 f78y9 f78y10 f78y11 f78y12 f78y13 f78y14 f78y15 f78y16 f78y17 f78y18 f78y19",
+     "0.434 sim=0.867 [search] connection pool timeout f177y0 f177y1 f177y2 f177y3 f177y4 f177y5 f177y6 f177y7 f177y8 f177y9 f177y10 f177y11 f177y12 f177y13 f177y14 f177y15 f177y16 f177y17 f177y18 f177y19"
+    ],
+    "scenario": "bge-hub-link-two-of-three-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "rows": [
+     "0.892 connection pool timeout raised to 30s",
+     "0.523 friday lunch order",
+     "0.496 quarterly budget offsite agenda",
+     "0.476 zzzz qqqq xxxx",
+     "0.474 renew the parking permit before june",
+     "0.429 birthday cake for the team",
+     "0.417 standup notes about the offsite",
+     "0.356 the cat sat on the mat"
+    ],
+    "scenario": "bge-weak-cosines"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.661 sim=0.778 [search] timeout errors when the upstream is slow queue edge case 314",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50"
+    ],
+    "scenario": "bge-weak-V-unlinked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.661 sim=0.778 [search] timeout errors when the upstream is slow queue edge case 314",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50"
+    ],
+    "scenario": "bge-weak-V-linked"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.720 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-weak-W-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.655 sim=0.778 [search] socket timeout on the payments gateway p95 outlier case 166",
+     "0.654 sim=0.786 [search] timeout errors when the upstream is slow worker cold case 18"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.655 sim=0.778 [search] socket timeout on the payments gateway p95 outlier case 166",
+     "0.654 sim=0.786 [search] timeout errors when the upstream is slow worker cold case 18"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.660 sim=0.787 [search] socket timeout on the payments gateway warm latency case 326"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.660 sim=0.787 [search] socket timeout on the payments gateway warm latency case 326"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.655 sim=0.778 [search] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.655 sim=0.778 [search] socket timeout on the payments gateway p95 outlier case 166"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "after_delete_newest": [
+     3,
+     2
+    ],
+    "cosines": "[Some(1.0), Some(-1.0), None, Some(1.0)]",
+    "cosines_after_delete": "[None, Some(-1.0)]",
+    "cosines_dim_mismatch": "[None]",
+    "cosines_zero_query": "[None]",
+    "empty_span": [],
+    "end_max_minus_1": [
+     3,
+     2,
+     1,
+     0
+    ],
+    "end_minus_1": [
+     2,
+     1
+    ],
+    "get_many": [
+     null,
+     "one",
+     null,
+     "one"
+    ],
+    "get_many_empty": 0,
+    "inclusive_end": [
+     3,
+     2,
+     1
+    ],
+    "keep_skips_r1": [
+     3,
+     2
+    ],
+    "limit0": [],
+    "open_both": [
+     4,
+     3,
+     2
+    ],
+    "zero_vector_add_ok": false
+   }
+  ],
+  "head-fewest": [
+   {
+    "err": null,
+    "loads": true,
+    "scenario": "weights-with-rrf"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "fts",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "vector",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "fts",
+     "graph",
+     "time"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "equal_per_query": [
+     true,
+     true,
+     true,
+     false,
+     false
+    ],
+    "lens": [
+     10,
+     10,
+     10,
+     10,
+     10
+    ],
+    "mask": [
+     "vector",
+     "fts",
+     "graph"
+    ],
+    "scenario": "mask-vs-absent"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.722 connection pool timeout",
+     "0.407 pool timeout raised for slow hosts",
+     "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "A-unlinked"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.722 connection pool timeout",
+     "0.407 pool timeout raised for slow hosts",
+     "0.383 connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.383 connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.383 connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "A-linked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.100 connection pool timeout raised to 30s"
+    ],
+    "scenario": "B-fts-graph"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.163 connection pool timeout raised to 30s"
+    ],
+    "scenario": "C-fts-ts"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.559 connection pool timeout raised to 30s",
+     "0.192 standup notes 19 about the offsite",
+     "0.191 standup notes 20 about the offsite",
+     "0.191 standup notes 21 about the offsite",
+     "0.190 standup notes 22 about the offsite"
+    ],
+    "scenario": "D-all"
+   },
+   {
+    "query": "connection pool timeout in March",
+    "results": [
+     "0.157 sim=0.140 [search] quarterly budget offsite agenda for the shared pool of slow workers in staging east west north south"
+    ],
+    "scenario": "A2-linked-faint"
+   },
+   {
+    "query": "db migration in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [search] db migration rollback plan approved"
+    ],
+    "scenario": "C2-substring"
+   },
+   {
+    "query": "connection pool timeout raised in the last 30 days",
+    "results": [
+     "0.229 sim=0.000 [search] standup notes 0: a concern was raised about the offsite",
+     "0.229 sim=0.000 [search] standup notes 1: a concern was raised about the offsite",
+     "0.228 sim=0.000 [search] standup notes 2: a concern was raised about the offsite",
+     "0.227 sim=0.000 [search] standup notes 3: a concern was raised about the offsite",
+     "0.227 sim=0.000 [search] standup notes 4: a concern was raised about the offsite"
+    ],
+    "scenario": "C3-one-word"
+   },
+   {
+    "distractor_cos": 0.235702246427536,
+    "hub_links": 2101,
+    "scenario": "H-setup",
+    "target_cos": 0.15430334210395813
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.688 sim=1.000 [search] connection pool timeout",
+     "0.350 sim=0.471 [search] connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.350 sim=0.471 [search] connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.350 sim=0.471 [search] connection alpha169 beta169 gamma169 delta169 eps169",
+     "0.350 sim=0.471 [search] connection alpha145 beta145 gamma145 delta145 eps145"
+    ],
+    "scenario": "H-hub-oldest-link"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.258 sim=0.154 [graph] timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.215 sim=0.471 [search] connection alpha193 beta193 gamma193 delta193 eps193",
+     "0.215 sim=0.471 [search] connection alpha186 beta186 gamma186 delta186 eps186",
+     "0.215 sim=0.471 [search] connection alpha169 beta169 gamma169 delta169 eps169"
+    ],
+    "scenario": "H-hub-oldest-link-noqtc"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout in March 2020",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout since 2026-01-01",
+    "results": [
+     "0.736 sim=1.000 [search] connection pool timeout",
+     "0.301 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout between 2026-04-09 and 2026-04-08",
+    "results": [
+     "0.301 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "connection pool timeout after 2027-01-01",
+    "results": [
+     "0.724 sim=1.000 [search] connection pool timeout",
+     "0.289 sim=0.000 [search] pool"
+    ],
+    "scenario": "E-edges"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.100 sim=0.000 [search] auth fix note 0 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 1 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 5 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 6 for the login service",
+     "0.100 sim=0.000 [search] auth fix note 7 for the login service"
+    ],
+    "scenario": "rare-and-common-word-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "rare-and-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "rare-and-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.163 sim=0.000 [search] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "filtered-out-hit-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.304 sim=0.000 [search] auth",
+     "0.254 sim=0.000 [window] quick fix for the flaky test 0",
+     "0.248 sim=0.000 [window] quick fix for the flaky test 10",
+     "0.241 sim=0.000 [window] quick fix for the flaky test 20",
+     "0.238 sim=0.000 [window] quick fix for the flaky test 26"
+    ],
+    "scenario": "weak-hit-in-span-fts-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped"
+    ],
+    "scenario": "weak-hit-in-span-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.586 sim=0.816 [search] auth fix shipped",
+     "0.377 sim=0.000 [search] auth",
+     "0.354 sim=0.267 [window] quick fix for the flaky test 5",
+     "0.351 sim=0.267 [window] quick fix for the flaky test 10",
+     "0.344 sim=0.267 [window] quick fix for the flaky test 20"
+    ],
+    "scenario": "weak-hit-in-span-all"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.100 sim=0.000 [search] pool timeout case 140",
+     "0.100 sim=0.000 [search] pool timeout case 0",
+     "0.100 sim=0.000 [search] pool timeout case 141",
+     "0.100 sim=0.000 [search] pool timeout case 1",
+     "0.100 sim=0.000 [search] pool timeout case 142"
+    ],
+    "scenario": "read-cap-fts-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.693 sim=1.000 [search] pool timeout"
+    ],
+    "scenario": "read-cap-vec-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.693 sim=1.000 [search] pool timeout"
+    ],
+    "scenario": "read-cap-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.232 sim=0.000 [graph] pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.100 sim=0.000 [search] connection pool timeout",
+     "0.100 sim=0.000 [search] connection pool timeout f131y0 f131y1 f131y2 f131y3 f131y4 f131y5 f131y6 f131y7 f131y8 f131y9 f131y10 f131y11 f131y12 f131y13 f131y14 f131y15 f131y16 f131y17 f131y18 f131y19",
+     "0.100 sim=0.000 [search] connection pool timeout f186y0 f186y1 f186y2 f186y3 f186y4 f186y5 f186y6 f186y7 f186y8 f186y9 f186y10 f186y11 f186y12 f186y13 f186y14 f186y15 f186y16 f186y17 f186y18 f186y19",
+     "0.100 sim=0.000 [search] connection pool timeout f136y0 f136y1 f136y2 f136y3 f136y4 f136y5 f136y6 f136y7 f136y8 f136y9 f136y10 f136y11 f136y12 f136y13 f136y14 f136y15 f136y16 f136y17 f136y18 f136y19"
+    ],
+    "scenario": "hub-link-two-of-three-fts-graph"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.346 sim=0.298 [graph] pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.314 sim=0.556 [search] connection pool timeout f137y0 f137y1 f137y2 f137y3 f137y4 f137y5 f137y6 f137y7 f137y8 f137y9 f137y10 f137y11 f137y12 f137y13 f137y14 f137y15 f137y16 f137y17 f137y18 f137y19",
+     "0.278 sim=0.462 [search] connection pool timeout f183y0 f183y1 f183y2 f183y3 f183y4 f183y5 f183y6 f183y7 f183y8 f183y9 f183y10 f183y11 f183y12 f183y13 f183y14 f183y15 f183y16 f183y17 f183y18 f183y19",
+     "0.278 sim=0.462 [search] connection pool timeout f189y0 f189y1 f189y2 f189y3 f189y4 f189y5 f189y6 f189y7 f189y8 f189y9 f189y10 f189y11 f189y12 f189y13 f189y14 f189y15 f189y16 f189y17 f189y18 f189y19"
+    ],
+    "scenario": "hub-link-two-of-three-vec-graph"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.346 sim=0.298 [graph] pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.314 sim=0.556 [search] connection pool timeout f137y0 f137y1 f137y2 f137y3 f137y4 f137y5 f137y6 f137y7 f137y8 f137y9 f137y10 f137y11 f137y12 f137y13 f137y14 f137y15 f137y16 f137y17 f137y18 f137y19",
+     "0.278 sim=0.462 [search] connection pool timeout f189y0 f189y1 f189y2 f189y3 f189y4 f189y5 f189y6 f189y7 f189y8 f189y9 f189y10 f189y11 f189y12 f189y13 f189y14 f189y15 f189y16 f189y17 f189y18 f189y19",
+     "0.278 sim=0.462 [search] connection pool timeout f183y0 f183y1 f183y2 f183y3 f183y4 f183y5 f183y6 f183y7 f183y8 f183y9 f183y10 f183y11 f183y12 f183y13 f183y14 f183y15 f183y16 f183y17 f183y18 f183y19"
+    ],
+    "scenario": "hub-link-two-of-three-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "rows": [
+     "0.892 connection pool timeout raised to 30s",
+     "0.523 friday lunch order",
+     "0.496 quarterly budget offsite agenda",
+     "0.476 zzzz qqqq xxxx",
+     "0.474 renew the parking permit before june",
+     "0.429 birthday cake for the team",
+     "0.417 standup notes about the offsite",
+     "0.356 the cat sat on the mat"
+    ],
+    "scenario": "bge-cosines"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50",
+     "0.657 sim=0.791 [search] socket timeout on the payments gateway root baseline case 246"
+    ],
+    "scenario": "bge-V-unlinked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50",
+     "0.657 sim=0.791 [search] socket timeout on the payments gateway root baseline case 246"
+    ],
+    "scenario": "bge-V-linked"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.720 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-W-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.787 [search] socket timeout on the payments gateway warm latency case 326",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.611 sim=0.727 [search] we bumped the db pool limit after the outage"
+    ],
+    "scenario": "bge-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.707 sim=0.861 [search] raised the connection pool timeout for the batch jobs",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.660 sim=0.787 [search] socket timeout on the payments gateway warm latency case 326"
+    ],
+    "scenario": "bge-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.719 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-W2-paraphrase-span"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-rare-and-common-word-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-rare-and-common-word-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-filtered-out-hit-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped"
+    ],
+    "scenario": "bge-filtered-out-hit-vec-ts"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [search] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [search] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [search] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [search] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-weak-hit-in-span-all"
+   },
+   {
+    "query": "auth fix in the last 30 days",
+    "results": [
+     "0.721 sim=0.896 [search] auth fix shipped",
+     "0.627 sim=0.684 [search] quick fix for the flaky test 0",
+     "0.620 sim=0.670 [search] quick fix for the flaky test 10",
+     "0.618 sim=0.678 [search] quick fix for the flaky test 51",
+     "0.617 sim=0.676 [search] quick fix for the flaky test 21"
+    ],
+    "scenario": "bge-weak-hit-in-span-vec-ts"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.824 sim=1.000 [search] pool timeout",
+     "0.719 sim=0.828 [window] we raised the pool timeout w0x w1x w2x w3x w4x w5x w6x w7x w8x w9x w10x w11x w12x w13x w14x w15x w16x w17x w18x w19x w20x w21x w22x w23x w24x w25x w26x w27x w28x w29x w30x w31x w32x w33x w34x w35x w36x w37x w38x w39x"
+    ],
+    "scenario": "bge-read-cap-all"
+   },
+   {
+    "query": "pool timeout in the last 30 days",
+    "results": [
+     "0.824 sim=1.000 [search] pool timeout",
+     "0.719 sim=0.828 [window] we raised the pool timeout w0x w1x w2x w3x w4x w5x w6x w7x w8x w9x w10x w11x w12x w13x w14x w15x w16x w17x w18x w19x w20x w21x w22x w23x w24x w25x w26x w27x w28x w29x w30x w31x w32x w33x w34x w35x w36x w37x w38x w39x"
+    ],
+    "scenario": "bge-read-cap-vec-ts"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.546 sim=0.816 [graph] pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit",
+     "0.485 sim=1.000 [search] connection pool timeout",
+     "0.434 sim=0.868 [search] connection pool timeout f87y0 f87y1 f87y2 f87y3 f87y4 f87y5 f87y6 f87y7 f87y8 f87y9 f87y10 f87y11 f87y12 f87y13 f87y14 f87y15 f87y16 f87y17 f87y18 f87y19",
+     "0.434 sim=0.867 [search] connection pool timeout f78y0 f78y1 f78y2 f78y3 f78y4 f78y5 f78y6 f78y7 f78y8 f78y9 f78y10 f78y11 f78y12 f78y13 f78y14 f78y15 f78y16 f78y17 f78y18 f78y19",
+     "0.434 sim=0.867 [search] connection pool timeout f177y0 f177y1 f177y2 f177y3 f177y4 f177y5 f177y6 f177y7 f177y8 f177y9 f177y10 f177y11 f177y12 f177y13 f177y14 f177y15 f177y16 f177y17 f177y18 f177y19"
+    ],
+    "scenario": "bge-hub-link-two-of-three-all"
+   },
+   {
+    "query": "connection pool timeout",
+    "rows": [
+     "0.892 connection pool timeout raised to 30s",
+     "0.523 friday lunch order",
+     "0.496 quarterly budget offsite agenda",
+     "0.476 zzzz qqqq xxxx",
+     "0.474 renew the parking permit before june",
+     "0.429 birthday cake for the team",
+     "0.417 standup notes about the offsite",
+     "0.356 the cat sat on the mat"
+    ],
+    "scenario": "bge-weak-cosines"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50",
+     "0.658 sim=0.788 [search] socket timeout on the payments gateway throttle queue case 294"
+    ],
+    "scenario": "bge-weak-V-unlinked"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.733 sim=0.892 [search] connection pool timeout raised to 30s",
+     "0.668 sim=0.798 [search] socket timeout on the payments gateway miss upstream case 118",
+     "0.662 sim=0.795 [search] socket timeout on the payments gateway window production case 102",
+     "0.658 sim=0.779 [search] timeout errors when the upstream is slow burst queue case 50",
+     "0.658 sim=0.788 [search] socket timeout on the payments gateway throttle queue case 294"
+    ],
+    "scenario": "bge-weak-V-linked"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.720 sim=0.861 [search] raised the connection pool timeout for the batch jobs"
+    ],
+    "scenario": "bge-weak-W-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.660 sim=0.787 [search] socket timeout on the payments gateway warm latency case 326",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.660 sim=0.787 [search] socket timeout on the payments gateway warm latency case 326",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.803 [search] socket timeout on the payments gateway team version case 262",
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "query": "connection pool timeout",
+    "results": [
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118",
+     "0.656 sim=0.772 [search] timeout errors when the upstream is slow worker deploy case 290"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-unspanned"
+   },
+   {
+    "query": "connection pool timeout in the last 30 days",
+    "results": [
+     "0.669 sim=0.807 [search] socket timeout on the payments gateway upstream case case 182",
+     "0.668 sim=0.796 [search] timeout errors when the upstream is slow queue nightly case 42",
+     "0.660 sim=0.792 [search] socket timeout on the payments gateway shard ticket case 294",
+     "0.657 sim=0.774 [search] socket timeout on the payments gateway window replica case 118",
+     "0.656 sim=0.772 [search] timeout errors when the upstream is slow worker deploy case 290"
+    ],
+    "scenario": "bge-weak-W2-paraphrase-span"
+   },
+   {
+    "after_delete_newest": [
+     3,
+     2
+    ],
+    "cosines": "[Some(1.0), Some(-1.0), None, Some(1.0)]",
+    "cosines_after_delete": "[None, Some(-1.0)]",
+    "cosines_dim_mismatch": "[None]",
+    "cosines_zero_query": "[None]",
+    "empty_span": [],
+    "end_max_minus_1": [
+     3,
+     2,
+     1,
+     0
+    ],
+    "end_minus_1": [
+     2,
+     1
+    ],
+    "get_many": [
+     null,
+     "one",
+     null,
+     "one"
+    ],
+    "get_many_empty": 0,
+    "inclusive_end": [
+     3,
+     2,
+     1
+    ],
+    "keep_skips_r1": [
+     3,
+     2
+    ],
+    "limit0": [],
+    "open_both": [
+     4,
+     3,
+     2
+    ],
+    "zero_vector_add_ok": false
+   }
+  ]
+ },
+ "probe_latency": {
+  "load": [
+   " 09:08:29 up  2:27,  1 user,  load average: 0.60, 4.58, 8.35",
+   " 09:08:43 up  2:27,  1 user,  load average: 0.69, 4.40, 8.23",
+   "DONE"
+  ],
+  "iters": 40,
+  "rounds": 3,
+  "by_query": {
+   "plain": {
+    "base": {
+     "p50_ms": [
+      6.99,
+      7.5,
+      7.82
+     ],
+     "p95_ms": [
+      7.45,
+      8.46,
+      8.34
+     ],
+     "min_p50_ms": 6.99,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      8.61,
+      7.14,
+      7.37
+     ],
+     "p95_ms": [
+      9.99,
+      7.42,
+      8.71
+     ],
+     "min_p50_ms": 7.14,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      7.16,
+      7.3,
+      8.02
+     ],
+     "p95_ms": [
+      7.53,
+      7.7,
+      9.16
+     ],
+     "min_p50_ms": 7.16,
+     "top5_same_as_base": true
+    }
+   },
+   "span_7d": {
+    "base": {
+     "p50_ms": [
+      2.27,
+      2.44,
+      2.46
+     ],
+     "p95_ms": [
+      2.54,
+      2.76,
+      2.7
+     ],
+     "min_p50_ms": 2.27,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      5.78,
+      5.14,
+      5.23
+     ],
+     "p95_ms": [
+      7.4,
+      5.41,
+      5.53
+     ],
+     "min_p50_ms": 5.14,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      5.33,
+      5.2,
+      5.44
+     ],
+     "p95_ms": [
+      5.71,
+      5.42,
+      6.06
+     ],
+     "min_p50_ms": 5.2,
+     "top5_same_as_base": true
+    }
+   },
+   "span_month": {
+    "base": {
+     "p50_ms": [
+      2.64,
+      2.77,
+      2.67
+     ],
+     "p95_ms": [
+      2.93,
+      3.25,
+      3.05
+     ],
+     "min_p50_ms": 2.64,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      6.72,
+      6.11,
+      6.15
+     ],
+     "p95_ms": [
+      7.91,
+      6.38,
+      7.58
+     ],
+     "min_p50_ms": 6.11,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      6.18,
+      6.13,
+      6.62
+     ],
+     "p95_ms": [
+      7.2,
+      6.52,
+      7.45
+     ],
+     "min_p50_ms": 6.13,
+     "top5_same_as_base": true
+    }
+   },
+   "span_all": {
+    "base": {
+     "p50_ms": [
+      3.66,
+      3.99,
+      3.93
+     ],
+     "p95_ms": [
+      3.88,
+      4.23,
+      4.15
+     ],
+     "min_p50_ms": 3.66,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      9.11,
+      9.7,
+      9.46
+     ],
+     "p95_ms": [
+      9.55,
+      11.78,
+      10.6
+     ],
+     "min_p50_ms": 9.11,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      10.1,
+      9.21,
+      10.71
+     ],
+     "p95_ms": [
+      12.02,
+      11.41,
+      12.26
+     ],
+     "min_p50_ms": 9.21,
+     "top5_same_as_base": true
+    }
+   },
+   "hub": {
+    "base": {
+     "p50_ms": [
+      4.56,
+      4.65,
+      4.65
+     ],
+     "p95_ms": [
+      5.17,
+      4.91,
+      5.1
+     ],
+     "min_p50_ms": 4.56,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      7.79,
+      8.59,
+      8.27
+     ],
+     "p95_ms": [
+      8.25,
+      10.71,
+      9.42
+     ],
+     "min_p50_ms": 7.79,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      8.29,
+      7.41,
+      8.14
+     ],
+     "p95_ms": [
+      9.87,
+      7.77,
+      9.54
+     ],
+     "min_p50_ms": 7.41,
+     "top5_same_as_base": true
+    }
+   }
+  }
+ },
+ "probe_latency_first_run": {
+  "load": [
+   " 09:07:51 up  2:26,  1 user,  load average: 0.89, 5.18, 8.70",
+   " 09:08:02 up  2:26,  1 user,  load average: 0.92, 4.98, 8.58",
+   "DONE"
+  ],
+  "iters": 40,
+  "rounds": 2,
+  "by_query": {
+   "plain": {
+    "base": {
+     "p50_ms": [
+      8.0,
+      8.35
+     ],
+     "p95_ms": [
+      9.57,
+      9.89
+     ],
+     "min_p50_ms": 8.0,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      8.28,
+      8.54
+     ],
+     "p95_ms": [
+      8.5,
+      11.63
+     ],
+     "min_p50_ms": 8.28,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      8.22,
+      8.92
+     ],
+     "p95_ms": [
+      12.21,
+      11.65
+     ],
+     "min_p50_ms": 8.22,
+     "top5_same_as_base": true
+    }
+   },
+   "span_7d": {
+    "base": {
+     "p50_ms": [
+      2.48,
+      3.59
+     ],
+     "p95_ms": [
+      2.7,
+      6.09
+     ],
+     "min_p50_ms": 2.48,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      9.07,
+      5.99
+     ],
+     "p95_ms": [
+      11.8,
+      17.95
+     ],
+     "min_p50_ms": 5.99,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      6.05,
+      6.13
+     ],
+     "p95_ms": [
+      8.23,
+      7.31
+     ],
+     "min_p50_ms": 6.05,
+     "top5_same_as_base": true
+    }
+   },
+   "span_month": {
+    "base": {
+     "p50_ms": [
+      3.18,
+      3.27
+     ],
+     "p95_ms": [
+      4.43,
+      4.77
+     ],
+     "min_p50_ms": 3.18,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      7.9,
+      7.22
+     ],
+     "p95_ms": [
+      9.97,
+      7.63
+     ],
+     "min_p50_ms": 7.22,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      7.06,
+      7.55
+     ],
+     "p95_ms": [
+      7.45,
+      10.7
+     ],
+     "min_p50_ms": 7.06,
+     "top5_same_as_base": true
+    }
+   },
+   "span_all": {
+    "base": {
+     "p50_ms": [
+      4.26,
+      4.71
+     ],
+     "p95_ms": [
+      4.87,
+      6.08
+     ],
+     "min_p50_ms": 4.26,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      14.95,
+      16.46
+     ],
+     "p95_ms": [
+      21.62,
+      20.97
+     ],
+     "min_p50_ms": 14.95,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      11.06,
+      10.44
+     ],
+     "p95_ms": [
+      11.92,
+      12.44
+     ],
+     "min_p50_ms": 10.44,
+     "top5_same_as_base": true
+    }
+   },
+   "hub": {
+    "base": {
+     "p50_ms": [
+      5.14,
+      5.15
+     ],
+     "p95_ms": [
+      5.29,
+      5.46
+     ],
+     "min_p50_ms": 5.14,
+     "top5_same_as_base": true
+    },
+    "a601bd2": {
+     "p50_ms": [
+      9.65,
+      10.24
+     ],
+     "p95_ms": [
+      12.26,
+      23.9
+     ],
+     "min_p50_ms": 9.65,
+     "top5_same_as_base": true
+    },
+    "head": {
+     "p50_ms": [
+      9.7,
+      8.83
+     ],
+     "p95_ms": [
+      12.37,
+      10.55
+     ],
+     "min_p50_ms": 8.83,
+     "top5_same_as_base": true
+    }
+   }
+  }
+ },
+ "probe_latency_note": "Absolute latency moves 20-45% with machine state, so only the ratios between builds measured in one run carry over: the second reviewer measured every build, base included, 20-45% slower right after 75 minutes of LongMemEval at load ~35, with the one-minute load already 0.00 and the five-minute 0.94 (span_all base / a601bd2 / head 4.49 / 12.98 / 13.45 ms), against the quiet run below. probe_latency here: three interleaved rounds once the machine was quiet; probe_latency_first_run: two rounds started when the one-minute load first fell below 1.0, the five-minute load still at 5.2.",
+ "repo_eval": {
+  "now": [
+   "2026-11-01T00:58:00+07:00"
+  ],
+  "clock": {
+   "base": "fakenow-shim",
+   "a601bd2": "recall-now",
+   "head": "recall-now",
+   "head-fewest": "recall-now"
+  },
+  "binary_sha256": {
+   "base": "e5e0ea2dba2ddb5663ec5f8a499eb6cb75dae320885fc83dfa4ba54d3d335251",
+   "a601bd2": "82d9983f27a0c74289d31cf0da74aa9448c3e53d504d076e3340f3c4f55dff91",
+   "head": "b15fbb204849f8995395df4666d553a8bfa662ab404d54f1ed5ae96831440e07",
+   "head-fewest": "0ad29ed36ed5276c7c987e91440033e9bbb90318031c6104f1c3a4a486cf6789"
+  },
+  "by_k": {
+   "base": {
+    "5": {
+     "recall": 0.6787,
+     "ndcg": 0.6402,
+     "queries": 29
+    },
+    "10": {
+     "recall": 0.7546,
+     "ndcg": 0.6735,
+     "queries": 29
+    },
+    "20": {
+     "recall": 0.8525,
+     "ndcg": 0.7138,
+     "queries": 29
+    }
+   },
+   "a601bd2": {
+    "5": {
+     "recall": 0.6874,
+     "ndcg": 0.6459,
+     "queries": 29
+    },
+    "10": {
+     "recall": 0.7615,
+     "ndcg": 0.6786,
+     "queries": 29
+    },
+    "20": {
+     "recall": 0.8503,
+     "ndcg": 0.7173,
+     "queries": 29
+    }
+   },
+   "head": {
+    "5": {
+     "recall": 0.6874,
+     "ndcg": 0.6459,
+     "queries": 29
+    },
+    "10": {
+     "recall": 0.7615,
+     "ndcg": 0.6786,
+     "queries": 29
+    },
+    "20": {
+     "recall": 0.8503,
+     "ndcg": 0.7173,
+     "queries": 29
+    }
+   },
+   "head-fewest": {
+    "5": {
+     "recall": 0.6874,
+     "ndcg": 0.6459,
+     "queries": 29
+    },
+    "10": {
+     "recall": 0.7615,
+     "ndcg": 0.6786,
+     "queries": 29
+    },
+    "20": {
+     "recall": 0.8503,
+     "ndcg": 0.7173,
+     "queries": 29
+    }
+   }
+  },
+  "by_kind": {
+   "base": {
+    "5": {
+     "plain": {
+      "recall": 0.7478,
+      "ndcg": 0.6783,
+      "queries": 15
+     },
+     "point": {
+      "recall": 1.0,
+      "ndcg": 1.0,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.5744,
+      "ndcg": 0.5686,
+      "queries": 13
+     }
+    },
+    "10": {
+     "plain": {
+      "recall": 0.8738,
+      "ndcg": 0.7383,
+      "queries": 15
+     },
+     "point": {
+      "recall": 0.5,
+      "ndcg": 0.6489,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.6365,
+      "ndcg": 0.6006,
+      "queries": 13
+     }
+    },
+    "20": {
+     "plain": {
+      "recall": 0.9667,
+      "ndcg": 0.7756,
+      "queries": 15
+     },
+     "point": {
+      "recall": 0.6,
+      "ndcg": 0.6675,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.7402,
+      "ndcg": 0.6461,
+      "queries": 13
+     }
+    }
+   },
+   "a601bd2": {
+    "5": {
+     "plain": {
+      "recall": 0.7644,
+      "ndcg": 0.6884,
+      "queries": 15
+     },
+     "point": {
+      "recall": 1.0,
+      "ndcg": 1.0,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.5744,
+      "ndcg": 0.5698,
+      "queries": 13
+     }
+    },
+    "10": {
+     "plain": {
+      "recall": 0.8738,
+      "ndcg": 0.7395,
+      "queries": 15
+     },
+     "point": {
+      "recall": 0.5,
+      "ndcg": 0.6489,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.6519,
+      "ndcg": 0.6105,
+      "queries": 13
+     }
+    },
+    "20": {
+     "plain": {
+      "recall": 0.9667,
+      "ndcg": 0.7771,
+      "queries": 15
+     },
+     "point": {
+      "recall": 0.6,
+      "ndcg": 0.6675,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.7354,
+      "ndcg": 0.6521,
+      "queries": 13
+     }
+    }
+   },
+   "head": {
+    "5": {
+     "plain": {
+      "recall": 0.7644,
+      "ndcg": 0.6884,
+      "queries": 15
+     },
+     "point": {
+      "recall": 1.0,
+      "ndcg": 1.0,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.5744,
+      "ndcg": 0.5698,
+      "queries": 13
+     }
+    },
+    "10": {
+     "plain": {
+      "recall": 0.8738,
+      "ndcg": 0.7395,
+      "queries": 15
+     },
+     "point": {
+      "recall": 0.5,
+      "ndcg": 0.6489,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.6519,
+      "ndcg": 0.6105,
+      "queries": 13
+     }
+    },
+    "20": {
+     "plain": {
+      "recall": 0.9667,
+      "ndcg": 0.7771,
+      "queries": 15
+     },
+     "point": {
+      "recall": 0.6,
+      "ndcg": 0.6675,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.7354,
+      "ndcg": 0.6521,
+      "queries": 13
+     }
+    }
+   },
+   "head-fewest": {
+    "5": {
+     "plain": {
+      "recall": 0.7644,
+      "ndcg": 0.6884,
+      "queries": 15
+     },
+     "point": {
+      "recall": 1.0,
+      "ndcg": 1.0,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.5744,
+      "ndcg": 0.5698,
+      "queries": 13
+     }
+    },
+    "10": {
+     "plain": {
+      "recall": 0.8738,
+      "ndcg": 0.7395,
+      "queries": 15
+     },
+     "point": {
+      "recall": 0.5,
+      "ndcg": 0.6489,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.6519,
+      "ndcg": 0.6105,
+      "queries": 13
+     }
+    },
+    "20": {
+     "plain": {
+      "recall": 0.9667,
+      "ndcg": 0.7771,
+      "queries": 15
+     },
+     "point": {
+      "recall": 0.6,
+      "ndcg": 0.6675,
+      "queries": 1
+     },
+     "span": {
+      "recall": 0.7354,
+      "ndcg": 0.6521,
+      "queries": 13
+     }
+    }
+   }
+  },
+  "ndcg_moves_vs_base": {
+   "a601bd2": {
+    "q01@5": [
+     0.3633,
+     0.5143
+    ],
+    "q01@10": [
+     0.6255,
+     0.6445
+    ],
+    "q01@20": [
+     0.6255,
+     0.6445
+    ],
+    "q15@20": [
+     0.4999,
+     0.5028
+    ],
+    "t03@20": [
+     0.5901,
+     0.5179
+    ],
+    "t05@20": [
+     0.8755,
+     0.8366
+    ],
+    "t09@20": [
+     0.5803,
+     0.8045
+    ],
+    "t11@20": [
+     0.1819,
+     0.1021
+    ],
+    "t12@5": [
+     0.4704,
+     0.4852
+    ],
+    "t12@10": [
+     0.4704,
+     0.4852
+    ],
+    "t12@20": [
+     0.637,
+     0.6573
+    ],
+    "t13@10": [
+     0.8435,
+     0.9566
+    ],
+    "t13@20": [
+     0.9326,
+     0.9566
+    ]
+   },
+   "head": {
+    "q01@5": [
+     0.3633,
+     0.5143
+    ],
+    "q01@10": [
+     0.6255,
+     0.6445
+    ],
+    "q01@20": [
+     0.6255,
+     0.6445
+    ],
+    "q15@20": [
+     0.4999,
+     0.5028
+    ],
+    "t03@20": [
+     0.5901,
+     0.5179
+    ],
+    "t05@20": [
+     0.8755,
+     0.8366
+    ],
+    "t09@20": [
+     0.5803,
+     0.8045
+    ],
+    "t11@20": [
+     0.1819,
+     0.1021
+    ],
+    "t12@5": [
+     0.4704,
+     0.4852
+    ],
+    "t12@10": [
+     0.4704,
+     0.4852
+    ],
+    "t12@20": [
+     0.637,
+     0.6573
+    ],
+    "t13@10": [
+     0.8435,
+     0.9566
+    ],
+    "t13@20": [
+     0.9326,
+     0.9566
+    ]
+   },
+   "head-fewest": {
+    "q01@5": [
+     0.3633,
+     0.5143
+    ],
+    "q01@10": [
+     0.6255,
+     0.6445
+    ],
+    "q01@20": [
+     0.6255,
+     0.6445
+    ],
+    "q15@20": [
+     0.4999,
+     0.5028
+    ],
+    "t03@20": [
+     0.5901,
+     0.5179
+    ],
+    "t05@20": [
+     0.8755,
+     0.8366
+    ],
+    "t09@20": [
+     0.5803,
+     0.8045
+    ],
+    "t11@20": [
+     0.1819,
+     0.1021
+    ],
+    "t12@5": [
+     0.4704,
+     0.4852
+    ],
+    "t12@10": [
+     0.4704,
+     0.4852
+    ],
+    "t12@20": [
+     0.637,
+     0.6573
+    ],
+    "t13@10": [
+     0.8435,
+     0.9566
+    ],
+    "t13@20": [
+     0.9326,
+     0.9566
+    ]
+   }
+  },
+  "ndcg_moves_vs_a601bd2": {
+   "head": {},
+   "head-fewest": {}
+  },
+  "top5_changed_vs_a601bd2": {
+   "head": [],
+   "head-fewest": []
+  },
+  "a601bd2_rerun_identical_to_round3": true,
+  "edge": {
+   "head": [
+    "q01: window 20 (lowest at #20, 0.654); best outside 0.418; outside ranked above it 0; unblended that would pass it if blended 0",
+    "q02: window 20 (lowest at #20, 0.610); best outside 0.389; outside ranked above it 0; unblended that would pass it if blended 0",
+    "q03: window 20 (lowest at #20, 0.616); best outside 0.409; outside ranked above it 0; unblended that would pass it if blended 7",
+    "q04: window 20 (lowest at #20, 0.557); best outside 0.335; outside ranked above it 0; unblended that would pass it if blended 17",
+    "q05: window 20 (lowest at #20, 0.582); best outside 0.383; outside ranked above it 0; unblended that would pass it if blended 5",
+    "q06: window 20 (lowest at #20, 0.515); best outside 0.368; outside ranked above it 0; unblended that would pass it if blended 14",
+    "q07: window 19 (lowest at #19, 0.518); best outside 0.368; outside ranked above it 0; unblended that would pass it if blended 15",
+    "q08: window 20 (lowest at #20, 0.603); best outside 0.404; outside ranked above it 0; unblended that would pass it if blended 10",
+    "q09: window 19 (lowest at #19, 0.542); best outside 0.383; outside ranked above it 0; unblended that would pass it if blended 19",
+    "q10: window 19 (lowest at #19, 0.578); best outside 0.396; outside ranked above it 0; unblended that would pass it if blended 14",
+    "q11: window 20 (lowest at #20, 0.581); best outside 0.382; outside ranked above it 0; unblended that would pass it if blended 2",
+    "q12: window 19 (lowest at #19, 0.569); best outside 0.395; outside ranked above it 0; unblended that would pass it if blended 10",
+    "q13: window 20 (lowest at #20, 0.531); best outside 0.373; outside ranked above it 0; unblended that would pass it if blended 15",
+    "q14: window 20 (lowest at #20, 0.546); best outside 0.368; outside ranked above it 0; unblended that would pass it if blended 3",
+    "q15: window 13 (lowest at #13, 0.595); best outside 0.406; outside ranked above it 0; unblended that would pass it if blended 16",
+    "t01: window 20 (lowest at #20, 0.630); best outside 0.444; outside ranked above it 0; unblended that would pass it if blended 5",
+    "t02: window 20 (lowest at #20, 0.607); best outside 0.438; outside ranked above it 0; unblended that would pass it if blended 10",
+    "t03: window 19 (lowest at #19, 0.561); best outside 0.378; outside ranked above it 0; unblended that would pass it if blended 14",
+    "t04: window 18 (lowest at #18, 0.431); best outside 0.317; outside ranked above it 0; unblended that would pass it if blended 16",
+    "t05: window 20 (lowest at #20, 0.553); best outside 0.379; outside ranked above it 0; unblended that would pass it if blended 10",
+    "t06: window 20 (lowest at #20, 0.600); best outside 0.396; outside ranked above it 0; unblended that would pass it if blended 5",
+    "t07: window 19 (lowest at #19, 0.539); best outside 0.398; outside ranked above it 0; unblended that would pass it if blended 14",
+    "t08: window 20 (lowest at #20, 0.579); best outside 0.396; outside ranked above it 0; unblended that would pass it if blended 5",
+    "t09: window 20 (lowest at #20, 0.464); best outside 0.350; outside ranked above it 0; unblended that would pass it if blended 10",
+    "t10: window 20 (lowest at #20, 0.564); best outside 0.421; outside ranked above it 0; unblended that would pass it if blended 13",
+    "t11: window 18 (lowest at #18, 0.550); best outside 0.377; outside ranked above it 0; unblended that would pass it if blended 7",
+    "t12: window 19 (lowest at #19, 0.518); best outside 0.352; outside ranked above it 0; unblended that would pass it if blended 10",
+    "t13: window 20 (lowest at #20, 0.452); best outside 0.304; outside ranked above it 0; unblended that would pass it if blended 4",
+    "p01: window 20 (lowest at #20, 0.562); best outside 0.413; outside ranked above it 0; unblended that would pass it if blended 18",
+    "all (29 queries): window lift median +0.211 (min +0.111, max +0.306); records outside the window ranked above its lowest record: 0; unblended that would be, if blended: 288"
+   ],
+   "a601bd2": [
+    "q01: window 20 (lowest at #20, 0.654); best outside 0.418; outside ranked above it 0; unblended that would pass it if blended 0",
+    "q02: window 20 (lowest at #20, 0.610); best outside 0.389; outside ranked above it 0; unblended that would pass it if blended 0",
+    "q03: window 20 (lowest at #20, 0.616); best outside 0.409; outside ranked above it 0; unblended that would pass it if blended 7",
+    "q04: window 20 (lowest at #20, 0.557); best outside 0.335; outside ranked above it 0; unblended that would pass it if blended 17",
+    "q05: window 20 (lowest at #20, 0.582); best outside 0.383; outside ranked above it 0; unblended that would pass it if blended 5",
+    "q06: window 20 (lowest at #20, 0.515); best outside 0.368; outside ranked above it 0; unblended that would pass it if blended 14",
+    "q07: window 19 (lowest at #19, 0.518); best outside 0.368; outside ranked above it 0; unblended that would pass it if blended 15",
+    "q08: window 20 (lowest at #20, 0.603); best outside 0.404; outside ranked above it 0; unblended that would pass it if blended 10",
+    "q09: window 19 (lowest at #19, 0.542); best outside 0.383; outside ranked above it 0; unblended that would pass it if blended 19",
+    "q10: window 19 (lowest at #19, 0.578); best outside 0.396; outside ranked above it 0; unblended that would pass it if blended 14",
+    "q11: window 20 (lowest at #20, 0.581); best outside 0.382; outside ranked above it 0; unblended that would pass it if blended 2",
+    "q12: window 19 (lowest at #19, 0.569); best outside 0.395; outside ranked above it 0; unblended that would pass it if blended 10",
+    "q13: window 20 (lowest at #20, 0.531); best outside 0.373; outside ranked above it 0; unblended that would pass it if blended 15",
+    "q14: window 20 (lowest at #20, 0.546); best outside 0.368; outside ranked above it 0; unblended that would pass it if blended 3",
+    "q15: window 13 (lowest at #13, 0.595); best outside 0.406; outside ranked above it 0; unblended that would pass it if blended 16",
+    "t01: window 20 (lowest at #20, 0.630); best outside 0.444; outside ranked above it 0; unblended that would pass it if blended 5",
+    "t02: window 20 (lowest at #20, 0.607); best outside 0.438; outside ranked above it 0; unblended that would pass it if blended 10",
+    "t03: window 19 (lowest at #19, 0.561); best outside 0.378; outside ranked above it 0; unblended that would pass it if blended 14",
+    "t04: window 18 (lowest at #18, 0.431); best outside 0.317; outside ranked above it 0; unblended that would pass it if blended 15",
+    "t05: window 20 (lowest at #20, 0.553); best outside 0.379; outside ranked above it 0; unblended that would pass it if blended 10",
+    "t06: window 20 (lowest at #20, 0.600); best outside 0.396; outside ranked above it 0; unblended that would pass it if blended 3",
+    "t07: window 19 (lowest at #19, 0.539); best outside 0.398; outside ranked above it 0; unblended that would pass it if blended 14",
+    "t08: window 20 (lowest at #20, 0.579); best outside 0.396; outside ranked above it 0; unblended that would pass it if blended 5",
+    "t09: window 20 (lowest at #20, 0.464); best outside 0.350; outside ranked above it 0; unblended that would pass it if blended 10",
+    "t10: window 20 (lowest at #20, 0.564); best outside 0.421; outside ranked above it 0; unblended that would pass it if blended 13",
+    "t11: window 18 (lowest at #18, 0.550); best outside 0.377; outside ranked above it 0; unblended that would pass it if blended 7",
+    "t12: window 19 (lowest at #19, 0.518); best outside 0.352; outside ranked above it 0; unblended that would pass it if blended 9",
+    "t13: window 20 (lowest at #20, 0.452); best outside 0.304; outside ranked above it 0; unblended that would pass it if blended 7",
+    "p01: window 20 (lowest at #20, 0.562); best outside 0.413; outside ranked above it 0; unblended that would pass it if blended 18",
+    "all (29 queries): window lift median +0.211 (min +0.111, max +0.306); records outside the window ranked above its lowest record: 0; unblended that would be, if blended: 287"
+   ]
+  },
+  "deep": {
+   "head": [
+    "q01 len 80 80 first_diff_rank 5 joined(rank,via) [] top10 same set True",
+    "q02 len 80 80 first_diff_rank 24 joined(rank,via) [] top10 same set True",
+    "q03 len 80 80 first_diff_rank 29 joined(rank,via) [] top10 same set True",
+    "q04 len 80 80 first_diff_rank 9 joined(rank,via) [(78, 'graph')] top10 same set False",
+    "q05 len 80 80 first_diff_rank 23 joined(rank,via) [] top10 same set True",
+    "q06 len 80 80 first_diff_rank 26 joined(rank,via) [] top10 same set True",
+    "q07 len 80 80 first_diff_rank 23 joined(rank,via) [] top10 same set True",
+    "q08 len 80 80 first_diff_rank 23 joined(rank,via) [] top10 same set True",
+    "q09 len 80 80 first_diff_rank 24 joined(rank,via) [] top10 same set True",
+    "q10 len 80 80 first_diff_rank 26 joined(rank,via) [] top10 same set True",
+    "q11 len 80 80 first_diff_rank 26 joined(rank,via) [] top10 same set True",
+    "q12 len 80 80 first_diff_rank 23 joined(rank,via) [] top10 same set True",
+    "q13 len 80 80 first_diff_rank 7 joined(rank,via) [] top10 same set False",
+    "q14 len 80 80 first_diff_rank 25 joined(rank,via) [] top10 same set True",
+    "q15 len 80 80 first_diff_rank 10 joined(rank,via) [] top10 same set False",
+    "t01 len 80 80 first_diff_rank 41 joined(rank,via) [] top10 same set True",
+    "t02 len 80 80 first_diff_rank 25 joined(rank,via) [(55, 'graph')] top10 same set True",
+    "t03 len 42 43 first_diff_rank 8 joined(rank,via) [(32, 'graph')] top10 same set False",
+    "t04 len 42 42 first_diff_rank 13 joined(rank,via) [] top10 same set True",
+    "t05 len 45 46 first_diff_rank 18 joined(rank,via) [(42, 'graph')] top10 same set True",
+    "t06 len 54 54 first_diff_rank 21 joined(rank,via) [] top10 same set True",
+    "t07 len 80 80 first_diff_rank 17 joined(rank,via) [] top10 same set True",
+    "t08 len 71 72 first_diff_rank 32 joined(rank,via) [(72, 'graph')] top10 same set True",
+    "t09 len 41 41 first_diff_rank 8 joined(rank,via) [] top10 same set False",
+    "t10 len 80 80 first_diff_rank 27 joined(rank,via) [(76, 'graph')] top10 same set True",
+    "t11 len 59 59 first_diff_rank 10 joined(rank,via) [] top10 same set False",
+    "t12 len 36 39 first_diff_rank 4 joined(rank,via) [(26, 'window'), (29, 'window'), (35, 'graph')] top10 same set False",
+    "t13 len 24 24 first_diff_rank 7 joined(rank,via) [] top10 same set False",
+    "p01 len 80 80 first_diff_rank 19 joined(rank,via) [] top10 same set True",
+    "joined totals in top 80 {'graph': 7, 'window': 2}"
+   ],
+   "a601bd2": [
+    "q01 len 80 80 first_diff_rank 5 joined(rank,via) [] top10 same set True",
+    "q02 len 80 80 first_diff_rank 24 joined(rank,via) [] top10 same set True",
+    "q03 len 80 80 first_diff_rank 29 joined(rank,via) [] top10 same set True",
+    "q04 len 80 80 first_diff_rank 9 joined(rank,via) [(78, 'graph')] top10 same set False",
+    "q05 len 80 80 first_diff_rank 23 joined(rank,via) [] top10 same set True",
+    "q06 len 80 80 first_diff_rank 26 joined(rank,via) [] top10 same set True",
+    "q07 len 80 80 first_diff_rank 23 joined(rank,via) [] top10 same set True",
+    "q08 len 80 80 first_diff_rank 23 joined(rank,via) [] top10 same set True",
+    "q09 len 80 80 first_diff_rank 24 joined(rank,via) [] top10 same set True",
+    "q10 len 80 80 first_diff_rank 26 joined(rank,via) [] top10 same set True",
+    "q11 len 80 80 first_diff_rank 26 joined(rank,via) [] top10 same set True",
+    "q12 len 80 80 first_diff_rank 23 joined(rank,via) [] top10 same set True",
+    "q13 len 80 80 first_diff_rank 7 joined(rank,via) [] top10 same set False",
+    "q14 len 80 80 first_diff_rank 25 joined(rank,via) [] top10 same set True",
+    "q15 len 80 80 first_diff_rank 10 joined(rank,via) [] top10 same set False",
+    "t01 len 80 80 first_diff_rank 41 joined(rank,via) [] top10 same set True",
+    "t02 len 80 80 first_diff_rank 25 joined(rank,via) [(55, 'graph'), (59, 'window'), (60, 'window'), (61, 'window'), (66, 'window'), (67, 'window'), (68, 'window'), (69, 'window'), (70, 'window'), (71, 'window'), (72, 'window'), (73, 'window')] top10 same set True",
+    "t03 len 42 80 first_diff_rank 8 joined(rank,via) [(27, 'window'), (28, 'window'), (30, 'window'), (35, 'graph'), (39, 'window'), (41, 'window'), (42, 'window'), (44, 'window'), (45, 'window'), (46, 'window'), (47, 'window'), (48, 'window')] top10 same set False",
+    "t04 len 42 44 first_diff_rank 13 joined(rank,via) [(34, 'window'), (35, 'window')] top10 same set True",
+    "t05 len 45 60 first_diff_rank 18 joined(rank,via) [(37, 'window'), (42, 'window'), (43, 'window'), (45, 'graph'), (46, 'window'), (47, 'window'), (48, 'window'), (49, 'window'), (52, 'window'), (55, 'window'), (56, 'window'), (57, 'window')] top10 same set True",
+    "t06 len 54 80 first_diff_rank 21 joined(rank,via) [(24, 'window'), (39, 'window'), (40, 'window'), (42, 'window'), (45, 'window'), (46, 'window'), (47, 'window'), (50, 'window'), (51, 'window'), (54, 'window'), (57, 'window'), (64, 'window')] top10 same set True",
+    "t07 len 80 80 first_diff_rank 17 joined(rank,via) [(51, 'window'), (72, 'window'), (76, 'window'), (77, 'window')] top10 same set True",
+    "t08 len 71 80 first_diff_rank 32 joined(rank,via) [(46, 'window'), (53, 'window'), (61, 'window'), (63, 'window'), (66, 'window'), (68, 'window'), (70, 'window'), (73, 'window'), (74, 'window'), (75, 'window'), (76, 'window'), (77, 'window')] top10 same set True",
+    "t09 len 41 46 first_diff_rank 8 joined(rank,via) [(35, 'window'), (36, 'window'), (42, 'window'), (45, 'window'), (46, 'window')] top10 same set False",
+    "t10 len 80 80 first_diff_rank 27 joined(rank,via) [(76, 'graph'), (77, 'window'), (78, 'window'), (79, 'window'), (80, 'window')] top10 same set True",
+    "t11 len 59 80 first_diff_rank 10 joined(rank,via) [(42, 'window'), (43, 'window'), (44, 'window'), (45, 'window'), (46, 'window'), (47, 'window'), (48, 'window'), (49, 'window'), (50, 'window'), (51, 'window'), (52, 'window'), (55, 'window')] top10 same set False",
+    "t12 len 36 70 first_diff_rank 4 joined(rank,via) [(26, 'window'), (29, 'window'), (35, 'window'), (36, 'window'), (37, 'window'), (38, 'window'), (39, 'window'), (40, 'graph'), (41, 'window'), (42, 'window'), (43, 'window'), (44, 'window')] top10 same set False",
+    "t13 len 24 29 first_diff_rank 7 joined(rank,via) [(24, 'window'), (25, 'window'), (26, 'window'), (28, 'window'), (29, 'window')] top10 same set False",
+    "p01 len 80 80 first_diff_rank 19 joined(rank,via) [] top10 same set True",
+    "joined totals in top 80 {'graph': 6, 'window': 182}"
+   ]
+  },
+  "ftsonly": {
+   "head": [
+    "t01 what changed in the daemon in October",
+    "   base#79 head# 66 . cos 0.626 kw 1.00 weaker-joined-above  0 docs/src/advanced/retrieval-pipeline.md > Step 1 \u2014 Cascaded ",
+    "   base#80 head# 79 . cos 0.585 kw 1.00 weaker-joined-above  0 docs(recall): name what the graph gate looks for in a query",
+    "t02 rerank changes in October",
+    "   base#60 head# 45 . cos 0.565 kw 1.00 weaker-joined-above  0 bench: name the LongMemEval sample without a local path",
+    "   base#61 head# 25 . cos 0.651 kw 1.00 weaker-joined-above  0 skills/axil.md > Superseding (when a decision changes)",
+    "   base#62 head# 36 . cos 0.639 kw 0.83 weaker-joined-above  0 fix(daemon): reopen the handle when the entity gazetteer's s",
+    "   base#63 head# 50 . cos 0.607 kw 0.79 weaker-joined-above  0 docs/src/getting-started/installation.md > Pick and choose",
+    "   base#64 head# 57 . cos 0.569 kw 0.77 weaker-joined-above  0 docs/src/getting-started/installation.md > Prebuilt binary (",
+    "   base#65 head# 47 . cos 0.618 kw 0.77 weaker-joined-above  0 README.md > Extensible by design",
+    "   base#66 head# 63 . cos 0.510 kw 0.81 weaker-joined-above  0 crates/adapters/axil-cli/src/templates/CLAUDE.md > Axil Agen",
+    "   base#67 head# 43 . cos 0.631 kw 0.76 weaker-joined-above  0 docs/src/advanced/indexing-and-scale.md > Indexing & Scale",
+    "t03 what did we fix in the release workflow in June",
+    "   base#32 head# 24 R cos 0.597 kw 1.00 weaker-joined-above  0 fix(release): ship self-contained binary \u2014 onnxruntime is st",
+    "   base#33 head# 19 R cos 0.644 kw 1.00 weaker-joined-above  0 fix(release): version-tolerant onnxruntime lib match + self-",
+    "   base#34 head# 21 R cos 0.618 kw 1.00 weaker-joined-above  0 fix(release): bundle onnxruntime from the ort cache + native",
+    "   base#35 head# 15 . cos 0.632 kw 1.00 weaker-joined-above  0 fix(cli): surface the read-only/degraded fallback under writ",
+    "   base#36 head# 26 R cos 0.587 kw 1.00 weaker-joined-above  0 fix(release): Windows archive layout matches binstall bin-di",
+    "   base#37 head# 16 . cos 0.626 kw 1.00 weaker-joined-above  0 fix(core): error on short embed batch; clamp boot age; fix c",
+    "   base#38 head# 17 . cos 0.651 kw 1.00 weaker-joined-above  0 fix(bench): repair build rot in longmemeval/locomo/vector-la",
+    "   base#39 head# 27 . cos 0.567 kw 1.00 weaker-joined-above  0 wit/README.md > What it encodes",
+    "t04 encryption work in June",
+    "   base#30 head# 17 . cos 0.532 kw 0.83 weaker-joined-above  0 skills/axil-report.md > Severity Levels",
+    "   base#31 head# 18 . cos 0.515 kw 0.82 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-brief.md > Why This",
+    "   base#32 head# 31 . cos 0.460 kw 0.81 weaker-joined-above  0 skills/axil-report.md > (intro)",
+    "   base#33 head# 29 . cos 0.462 kw 0.81 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-report.md > Axil Fi",
+    "   base#34 head# 27 . cos 0.474 kw 0.80 weaker-joined-above  0 skills/axil-report.md > When to Use",
+    "   base#35 head# 15 . cos 0.519 kw 0.80 weaker-joined-above  0 chore: bump version to 1.0.0",
+    "   base#36 head# 32 . cos 0.452 kw 0.80 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-brief.md > (intro)",
+    "   base#37 head# 16 . cos 0.553 kw 0.80 weaker-joined-above  0 skills/axil-optimize.md > 3. Analyze Hot Paths",
+    "t05 terminal agent hook dialects in July",
+    "   base#27 head# 20 . cos 0.632 kw 1.00 weaker-joined-above  0 docs/agent-guides/README.md > Agent Guides \u2014 Contributor Mec",
+    "   base#28 head# 19 . cos 0.627 kw 1.00 weaker-joined-above  0 benchmarks/agent-memory-compare/README.md > Axil vs. redis/a",
+    "   base#29 head# 22 . cos 0.611 kw 1.00 weaker-joined-above  0 Update .gitignore to include Axil-seeded agent auto-memory d",
+    "   base#30 head# 24 . cos 0.648 kw 0.82 weaker-joined-above  0 docs+positioning: Redis Iris competitive response",
+    "   base#31 head# 29 . cos 0.640 kw 0.81 weaker-joined-above  0 docs/agent-guides/README.md > Code conventions (the short li",
+    "   base#32 head# 28 . cos 0.642 kw 0.81 weaker-joined-above  0 docs/agent-guides/README.md > Fuzzing",
+    "   base#33 head# 34 . cos 0.600 kw 0.81 weaker-joined-above  0 docs/agent-guides/README.md > Parity & drift tests",
+    "   base#34 head# 36 . cos 0.591 kw 0.81 weaker-joined-above  0 docs/agent-guides/README.md > Verification gates (run the on",
+    "t06 vector store fixes in September",
+    "   base#39 head# 50 . cos 0.511 kw 1.00 weaker-joined-above  0 docs/src/advanced/session-compaction.md > Keeping the store ",
+    "   base#40 head# 33 . cos 0.608 kw 1.00 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-autoagent.md > What",
+    "   base#41 head# 21 . cos 0.646 kw 1.00 weaker-joined-above  0 fix(hooks): remind to store on task completion only when not",
+    "   base#42 head# 25 . cos 0.641 kw 1.00 weaker-joined-above  0 Merge branch 'feat/phase-28-hook-fixes' into step6-integrati",
+    "   base#43 head# 36 . cos 0.623 kw 0.89 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/generic-agent.md > Recom",
+    "   base#44 head# 30 . cos 0.658 kw 0.87 weaker-joined-above  0 skills/axil-autoagent.md > What to Store",
+    "   base#45 head# 31 . cos 0.653 kw 0.85 weaker-joined-above  0 skills/axil-learn.md > What NOT to Store",
+    "   base#46 head# 29 . cos 0.666 kw 0.88 weaker-joined-above  0 docs/src/cli/data.md > store",
+    "t07 boot budget changes since 2026-09-29",
+    "   base#60 head# 17 . cos 0.600 kw 1.00 weaker-joined-above  0 fix(hooks): a hook's lookup child stays inside the hook's bu",
+    "   base#61 head# 28 . cos 0.572 kw 1.00 weaker-joined-above  0 skills/axil.md > Superseding (when a decision changes)",
+    "   base#62 head# 36 . cos 0.564 kw 0.82 weaker-joined-above  0 docs/src/advanced/retrieval-pipeline.md > Step 4b \u2014 Cross-en",
+    "   base#63 head# 30 . cos 0.598 kw 0.83 weaker-joined-above  0 test(hooks): give the killed lookup child time to start on a",
+    "   base#64 head# 31 . cos 0.607 kw 0.80 weaker-joined-above  0 docs/src/advanced/llm-grounding.md > Cost limits (fallback t",
+    "   base#65 head# 68 . cos 0.505 kw 0.81 weaker-joined-above  0 crates/adapters/axil-cli/src/templates/CLAUDE.md > Axil Agen",
+    "   base#66 head# 34 . cos 0.582 kw 0.80 weaker-joined-above  0 docs/src/advanced/memory-hygiene.md > Memory Hygiene",
+    "   base#67 head# 54 . cos 0.528 kw 0.76 weaker-joined-above  0 docs/src/advanced/indexing-and-scale.md > Indexing & Scale",
+    "t08 WASM plugin runtime work in June",
+    "   base#48 head# 43 R cos 0.555 kw 1.00 weaker-joined-above  0 fix(wasm): cross-platform atomic_write cache replace",
+    "   base#49 head# 32 R cos 0.606 kw 1.00 weaker-joined-above  0 fix(wit): validate axil-plugin.wit with wasm-tools \u2014 close 2",
+    "   base#50 head# 45 R cos 0.541 kw 1.00 weaker-joined-above  0 feat(cli): axil extensions list|enable|disable \u2014 runtime tog",
+    "   base#51 head# 39 . cos 0.599 kw 0.93 weaker-joined-above  0 wit/README.md > `wit/` \u2014 the Axil plugin ABI",
+    "   base#52 head# 35 . cos 0.615 kw 0.92 weaker-joined-above  0 docs(extending): finish Engine/Extension/Adapter vocab migra",
+    "   base#53 head# 36 . cos 0.611 kw 0.91 weaker-joined-above  0 feat(cli): axil ext new scaffold + single-source guest SDK (",
+    "   base#54 head# 37 . cos 0.610 kw 0.90 weaker-joined-above  0 analysis/turso-vs-axil.md > 2. Where Axil already leads \u2014 do",
+    "   base#55 head# 42 . cos 0.596 kw 0.86 weaker-joined-above  0 crates/axil-ui/README.md > Expanding the ESLint configuratio",
+    "t09 between 2026-10-01 and 2026-10-05 what changed in the decide judge",
+    "   base#17 head# 25 . cos 0.504 kw 1.00 weaker-joined-above  0 docs: repoint stale crate links; the reranker lives in axil-",
+    "   base#18 head# 20 . cos 0.527 kw 1.00 weaker-joined-above  0 feat(cli): let an in-process request turn off the slow-query",
+    "   base#19 head# 28 . cos 0.498 kw 1.00 weaker-joined-above  0 docs/src/extending/adapters.md > What you don't have to do",
+    "   base#20 head# 31 . cos 0.447 kw 1.00 weaker-joined-above  0 docs/src/extending/extensions.md > What you don't have to do",
+    "   base#21 head# 27 . cos 0.497 kw 1.00 weaker-joined-above  0 feat(cli): run one request in-process on the warm handle",
+    "   base#22 head# 16 R cos 0.522 kw 1.00 weaker-joined-above  0 fix(decide): a failed download still succeeds if another ins",
+    "   base#23 head#  9 . cos 0.588 kw 1.00 weaker-joined-above  0 docs: the CLI recall cascade the rerank can receive, in orde",
+    "   base#24 head# 11 R cos 0.558 kw 1.00 weaker-joined-above  0 fix(decide): require the measured runtime version; bound eve",
+    "t10 entity extraction changes in the past month",
+    "   base#68 head# 29 R cos 0.621 kw 1.00 weaker-joined-above  0 test(daemon): name a stored entity so the warning test's rec",
+    "   base#69 head# 32 R cos 0.626 kw 1.00 weaker-joined-above  0 fix(core): entity extraction knows the daemon command",
+    "   base#70 head# 27 R cos 0.629 kw 1.00 weaker-joined-above  0 feat(core): extract commands, and no entity for a whole comm",
+    "   base#71 head# 30 . cos 0.629 kw 1.00 weaker-joined-above  0 benchmarks/typed-decisions/validation/u5-guidelines.md > U5 ",
+    "   base#72 head# 35 . cos 0.604 kw 1.00 weaker-joined-above  0 skills/axil.md > Superseding (when a decision changes)",
+    "   base#73 head# 56 . cos 0.583 kw 0.87 weaker-joined-above  0 fix(daemon): finish or hand back the queued job a stop lands",
+    "   base#74 head# 49 . cos 0.596 kw 0.90 weaker-joined-above  0 CLAUDE.md > Path B: LlmProvider trait (for Rust library user",
+    "   base#75 head# 50 . cos 0.592 kw 0.86 weaker-joined-above  0 README.md > Why Axil?",
+    "t11 query language fixes in September",
+    "   base#37 head# 16 . cos 0.651 kw 1.00 weaker-joined-above  0 bench(recall): latency of batched query-time chunks; LongMem",
+    "   base#38 head# 18 . cos 0.612 kw 1.00 weaker-joined-above  0 docs/src/cli/code-search.md > Cross-language disambiguation",
+    "   base#39 head# 17 . cos 0.626 kw 1.00 weaker-joined-above  0 perf(embed,recall): batch embeddings under a memory budget; ",
+    "   base#40 head# 28 . cos 0.569 kw 1.00 weaker-joined-above  0 Merge branch 'feat/phase-28-hook-fixes' into step6-integrati",
+    "   base#41 head# 21 . cos 0.619 kw 0.87 weaker-joined-above  0 docs/src/cli/code-search.md > Generating the SCIP code-graph",
+    "   base#42 head# 31 . cos 0.594 kw 0.87 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/generic-agent.md > Core ",
+    "   base#43 head# 32 . cos 0.596 kw 0.86 weaker-joined-above  0 docs/src/concepts/use-cases.md > Code-aware retrieval",
+    "   base#44 head# 33 . cos 0.592 kw 0.84 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/generic-agent.md > Link ",
+    "t12 MCP server changes before July",
+    "   base#29 head# 19 . cos 0.596 kw 0.85 weaker-joined-above  0 GETTING_STARTED.md > Alternative Approach: Build on SurrealD",
+    "   base#30 head# 21 . cos 0.584 kw 0.84 weaker-joined-above  0 feat(encryption): wire encryption-at-rest end-to-end via pro",
+    "   base#31 head# 18 . cos 0.596 kw 0.84 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-optimize.md > Optim",
+    "   base#32 head# 28 . cos 0.527 kw 0.83 weaker-joined-above  0 docs/src/concepts/architecture.md > Crate structure",
+    "   base#33 head# 23 R cos 0.572 kw 0.83 weaker-joined-above  0 feat(mcp): read-only `inspect` tool \u2014 record-type census + l",
+    "   base#34 head# 32 . cos 0.497 kw 0.83 weaker-joined-above  0 docs/src/introduction.md > Key Features",
+    "   base#35 head# 25 . cos 0.556 kw 0.82 weaker-joined-above  0 docs/src/advanced/branching.md > Merge strategies",
+    "   base#36 head# 20 . cos 0.600 kw 0.82 weaker-joined-above  0 feat: central axil-bundle registry \u2014 single Extension regist",
+    "t13 what happened with the semver gate in July",
+    "   base#12 head#  8 . cos 0.568 kw 1.00 weaker-joined-above  0 feat(recall): close the recall-oracle gap \u2014 adversarial need",
+    "   base#13 head#  7 R cos 0.584 kw 1.00 weaker-joined-above  0 ci: run semver gate via CLI with explicit --workspace",
+    "   base#14 head#  9 . cos 0.572 kw 0.90 weaker-joined-above  0 chore(release): version axil-ql by its language surface, not",
+    "   base#15 head# 10 . cos 0.563 kw 1.00 weaker-joined-above  0 fix(vector): attempt ORT init before diagnosing \u2014 the DLL pr",
+    "   base#16 head# 12 . cos 0.535 kw 0.88 weaker-joined-above  0 test(cli): golden-fixture gate for hook dialects + run axild",
+    "   base#17 head# 16 . cos 0.482 kw 1.00 weaker-joined-above  0 feat(cache): semantic answer cache extension with code-aware",
+    "   base#18 head# 17 . cos 0.508 kw 0.89 weaker-joined-above  0 feat(cli): stamp git describe into the version string",
+    "   base#19 head# 18 . cos 0.528 kw 1.00 weaker-joined-above  0 feat(ql,cli,mcp): AGG aggregations with group-by",
+    "{'fts_only': 209, 'fts_only_rel': 28, 'fts_only_rel_top10_base': 0, 'fts_only_rel_top10_head': 2, 'gone': 0, 'gone_rel': 0}"
+   ],
+   "a601bd2": [
+    "t01 what changed in the daemon in October",
+    "   base#79 head# 66 . cos 0.626 kw 1.00 weaker-joined-above  0 docs/src/advanced/retrieval-pipeline.md > Step 1 \u2014 Cascaded ",
+    "   base#80 head# 79 . cos 0.585 kw 1.00 weaker-joined-above  0 docs(recall): name what the graph gate looks for in a query",
+    "t02 rerank changes in October",
+    "   base#60 head# 45 . cos 0.565 kw 1.00 weaker-joined-above  0 bench: name the LongMemEval sample without a local path",
+    "   base#61 head# 25 . cos 0.651 kw 1.00 weaker-joined-above  0 skills/axil.md > Superseding (when a decision changes)",
+    "   base#62 head# 36 . cos 0.639 kw 0.83 weaker-joined-above  0 fix(daemon): reopen the handle when the entity gazetteer's s",
+    "   base#63 head# 50 . cos 0.607 kw 0.79 weaker-joined-above  0 docs/src/getting-started/installation.md > Pick and choose",
+    "   base#64 head# 57 . cos 0.569 kw 0.77 weaker-joined-above  0 docs/src/getting-started/installation.md > Prebuilt binary (",
+    "   base#65 head# 47 . cos 0.618 kw 0.77 weaker-joined-above  0 README.md > Extensible by design",
+    "   base#66 head# 74 . cos 0.510 kw 0.81 weaker-joined-above  0 crates/adapters/axil-cli/src/templates/CLAUDE.md > Axil Agen",
+    "   base#67 head# 43 . cos 0.631 kw 0.76 weaker-joined-above  0 docs/src/advanced/indexing-and-scale.md > Indexing & Scale",
+    "t03 what did we fix in the release workflow in June",
+    "   base#32 head# 24 R cos 0.597 kw 1.00 weaker-joined-above  0 fix(release): ship self-contained binary \u2014 onnxruntime is st",
+    "   base#33 head# 19 R cos 0.644 kw 1.00 weaker-joined-above  0 fix(release): version-tolerant onnxruntime lib match + self-",
+    "   base#34 head# 21 R cos 0.618 kw 1.00 weaker-joined-above  0 fix(release): bundle onnxruntime from the ort cache + native",
+    "   base#35 head# 15 . cos 0.632 kw 1.00 weaker-joined-above  0 fix(cli): surface the read-only/degraded fallback under writ",
+    "   base#36 head# 26 R cos 0.587 kw 1.00 weaker-joined-above  0 fix(release): Windows archive layout matches binstall bin-di",
+    "   base#37 head# 16 . cos 0.626 kw 1.00 weaker-joined-above  0 fix(core): error on short embed batch; clamp boot age; fix c",
+    "   base#38 head# 17 . cos 0.651 kw 1.00 weaker-joined-above  0 fix(bench): repair build rot in longmemeval/locomo/vector-la",
+    "   base#39 head# 29 . cos 0.567 kw 1.00 weaker-joined-above  0 wit/README.md > What it encodes",
+    "t04 encryption work in June",
+    "   base#30 head# 17 . cos 0.532 kw 0.83 weaker-joined-above  0 skills/axil-report.md > Severity Levels",
+    "   base#31 head# 18 . cos 0.515 kw 0.82 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-brief.md > Why This",
+    "   base#32 head# 31 . cos 0.460 kw 0.81 weaker-joined-above  0 skills/axil-report.md > (intro)",
+    "   base#33 head# 29 . cos 0.462 kw 0.81 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-report.md > Axil Fi",
+    "   base#34 head# 27 . cos 0.474 kw 0.80 weaker-joined-above  0 skills/axil-report.md > When to Use",
+    "   base#35 head# 15 . cos 0.519 kw 0.80 weaker-joined-above  0 chore: bump version to 1.0.0",
+    "   base#36 head# 32 . cos 0.452 kw 0.80 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-brief.md > (intro)",
+    "   base#37 head# 16 . cos 0.553 kw 0.80 weaker-joined-above  0 skills/axil-optimize.md > 3. Analyze Hot Paths",
+    "t05 terminal agent hook dialects in July",
+    "   base#27 head# 20 . cos 0.632 kw 1.00 weaker-joined-above  0 docs/agent-guides/README.md > Agent Guides \u2014 Contributor Mec",
+    "   base#28 head# 19 . cos 0.627 kw 1.00 weaker-joined-above  0 benchmarks/agent-memory-compare/README.md > Axil vs. redis/a",
+    "   base#29 head# 22 . cos 0.611 kw 1.00 weaker-joined-above  0 Update .gitignore to include Axil-seeded agent auto-memory d",
+    "   base#30 head# 24 . cos 0.648 kw 0.82 weaker-joined-above  0 docs+positioning: Redis Iris competitive response",
+    "   base#31 head# 29 . cos 0.640 kw 0.81 weaker-joined-above  0 docs/agent-guides/README.md > Code conventions (the short li",
+    "   base#32 head# 28 . cos 0.642 kw 0.81 weaker-joined-above  0 docs/agent-guides/README.md > Fuzzing",
+    "   base#33 head# 34 . cos 0.600 kw 0.81 weaker-joined-above  0 docs/agent-guides/README.md > Parity & drift tests",
+    "   base#34 head# 36 . cos 0.591 kw 0.81 weaker-joined-above  0 docs/agent-guides/README.md > Verification gates (run the on",
+    "t06 vector store fixes in September",
+    "   base#39 head# 61 . cos 0.511 kw 1.00 weaker-joined-above  0 docs/src/advanced/session-compaction.md > Keeping the store ",
+    "   base#40 head# 34 . cos 0.608 kw 1.00 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-autoagent.md > What",
+    "   base#41 head# 21 . cos 0.646 kw 1.00 weaker-joined-above  0 fix(hooks): remind to store on task completion only when not",
+    "   base#42 head# 26 . cos 0.641 kw 1.00 weaker-joined-above  0 Merge branch 'feat/phase-28-hook-fixes' into step6-integrati",
+    "   base#43 head# 37 . cos 0.623 kw 0.89 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/generic-agent.md > Recom",
+    "   base#44 head# 31 . cos 0.658 kw 0.87 weaker-joined-above  1 skills/axil-autoagent.md > What to Store",
+    "   base#45 head# 32 . cos 0.653 kw 0.85 weaker-joined-above  1 skills/axil-learn.md > What NOT to Store",
+    "   base#46 head# 30 . cos 0.666 kw 0.88 weaker-joined-above  1 docs/src/cli/data.md > store",
+    "t07 boot budget changes since 2026-09-29",
+    "   base#60 head# 17 . cos 0.600 kw 1.00 weaker-joined-above  0 fix(hooks): a hook's lookup child stays inside the hook's bu",
+    "   base#61 head# 28 . cos 0.572 kw 1.00 weaker-joined-above  0 skills/axil.md > Superseding (when a decision changes)",
+    "   base#62 head# 36 . cos 0.564 kw 0.82 weaker-joined-above  0 docs/src/advanced/retrieval-pipeline.md > Step 4b \u2014 Cross-en",
+    "   base#63 head# 30 . cos 0.598 kw 0.83 weaker-joined-above  0 test(hooks): give the killed lookup child time to start on a",
+    "   base#64 head# 31 . cos 0.607 kw 0.80 weaker-joined-above  0 docs/src/advanced/llm-grounding.md > Cost limits (fallback t",
+    "   base#65 head# 69 . cos 0.505 kw 0.81 weaker-joined-above  0 crates/adapters/axil-cli/src/templates/CLAUDE.md > Axil Agen",
+    "   base#66 head# 34 . cos 0.582 kw 0.80 weaker-joined-above  0 docs/src/advanced/memory-hygiene.md > Memory Hygiene",
+    "   base#67 head# 55 . cos 0.528 kw 0.76 weaker-joined-above  0 docs/src/advanced/indexing-and-scale.md > Indexing & Scale",
+    "t08 WASM plugin runtime work in June",
+    "   base#48 head# 43 R cos 0.555 kw 1.00 weaker-joined-above  0 fix(wasm): cross-platform atomic_write cache replace",
+    "   base#49 head# 32 R cos 0.606 kw 1.00 weaker-joined-above  0 fix(wit): validate axil-plugin.wit with wasm-tools \u2014 close 2",
+    "   base#50 head# 45 R cos 0.541 kw 1.00 weaker-joined-above  0 feat(cli): axil extensions list|enable|disable \u2014 runtime tog",
+    "   base#51 head# 39 . cos 0.599 kw 0.93 weaker-joined-above  0 wit/README.md > `wit/` \u2014 the Axil plugin ABI",
+    "   base#52 head# 35 . cos 0.615 kw 0.92 weaker-joined-above  0 docs(extending): finish Engine/Extension/Adapter vocab migra",
+    "   base#53 head# 36 . cos 0.611 kw 0.91 weaker-joined-above  0 feat(cli): axil ext new scaffold + single-source guest SDK (",
+    "   base#54 head# 37 . cos 0.610 kw 0.90 weaker-joined-above  0 analysis/turso-vs-axil.md > 2. Where Axil already leads \u2014 do",
+    "   base#55 head# 42 . cos 0.596 kw 0.86 weaker-joined-above  0 crates/axil-ui/README.md > Expanding the ESLint configuratio",
+    "t09 between 2026-10-01 and 2026-10-05 what changed in the decide judge",
+    "   base#17 head# 25 . cos 0.504 kw 1.00 weaker-joined-above  0 docs: repoint stale crate links; the reranker lives in axil-",
+    "   base#18 head# 20 . cos 0.527 kw 1.00 weaker-joined-above  0 feat(cli): let an in-process request turn off the slow-query",
+    "   base#19 head# 28 . cos 0.498 kw 1.00 weaker-joined-above  0 docs/src/extending/adapters.md > What you don't have to do",
+    "   base#20 head# 31 . cos 0.447 kw 1.00 weaker-joined-above  0 docs/src/extending/extensions.md > What you don't have to do",
+    "   base#21 head# 27 . cos 0.497 kw 1.00 weaker-joined-above  0 feat(cli): run one request in-process on the warm handle",
+    "   base#22 head# 16 R cos 0.522 kw 1.00 weaker-joined-above  0 fix(decide): a failed download still succeeds if another ins",
+    "   base#23 head#  9 . cos 0.588 kw 1.00 weaker-joined-above  0 docs: the CLI recall cascade the rerank can receive, in orde",
+    "   base#24 head# 11 R cos 0.558 kw 1.00 weaker-joined-above  0 fix(decide): require the measured runtime version; bound eve",
+    "t10 entity extraction changes in the past month",
+    "   base#68 head# 29 R cos 0.621 kw 1.00 weaker-joined-above  0 test(daemon): name a stored entity so the warning test's rec",
+    "   base#69 head# 32 R cos 0.626 kw 1.00 weaker-joined-above  0 fix(core): entity extraction knows the daemon command",
+    "   base#70 head# 27 R cos 0.629 kw 1.00 weaker-joined-above  0 feat(core): extract commands, and no entity for a whole comm",
+    "   base#71 head# 30 . cos 0.629 kw 1.00 weaker-joined-above  0 benchmarks/typed-decisions/validation/u5-guidelines.md > U5 ",
+    "   base#72 head# 35 . cos 0.604 kw 1.00 weaker-joined-above  0 skills/axil.md > Superseding (when a decision changes)",
+    "   base#73 head# 56 . cos 0.583 kw 0.87 weaker-joined-above  0 fix(daemon): finish or hand back the queued job a stop lands",
+    "   base#74 head# 49 . cos 0.596 kw 0.90 weaker-joined-above  0 CLAUDE.md > Path B: LlmProvider trait (for Rust library user",
+    "   base#75 head# 50 . cos 0.592 kw 0.86 weaker-joined-above  0 README.md > Why Axil?",
+    "t11 query language fixes in September",
+    "   base#37 head# 16 . cos 0.651 kw 1.00 weaker-joined-above  0 bench(recall): latency of batched query-time chunks; LongMem",
+    "   base#38 head# 18 . cos 0.612 kw 1.00 weaker-joined-above  0 docs/src/cli/code-search.md > Cross-language disambiguation",
+    "   base#39 head# 17 . cos 0.626 kw 1.00 weaker-joined-above  0 perf(embed,recall): batch embeddings under a memory budget; ",
+    "   base#40 head# 28 . cos 0.569 kw 1.00 weaker-joined-above  0 Merge branch 'feat/phase-28-hook-fixes' into step6-integrati",
+    "   base#41 head# 21 . cos 0.619 kw 0.87 weaker-joined-above  0 docs/src/cli/code-search.md > Generating the SCIP code-graph",
+    "   base#42 head# 31 . cos 0.594 kw 0.87 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/generic-agent.md > Core ",
+    "   base#43 head# 32 . cos 0.596 kw 0.86 weaker-joined-above  0 docs/src/concepts/use-cases.md > Code-aware retrieval",
+    "   base#44 head# 33 . cos 0.592 kw 0.84 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/generic-agent.md > Link ",
+    "t12 MCP server changes before July",
+    "   base#29 head# 19 . cos 0.596 kw 0.85 weaker-joined-above  0 GETTING_STARTED.md > Alternative Approach: Build on SurrealD",
+    "   base#30 head# 21 . cos 0.584 kw 0.84 weaker-joined-above  0 feat(encryption): wire encryption-at-rest end-to-end via pro",
+    "   base#31 head# 18 . cos 0.596 kw 0.84 weaker-joined-above  0 crates/adapters/axil-cli/src/skills/axil-optimize.md > Optim",
+    "   base#32 head# 28 . cos 0.527 kw 0.83 weaker-joined-above  0 docs/src/concepts/architecture.md > Crate structure",
+    "   base#33 head# 23 R cos 0.572 kw 0.83 weaker-joined-above  0 feat(mcp): read-only `inspect` tool \u2014 record-type census + l",
+    "   base#34 head# 32 . cos 0.497 kw 0.83 weaker-joined-above  0 docs/src/introduction.md > Key Features",
+    "   base#35 head# 25 . cos 0.556 kw 0.82 weaker-joined-above  0 docs/src/advanced/branching.md > Merge strategies",
+    "   base#36 head# 20 . cos 0.600 kw 0.82 weaker-joined-above  0 feat: central axil-bundle registry \u2014 single Extension regist",
+    "t13 what happened with the semver gate in July",
+    "   base#12 head#  8 . cos 0.568 kw 1.00 weaker-joined-above  0 feat(recall): close the recall-oracle gap \u2014 adversarial need",
+    "   base#13 head#  7 R cos 0.584 kw 1.00 weaker-joined-above  0 ci: run semver gate via CLI with explicit --workspace",
+    "   base#14 head#  9 . cos 0.572 kw 0.90 weaker-joined-above  0 chore(release): version axil-ql by its language surface, not",
+    "   base#15 head# 10 . cos 0.563 kw 1.00 weaker-joined-above  0 fix(vector): attempt ORT init before diagnosing \u2014 the DLL pr",
+    "   base#16 head# 12 . cos 0.535 kw 0.88 weaker-joined-above  0 test(cli): golden-fixture gate for hook dialects + run axild",
+    "   base#17 head# 16 . cos 0.482 kw 1.00 weaker-joined-above  0 feat(cache): semantic answer cache extension with code-aware",
+    "   base#18 head# 17 . cos 0.508 kw 0.89 weaker-joined-above  0 feat(cli): stamp git describe into the version string",
+    "   base#19 head# 18 . cos 0.528 kw 1.00 weaker-joined-above  0 feat(ql,cli,mcp): AGG aggregations with group-by",
+    "{'fts_only': 209, 'fts_only_rel': 28, 'fts_only_rel_top10_base': 0, 'fts_only_rel_top10_head': 2, 'gone': 0, 'gone_rel': 0}"
+   ]
+  },
+  "joined_in_top80": {
+   "a601bd2 vs head": [
+    "q01 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q02 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q03 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q04 | a601bd2: joined 1 rel [] | head: joined 1 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q05 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q06 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q07 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q08 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q09 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q10 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q11 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q12 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q13 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q14 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "q15 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t01 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t02 | a601bd2: joined 14 rel [] | head: joined 1 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t03 | a601bd2: joined 42 rel [] | head: joined 1 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t04 | a601bd2: joined 2 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t05 | a601bd2: joined 15 rel [(48, 'window')] | head: joined 1 rel [] | relevant only in a601bd2 1, only in head 0",
+    "t06 | a601bd2: joined 27 rel [(50, 'window')] | head: joined 0 rel [] | relevant only in a601bd2 1, only in head 0",
+    "t07 | a601bd2: joined 4 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t08 | a601bd2: joined 13 rel [] | head: joined 1 rel [] | relevant only in a601bd2 0, only in head 1",
+    "t09 | a601bd2: joined 5 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t10 | a601bd2: joined 5 rel [] | head: joined 1 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t11 | a601bd2: joined 21 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t12 | a601bd2: joined 34 rel [] | head: joined 3 rel [] | relevant only in a601bd2 0, only in head 0",
+    "t13 | a601bd2: joined 5 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "p01 | a601bd2: joined 0 rel [] | head: joined 0 rel [] | relevant only in a601bd2 0, only in head 0",
+    "totals in top 80 {\"a601bd2\": {\"graph\": 6, \"window\": 182, \"graph_rel\": 0, \"window_rel\": 2}, \"head\": {\"graph\": 7, \"window\": 2, \"graph_rel\": 0, \"window_rel\": 0}}",
+    "JRDONE"
+   ],
+   "a601bd2 vs head-fewest": [
+    "q01 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q02 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q03 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q04 | a601bd2: joined 1 rel [] | head-fewest: joined 1 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q05 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q06 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q07 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q08 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q09 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q10 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q11 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q12 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q13 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q14 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "q15 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t01 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t02 | a601bd2: joined 14 rel [] | head-fewest: joined 14 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t03 | a601bd2: joined 42 rel [] | head-fewest: joined 42 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t04 | a601bd2: joined 2 rel [] | head-fewest: joined 2 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t05 | a601bd2: joined 15 rel [(48, 'window')] | head-fewest: joined 15 rel [(48, 'window')] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t06 | a601bd2: joined 27 rel [(50, 'window')] | head-fewest: joined 27 rel [(50, 'window')] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t07 | a601bd2: joined 4 rel [] | head-fewest: joined 4 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t08 | a601bd2: joined 13 rel [] | head-fewest: joined 13 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t09 | a601bd2: joined 5 rel [] | head-fewest: joined 5 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t10 | a601bd2: joined 5 rel [] | head-fewest: joined 5 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t11 | a601bd2: joined 21 rel [] | head-fewest: joined 21 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t12 | a601bd2: joined 34 rel [] | head-fewest: joined 34 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "t13 | a601bd2: joined 5 rel [] | head-fewest: joined 5 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "p01 | a601bd2: joined 0 rel [] | head-fewest: joined 0 rel [] | relevant only in a601bd2 0, only in head-fewest 0",
+    "totals in top 80 {\"a601bd2\": {\"graph\": 6, \"window\": 182, \"graph_rel\": 0, \"window_rel\": 2}, \"head-fewest\": {\"graph\": 6, \"window\": 182, \"graph_rel\": 0, \"window_rel\": 2}}"
+   ]
+  }
+ },
+ "lme_s60": {
+  "A": {
+   "base": {
+    "run": "A-h0",
+    "hit_rate": 1.0,
+    "avg_recall": 0.986111111111111,
+    "recall_all": 0.9666666666666667,
+    "ndcg_at_10": 0.9750732945013774,
+    "exit": "EXIT 0 secs=3317",
+    "binary": [
+     "07b04c5caa04d7bdcf96d7f10e54c9df8dc081199526c8b56a266034e4ca94ce  bins/lme-h0"
+    ]
+   },
+   "a601bd2": {
+    "run": "A-r3h",
+    "hit_rate": 1.0,
+    "avg_recall": 0.986111111111111,
+    "recall_all": 0.9666666666666667,
+    "ndcg_at_10": 0.9750732945013774,
+    "exit": "EXIT 0 secs=5064",
+    "binary": [
+     "a5729cc1495f45b4c99eb05da9e00b67823ddcbce02f99d888f74f53c3963c58  bins/lme-r3h",
+     "604532d"
+    ]
+   },
+   "head": {
+    "run": "A-r4h",
+    "hit_rate": 1.0,
+    "avg_recall": 0.986111111111111,
+    "recall_all": 0.9666666666666667,
+    "ndcg_at_10": 0.9750732945013774,
+    "exit": "EXIT 0 secs=4698",
+    "binary": [
+     "7e5a35bc96e54efd90a4661082195421444e765e0ece44310b4b942fbbc2b75e  bins/lme-r4h",
+     "1915902 (a WIP tree whose crates/ and benchmarks/ equal 1915902's)"
+    ]
+   }
+  },
+  "B": {
+   "base": {
+    "run": "B-h0",
+    "hit_rate": 1.0,
+    "avg_recall": 0.986111111111111,
+    "recall_all": 0.9666666666666667,
+    "ndcg_at_10": 0.971109803616494,
+    "exit": "EXIT 0 secs=6093",
+    "binary": [
+     "07b04c5caa04d7bdcf96d7f10e54c9df8dc081199526c8b56a266034e4ca94ce  bins/lme-h0"
+    ]
+   },
+   "a601bd2": {
+    "run": "B-r3i",
+    "hit_rate": 1.0,
+    "avg_recall": 0.986111111111111,
+    "recall_all": 0.9666666666666667,
+    "ndcg_at_10": 0.971109803616494,
+    "exit": "EXIT 0 secs=3259",
+    "binary": [
+     "00905c3a2dc0c44ce4451d8c9a2b4620576c933d6ca4dafc4b80bd3a34f102ee  bins/lme-r3i",
+     "cbf314c"
+    ]
+   },
+   "head": {
+    "run": "B-r4h",
+    "hit_rate": 1.0,
+    "avg_recall": 0.986111111111111,
+    "recall_all": 0.9666666666666667,
+    "ndcg_at_10": 0.971109803616494,
+    "exit": "EXIT 0 secs=5057",
+    "binary": [
+     "7e5a35bc96e54efd90a4661082195421444e765e0ece44310b4b942fbbc2b75e  bins/lme-r4h",
+     "1915902 (a WIP tree whose crates/ and benchmarks/ equal 1915902's)"
+    ]
+   }
+  },
+  "E": {
+   "base": {
+    "run": "E-h0",
+    "hit_rate": 0.9666666666666667,
+    "avg_recall": 0.9625,
+    "recall_all": 0.95,
+    "ndcg_at_10": 0.9468777093498147,
+    "exit": "EXIT 0 secs=3409",
+    "binary": [
+     "07b04c5caa04d7bdcf96d7f10e54c9df8dc081199526c8b56a266034e4ca94ce  bins/lme-h0"
+    ]
+   },
+   "a601bd2": {
+    "run": "E-r3i",
+    "hit_rate": 1.0,
+    "avg_recall": 0.9902777777777777,
+    "recall_all": 0.9666666666666667,
+    "ndcg_at_10": 0.9587715330375582,
+    "exit": "EXIT 0 secs=3252",
+    "binary": [
+     "00905c3a2dc0c44ce4451d8c9a2b4620576c933d6ca4dafc4b80bd3a34f102ee  bins/lme-r3i",
+     "cbf314c"
+    ]
+   },
+   "head": {
+    "run": "E-r4h",
+    "hit_rate": 1.0,
+    "avg_recall": 0.9902777777777777,
+    "recall_all": 0.9666666666666667,
+    "ndcg_at_10": 0.9587715330375582,
+    "exit": "EXIT 0 secs=1750",
+    "binary": [
+     "7e5a35bc96e54efd90a4661082195421444e765e0ece44310b4b942fbbc2b75e  bins/lme-r4h",
+     "1915902 (a WIP tree whose crates/ and benchmarks/ equal 1915902's)"
+    ]
+   }
+  }
+ },
+ "lme_s60_reordered": {
+  "A: base (A-h0) vs head (A-r4h)": {
+   "questions": 60,
+   "reordered": 13
+  },
+  "A: a601bd2 (A-r3h) vs head (A-r4h)": {
+   "questions": 60,
+   "reordered": 0
+  },
+  "B: base (B-h0) vs head (B-r4h)": {
+   "questions": 60,
+   "reordered": 4
+  },
+  "B: a601bd2 (B-r3i) vs head (B-r4h)": {
+   "questions": 60,
+   "reordered": 0
+  },
+  "E: base (E-h0) vs head (E-r4h)": {
+   "questions": 60,
+   "reordered": 60
+  },
+  "E: a601bd2 (E-r3i) vs head (E-r4h)": {
+   "questions": 60,
+   "reordered": 0
+  }
+ },
+ "needle_gate": [
+  "=== r4h b15fbb204849f899 2026-11-13T07:11:49+07:00",
+  "[needle-gate] needles=31  recall@5=1.000 (31/31)  retention=1.000 (31/31)",
+  "GATE EXIT 0"
+ ],
+ "probe_latency_review": {
+  "source": "second reviewer's re-check of round 4 (not re-measured here): the same 5,000-record probe store, three interleaved rounds of 40 recalls on fresh copies, min p50 ms, 2026-11-13 14:06, load 0.02 / 0.98 / 1.04 (1 / 5 / 15 min), nothing else running; top 5 equal to base's on every query, build and round",
+  "columns": [
+   "base",
+   "a601bd2",
+   "head"
+  ],
+  "rows": {
+   "plain": [
+    6.41,
+    6.84,
+    6.9
+   ],
+   "span_7d": [
+    2.06,
+    4.92,
+    4.79
+   ],
+   "span_month": [
+    2.36,
+    5.72,
+    5.62
+   ],
+   "span_all": [
+    3.38,
+    8.67,
+    8.59
+   ],
+   "hub": [
+    4.21,
+    7.46,
+    7.31
+   ]
+  }
+ }
+}

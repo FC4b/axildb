@@ -1,0 +1,252 @@
+From 0511f1e52bef2a4d497482351be7a164846597f1 Mon Sep 17 00:00:00 2001
+From: FC4b <seksan.dev@gmail.com>
+Date: Sun, 1 Nov 2026 20:55:50 +0700
+Subject: [PATCH] fix(recall): blend every candidate, the window on its best
+ chunk and the rest on their stored vector
+
+Query-time chunking blended alpha * best-chunk cosine + (1 - alpha) *
+fused (alpha 0.7) into the 20 most relevant candidates only. The blend
+lifts a score by about 0.2, so the last record in the window and the first
+outside it, 0.003 apart before the blend, ended 0.18 apart: on the
+repository eval (29 queries, top 40) the lift's median was +0.211
+(+0.111 to +0.306), and 287 records outside the window would have ranked
+above the window's lowest record had they been blended. Every other
+candidate is now blended the same way on the similarity it was scored on
+(the best of its own stored vector and its recall units',
+`qtc_stored_vector` in --explain); the window keeps the chunk cosine,
+computed at query time for records without stored chunks. 374 records
+outside the window now rank above its lowest.
+
+This commit stands alone so it can be taken or dropped. It was measured
+against its parent with nothing else changed (LongMemEval on 604532d with
+and without the same change: the parent's own change touches only joined
+records, and on B and E it ranks every question as 604532d does).
+
+Repository eval, clock pinned at 2026-11-01T00:58:00+07:00, parent ->
+this commit:
+
+    k    recall            NDCG
+    5    0.6874 -> 0.6667  0.6459 -> 0.6291
+    10   0.7615 -> 0.7431  0.6786 -> 0.6655
+    20   0.8503 -> 0.8122  0.7173 -> 0.6933
+
+- 28 query@k NDCG moves, 4 up and 24 down. Of the k=20 losses the
+  window edge caused, t03@20 recovers (0.518 -> 0.607; base 0.590) and
+  t11@20 mostly does (0.102 -> 0.173; base 0.182); t05@20 does not
+  (0.837 -> 0.836; base 0.875).
+- The largest loss is the point query p01, "what did we change in
+  recall last month": NDCG@5 1.000 -> 0.553. Blending every candidate
+  0.7 on similarity shrinks every other signal (recency, temporal
+  proximity, keyword) to 0.3 of its weight for all of them, not only for
+  the 20 in the window. Records at similarity 0.70-0.72 with no temporal
+  boost (June notes) passed the October commits the query asks for,
+  whose temporal proximity is 0.32-0.36.
+- By kind of query, NDCG@20: plain 0.7771 -> 0.7541, span 0.6521 ->
+  0.6381, point 0.6675 -> 0.5000.
+- Full-text-only hits: 36 of base's 209 leave the top 80 (2 relevant);
+  none leave it on the parent.
+
+LongMemEval s60, bge-small (604532d -> 604532d with this change): A, B
+and E equal on every metric (recall 0.9861, 0.9861, 0.9903; NDCG@10
+0.9751, 0.9711, 0.9588). Questions reordered, all below their answers:
+A 3/60, B 13/60, E 7/60.
+
+Probe: D-all's fillers drop from 0.19 to 0.061 (blended on a
+similarity near 0) and tie by id; the answer stays first at 0.559. The
+bge rows differ only in near-tied fillers, as reruns of one build do.
+Needle gate 31/31, recall@5 1.000, retention 1.000.
+
+Latency, probe store, min p50 over two rounds (ms), parent -> this
+commit: plain 7.39 -> 8.24, span_7d 5.64 -> 6.53, span_month 7.26 ->
+6.97, span_all 10.60 -> 9.83, hub 8.20 -> 8.23 (span_7d slower in
+both rounds, by 0.6-0.8 ms; the others cross between rounds); the top 5
+leaves base's on 4 of the 5 queries (the parent keeps it on all 5). One-shot hook recall: median 963 -> 1022 ms
+against base, as for the parent; no timeouts.
+
+Results: benchmarks/results/qtc-blend-all-2026-11-01.json.
+
+Test: a candidate outside the window is blended on its stored
+similarity, one with no similarity is left as it was, and only the window
+is embedded.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/axil-core/src/db.rs              | 95 ++++++++++++++++++++-----
+ docs/src/advanced/retrieval-pipeline.md |  8 +++
+ 2 files changed, 87 insertions(+), 16 deletions(-)
+
+diff --git a/crates/axil-core/src/db.rs b/crates/axil-core/src/db.rs
+index 78e7068..71b4567 100644
+--- a/crates/axil-core/src/db.rs
++++ b/crates/axil-core/src/db.rs
+@@ -8009,7 +8009,10 @@ impl Axil {
+ 
+     /// Query-Time Chunk reranking: blends the best chunk-level cosine against
+     /// the query into the fused score of a window of candidates, as
+-    /// `alpha * best_chunk + (1 - alpha) * fused`.
++    /// `alpha * best_chunk + (1 - alpha) * fused`, and every other
++    /// candidate's best stored similarity the same way (`qtc_stored_vector`),
++    /// so being outside the window costs a record the finer measure, not
++    /// the blend.
+     ///
+     /// The window is the `qtc.top_k` most relevant candidates: ranked by fused
+     /// score without the recency term, equal ones by record id, search hits
+@@ -8081,13 +8084,11 @@ impl Axil {
+         });
+         window.truncate(qtc.top_k);
+ 
+-        let blend = |result: &mut crate::scoring::RecallResult, best: f32| {
++        let blend = |result: &mut crate::scoring::RecallResult, best: f32, signal: &str| {
+             result.score = alpha * best + (1.0 - alpha) * result.score;
+-            result
+-                .explanation
+-                .signals
+-                .push(("qtc_best_chunk".to_string(), best));
++            result.explanation.signals.push((signal.to_string(), best));
+         };
++        let mut blended = vec![false; results.len()];
+ 
+         // Window results without stored chunk vectors are chunked here and
+         // embedded together in one batched call; a call per result cost up to
+@@ -8101,7 +8102,8 @@ impl Axil {
+             if let Some((best, unit)) =
+                 self.qtc_best_cosine_from_stored_chunks(&result.record, query_vec, q_norm)
+             {
+-                blend(result, best);
++                blend(result, best, "qtc_best_chunk");
++                blended[i] = true;
+                 result.explanation.best_chunk = self.recall_unit_text(&unit);
+                 continue;
+             }
+@@ -8125,20 +8127,21 @@ impl Axil {
+             pieces.extend(record_chunks);
+             pending.push((i, start..chunks.len()));
+         }
+-        if pending.is_empty() {
+-            return;
+-        }
+ 
+         let refs: Vec<&str> = chunks.iter().map(String::as_str).collect();
+-        let batched = embedder
+-            .embed_batch(&refs)
+-            .ok()
+-            .filter(|vectors| vectors.len() == refs.len());
++        let batched = if refs.is_empty() {
++            None
++        } else {
++            embedder
++                .embed_batch(&refs)
++                .ok()
++                .filter(|vectors| vectors.len() == refs.len())
++        };
+         for (i, range) in pending {
+             let (first, several) = (range.start, range.len() > 1);
+             // One text that fails to embed fails the whole batch. Embed each
+             // result on its own then, so only a result that fails by itself
+-            // keeps its unblended score.
++            // falls back to its stored vector below.
+             let own;
+             let vectors = match &batched {
+                 Some(all) => &all[range],
+@@ -8161,11 +8164,34 @@ impl Axil {
+                         kept
+                     }
+                 });
+-            blend(&mut results[i], best);
++            blend(&mut results[i], best, "qtc_best_chunk");
++            blended[i] = true;
+             if several {
+                 results[i].explanation.best_chunk = pieces.get(first + best_at).cloned();
+             }
+         }
++
++        // Every other candidate is blended as well, with the similarity it
++        // was scored on: the best of its own stored vector and its recall
++        // units', as vector search scores it. Only the window used to be
++        // blended, and the blend lifts a score by about 0.2 (+0.21 median
++        // over the repository eval's 29 queries), so the last record in the
++        // window and the first one outside, 0.003 apart before it, ended
++        // 0.18 apart: a record just outside could not pass one just inside.
++        for (result, done) in results.iter_mut().zip(blended) {
++            if done {
++                continue;
++            }
++            let stored = result
++                .explanation
++                .signals
++                .iter()
++                .find(|(name, _)| name == "vector_similarity")
++                .map(|(_, similarity)| *similarity);
++            if let Some(similarity) = stored {
++                blend(result, similarity, "qtc_stored_vector");
++            }
++        }
+     }
+ 
+     /// The stored text of a recall unit.
+@@ -9876,6 +9902,43 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_candidate_outside_the_window_is_blended_on_its_stored_similarity() {
++        let (db, _dir) = temp_db();
++        let qtc = crate::scoring::QtcConfig {
++            top_k: 1,
++            ..Default::default()
++        };
++        let embedder = CountingEmbedder(std::sync::atomic::AtomicUsize::new(0));
++        let query = crate::plugin::TextEmbedder::embed(&embedder, "chunk text").unwrap();
++        // Scored 0.0, 0.1 and 0.2: the window holds the last; the first was
++        // scored on a stored similarity, the second on none.
++        let mut results = qtc_results(&["just outside", "no vector", "in the window"]);
++        results[0]
++            .explanation
++            .signals
++            .push(("vector_similarity".to_string(), 0.9));
++        db.apply_query_time_chunks(&mut results, &query, &embedder, &qtc, &Default::default());
++
++        assert_eq!(
++            embedder.0.load(std::sync::atomic::Ordering::SeqCst),
++            1,
++            "only the window is embedded"
++        );
++        let alpha = qtc.alpha;
++        assert!((results[0].score - alpha * 0.9).abs() < 1e-6);
++        assert!(results[0]
++            .explanation
++            .signals
++            .contains(&("qtc_stored_vector".to_string(), 0.9)));
++        assert_eq!(results[1].score, 0.1, "nothing to blend it on");
++        assert!(results[2]
++            .explanation
++            .signals
++            .iter()
++            .any(|(name, _)| name == "qtc_best_chunk"));
++    }
++
+     #[test]
+     fn a_unit_header_says_what_the_record_is_and_when() {
+         let mut record = Record::new(
+diff --git a/docs/src/advanced/retrieval-pipeline.md b/docs/src/advanced/retrieval-pipeline.md
+index 9ac948c..f3ae9cb 100644
+--- a/docs/src/advanced/retrieval-pipeline.md
++++ b/docs/src/advanced/retrieval-pipeline.md
+@@ -464,6 +464,14 @@ lets records whose only strength is a high cosine (file summaries, code
+ proxies) outrank the answers, which cost the dogfood eval's hit@5 about
+ three points.
+ 
++Every candidate outside the window is blended the same way, on the
++similarity it was scored on (the best of its own stored vector and its
++recall units', `qtc_stored_vector` in `--explain`) instead of a chunk
++cosine computed now. The blend lifts a score by about 0.2 (+0.21 median
++over the repository eval's 29 queries), so when only the window got it, the
++last record inside and the first outside, 0.003 apart before the blend,
++ended 0.18 apart, and no record outside could pass one inside.
++
+ A record longer than 1600 bytes gets a vector per recall unit at insert:
+ one per line of its text (a dialog turn or a fact), a short line joined
+ with the lines after it until the unit holds 400 bytes, a unit longer than
+-- 
+2.43.0
+

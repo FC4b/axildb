@@ -1,0 +1,12 @@
+--- a/crates/axil-core/src/db.rs
++++ b/crates/axil-core/src/db.rs
+@@ -8632,8 +8632,8 @@
+                 &crate::util::searchable_text(&c.record.data),
+             )
+         })
+-        .max()
+         .filter(|&held| held > 0)
++        .min()
+         .unwrap_or(cfg.query_keywords.len())
+ }
+ 
