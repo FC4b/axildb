@@ -10,7 +10,11 @@
 //! - `spans`: what a record a span or a link reached is measured against
 //!   before it joins (a rare and a common query word, a hit the filters
 //!   drop, one weak hit inside the span, the read cap, a link holding two
-//!   of three words).
+//!   of three words); and, ranked in the top 20, the only hit inside the
+//!   span holding one common word, an answer holding two of three words
+//!   beyond both searches' reach, span questions without a keyword or with
+//!   one no hit holds, and a hub hit linked to fresh records holding the
+//!   common query word.
 //! - `bge` (feature `bge`): the same questions under bge-small, whose
 //!   cosines between unrelated texts are far from 0.
 //! - `edges` (feature `edges`): the index calls recall's sources use, at
@@ -1062,6 +1066,46 @@ fn bge() {
             5,
         );
     }
+    // 7. The ranked span stores and the hub stores of `spans` under
+    // bge-small.
+    if !only_weak {
+        for (name, store, query, answer, noise) in RANKED_SPAN_STORES {
+            for (suffix, fts_and_graph) in [("all", true), ("vec-ts", false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let db = open_bge(
+                    &dir.path().join("span.axil"),
+                    fts_and_graph,
+                    true,
+                    fts_and_graph,
+                );
+                let mut c = cfg();
+                store(&db, now, &mut c);
+                show_answer(
+                    &db,
+                    &format!("bge-{name}-{suffix}"),
+                    query,
+                    c,
+                    answer,
+                    noise,
+                );
+            }
+        }
+        for (name, store) in HUB_STORES {
+            let dir = tempfile::tempdir().unwrap();
+            let db = open_bge(&dir.path().join("hub.axil"), true, false, true);
+            store(&db, now);
+            let mut c = cfg();
+            c.qtc = None;
+            show_answer(
+                &db,
+                &format!("bge-{name}-all"),
+                "auth fix",
+                c,
+                "auth fix shipped",
+                "quick fix",
+            );
+        }
+    }
 }
 
 type SpanStore = fn(&Axil, DateTime<Utc>, &mut RecallConfig);
@@ -1260,6 +1304,309 @@ fn hub_link_store(db: &Axil, now: DateTime<Utc>) {
     db.relate(&best.id, "relates_to", &linked.id, None).unwrap();
 }
 
+/// The top 20 for `q`: where the first result starting with `answer` ranks
+/// and how it came in, how many results starting with `noise` are in the
+/// top 5 and the top 20, how many joined through the span and through a
+/// link, and the top 5.
+fn show_answer(db: &Axil, label: &str, q: &str, cfg: RecallConfig, answer: &str, noise: &str) {
+    let r = db.recall(q, 20, Some(cfg)).unwrap();
+    let text =
+        |x: &axil_core::RecallResult| x.record.data["summary"].as_str().unwrap_or("?").to_string();
+    #[cfg(feature = "joined")]
+    let via = |x: &axil_core::RecallResult| {
+        x.explanation
+            .joined_via
+            .clone()
+            .unwrap_or_else(|| "search".into())
+    };
+    #[cfg(not(feature = "joined"))]
+    let via = |_: &axil_core::RecallResult| String::from("-");
+    let at = r.iter().position(|x| text(x).starts_with(answer));
+    let noise_in = |n: usize| {
+        r.iter()
+            .take(n)
+            .filter(|x| text(x).starts_with(noise))
+            .count()
+    };
+    let joined = |how: &str| r.iter().filter(|x| via(x) == how).count();
+    let top5: Vec<String> = r
+        .iter()
+        .take(5)
+        .map(|x| {
+            let s = text(x);
+            format!("{:.3} [{}] {}", x.score, via(x), &s[..s.len().min(44)])
+        })
+        .collect();
+    println!(
+        "{}",
+        json!({"scenario": label, "query": q, "answer_rank": at.map(|p| p + 1),
+               "answer_via": at.map(|p| via(&r[p])), "noise_top5": noise_in(5),
+               "noise_top20": noise_in(20), "window_in_20": joined("window"),
+               "graph_in_20": joined("graph"), "top5": top5})
+    );
+}
+
+/// A span store, its query, the text the answer starts with and the text
+/// the noise starts with.
+type RankedSpanStore = (
+    &'static str,
+    SpanStore,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+/// Span stores ranked in the top 20 (see [`show_answer`]).
+const RANKED_SPAN_STORES: [RankedSpanStore; 5] = [
+    (
+        "only-weak-hit-inside",
+        only_weak_hit_store,
+        "auth fix in the last 30 days",
+        "we shipped",
+        "quick fix",
+    ),
+    (
+        "two-of-three-beyond-reach",
+        two_of_three_store,
+        "connection pool timeout in the last 30 days",
+        "raised the pool",
+        "connection reset",
+    ),
+    (
+        "two-of-three-beyond-reach-weak-hit-inside",
+        two_of_three_weak_store,
+        "connection pool timeout in the last 30 days",
+        "raised the pool",
+        "connection reset",
+    ),
+    (
+        "keywordless-span",
+        keywordless_store,
+        "what did we do in the last 7 days",
+        "thisweek",
+        "we did",
+    ),
+    (
+        "one-keyword-no-hit-holds",
+        keywordless_store,
+        "what happened in the last 7 days",
+        "thisweek",
+        "we did",
+    ),
+];
+
+/// 300 old notes holding both "auth" and "fix", 100 to 199 days old.
+fn old_both_notes(db: &Axil, now: DateTime<Utc>) {
+    let old: Vec<_> = (0..300)
+        .map(|i| {
+            (
+                json!({"summary": format!("auth fix note {i} for the login service")}),
+                now - Duration::days(100 + (i % 100) as i64),
+            )
+        })
+        .collect();
+    db.insert_batch_at("notes", old).unwrap();
+}
+
+/// Sixty fresh notes in the last 60 hours, each holding "fix" only, stored
+/// one at a time; their ids.
+fn fresh_fix_ids(db: &Axil, now: DateTime<Utc>) -> Vec<RecordId> {
+    (0..60)
+        .map(|i| {
+            db.insert_at(
+                "context",
+                json!({"summary": format!("quick fix for the flaky test {i}")}),
+                now - Duration::hours(i as i64 + 1),
+            )
+            .unwrap()
+            .id
+        })
+        .collect()
+}
+
+/// The only search hit inside the span is a short fresh note holding
+/// "auth" alone. The answer holds both words but is long, so neither search
+/// reaches it; the 300 hits outside the span hold both; 60 fresh notes hold
+/// "fix".
+fn only_weak_hit_store(db: &Axil, now: DateTime<Utc>, _: &mut RecallConfig) {
+    old_both_notes(db, now);
+    let filler: Vec<String> = (0..40).map(|k| format!("w{k}x")).collect();
+    db.insert_at(
+        "decisions",
+        json!({"summary": format!("we shipped the auth fix {}", filler.join(" "))}),
+        now - Duration::days(20),
+    )
+    .unwrap();
+    db.insert_at(
+        "notes",
+        json!({"summary": "auth"}),
+        now - Duration::hours(2),
+    )
+    .unwrap();
+    fresh_fix_ids(db, now);
+}
+
+/// Inside the span: the hit "connection pool timeout" and, long enough
+/// that neither search reaches it, an answer holding two of the three
+/// words. Outside: 100 old records holding all three, 100 holding two.
+fn two_of_three_store(db: &Axil, now: DateTime<Utc>, _: &mut RecallConfig) {
+    two_of_three(db, now, false);
+}
+
+/// The two-of-three store with a weak hit inside the span as well: a fresh
+/// "timeout" the searches reach, and 40 fresh records holding
+/// "connection" only (57 old records hold two words, 12 one).
+fn two_of_three_weak_store(db: &Axil, now: DateTime<Utc>, _: &mut RecallConfig) {
+    two_of_three(db, now, true);
+}
+
+fn two_of_three(db: &Axil, now: DateTime<Utc>, weak_inside: bool) {
+    let mut v = Vec::new();
+    for i in 0..100 {
+        v.push((
+            json!({"summary": format!("connection pool timeout case {i}")}),
+            now - Duration::days(60 + (i % 100) as i64),
+        ));
+    }
+    for i in 0..if weak_inside { 57 } else { 100 } {
+        v.push((
+            json!({"summary": format!("pool timeout {i}")}),
+            now - Duration::days(60 + (i % 100) as i64),
+        ));
+    }
+    if weak_inside {
+        for i in 0..12 {
+            v.push((
+                json!({"summary": format!("pool sizing {i}")}),
+                now - Duration::days(60 + (i % 100) as i64),
+            ));
+        }
+    }
+    db.insert_batch_at("notes", v).unwrap();
+    db.insert_at(
+        "decisions",
+        json!({"summary": "connection pool timeout"}),
+        now - Duration::days(3),
+    )
+    .unwrap();
+    db.insert_at(
+        "decisions",
+        json!({"summary": "raised the pool timeout for the billing service after the incident review on the shared cluster nodes"}),
+        now - Duration::days(10),
+    )
+    .unwrap();
+    if weak_inside {
+        db.insert_at(
+            "notes",
+            json!({"summary": "timeout"}),
+            now - Duration::days(1),
+        )
+        .unwrap();
+        let noise: Vec<_> = (0..40)
+            .map(|i| {
+                (
+                    json!({"summary": format!("connection reset seen by probe {i}")}),
+                    now - Duration::hours(i as i64 + 1),
+                )
+            })
+            .collect();
+        db.insert_batch_at("context", noise).unwrap();
+    }
+}
+
+/// 300 old notes "we did the billing deploy N"; in the last 7 days, 30
+/// "thisweek item N on the search indexer" and 5 "we did reindex N".
+fn keywordless_store(db: &Axil, now: DateTime<Utc>, _: &mut RecallConfig) {
+    let old: Vec<_> = (0..300)
+        .map(|i| {
+            (
+                json!({"summary": format!("we did the billing deploy {i}")}),
+                now - Duration::days(30 + (i % 100) as i64),
+            )
+        })
+        .collect();
+    db.insert_batch_at("notes", old).unwrap();
+    let week: Vec<_> = (0..30)
+        .map(|i| {
+            (
+                json!({"summary": format!("thisweek item {i} on the search indexer")}),
+                now - Duration::hours(3 + 5 * i as i64),
+            )
+        })
+        .collect();
+    db.insert_batch_at("context", week).unwrap();
+    let reached: Vec<_> = (0..5)
+        .map(|i| {
+            (
+                json!({"summary": format!("we did reindex {i}")}),
+                now - Duration::hours(4 + 7 * i as i64),
+            )
+        })
+        .collect();
+    db.insert_batch_at("context", reached).unwrap();
+}
+
+/// A link store and the hub's text: the answer "auth fix shipped" (20 days
+/// old) and a hub hit (30 days old) linked to 60 fresh notes holding "fix"
+/// alone, for "auth fix".
+type HubStore = (&'static str, fn(&Axil, DateTime<Utc>));
+
+const HUB_STORES: [HubStore; 2] = [
+    ("hub-common-word", hub_common_word_store),
+    ("hub-holding-one-common-word", hub_one_common_word_store),
+];
+
+/// 300 old notes holding both words, the answer, and the hub "auth fix
+/// session", which holds both.
+fn hub_common_word_store(db: &Axil, now: DateTime<Utc>) {
+    old_both_notes(db, now);
+    hub_with_fresh_links(db, now, "auth fix session");
+}
+
+/// Five old notes holding both words, 300 holding "auth" alone and 300
+/// "fix" alone, the answer, and the hub "fix session", which holds "fix"
+/// alone: a seed that holds one common query word.
+fn hub_one_common_word_store(db: &Axil, now: DateTime<Utc>) {
+    let mut v = Vec::new();
+    for i in 0..5 {
+        v.push((
+            json!({"summary": format!("auth fix note {i} for the login service")}),
+            now - Duration::days(100 + i as i64),
+        ));
+    }
+    for i in 0..300 {
+        v.push((
+            json!({"summary": format!("auth login note {i}")}),
+            now - Duration::days(100 + (i % 100) as i64),
+        ));
+        v.push((
+            json!({"summary": format!("fix build {i}")}),
+            now - Duration::days(100 + (i % 100) as i64),
+        ));
+    }
+    db.insert_batch_at("notes", v).unwrap();
+    hub_with_fresh_links(db, now, "fix session");
+}
+
+fn hub_with_fresh_links(db: &Axil, now: DateTime<Utc>, hub: &str) {
+    db.insert_at(
+        "decisions",
+        json!({"summary": "auth fix shipped"}),
+        now - Duration::days(20),
+    )
+    .unwrap();
+    let hub = db
+        .insert_at(
+            "sessions",
+            json!({"summary": hub}),
+            now - Duration::days(30),
+        )
+        .unwrap();
+    for id in fresh_fix_ids(db, now) {
+        db.relate(&hub.id, "touched", &id, None).unwrap();
+    }
+}
+
 /// What a record a span or a link reached is measured against: the span
 /// stores with full-text search and time, vectors and time, and every
 /// engine; the link store with full-text search and the graph, vectors and
@@ -1316,6 +1663,36 @@ fn spans() {
             c,
             5,
         );
+    }
+    for (name, store, query, answer, noise) in RANKED_SPAN_STORES {
+        for (suffix, engines) in [("fts-ts", fts_ts), ("vec-ts", vec_ts), ("all", ALL)] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = open(&dir.path().join("span.axil"), engines);
+            let mut c = cli_cfg(now);
+            store(&db, now, &mut c);
+            show_answer(&db, &format!("{name}-{suffix}"), query, c, answer, noise);
+        }
+    }
+    for (name, store) in HUB_STORES {
+        for (suffix, engines) in [
+            ("fts-graph", fts_graph),
+            ("vec-graph", vec_graph),
+            ("all", ALL),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = open(&dir.path().join("hub.axil"), engines);
+            store(&db, now);
+            let mut c = cli_cfg(now);
+            c.qtc = None;
+            show_answer(
+                &db,
+                &format!("{name}-{suffix}"),
+                "auth fix",
+                c,
+                "auth fix shipped",
+                "quick fix",
+            );
+        }
     }
 }
 
