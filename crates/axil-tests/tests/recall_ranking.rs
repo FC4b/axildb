@@ -544,14 +544,26 @@ fn graph_proximity_needs_an_entity_the_query_names() {
 
 /// Shares one word ("pool") with "connection pool timeout" among many, so its
 /// cosine to the query is positive but below every record that shares one
-/// word in six: the query has evidence for it, and vector search does not
-/// reach it past 200 of those.
+/// word in six: vector search does not reach it past 200 of those. One word
+/// is evidence enough for a link from a search hit, not for a span whose
+/// hit holds all three.
 const FAINT_MATCH: &str = "the retry budget for hosts behind the shared pool of slow \
                            workers in staging east west north south region";
 
 /// Shares no word with "connection pool timeout": its cosine to the query is
 /// 0 and it holds none of the query's keywords.
 const NO_MATCH: &str = "friday lunch order";
+
+/// Holds every word of "connection pool timeout" among some sixty, so its
+/// cosine to the query is below [`FAINT_MATCH`]'s: vector search does not
+/// reach it, and the words it holds are the evidence.
+const EVERY_WORD_LONG: &str = "the connection pool timeout we traced to the retry budget \
+                               for hosts behind the shared workers in staging east west \
+                               north south region during the quarterly load test that the \
+                               platform team ran against the billing ledger replicas while \
+                               the cache warmers were paused and the deploy freeze held for \
+                               every service in the cluster except the search indexers and \
+                               nightly export jobs";
 
 /// A store where vector search cannot reach `target`: 200 old records share
 /// one word with the query, filling the vector candidates, and `target`
@@ -837,9 +849,14 @@ fn a_named_span_adds_the_records_stored_inside_it() {
             march(12),
         )
         .unwrap();
-    // Matches the query faintly: vector search does not reach it.
+    // Holds every query word among many: vector search does not reach it.
     let unreached = db
-        .insert_at("context", json!({ "summary": FAINT_MATCH }), march(20))
+        .insert_at("context", json!({ "summary": EVERY_WORD_LONG }), march(20))
+        .unwrap();
+    // Holds one query word ("pool") of the three the span's hit holds: no
+    // evidence measured against what the searches found in the span.
+    let one_word = db
+        .insert_at("context", json!({ "summary": FAINT_MATCH }), march(22))
         .unwrap();
     // Matches nothing: being in the span is no evidence for it.
     let unmatched = db
@@ -861,7 +878,8 @@ fn a_named_span_adds_the_records_stored_inside_it() {
         top,
         vec![found.id.to_string(), unreached.id.to_string()],
         "the span's records the query has evidence for are candidates, ranked \
-         by the scorer; {} is not",
+         by the scorer; {} and {} are not",
+        one_word.id,
         unmatched.id
     );
     assert_eq!(results[1].explanation.joined_via.as_deref(), Some("window"));
@@ -1040,6 +1058,48 @@ fn one_common_query_word_is_no_evidence_where_the_search_found_records_with_all(
     }
 }
 
+/// Stores with the time-series index: full-text search alone, vectors
+/// alone (on the word-hash embedder) and every engine.
+fn span_stores(dir: &std::path::Path) -> Vec<(&'static str, Axil)> {
+    use axil_timeseries::AxilBuilderTimeSeriesExt;
+    let fts_ts = dir.join("span-fts-ts.axil");
+    let vec_ts = dir.join("span-vec-ts.axil");
+    let every = dir.join("span-every.axil");
+    vec![
+        (
+            "full-text and time",
+            Axil::open(&fts_ts)
+                .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&fts_ts).unwrap()))
+                .with_timeseries_engine()
+                .unwrap()
+                .build()
+                .unwrap(),
+        ),
+        (
+            "vectors and time",
+            Axil::open(&vec_ts)
+                .with_vector_index(Box::new(VectorEngine::open(&vec_ts, WORDS_DIMS).unwrap()))
+                .with_embedder(Box::new(Words))
+                .with_timeseries_engine()
+                .unwrap()
+                .build()
+                .unwrap(),
+        ),
+        (
+            "every engine",
+            Axil::open(&every)
+                .with_vector_index(Box::new(VectorEngine::open(&every, WORDS_DIMS).unwrap()))
+                .with_embedder(Box::new(Words))
+                .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&every).unwrap()))
+                .with_graph_index(Arc::new(GraphEngine::open(&every).unwrap()))
+                .with_timeseries_engine()
+                .unwrap()
+                .build()
+                .unwrap(),
+        ),
+    ]
+}
+
 /// Each result's summary and the way it joined, for assertion messages.
 fn joins(results: &[axil_core::RecallResult]) -> Vec<(String, Option<String>)> {
     results
@@ -1051,6 +1111,191 @@ fn joins(results: &[axil_core::RecallResult]) -> Vec<(String, Option<String>)> {
             )
         })
         .collect()
+}
+
+/// Sixty fresh records in the last 60 hours, each holding the common query
+/// word "fix" only.
+fn fresh_fix_notes(db: &Axil, now: chrono::DateTime<Utc>) {
+    let fresh: Vec<_> = (0..60)
+        .map(|i| {
+            (
+                json!({ "summary": format!("quick fix for the flaky test {i}") }),
+                now - Duration::hours(i + 1),
+            )
+        })
+        .collect();
+    db.insert_batch_at("context", fresh).unwrap();
+}
+
+#[test]
+fn records_in_the_span_holding_one_keyword_stay_out_where_the_hit_inside_holds_both() {
+    // Fewer old records hold both words than full-text search lists, so its
+    // list fills with records holding one, and the fewest any hit held was
+    // one keyword: the fresh notes holding "fix" joined beside the answer.
+    let dir = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    for (engines, db) in span_stores(dir.path()) {
+        let mut old = Vec::new();
+        for i in 0..50 {
+            old.push((
+                json!({ "summary": format!("auth fix note {i} for the login service") }),
+                now - Duration::days(100 + i % 100),
+            ));
+        }
+        for i in 0..150 {
+            old.push((
+                json!({ "summary": format!("auth service login flow note {i}") }),
+                now - Duration::days(100 + i % 100),
+            ));
+        }
+        for i in 0..400 {
+            old.push((
+                json!({ "summary": format!("fix the flaky build step {i}") }),
+                now - Duration::days(100 + i % 100),
+            ));
+        }
+        db.insert_batch_at("notes", old).unwrap();
+        let answer = db
+            .insert_at(
+                "decisions",
+                json!({"summary": "auth fix shipped"}),
+                now - Duration::days(20),
+            )
+            .unwrap();
+        fresh_fix_notes(&db, now);
+        let results = db
+            .recall(
+                "auth fix in the last 30 days",
+                5,
+                Some(RecallConfig {
+                    now,
+                    ..cli_config()
+                }),
+            )
+            .unwrap();
+        assert!(
+            results.iter().all(|r| r.explanation.joined_via.is_none()),
+            "{engines}: {:?}",
+            joins(&results)
+        );
+        // Full-text search alone scores every one of its 160 hits the same
+        // here and need not list the answer; then nothing it found lies in
+        // the span and the span is set aside, as on the branch base.
+        if engines != "full-text and time" {
+            assert_eq!(
+                results[0].record.id,
+                answer.id,
+                "{engines}: {:?}",
+                joins(&results)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hit_the_filters_drop_sets_no_bar_for_the_span() {
+    // A short record holding "auth" only, scoped global: a project-scoped
+    // recall never returns it, and it set the bar at one keyword.
+    let dir = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    for (engines, db) in span_stores(dir.path()) {
+        let answer = common_word_store(&db, now);
+        db.insert_at(
+            "notes",
+            json!({"summary": "auth", "_scope": "global"}),
+            now - Duration::days(100),
+        )
+        .unwrap();
+        let results = db
+            .recall(
+                "auth fix in the last 30 days",
+                5,
+                Some(RecallConfig {
+                    now,
+                    scope_filter: vec!["project".to_string()],
+                    ..cli_config()
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            results[0].record.id,
+            answer,
+            "{engines}: {:?}",
+            joins(&results)
+        );
+        assert!(
+            results.iter().all(|r| r.explanation.joined_via.is_none()),
+            "{engines}: {:?}",
+            joins(&results)
+        );
+    }
+}
+
+#[test]
+fn one_weak_hit_in_the_span_does_not_open_it_to_records_holding_its_word() {
+    // Inside the span the searches find the answer, holding both words, and
+    // one fresh record holding "auth" alone. Measured against the weakest
+    // hit inside, the bar is one keyword and the fresh notes holding "fix"
+    // join; with full-text search alone, recency then puts them over the
+    // answer. Measured against the hit holding the most, it is two.
+    let dir = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    for (engines, db) in span_stores(dir.path()) {
+        let mut old = Vec::new();
+        for i in 0..100 {
+            old.push((
+                json!({ "summary": format!("auth fix note {i} for the login service") }),
+                now - Duration::days(100 + i % 100),
+            ));
+        }
+        for i in 0..20 {
+            old.push((
+                json!({ "summary": format!("auth login {i}") }),
+                now - Duration::days(100 + i % 100),
+            ));
+        }
+        for i in 0..300 {
+            old.push((
+                json!({ "summary": format!("fix build {i}") }),
+                now - Duration::days(100 + i % 100),
+            ));
+        }
+        db.insert_batch_at("notes", old).unwrap();
+        db.insert_at(
+            "notes",
+            json!({"summary": "auth"}),
+            now - Duration::hours(2),
+        )
+        .unwrap();
+        let answer = db
+            .insert_at(
+                "decisions",
+                json!({"summary": "auth fix shipped"}),
+                now - Duration::days(20),
+            )
+            .unwrap();
+        fresh_fix_notes(&db, now);
+        let results = db
+            .recall(
+                "auth fix in the last 30 days",
+                5,
+                Some(RecallConfig {
+                    now,
+                    ..cli_config()
+                }),
+            )
+            .unwrap();
+        assert!(
+            results.iter().any(|r| r.record.id == answer.id),
+            "{engines}: {:?}",
+            joins(&results)
+        );
+        assert!(
+            results.iter().all(|r| r.explanation.joined_via.is_none()),
+            "{engines}: {:?}",
+            joins(&results)
+        );
+    }
 }
 
 #[test]
@@ -1354,8 +1599,14 @@ fn under_realistic_cosines_a_record_that_matches_nothing_still_does_not_join() {
         .unwrap();
     db.relate(&best.id, "relates_to", &linked_unmatched.id, None)
         .unwrap();
+    // In the span: one holding every query word beyond vector reach, one
+    // holding one of the three words the span's hit holds, one matching
+    // nothing.
+    let in_march_every_word = db
+        .insert_at("context", json!({ "summary": EVERY_WORD_LONG }), at(3, 20))
+        .unwrap();
     let in_march_faint = db
-        .insert_at("context", json!({ "summary": FAINT_MATCH }), at(3, 20))
+        .insert_at("context", json!({ "summary": FAINT_MATCH }), at(3, 22))
         .unwrap();
     let in_march_unmatched = db
         .insert_at("context", json!({ "summary": NO_MATCH }), at(3, 25))
@@ -1378,8 +1629,12 @@ fn under_realistic_cosines_a_record_that_matches_nothing_still_does_not_join() {
     let in_span: Vec<String> = results.iter().map(|r| r.record.id.to_string()).collect();
     assert_eq!(in_span[0], best.id.to_string());
     assert!(
-        in_span.contains(&in_march_faint.id.to_string()),
+        in_span.contains(&in_march_every_word.id.to_string()),
         "{in_span:?}"
+    );
+    assert!(
+        !in_span.contains(&in_march_faint.id.to_string()),
+        "one word of the three the span's hit holds: {in_span:?}"
     );
     assert!(
         !in_span.contains(&in_march_unmatched.id.to_string()),

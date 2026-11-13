@@ -63,7 +63,12 @@ const JOINED_READ_BATCH: usize = 64;
 /// record costs far more than a cosine. When few of the records reached
 /// have evidence, recall reads up to this bound without filling its share:
 /// with a fixed 2,000, a span as wide as a 5,000-record probe store spent
-/// 3.9 ms of its 12.4 ms in reads. Not a tuned value.
+/// 3.9 ms of its 12.4 ms in reads. Not a tuned value. The known miss,
+/// accepted for the latency: records are ordered by their own vector before
+/// they are read (recall units' vectors are known only from the record), so
+/// a long record whose own vector ranks past the cap cannot join even where
+/// its text holds the evidence (probe scenario `read-cap`: an answer behind
+/// 400 closer records in the span).
 const JOINED_READS_PER_WANTED: usize = 4;
 
 /// Table-name prefix of the code index: proxies, file / module / project
@@ -5668,11 +5673,6 @@ impl Axil {
             vector_floor,
             keyword_bar: 1,
         };
-        let span_evidence = JoinEvidence {
-            query_vec: query_vec.as_deref(),
-            vector_floor,
-            keyword_bar: keyword_bar(&candidates, &cfg.query_keywords),
-        };
         if let (true, Some(gi)) = (sources.graph, self.graph_index.as_ref()) {
             let linked = self.recall_graph_hits(
                 gi.as_ref(),
@@ -5699,20 +5699,32 @@ impl Axil {
         // join the pool, the closest to the query first, so an answer from
         // that span that neither search reached is scored. Only when the
         // searches found something inside the span, and then only those the
-        // query has evidence for, as for links. When everything they found
+        // query has evidence for, measured against what the searches found
+        // inside it (see `window_keyword_bar`). When everything they found
         // lies outside it, the span is set aside below and relevance alone
         // decides; records joined only for being inside the span would decide
         // instead. When the searches found nothing at all, the span's records
-        // are the answer, evidence or not.
+        // are the answer, evidence or not: a question about a span ("what
+        // happened in March", the `time` source alone) has no words a record
+        // must hold, and keywords no search matched would shut out every
+        // record.
         if let (Some(range), Some(tsi)) = (span, self.timeseries_index.as_ref()) {
             if searched_nothing || searched_inside {
+                let span_evidence = JoinEvidence {
+                    query_vec: query_vec.as_deref(),
+                    vector_floor,
+                    keyword_bar: if searched_nothing {
+                        0
+                    } else {
+                        window_keyword_bar(&candidates, &range, &cfg)
+                    },
+                };
                 let in_span = self.recall_window_hits(
                     tsi.as_ref(),
                     &range,
                     &candidates,
                     &span_evidence,
                     &cfg,
-                    !searched_nothing,
                     fetch_k,
                 )?;
                 for (rank, (id, record, vector_score)) in in_span.into_iter().enumerate() {
@@ -8343,7 +8355,7 @@ impl Axil {
             linked.extend(self.first_not_entity_rows(neighbours, LINKS_PER_SEED));
         }
         linked.sort_by(closest_then_newest);
-        self.admit_joined(&linked, evidence, cfg, true, want)
+        self.admit_joined(&linked, evidence, cfg, want)
     }
 
     /// The first `keep` of `ordered` that the entity key index does not list
@@ -8384,10 +8396,9 @@ impl Axil {
     /// does not hold yet, of the tables recall can return. The
     /// [`WINDOW_SCAN_MAX`] newest such records in the span are looked at,
     /// closest to the query by stored vector first (newest first among
-    /// equals, and without a query vector); with `need_evidence`, only those
-    /// the query has evidence for join (see [`Axil::admit_joined`]). The
-    /// `want` closest are kept.
-    #[allow(clippy::too_many_arguments)]
+    /// equals, and without a query vector); only those the query has
+    /// evidence for join (see [`Axil::admit_joined`]). The `want` closest
+    /// are kept.
     fn recall_window_hits(
         &self,
         tsi: &dyn TimeSeriesIndex,
@@ -8395,7 +8406,6 @@ impl Axil {
         pool: &std::collections::HashMap<RecordId, RecallCandidate>,
         evidence: &JoinEvidence<'_>,
         cfg: &crate::scoring::RecallConfig,
-        need_evidence: bool,
         want: usize,
     ) -> Result<Vec<(RecordId, Record, f32)>> {
         // The index's range is inclusive at both ends; a span's end is not.
@@ -8410,15 +8420,15 @@ impl Axil {
         let mut in_span = self.with_own_similarity(new, evidence.query_vec);
         // Stable: equals stay in the index's order, newest stored first.
         in_span.sort_by(closest);
-        self.admit_joined(&in_span, evidence, cfg, need_evidence, want)
+        self.admit_joined(&in_span, evidence, cfg, want)
     }
 
     /// Read the records a graph link or a span reached, in the order given
     /// (closest to the query first), and keep the first `want` that can
     /// join recall's candidates: recall can return them (see
     /// [`recall_can_return`]), they have text a search could have matched,
-    /// they pass recall's filters, and, with `need_evidence`, the query has
-    /// evidence for them (see [`JoinEvidence::holds`]). Each comes with its
+    /// they pass recall's filters, and the query has evidence for them (see
+    /// [`JoinEvidence::holds`]). Each comes with its
     /// similarity to the query by its best stored vector, the way vector
     /// search would have scored it, and the list comes back closest first,
     /// equals in the order given. Records are read a batch per transaction,
@@ -8429,7 +8439,6 @@ impl Axil {
         ordered: &[(RecordId, f32)],
         evidence: &JoinEvidence<'_>,
         cfg: &crate::scoring::RecallConfig,
-        need_evidence: bool,
         want: usize,
     ) -> Result<Vec<(RecordId, Record, f32)>> {
         let mut admitted = Vec::new();
@@ -8460,7 +8469,7 @@ impl Axil {
                 None => vec![0.0; joinable.len()],
             };
             for ((id, record, text), similarity) in joinable.into_iter().zip(similarities) {
-                if need_evidence && !evidence.holds(similarity, &text, &cfg.query_keywords) {
+                if !evidence.holds(similarity, &text, &cfg.query_keywords) {
                     continue;
                 }
                 admitted.push((id, record, similarity));
@@ -8557,9 +8566,8 @@ struct JoinEvidence<'a> {
     /// How many of the query's keywords a record must hold as whole words to
     /// join on keywords: one for a graph link, whose seed is a search hit
     /// that passed recall's filters, so the link already relates the record
-    /// to what the query found; for a span, the fewest a full-text hit
-    /// holds, or a vector hit without full-text search (see
-    /// [`keyword_bar`]), at least 1.
+    /// to what the query found; for a span, the count the search hits inside
+    /// it set (see [`window_keyword_bar`]).
     keyword_bar: usize,
 }
 
@@ -8569,15 +8577,11 @@ impl JoinEvidence<'_> {
     /// the query as a record vector search kept, or it holds
     /// [`JoinEvidence::keyword_bar`] of `keywords` as whole words.
     ///
-    /// The vector bar and a span's keyword bar are relative to what the
-    /// searches kept, not absolute. Under a real embedding model every text
-    /// has a clearly positive cosine to every query (0.32 at the lowest for
-    /// bge-small over the repository eval store, unrelated text 0.36 to
-    /// 0.52), so "not orthogonal" admitted every record a link or a span
-    /// reached. And one keyword, a common one ("fix"), admitted every fresh
-    /// record in a span that held it while full-text search (or vector
-    /// search, without it) had filled its list with records holding every
-    /// keyword; recency then lifted them over the answer. As vector search
+    /// The vector bar is relative to what the search kept, not absolute.
+    /// Under a real embedding model every text has a clearly positive cosine
+    /// to every query (0.32 at the lowest for bge-small over the repository
+    /// eval store, unrelated text 0.36 to 0.52), so "not orthogonal"
+    /// admitted every record a link or a span reached. As vector search
     /// keeps the nearest vectors, a record that clears the floor is one its
     /// approximate index passed over; most records join on keywords.
     fn holds(&self, similarity: f32, text: &str, keywords: &[String]) -> bool {
@@ -8586,43 +8590,51 @@ impl JoinEvidence<'_> {
     }
 }
 
-/// The fewest of `keywords` that a full-text hit in `pool` (one recall can
-/// return) holds as whole words of its searchable text, counted as
-/// [`JoinEvidence::holds`] counts them. Where no full-text hit holds any (no
-/// full-text engine, or it found nothing), the fewest a vector hit holds;
-/// 1 when no hit of either search holds any, or the query has no keywords.
-/// The bar for a record a span reached; one a graph link reached needs one
-/// keyword.
+/// How many of the query's keywords a record inside `range` must hold, as
+/// whole words of its searchable text (counted as [`JoinEvidence::holds`]
+/// counts them), to join on keywords: as many as the search hit inside the
+/// span holding the most, of the hits recall can return that pass its
+/// filters. Every keyword where none of them holds one (those inside
+/// matched on meaning alone, or recall could not return them). A query
+/// whose words only name the span has no keywords, and then every record
+/// inside qualifies, closest first. Asked only when the searches found
+/// something inside the span; when they found nothing at all, recall takes
+/// the span's records without a bar.
 ///
-/// A hit holding none of them matched on what keywords leave out (a stop
-/// word, another field, meaning alone) and sets no bar: counted, it would
-/// set the bar at one keyword for nearly every natural-language query.
-/// Without full-text search the vector hits set it, or one common keyword
-/// would admit every fresh record holding it where vector search kept only
-/// records holding every keyword. The bar is a count, not weighted by how
-/// rare each keyword is: full-text search ranks on weights the search index
-/// does not hand out, and the count needs nothing but the hits. So where
-/// the weakest hit holds one rare keyword, a record holding one common
-/// keyword still clears the bar.
-fn keyword_bar(
+/// Only the hits inside the span are a measure of what the span holds, and
+/// only those recall could return: a bar taken from every full-text hit was
+/// one keyword whenever fewer records than its list holds every keyword,
+/// as full-text search matches any of them, and a record a filter drops
+/// set it as well. The hit holding the most, not the fewest: where one hit
+/// inside holds a single common keyword, the fewest would let every fresh
+/// record holding that keyword join and, lifted by recency, push out the
+/// answer, though the searches' own find holds every keyword (probe
+/// scenario `weak-hit-in-span`). The cost is a record inside the span that
+/// holds fewer keywords than the best hit there: it joins only by its
+/// vector. The bar is a count, not weighted by how rare each keyword is:
+/// the search index hands out no term weights, and the count needs nothing
+/// but the hits.
+fn window_keyword_bar(
     pool: &std::collections::HashMap<RecordId, RecallCandidate>,
-    keywords: &[String],
+    range: &crate::temporal::TimeRange,
+    cfg: &crate::scoring::RecallConfig,
 ) -> usize {
-    let fewest = |found_by: fn(&RecallCandidate) -> bool| {
-        pool.values()
-            .filter(|c| found_by(c) && recall_can_return(&c.record))
-            .map(|c| {
-                crate::scoring::keyword_word_count(
-                    keywords,
-                    &crate::util::searchable_text(&c.record.data),
-                )
-            })
-            .filter(|&held| held > 0)
-            .min()
-    };
-    fewest(|c| c.fts_rank.is_some())
-        .or_else(|| fewest(|c| c.vector_hit))
-        .unwrap_or(1)
+    pool.values()
+        .filter(|c| {
+            c.joined.is_none()
+                && recall_can_return(&c.record)
+                && passes_recall_filters(&c.record, cfg)
+                && range.contains(&crate::temporal::record_time(&c.record))
+        })
+        .map(|c| {
+            crate::scoring::keyword_word_count(
+                &cfg.query_keywords,
+                &crate::util::searchable_text(&c.record.data),
+            )
+        })
+        .max()
+        .filter(|&held| held > 0)
+        .unwrap_or(cfg.query_keywords.len())
 }
 
 /// The candidates recall follows graph links from and measures graph

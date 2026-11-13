@@ -241,35 +241,56 @@ rerank pool); below, *pool* is that size.
   it.
 
 Of the records a link or the span reached, recall reads at most four for
-each it wants (320 for the pool of 80), closest first. One joins only when
-the query has evidence for it, measured against the weakest hit each search
-kept: by its best stored vector it is at least as close to the query as the
-least close record vector search kept, or it holds as many of the query's
-keywords, as whole words, as the full-text hit holding the fewest (counted
-in the best chunk of each record's searchable text, as the keyword-overlap
-signal takes it; a hit holding none sets no bar, and the bar is never below
-one keyword). Whole words as full-text search's tokenizer splits text, on
-anything but letters and digits: `db` is no word of "feedback", nor `id` of
-"decided". The keyword-overlap signal every candidate is ranked on counts a
-keyword where a word starts with it: "complete" in "completed", but not
-"lease" in "release".
-One keyword is no bar while full-text search fills its list with records
-holding every keyword: with 300 old notes holding "auth" and "fix", a fresh
-"quick fix for the flaky test" holds "fix" and joined the span of "auth fix
-in the last 30 days", 60 of them, and recency put them over the answer
+each it wants (320 for the pool of 80), closest first by their own stored
+vector. The cap has a known miss, accepted for the latency: a record whose
+own vector ranks past it is never read, so it cannot join even where its
+text holds the evidence (a long record's recall units are known only once
+it is read; probe scenario `read-cap`: an answer behind 400 closer records
+in the span).
+
+One joins only when the query has evidence for it: by its best stored
+vector it is at least as close to the query as the least close record
+vector search kept, or it holds enough of the query's keywords as whole
+words (counted in the best chunk of each record's searchable text, as the
+keyword-overlap signal takes it). Whole words as full-text search's
+tokenizer splits text, on anything but letters and digits: `db` is no word
+of "feedback", nor `id` of "decided". The keyword-overlap signal every
+candidate is ranked on counts a keyword where a word starts with it:
+"complete" in "completed", but not "lease" in "release". How many keywords
+are enough depends on the source:
+
+- **A graph link**: one. Its seed is a search hit that passed recall's
+  filters, so the link already relates the record to what the query found;
+  measured against the hits instead, a record linked to the best of 200
+  hits holding all of "connection pool timeout" did not join on two of the
+  three words (probe scenario `hub-link-two-of-three`).
+- **The span**: as many as the search hit inside the span holding the
+  most, of the hits recall can return that pass its filters; every keyword
+  when none of those holds one (they matched on meaning alone). A query
+  whose words only name the span ("what did we do last week") has no
+  keywords, and every record inside qualifies, closest first.
+
+One keyword is no bar for a span: with 300 old notes holding "auth" and
+"fix", a fresh "quick fix for the flaky test" holds "fix" and joined the
+span of "auth fix in the last 30 days", 60 of them, and recency put them
+over the answer
 ([`recall-sources-probe`](../../../benchmarks/recall-sources-probe/), scenario
-`common-word`). Without full-text search (no engine, or no hit holding a keyword)
-the vector hits set the bar the same way: on a store with vectors and the
-time index only, the fresh notes joined the span on "fix" beside the
-answer, where vector search had kept the old notes holding both words.
-The count is not weighted by how rare a keyword is: where the weakest hit
-holds one rare keyword, a record holding one common keyword still clears
-the bar. That count is the bar for a record the span reached; one a graph
-link reached needs one keyword. Its seed is a search hit that passed
-recall's filters, so the link already relates it to what the query found:
-measured against the hits, a record linked to the best of 200 hits holding
-all of "connection pool timeout" did not join on two of the three words
-(scenario `hub-link-two-of-three`).
+`common-word`). Only the hits inside the span measure what it holds: a bar
+taken from every hit was one keyword whenever fewer records than full-text
+search lists hold every keyword, as it matches any of them (scenario
+`rare-and-common-word`: 50 old notes holding both words, 150 "auth" alone,
+400 "fix" alone), and a hit a filter drops set it as well
+(`filtered-out-hit`). The hit holding the most, not the fewest: where one
+fresh hit inside holds "auth" alone, the fewest is one keyword, and the
+fresh notes holding "fix" joined and, with full-text search alone, pushed
+the answer out (`weak-hit-in-span`). The cost is a record inside the span
+that holds fewer keywords than the best hit there: it joins only by its
+vector. The count is not weighted by how rare a keyword is (the search
+index hands out no term weights): where the best hit inside holds one rare
+keyword, a record holding one common keyword clears the bar, and where it
+holds a rare and a common one, a record holding the rare one alone does
+not.
+
 "Any positive similarity" is no bar: over a store built from this repository
 (1,657 records, 29 labelled queries), the lowest bge-small cosine between any
 query and any record was 0.32
@@ -285,11 +306,13 @@ relevance to rank on, and its recency would put it over the hits that matched
 (most of all without a query vector: no vector store, the `vector` source
 masked off, an embedder that failed to load). The one exception: when the
 searches found nothing at all, the span's records are the answer and join
-without evidence. Either way only records recall could find by searching
-join: rows with text, of user tables and of the internal tables recall embeds
-(dependency docs, checkpoints), never entity rows, code-index rows or recall
-units, and only those that pass recall's scope, confidence and importance
-filters.
+without evidence. A question about a span ("what happened in March", or the
+`time` source alone) has no words a record must hold, and keywords no
+search matched would shut out every record. Either way only records recall
+could find by searching join: rows with text, of user tables and of the
+internal tables recall embeds (dependency docs, checkpoints), never entity
+rows, code-index rows or recall units, and only those that pass recall's
+scope, confidence and importance filters.
 
 Only search hits decide whether a span holds what the query is about: a
 record that joined through a link neither lets the span's records join nor,
