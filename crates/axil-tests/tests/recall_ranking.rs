@@ -1299,7 +1299,66 @@ fn one_weak_hit_in_the_span_does_not_open_it_to_records_holding_its_word() {
 }
 
 #[test]
-fn a_link_from_a_hit_joins_on_one_query_word_where_every_hit_holds_all() {
+fn a_span_question_without_keywords_joins_the_span_s_closest_records() {
+    // Every word of "what did we do" is a stop word, so the query has no
+    // keywords and the bar for the span is none: with a search hit inside
+    // the span ("we did reindex"), the span's closest records join. Before,
+    // the bar was one keyword, which a query without keywords never meets.
+    let dir = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    for (engines, db) in span_stores(dir.path()) {
+        let old: Vec<_> = (0..300)
+            .map(|i| {
+                (
+                    json!({ "summary": format!("we did the billing deploy {i}") }),
+                    now - Duration::days(30 + i % 100),
+                )
+            })
+            .collect();
+        db.insert_batch_at("notes", old).unwrap();
+        let week: Vec<_> = (0..30)
+            .map(|i| {
+                (
+                    json!({ "summary": format!("thisweek item {i} on the search indexer") }),
+                    now - Duration::hours(3 + 5 * i),
+                )
+            })
+            .collect();
+        db.insert_batch_at("context", week).unwrap();
+        let reached: Vec<_> = (0..5)
+            .map(|i| {
+                (
+                    json!({ "summary": format!("we did reindex {i}") }),
+                    now - Duration::hours(4 + 7 * i),
+                )
+            })
+            .collect();
+        db.insert_batch_at("context", reached).unwrap();
+        let results = db
+            .recall(
+                "what did we do in the last 7 days",
+                20,
+                Some(RecallConfig {
+                    now,
+                    ..cli_config()
+                }),
+            )
+            .unwrap();
+        assert!(
+            results.iter().any(|r| {
+                r.explanation.joined_via.as_deref() == Some("window")
+                    && r.record.data["summary"]
+                        .as_str()
+                        .is_some_and(|t| t.starts_with("thisweek"))
+            }),
+            "{engines}: {:?}",
+            joins(&results)
+        );
+    }
+}
+
+#[test]
+fn a_link_from_a_hit_joins_on_two_of_three_query_words_where_every_hit_holds_all() {
     // 200 old hits hold all three words; the record linked to the best hit
     // holds two. Measured against the hits, it was no evidence, though the
     // link from a hit that passed the filters relates it to the query.
