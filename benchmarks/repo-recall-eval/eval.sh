@@ -21,10 +21,15 @@
 #       the binary's sha256. Recall measures recency and the span a query
 #       names from its clock, so a run moved with the time it ran (base
 #       NDCG@20 0.7138 at 00:58, 0.7157 at 14:45 the same day). <now>
-#       (RFC 3339, e.g. 2026-11-01T00:58:00+07:00) pins it: a build that
-#       has `recall --now` gets it; an older one runs under the LD_PRELOAD
-#       shim fakenow.c (built here with cc), which shifts the wall clock.
-#       CLOCK=shim forces the shim on every build, to check the two agree.
+#       pins it, as a full RFC 3339 instant with seconds and an offset
+#       (2026-11-01T00:58:00+07:00 or ...Z; anything else is refused): a
+#       build that has `recall --now` gets it; an older one runs under the
+#       LD_PRELOAD shim fakenow.c (built here with cc), which shifts the wall
+#       clock. CLOCK=shim forces the shim on every build, to check the two
+#       agree. A build whose `recall --now` rejects <now> stops the run
+#       rather than fall back to the shim.
+#
+# Linux only: GNU `date -d`, LD_PRELOAD and `cc ... -ldl` for the shim.
 #
 # The other scripts here take the same binaries and stores: deep.py
 # (joined records per depth), ftsonly.py (full-text-only hits), cosdist.py,
@@ -34,7 +39,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
-usage() { sed -n '2,32p' "$0"; exit 2; }
+usage() { sed -n '2,38p' "$0"; exit 2; }
 
 case "${1:-}" in
 store)
@@ -56,6 +61,12 @@ run)
     [ $# -ge 5 ] || usage
     work=$2 now=$3 outdir=$4
     shift 4
+    rfc3339='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+    [[ $now =~ $rfc3339 ]] || {
+        echo "<now> must be an RFC 3339 instant with seconds and an offset," \
+            "e.g. 2026-11-01T00:58:00+07:00; got: $now" >&2
+        exit 2
+    }
     epoch=$(date -d "$now" +%s)
     mkdir -p "$outdir" "$work/runs" "$work/wrap"
     shim=$work/fakenow.so
@@ -65,13 +76,26 @@ run)
         copy=$(mktemp -d "$work/runs/$name.XXXXXX")
         cp -r "$work/store/." "$copy/"
         wrap=$work/wrap/axil-$name
-        # A build without --now fails to parse it (exit 2) before it opens
-        # a database; one with it fails to open this one (exit 1).
+        # A build without --now refuses it as an unexpected argument (exit
+        # 2) before it opens a database; one with it fails to open this one
+        # (exit 1). Any other refusal is of <now> itself: stop, since the
+        # shim would pin a clock the build was never asked about.
         set +e
-        "$axil" --db "$work/no-such-dir/x.axil" recall q --now "$now" > /dev/null 2>&1
+        refusal=$("$axil" --db "$work/no-such-dir/x.axil" recall q --now "$now" 2>&1 > /dev/null)
         parsed=$?
         set -e
-        if [ "${CLOCK:-}" != shim ] && [ "$parsed" -ne 2 ]; then
+        has_now=yes
+        if [ "$parsed" -eq 2 ]; then
+            case $refusal in
+            *"unexpected argument '--now'"*) has_now=no ;;
+            *)
+                echo "$name: recall --now $now refused:" >&2
+                echo "$refusal" >&2
+                exit 1
+                ;;
+            esac
+        fi
+        if [ "${CLOCK:-}" != shim ] && [ "$has_now" = yes ]; then
             clock=recall-now
             printf '#!/bin/sh\nif [ "$1" = --db ] && [ "$3" = recall ]; then exec "%s" "$@" --now "%s"; fi\nexec "%s" "$@"\n' \
                 "$axil" "$now" "$axil" > "$wrap"
