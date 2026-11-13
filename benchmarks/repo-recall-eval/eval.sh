@@ -32,14 +32,17 @@
 # Linux only: GNU `date -d`, LD_PRELOAD and `cc ... -ldl` for the shim.
 #
 # The other scripts here take the same binaries and stores: deep.py
-# (joined records per depth), ftsonly.py (full-text-only hits), cosdist.py,
+# (joined records per depth), joined.py (joined records in the top K and how
+# many are relevant), ftsonly.py (full-text-only hits), cosdist.py,
 # show.py, probe_top5.py, latency.py and spanlat.py (one-shot wall time;
 # these run on the real clock), mcp_probe.py (the MCP recall tool, which
-# has no --now: run it under the shim to pin it).
+# has no --now: run it under the shim to pin it). Give the scripts that run
+# recall directly the wrappers `run` writes (<workdir>/wrap/axil-NAME) to
+# pin their clock as well.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
-usage() { sed -n '2,38p' "$0"; exit 2; }
+usage() { sed -n '2,41p' "$0"; exit 2; }
 
 case "${1:-}" in
 store)
