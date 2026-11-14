@@ -1,0 +1,369 @@
+--- a/crates/axil-core/src/db.rs
++++ b/crates/axil-core/src/db.rs
+@@ -5666,8 +5666,10 @@
+         // any would be ranked on recency, over the hits that matched. Each is
+         // scored on its own signals, like any other candidate. A link from
+         // a seed, a search hit that passed recall's filters, already relates
+-        // the record to what the query found, so one whole query word on it
+-        // is enough (see `JoinEvidence::keyword_bar`).
++        // the record to what the query found, so it need not hold every word
++        // the hits hold: more than half the query words its seed holds is
++        // enough (see `link_keyword_bar`), each link measured against the
++        // seed it was reached from.
+         let link_evidence = JoinEvidence {
+             query_vec: query_vec.as_deref(),
+             vector_floor,
+@@ -8329,7 +8331,9 @@
+     /// [`LINKS_PER_SEED`] closest to the query by stored vector (the newest
+     /// without a query vector) that the entity key index does not list as
+     /// entity rows go on, and of those, closest first, the first `want` the
+-    /// query has evidence for join (see [`Axil::admit_joined`]).
++    /// query has evidence for join (see [`Axil::admit_joined`]), each
++    /// measured against the keyword bar of the first seed that reached it
++    /// (see [`link_keyword_bar`]).
+     fn recall_graph_hits(
+         &self,
+         gi: &dyn GraphIndex,
+@@ -8341,7 +8345,11 @@
+     ) -> Result<Vec<(RecordId, Record, f32)>> {
+         let mut seen = std::collections::HashSet::new();
+         let mut linked = Vec::new();
++        let mut bars = std::collections::HashMap::new();
+         for seed in seeds {
++            let bar = pool
++                .get(seed)
++                .map_or(evidence.keyword_bar, |c| link_keyword_bar(&c.record, cfg));
+             let mut links: Vec<RecordId> = gi
+                 .neighbors(seed.clone(), None, Direction::Both)
+                 .unwrap_or_default()
+@@ -8354,10 +8362,12 @@
+             }
+             let mut neighbours = self.with_own_similarity(links, evidence.query_vec);
+             neighbours.sort_by(closest_then_newest);
+-            linked.extend(self.first_not_entity_rows(neighbours, LINKS_PER_SEED));
++            let kept = self.first_not_entity_rows(neighbours, LINKS_PER_SEED);
++            bars.extend(kept.iter().map(|(id, _)| (id.clone(), bar)));
++            linked.extend(kept);
+         }
+         linked.sort_by(closest_then_newest);
+-        self.admit_joined(&linked, evidence, cfg, want)
++        self.admit_joined(&linked, evidence, Some(&bars), cfg, want)
+     }
+ 
+     /// The first `keep` of `ordered` that the entity key index does not list
+@@ -8422,7 +8432,7 @@
+         let mut in_span = self.with_own_similarity(new, evidence.query_vec);
+         // Stable: equals stay in the index's order, newest stored first.
+         in_span.sort_by(closest);
+-        self.admit_joined(&in_span, evidence, cfg, want)
++        self.admit_joined(&in_span, evidence, None, cfg, want)
+     }
+ 
+     /// Read the records a graph link or a span reached, in the order given
+@@ -8430,7 +8440,8 @@
+     /// join recall's candidates: recall can return them (see
+     /// [`recall_can_return`]), they have text a search could have matched,
+     /// they pass recall's filters, and the query has evidence for them (see
+-    /// [`JoinEvidence::holds`]). Each comes with its
++    /// [`JoinEvidence::holds`]), at the keyword bar `bars` gives a record
++    /// or, for one it does not list, `evidence`'s own. Each comes with its
+     /// similarity to the query by its best stored vector, the way vector
+     /// search would have scored it, and the list comes back closest first,
+     /// equals in the order given. Records are read a batch per transaction,
+@@ -8440,6 +8451,7 @@
+         &self,
+         ordered: &[(RecordId, f32)],
+         evidence: &JoinEvidence<'_>,
++        bars: Option<&std::collections::HashMap<RecordId, usize>>,
+         cfg: &crate::scoring::RecallConfig,
+         want: usize,
+     ) -> Result<Vec<(RecordId, Record, f32)>> {
+@@ -8471,7 +8483,11 @@
+                 None => vec![0.0; joinable.len()],
+             };
+             for ((id, record, text), similarity) in joinable.into_iter().zip(similarities) {
+-                if !evidence.holds(similarity, &text, &cfg.query_keywords) {
++                let bar = bars
++                    .and_then(|bars| bars.get(&id))
++                    .copied()
++                    .unwrap_or(evidence.keyword_bar);
++                if !evidence.holds(similarity, &text, &cfg.query_keywords, bar) {
+                     continue;
+                 }
+                 admitted.push((id, record, similarity));
+@@ -8566,18 +8582,18 @@
+     /// when it kept none (or did not run).
+     vector_floor: Option<f32>,
+     /// How many of the query's keywords a record must hold as whole words to
+-    /// join on keywords: one for a graph link, whose seed is a search hit
+-    /// that passed recall's filters, so the link already relates the record
+-    /// to what the query found; for a span, the count the search hits inside
+-    /// it set (see [`window_keyword_bar`]).
++    /// join on keywords: for a span, the count the search hits inside it set
++    /// (see [`window_keyword_bar`]); for a graph link, the bar of a link no
++    /// seed is listed for, as each link is measured against its seed's (see
++    /// [`link_keyword_bar`]).
+     keyword_bar: usize,
+ }
+ 
+ impl JoinEvidence<'_> {
+     /// Whether the query has evidence for a record with this similarity (by
+     /// its best stored vector) and this searchable text: it is as close to
+-    /// the query as a record vector search kept, or it holds
+-    /// [`JoinEvidence::keyword_bar`] of `keywords` as whole words.
++    /// the query as a record vector search kept, or it holds `keyword_bar`
++    /// of `keywords` as whole words.
+     ///
+     /// The vector bar is relative to what the search kept, not absolute.
+     /// Under a real embedding model every text has a clearly positive cosine
+@@ -8586,12 +8602,42 @@
+     /// admitted every record a link or a span reached. As vector search
+     /// keeps the nearest vectors, a record that clears the floor is one its
+     /// approximate index passed over; most records join on keywords.
+-    fn holds(&self, similarity: f32, text: &str, keywords: &[String]) -> bool {
++    fn holds(&self, similarity: f32, text: &str, keywords: &[String], keyword_bar: usize) -> bool {
+         let close = similarity > 0.0 && self.vector_floor.is_some_and(|floor| similarity >= floor);
+-        close || crate::scoring::keyword_word_count(keywords, text) >= self.keyword_bar
++        close || crate::scoring::keyword_word_count(keywords, text) >= keyword_bar
+     }
+ }
+ 
++/// How many of the query's keywords a record one graph link from `seed`
++/// must hold, as whole words of its searchable text, to join on keywords:
++/// more than half of those the seed holds (counted as [`JoinEvidence::holds`]
++/// counts them), so one where the seed holds one or none, two where it
++/// holds two or three, three where it holds four or five.
++///
++/// The seed is a search hit that passed recall's filters, so the link
++/// already relates the record to what the query found: a record linked to
++/// the best of 200 hits holding all of "connection pool timeout" joins on
++/// two of the three words (probe scenario `hub-link-two-of-three`). One
++/// word is not enough where the seed holds two: with 300 old notes holding
++/// "auth fix", a hub hit "auth fix session" linked to 60 fresh notes
++/// holding "fix" alone let them join and, lifted by recency, rank over the
++/// answer (probe scenario `hub-common-word`). The cost: a record holding
++/// one of three words, linked from a seed holding all three, no longer
++/// joins on keywords (probe scenario `H-hub-oldest-link-noqtc`). Where the
++/// seed holds only the common word, its links need only that word too: a
++/// hub "fix session"
++/// among few records holding "auth" lets them join over the answer (probe
++/// scenario `hub-holding-only-the-common-word`), as every link bar measured
++/// does. Like the span's bar, a count not weighted by how rare each keyword
++/// is.
++fn link_keyword_bar(seed: &Record, cfg: &crate::scoring::RecallConfig) -> usize {
++    crate::scoring::keyword_word_count(
++        &cfg.query_keywords,
++        &crate::util::searchable_text(&seed.data),
++    ) / 2
++        + 1
++}
++
+ /// How many of the query's keywords a record inside `range` must hold, as
+ /// whole words of its searchable text (counted as [`JoinEvidence::holds`]
+ /// counts them), to join on keywords: as many as the search hit inside the
+--- a/crates/axil-tests/tests/recall_ranking.rs
++++ b/crates/axil-tests/tests/recall_ranking.rs
+@@ -545,11 +545,21 @@
+ /// Shares one word ("pool") with "connection pool timeout" among many, so its
+ /// cosine to the query is positive but below every record that shares one
+ /// word in six: vector search does not reach it past 200 of those. One word
+-/// is evidence enough for a link from a search hit, not for a span whose
+-/// hit holds all three.
++/// is evidence enough for a link from a search hit holding one, not from one
++/// holding all three, nor for a span whose hit holds all three.
+ const FAINT_MATCH: &str = "the retry budget for hosts behind the shared pool of slow \
+                            workers in staging east west north south region";
+ 
++/// Holds two words of "connection pool timeout" ("pool", "timeout") among
++/// 28, so its cosine to the query is below every record that shares one word
++/// in six, under the bag of words and the realistic embedder both: vector
++/// search does not reach it past 200 of those. Two words are more than half
++/// of the three a search hit holding all of them holds, so they are evidence
++/// for a link from it.
++const FAINT_TWO_WORDS: &str = "the retry budget for hosts behind the shared pool of slow \
++                               workers in staging east west north south region after the \
++                               long timeout on the billing ledger replicas";
++
+ /// Shares no word with "connection pool timeout": its cosine to the query is
+ /// 0 and it holds none of the query's keywords.
+ const NO_MATCH: &str = "friday lunch order";
+@@ -567,9 +577,9 @@
+ 
+ /// A store where vector search cannot reach `target`: 200 old records share
+ /// one word with the query, filling the vector candidates, and `target`
+-/// matches the query only faintly. It is new, so it outscores them once it
+-/// is a candidate. `best` matches the query outright; `unmatched` matches
+-/// nothing and is newest of all. Returns `(best, target, unmatched)`.
++/// holds two of its three words among many. It is new, so it outscores them
++/// once it is a candidate. `best` matches the query outright; `unmatched`
++/// matches nothing and is newest of all. Returns `(best, target, unmatched)`.
+ fn out_of_reach(db: &Axil) -> [axil_core::RecordId; 3] {
+     let now = Utc::now();
+     for i in 0..200 {
+@@ -588,7 +598,7 @@
+         )
+         .unwrap();
+     let target = db
+-        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
++        .insert_at("context", json!({ "summary": FAINT_TWO_WORDS }), now)
+         .unwrap();
+     let unmatched = db
+         .insert_at("context", json!({ "summary": NO_MATCH }), now)
+@@ -1357,16 +1367,13 @@
+     }
+ }
+ 
+-#[test]
+-fn a_link_from_a_hit_joins_on_two_of_three_query_words_where_every_hit_holds_all() {
+-    // 200 old hits hold all three words; the record linked to the best hit
+-    // holds two. Measured against the hits, it was no evidence, though the
+-    // link from a hit that passed the filters relates it to the query.
+-    let dir = tempfile::tempdir().unwrap();
+-    let fts_graph = dir.path().join("link-fts-graph.axil");
+-    let vec_graph = dir.path().join("link-vec-graph.axil");
+-    let every = dir.path().join("link-every.axil");
+-    let stores = [
++/// Stores with the graph index: full-text search alone, vectors alone (on
++/// the word-hash embedder) and every engine but time.
++fn link_stores(dir: &std::path::Path) -> Vec<(&'static str, Axil)> {
++    let fts_graph = dir.join("link-fts-graph.axil");
++    let vec_graph = dir.join("link-vec-graph.axil");
++    let every = dir.join("link-every.axil");
++    vec![
+         (
+             "full-text and graph",
+             Axil::open(&fts_graph)
+@@ -1396,9 +1403,70 @@
+                 .build()
+                 .unwrap(),
+         ),
+-    ];
++    ]
++}
++
++#[test]
++fn fresh_links_holding_one_common_word_do_not_rank_over_the_answer() {
++    // 300 old notes hold "auth" and "fix"; the answer is 20 days old; a hub
++    // hit holding both, 30 days old, links to 60 fresh notes holding "fix"
++    // alone. On a bar of one word for a link they joined, and recency put
++    // them over the answer.
++    let dir = tempfile::tempdir().unwrap();
+     let now = Utc::now();
+-    for (engines, db) in &stores {
++    for (engines, db) in link_stores(dir.path()) {
++        let old: Vec<_> = (0..300)
++            .map(|i| {
++                (
++                    json!({ "summary": format!("auth fix note {i} for the login service") }),
++                    now - Duration::days(100 + i % 100),
++                )
++            })
++            .collect();
++        db.insert_batch_at("notes", old).unwrap();
++        db.insert_at(
++            "decisions",
++            json!({"summary": "auth fix shipped"}),
++            now - Duration::days(20),
++        )
++        .unwrap();
++        let hub = db
++            .insert_at(
++                "sessions",
++                json!({"summary": "auth fix session"}),
++                now - Duration::days(30),
++            )
++            .unwrap();
++        for i in 0..60 {
++            let fresh = db
++                .insert_at(
++                    "context",
++                    json!({ "summary": format!("quick fix for the flaky test {i}") }),
++                    now - Duration::hours(i + 1),
++                )
++                .unwrap();
++            db.relate(&hub.id, "touched", &fresh.id, None).unwrap();
++        }
++        let results = db
++            .recall("auth fix", 20, Some(RecallConfig { now, ..no_qtc() }))
++            .unwrap();
++        let top = joins(&results);
++        assert_eq!(top[0].0, "auth fix shipped", "{engines}: {top:?}");
++        assert!(
++            top.iter().take(5).all(|(s, _)| !s.starts_with("quick fix")),
++            "{engines}: {top:?}"
++        );
++    }
++}
++
++#[test]
++fn a_link_from_a_hit_joins_on_two_of_three_query_words_where_every_hit_holds_all() {
++    // 200 old hits hold all three words; the record linked to the best hit
++    // holds two. Measured against the hits, it was no evidence, though the
++    // link from a hit that passed the filters relates it to the query.
++    let dir = tempfile::tempdir().unwrap();
++    let now = Utc::now();
++    for (engines, db) in &link_stores(dir.path()) {
+         let hits: Vec<_> = (0..200)
+             .map(|i| {
+                 let filler: Vec<String> = (0..20).map(|k| format!("f{i}y{k}")).collect();
+@@ -1647,9 +1715,10 @@
+     let best = db
+         .insert_at("decisions", json!({ "summary": query }), at(3, 12))
+         .unwrap();
+-    // Each pair: one matching faintly (a keyword), one matching nothing.
++    // Linked: one holding two of the three keywords beyond vector reach,
++    // one matching nothing.
+     let linked_faint = db
+-        .insert_at("context", json!({ "summary": FAINT_MATCH }), at(4, 9))
++        .insert_at("context", json!({ "summary": FAINT_TWO_WORDS }), at(4, 9))
+         .unwrap();
+     let linked_unmatched = db
+         .insert_at("context", json!({ "summary": NO_MATCH }), at(4, 9))
+@@ -1752,10 +1821,14 @@
+         )
+         .unwrap();
+     // Linked first, so older than every entity row below; out of the
+-    // search's reach. It holds one query word ("pool"), which is enough for
+-    // a link from a search hit, while every hit holds all three.
++    // search's reach, its text longer than every hit's. It holds every
++    // query word, more than half of the three the seed holds.
+     let linked = db
+-        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
++        .insert_at(
++            "context",
++            json!({ "summary": format!("connection pool timeout: {FAINT_MATCH}") }),
++            now,
++        )
+         .unwrap();
+     db.relate(&hit.id, "relates_to", &linked.id, None).unwrap();
+     // Built, as the first entity lookup of an insert builds it.
+--- a/docs/src/advanced/retrieval-pipeline.md
++++ b/docs/src/advanced/retrieval-pipeline.md
+@@ -259,11 +259,22 @@
+ "complete" in "completed", but not "lease" in "release". How many keywords
+ are enough depends on the source:
+ 
+-- **A graph link**: one. Its seed is a search hit that passed recall's
+-  filters, so the link already relates the record to what the query found;
+-  measured against the hits instead, a record linked to the best of 200
+-  hits holding all of "connection pool timeout" did not join on two of the
+-  three words (probe scenario `hub-link-two-of-three`).
++- **A graph link**: more than half of those the seed it was reached from
++  holds: one where the seed holds one or none, two where it holds two or
++  three. The seed is a search hit that passed recall's filters, so the
++  link already relates the record to what the query found; measured
++  against the hits instead, a record linked to the best of 200 hits
++  holding all of "connection pool timeout" did not join on two of the
++  three words (probe scenario `hub-link-two-of-three`). One word is not
++  enough where the seed holds two: with 300 old notes holding "auth fix",
++  a hub hit "auth fix session" linked to 60 fresh notes holding "fix"
++  alone let them join, and recency put them over the answer (scenario
++  `hub-common-word`). The cost: a record holding one of three words,
++  linked from a seed holding all three, no longer joins on keywords
++  (scenario `H-hub-oldest-link-noqtc`). Where the seed holds only the
++  common word, its links need only that word as well, and the same fresh
++  notes join through a hub "fix session" (scenario
++  `hub-holding-only-the-common-word`); every link bar measured does that.
+ - **The span**: as many as the search hit inside the span holding the
+   most, of the hits recall can return that pass its filters; every keyword
+   when none of those holds one (they matched on meaning alone). A query

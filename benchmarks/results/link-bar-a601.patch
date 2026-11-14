@@ -1,0 +1,250 @@
+--- a/crates/axil-core/src/db.rs
++++ b/crates/axil-core/src/db.rs
+@@ -5664,14 +5664,13 @@
+         // search reached it. Only those the query has evidence for (see
+         // `admit_joined`): a link alone is no evidence, and a record without
+         // any would be ranked on recency, over the hits that matched. Each is
+-        // scored on its own signals, like any other candidate. A link from
+-        // a seed, a search hit that passed recall's filters, already relates
+-        // the record to what the query found, so one whole query word on it
+-        // is enough (see `JoinEvidence::keyword_bar`).
++        // scored on its own signals, like any other candidate. On keywords,
++        // a linked record must hold as many as the search hit holding the
++        // fewest (see `hit_keyword_bar`).
+         let link_evidence = JoinEvidence {
+             query_vec: query_vec.as_deref(),
+             vector_floor,
+-            keyword_bar: 1,
++            keyword_bar: hit_keyword_bar(&candidates, &cfg.query_keywords),
+         };
+         if let (true, Some(gi)) = (sources.graph, self.graph_index.as_ref()) {
+             let linked = self.recall_graph_hits(
+@@ -8566,10 +8565,9 @@
+     /// when it kept none (or did not run).
+     vector_floor: Option<f32>,
+     /// How many of the query's keywords a record must hold as whole words to
+-    /// join on keywords: one for a graph link, whose seed is a search hit
+-    /// that passed recall's filters, so the link already relates the record
+-    /// to what the query found; for a span, the count the search hits inside
+-    /// it set (see [`window_keyword_bar`]).
++    /// join on keywords: for a graph link, the fewest a search hit holds
++    /// (see [`hit_keyword_bar`]); for a span, the count the search hits
++    /// inside it set (see [`window_keyword_bar`]).
+     keyword_bar: usize,
+ }
+ 
+@@ -8592,6 +8590,49 @@
+     }
+ }
+ 
++/// The fewest of `keywords` that a full-text hit in `pool` (one recall can
++/// return) holds as whole words of its searchable text, counted as
++/// [`JoinEvidence::holds`] counts them. Where no full-text hit holds any (no
++/// full-text engine, or it found nothing), the fewest a vector hit holds;
++/// 1 when no hit of either search holds any, or the query has no keywords.
++/// The bar for a record a graph link reached.
++///
++/// A hit holding none of them matched on what keywords leave out (a stop
++/// word, another field, meaning alone) and sets no bar: counted, it would
++/// set the bar at one keyword for nearly every natural-language query.
++/// Without full-text search the vector hits set it. One keyword is no bar
++/// where the hits hold more: with 300 old notes holding "auth fix", a hub
++/// hit "auth fix session" linked to 60 fresh notes holding "fix" alone let
++/// them join and, lifted by recency, rank over the answer (probe scenario
++/// `hub-common-word`). The cost: where every hit holds all three of
++/// "connection pool timeout", a record linked to the best of them holding
++/// two does not join (probe scenario `hub-link-two-of-three`). Where some
++/// hit holds only the common word, the bar is one: a hub "fix session"
++/// among few records holding "auth" lets fresh notes holding "fix" join
++/// over the answer (probe scenario `hub-holding-only-the-common-word`), as
++/// every link bar measured does. The bar is a count, not weighted by how
++/// rare each keyword is.
++fn hit_keyword_bar(
++    pool: &std::collections::HashMap<RecordId, RecallCandidate>,
++    keywords: &[String],
++) -> usize {
++    let fewest = |found_by: fn(&RecallCandidate) -> bool| {
++        pool.values()
++            .filter(|c| found_by(c) && recall_can_return(&c.record))
++            .map(|c| {
++                crate::scoring::keyword_word_count(
++                    keywords,
++                    &crate::util::searchable_text(&c.record.data),
++                )
++            })
++            .filter(|&held| held > 0)
++            .min()
++    };
++    fewest(|c| c.fts_rank.is_some())
++        .or_else(|| fewest(|c| c.vector_hit))
++        .unwrap_or(1)
++}
++
+ /// How many of the query's keywords a record inside `range` must hold, as
+ /// whole words of its searchable text (counted as [`JoinEvidence::holds`]
+ /// counts them), to join on keywords: as many as the search hit inside the
+--- a/crates/axil-tests/tests/recall_ranking.rs
++++ b/crates/axil-tests/tests/recall_ranking.rs
+@@ -1357,16 +1357,13 @@
+     }
+ }
+ 
+-#[test]
+-fn a_link_from_a_hit_joins_on_two_of_three_query_words_where_every_hit_holds_all() {
+-    // 200 old hits hold all three words; the record linked to the best hit
+-    // holds two. Measured against the hits, it was no evidence, though the
+-    // link from a hit that passed the filters relates it to the query.
+-    let dir = tempfile::tempdir().unwrap();
+-    let fts_graph = dir.path().join("link-fts-graph.axil");
+-    let vec_graph = dir.path().join("link-vec-graph.axil");
+-    let every = dir.path().join("link-every.axil");
+-    let stores = [
++/// Stores with the graph index: full-text search alone, vectors alone (on
++/// the word-hash embedder) and every engine but time.
++fn link_stores(dir: &std::path::Path) -> Vec<(&'static str, Axil)> {
++    let fts_graph = dir.join("link-fts-graph.axil");
++    let vec_graph = dir.join("link-vec-graph.axil");
++    let every = dir.join("link-every.axil");
++    vec![
+         (
+             "full-text and graph",
+             Axil::open(&fts_graph)
+@@ -1396,43 +1393,58 @@
+                 .build()
+                 .unwrap(),
+         ),
+-    ];
++    ]
++}
++
++#[test]
++fn fresh_links_holding_one_common_word_do_not_rank_over_the_answer() {
++    // 300 old notes hold "auth" and "fix"; the answer is 20 days old; a hub
++    // hit holding both, 30 days old, links to 60 fresh notes holding "fix"
++    // alone. On a bar of one word for a link they joined, and recency put
++    // them over the answer.
++    let dir = tempfile::tempdir().unwrap();
+     let now = Utc::now();
+-    for (engines, db) in &stores {
+-        let hits: Vec<_> = (0..200)
++    for (engines, db) in link_stores(dir.path()) {
++        let old: Vec<_> = (0..300)
+             .map(|i| {
+-                let filler: Vec<String> = (0..20).map(|k| format!("f{i}y{k}")).collect();
+                 (
+-                    json!({ "summary": format!("connection pool timeout {}", filler.join(" ")) }),
+-                    now - Duration::days(1000),
++                    json!({ "summary": format!("auth fix note {i} for the login service") }),
++                    now - Duration::days(100 + i % 100),
+                 )
+             })
+             .collect();
+-        db.insert_batch_at("notes", hits).unwrap();
+-        let best = db
+-            .insert_at(
+-                "decisions",
+-                json!({"summary": "connection pool timeout"}),
+-                now - Duration::days(1000),
+-            )
+-            .unwrap();
+-        let linked = db
++        db.insert_batch_at("notes", old).unwrap();
++        db.insert_at(
++            "decisions",
++            json!({"summary": "auth fix shipped"}),
++            now - Duration::days(20),
++        )
++        .unwrap();
++        let hub = db
+             .insert_at(
+-                "context",
+-                json!({ "summary": "pool timeout retry budget hosts lorem ipsum dolor sit amet consectetur adipiscing elit" }),
+-                now,
++                "sessions",
++                json!({"summary": "auth fix session"}),
++                now - Duration::days(30),
+             )
+             .unwrap();
+-        db.relate(&best.id, "relates_to", &linked.id, None).unwrap();
++        for i in 0..60 {
++            let fresh = db
++                .insert_at(
++                    "context",
++                    json!({ "summary": format!("quick fix for the flaky test {i}") }),
++                    now - Duration::hours(i + 1),
++                )
++                .unwrap();
++            db.relate(&hub.id, "touched", &fresh.id, None).unwrap();
++        }
+         let results = db
+-            .recall("connection pool timeout", 5, Some(no_qtc()))
++            .recall("auth fix", 20, Some(RecallConfig { now, ..no_qtc() }))
+             .unwrap();
+-        let joined = results.iter().find(|r| r.record.id == linked.id);
+-        assert_eq!(
+-            joined.and_then(|r| r.explanation.joined_via.as_deref()),
+-            Some("graph"),
+-            "{engines}: {:?}",
+-            joins(&results)
++        let top = joins(&results);
++        assert_eq!(top[0].0, "auth fix shipped", "{engines}: {top:?}");
++        assert!(
++            top.iter().take(5).all(|(s, _)| !s.starts_with("quick fix")),
++            "{engines}: {top:?}"
+         );
+     }
+ }
+@@ -1734,7 +1746,7 @@
+         .unwrap();
+     let now = Utc::now();
+     // Old full-text hits enough to fill the search's 160 places ahead of a
+-    // record that holds one query word among many.
++    // record that holds the query's words among many more.
+     let distractors: Vec<_> = (0..170)
+         .map(|i| {
+             (
+@@ -1752,10 +1764,15 @@
+         )
+         .unwrap();
+     // Linked first, so older than every entity row below; out of the
+-    // search's reach. It holds one query word ("pool"), which is enough for
+-    // a link from a search hit, while every hit holds all three.
++    // search's reach, its text longer than every hit's. It holds every
++    // query word, as the search's weakest hit does: fewer would be no
++    // evidence while the search found records holding them all.
+     let linked = db
+-        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
++        .insert_at(
++            "context",
++            json!({ "summary": format!("connection pool timeout: {FAINT_MATCH}") }),
++            now,
++        )
+         .unwrap();
+     db.relate(&hit.id, "relates_to", &linked.id, None).unwrap();
+     // Built, as the first entity lookup of an insert builds it.
+--- a/docs/src/advanced/retrieval-pipeline.md
++++ b/docs/src/advanced/retrieval-pipeline.md
+@@ -259,11 +259,18 @@
+ "complete" in "completed", but not "lease" in "release". How many keywords
+ are enough depends on the source:
+ 
+-- **A graph link**: one. Its seed is a search hit that passed recall's
+-  filters, so the link already relates the record to what the query found;
+-  measured against the hits instead, a record linked to the best of 200
+-  hits holding all of "connection pool timeout" did not join on two of the
+-  three words (probe scenario `hub-link-two-of-three`).
++- **A graph link**: as many as the full-text hit holding the fewest
++  (holding at least one); the vector hit holding the fewest where no
++  full-text hit holds any; one where no hit holds any. One keyword is no
++  bar where the hits hold more: with 300 old notes holding "auth fix", a
++  hub hit "auth fix session" linked to 60 fresh notes holding "fix" alone
++  let them join, and recency put them over the answer (probe scenario
++  `hub-common-word`). The cost: a record linked to the best of 200 hits
++  holding all of "connection pool timeout" does not join on two of the
++  three words (scenario `hub-link-two-of-three`). Where some hit holds only
++  the common word, the bar is one, and the same fresh notes join through a
++  hub "fix session" (scenario `hub-holding-only-the-common-word`); every
++  link bar measured does that.
+ - **The span**: as many as the search hit inside the span holding the
+   most, of the hits recall can return that pass its filters; every keyword
+   when none of those holds one (they matched on meaning alone). A query
