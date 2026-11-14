@@ -1604,6 +1604,37 @@
   }
  },
  "probe_latency_note": "The second reviewer's discipline: started after every build, probe run, eval and LongMemEval run had finished, once the 1-, 5- and 15-minute loads were below 0.5, 1.0 and 1.2 on two checks 60 s apart (the loads at the start and after each set are in state). The committed probe's query subcommand on a 5,000-record store built by the head's probe, two sets of three interleaved rounds of 40 recalls per build on fresh copies, a 2-minute pause between the sets; sets 3 and 4 a minute apart right after, the loads still below the bar (state). Quiet at 0.00/0.03/1.12 (1-, 5-, 15-minute). Absolute latency moves 20-45% with machine state; only the ratios between builds measured in one run carry over. median_p50_ms is the upper median of the rounds.",
+ "latency_review_round7": {
+  "note": "the second reviewer's round-7 check of the latency sets above, on their own builds of the head and seed-relative; their numbers",
+  "conclusion": "span_all is not slower under seed-relative. The 12-round upper median above (9.46 vs 10.41 ms) is a sampling artifact. Both builds split per process into a fast group (8.8-9.6 ms) and a slow group (9.9-12.9 ms); in the 12 rounds above the head landed in the fast group 11 times, which at the head's slow-group rate over 48 rounds (20/48) has a probability of about 1.5%.",
+  "discipline": "started after every build and run had finished, on two checks 60 s apart with the 1-, 5- and 15-minute loads below 0.5, 1.0 and 1.2 (quiet at 0.00/0.01/1.08); interleaved rounds",
+  "slow_round": "a round whose p50 is above 9.8 ms",
+  "span_all": {
+   "aslr_on_48_rounds_per_build": {
+    "min_ratio": 1.008,
+    "upper_median_ratio": 0.981,
+    "mean_ratio": 0.999,
+    "p_seed_relative_slower": 0.52,
+    "slow_rounds_head": "20/48",
+    "slow_rounds_seed_relative": "17/48"
+   },
+   "aslr_off_24_rounds_per_build": {
+    "min_ratio": 1.0,
+    "upper_median_ratio": 0.998,
+    "mean_ratio": 0.986,
+    "p_seed_relative_slower": 0.43,
+    "slow_rounds_head": "9/24",
+    "slow_rounds_seed_relative": "6/24"
+   }
+  },
+  "min_p50_ratio_all_queries": "0.966-1.016",
+  "hub_pooled_upper_median_ratio": 0.979,
+  "p_seed_relative_slower_means": "the chance that a random seed-relative round is slower than a random head round",
+  "split_cause": "per process, on both builds: one store copy queried twice by one build changes group both ways, and the split stays with address-space layout randomization off",
+  "reads": "a debug-trace count (scratch builds, not timed) shows seed-relative reads exactly as many records as the head on every probe query: span_all graph join 220 of 2,912 links seen, window join 320 (the cap, 4 x want) of 4,752, hub graph join 214 of 2,860. A join reads at most 4 x want records on either build.",
+  "method": "on this machine compare latency with 24 or more rounds per build and a rank test; 12 rounds and an upper median are too few when about 40% of processes land in the slow group",
+  "file": "reviews-r7/B/results-round7-2026-11-15.txt"
+ },
  "reviewer_A_round6": {
   "note": "the first reviewer's probe stores and results, on head, (a) as it was in round 5 and (b); their numbers",
   "adv6": [
