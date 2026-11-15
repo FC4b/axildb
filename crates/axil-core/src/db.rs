@@ -5666,19 +5666,22 @@ impl Axil {
         // any would be ranked on recency, over the hits that matched. Each is
         // scored on its own signals, like any other candidate. A link from
         // a seed, a search hit that passed recall's filters, already relates
-        // the record to what the query found, so one whole query word on it
-        // is enough (see `JoinEvidence::keyword_bar`).
-        let link_evidence = JoinEvidence {
+        // the record to what the query found, so it need not hold every word
+        // the hits hold: more than half the query words its seed holds is
+        // enough (see `link_keyword_bar`). Every joined record is measured
+        // against the query's keywords each once (see `distinct_keywords`).
+        let join_keywords = distinct_keywords(&cfg.query_keywords);
+        let join_evidence = JoinEvidence {
             query_vec: query_vec.as_deref(),
             vector_floor,
-            keyword_bar: 1,
+            keywords: &join_keywords,
         };
         if let (true, Some(gi)) = (sources.graph, self.graph_index.as_ref()) {
             let linked = self.recall_graph_hits(
                 gi.as_ref(),
                 &seeds,
                 &candidates,
-                &link_evidence,
+                &join_evidence,
                 &cfg,
                 fetch_k,
             )?;
@@ -5712,20 +5715,17 @@ impl Axil {
         // is that one word.
         if let (Some(range), Some(tsi)) = (span, self.timeseries_index.as_ref()) {
             if searched_nothing || searched_inside {
-                let span_evidence = JoinEvidence {
-                    query_vec: query_vec.as_deref(),
-                    vector_floor,
-                    keyword_bar: if searched_nothing {
-                        0
-                    } else {
-                        window_keyword_bar(&candidates, &range, &cfg)
-                    },
+                let keyword_bar = if searched_nothing {
+                    0
+                } else {
+                    window_keyword_bar(&candidates, &range, &join_keywords, &cfg)
                 };
                 let in_span = self.recall_window_hits(
                     tsi.as_ref(),
                     &range,
                     &candidates,
-                    &span_evidence,
+                    &join_evidence,
+                    keyword_bar,
                     &cfg,
                     fetch_k,
                 )?;
@@ -8330,6 +8330,13 @@ impl Axil {
     /// without a query vector) that the entity key index does not list as
     /// entity rows go on, and of those, closest first, the first `want` the
     /// query has evidence for join (see [`Axil::admit_joined`]).
+    ///
+    /// Each is measured against the lowest keyword bar of the seeds that
+    /// link to it (see [`link_keyword_bar`]). A link an earlier seed reached
+    /// is not looked at again, so it counts against no later seed's caps,
+    /// but where that earlier seed kept it, a later seed with a lower bar
+    /// lowers its bar. Tracking every seed costs a map lookup for each link
+    /// a later seed reaches again, and reads no record.
     fn recall_graph_hits(
         &self,
         gi: &dyn GraphIndex,
@@ -8341,23 +8348,41 @@ impl Axil {
     ) -> Result<Vec<(RecordId, Record, f32)>> {
         let mut seen = std::collections::HashSet::new();
         let mut linked = Vec::new();
+        // The keyword bar of each link kept, the lowest of its seeds'.
+        let mut bars = std::collections::HashMap::new();
         for seed in seeds {
-            let mut links: Vec<RecordId> = gi
+            // Seeds are pool members; one that is not has no text to measure.
+            let Some(hit) = pool.get(seed) else {
+                continue;
+            };
+            let bar = link_keyword_bar(&hit.record, evidence.keywords);
+            let mut links = Vec::new();
+            for link in gi
                 .neighbors(seed.clone(), None, Direction::Both)
                 .unwrap_or_default()
-                .into_iter()
-                .filter(|id| !pool.contains_key(id) && seen.insert(id.clone()))
-                .collect();
+            {
+                if pool.contains_key(&link) {
+                    continue;
+                }
+                if seen.insert(link.clone()) {
+                    links.push(link);
+                } else if let Some(kept) = bars.get_mut(&link) {
+                    *kept = bar.min(*kept);
+                }
+            }
             if links.len() > LINK_SCAN_PER_SEED {
                 links.sort_unstable_by(|a, b| b.cmp(a));
                 links.truncate(LINK_SCAN_PER_SEED);
             }
             let mut neighbours = self.with_own_similarity(links, evidence.query_vec);
             neighbours.sort_by(closest_then_newest);
-            linked.extend(self.first_not_entity_rows(neighbours, LINKS_PER_SEED));
+            let kept = self.first_not_entity_rows(neighbours, LINKS_PER_SEED);
+            bars.extend(kept.iter().map(|(id, _)| (id.clone(), bar)));
+            linked.extend(kept);
         }
         linked.sort_by(closest_then_newest);
-        self.admit_joined(&linked, evidence, cfg, want)
+        // Every link in `linked` was kept under a seed, with its bar.
+        self.admit_joined(&linked, evidence, |id| bars[id], cfg, want)
     }
 
     /// The first `keep` of `ordered` that the entity key index does not list
@@ -8399,14 +8424,16 @@ impl Axil {
     /// [`WINDOW_SCAN_MAX`] newest such records in the span are looked at,
     /// closest to the query by stored vector first (newest first among
     /// equals, and without a query vector); only those the query has
-    /// evidence for join (see [`Axil::admit_joined`]). The `want` closest
-    /// are kept.
+    /// evidence for join (see [`Axil::admit_joined`]), at `keyword_bar`
+    /// for each (see [`window_keyword_bar`]). The `want` closest are kept.
+    #[allow(clippy::too_many_arguments)]
     fn recall_window_hits(
         &self,
         tsi: &dyn TimeSeriesIndex,
         range: &crate::temporal::TimeRange,
         pool: &std::collections::HashMap<RecordId, RecallCandidate>,
         evidence: &JoinEvidence<'_>,
+        keyword_bar: usize,
         cfg: &crate::scoring::RecallConfig,
         want: usize,
     ) -> Result<Vec<(RecordId, Record, f32)>> {
@@ -8422,24 +8449,25 @@ impl Axil {
         let mut in_span = self.with_own_similarity(new, evidence.query_vec);
         // Stable: equals stay in the index's order, newest stored first.
         in_span.sort_by(closest);
-        self.admit_joined(&in_span, evidence, cfg, want)
+        self.admit_joined(&in_span, evidence, |_| keyword_bar, cfg, want)
     }
 
     /// Read the records a graph link or a span reached, in the order given
     /// (closest to the query first), and keep the first `want` that can
     /// join recall's candidates: recall can return them (see
     /// [`recall_can_return`]), they have text a search could have matched,
-    /// they pass recall's filters, and the query has evidence for them (see
-    /// [`JoinEvidence::holds`]). Each comes with its
-    /// similarity to the query by its best stored vector, the way vector
-    /// search would have scored it, and the list comes back closest first,
-    /// equals in the order given. Records are read a batch per transaction,
-    /// only until `want` have joined, and no more than
+    /// they pass recall's filters, and the query has evidence for them at
+    /// the bar `keyword_bar` sets each (see [`JoinEvidence::holds`]). Each
+    /// comes with its similarity to the query by its best stored vector, the
+    /// way vector search would have scored it, and the list comes back
+    /// closest first, equals in the order given. Records are read a batch per
+    /// transaction, only until `want` have joined, and no more than
     /// [`JOINED_READS_PER_WANTED`] for each wanted.
     fn admit_joined(
         &self,
         ordered: &[(RecordId, f32)],
         evidence: &JoinEvidence<'_>,
+        keyword_bar: impl Fn(&RecordId) -> usize,
         cfg: &crate::scoring::RecallConfig,
         want: usize,
     ) -> Result<Vec<(RecordId, Record, f32)>> {
@@ -8471,7 +8499,7 @@ impl Axil {
                 None => vec![0.0; joinable.len()],
             };
             for ((id, record, text), similarity) in joinable.into_iter().zip(similarities) {
-                if !evidence.holds(similarity, &text, &cfg.query_keywords) {
+                if !evidence.holds(similarity, &text, keyword_bar(&id)) {
                     continue;
                 }
                 admitted.push((id, record, similarity));
@@ -8558,26 +8586,25 @@ impl Axil {
 }
 
 /// What a record a graph link or a span reached is measured against before
-/// it joins recall's candidates (see [`Axil::admit_joined`]).
+/// it joins recall's candidates (see [`Axil::admit_joined`]). How many of
+/// the keywords it must hold is up to how it was reached (see
+/// [`link_keyword_bar`] and [`window_keyword_bar`]).
 struct JoinEvidence<'a> {
     /// The query's embedding, when vector search ran.
     query_vec: Option<&'a [f32]>,
     /// The similarity of the least similar record vector search kept; `None`
     /// when it kept none (or did not run).
     vector_floor: Option<f32>,
-    /// How many of the query's keywords a record must hold as whole words to
-    /// join on keywords: one for a graph link, whose seed is a search hit
-    /// that passed recall's filters, so the link already relates the record
-    /// to what the query found; for a span, the count the search hits inside
-    /// it set (see [`window_keyword_bar`]).
-    keyword_bar: usize,
+    /// The query's keywords, each once (see [`distinct_keywords`]), that a
+    /// record joining on keywords holds as whole words.
+    keywords: &'a [String],
 }
 
 impl JoinEvidence<'_> {
     /// Whether the query has evidence for a record with this similarity (by
     /// its best stored vector) and this searchable text: it is as close to
-    /// the query as a record vector search kept, or it holds
-    /// [`JoinEvidence::keyword_bar`] of `keywords` as whole words.
+    /// the query as a record vector search kept, or it holds `keyword_bar`
+    /// of [`JoinEvidence::keywords`] as whole words.
     ///
     /// The vector bar is relative to what the search kept, not absolute.
     /// Under a real embedding model every text has a clearly positive cosine
@@ -8586,10 +8613,62 @@ impl JoinEvidence<'_> {
     /// admitted every record a link or a span reached. As vector search
     /// keeps the nearest vectors, a record that clears the floor is one its
     /// approximate index passed over; most records join on keywords.
-    fn holds(&self, similarity: f32, text: &str, keywords: &[String]) -> bool {
+    fn holds(&self, similarity: f32, text: &str, keyword_bar: usize) -> bool {
         let close = similarity > 0.0 && self.vector_floor.is_some_and(|floor| similarity >= floor);
-        close || crate::scoring::keyword_word_count(keywords, text) >= self.keyword_bar
+        close || crate::scoring::keyword_word_count(self.keywords, text) >= keyword_bar
     }
+}
+
+/// The query's keywords each once, in the order the query first has them:
+/// what the records a link or a span reached are measured against. A word
+/// the query repeats is no more evidence than one it says once: counted as
+/// often as the query has it, "fix fix auth" set a seed holding "auth fix"
+/// a bar of two words, which records holding "fix" alone met. Ranking still
+/// counts each keyword as often as the query has it (see
+/// [`crate::scoring::keyword_overlap`]).
+fn distinct_keywords(keywords: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    keywords
+        .iter()
+        .filter(|keyword| seen.insert(keyword.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// How many of the query's keywords (`keywords`, each once) a record one
+/// graph link from `seed` must hold, as whole words of its searchable text,
+/// to join on keywords: more than half of those the seed holds (counted as
+/// [`JoinEvidence::holds`] counts them), so one where the seed holds one or
+/// none, two where it holds two or three, three where it holds four or
+/// five. A record more than one seed links to is measured against the
+/// lowest of their bars (see [`Axil::recall_graph_hits`]), so it needs no
+/// more than the seed holding the fewest asks, and joins on no less: where
+/// a seed holding one keyword links to the records a hub links to, those
+/// records need only one word, whatever the hub holds.
+///
+/// The seed is a search hit that passed recall's filters, so the link
+/// already relates the record to what the query found: a record linked to
+/// the best of 200 hits holding all of "connection pool timeout" joins on
+/// two of the three words (probe scenario `hub-link-two-of-three`). One
+/// word is not enough where the seed holds two: with 300 old notes holding
+/// "auth fix", a hub hit "auth fix session" linked to 60 fresh notes
+/// holding "fix" alone let them join and, lifted by recency, rank over the
+/// answer (probe scenario `hub-common-word`).
+///
+/// Where vectors give a linked record no support, the bar is strict: one
+/// holding one of three keywords, linked from a seed holding all three,
+/// does not join (probe scenario `H-hub-oldest-link-noqtc`), and one linked
+/// from a seed holding two must hold both. It tells no keyword from
+/// another: a seed holding any one keyword lets in links holding any one,
+/// so the same fresh notes holding "fix" alone join through a hub "auth
+/// fixed session" (it holds "auth", not "fix") as through a hub "fix
+/// session", and with full-text search alone rank over the answer (probe
+/// scenario `hub-holding-only-the-common-word`). Every link bar measured
+/// lets them in; a bar that counts keywords cannot keep them out, as they
+/// hold as many as a link holding "auth" would. Like the span's bar, a
+/// count not weighted by how rare each keyword is.
+fn link_keyword_bar(seed: &Record, keywords: &[String]) -> usize {
+    crate::scoring::keyword_word_count(keywords, &crate::util::searchable_text(&seed.data)) / 2 + 1
 }
 
 /// How many of the query's keywords a record inside `range` must hold, as
@@ -8603,7 +8682,9 @@ impl JoinEvidence<'_> {
 /// with a keyword no hit inside holds ("what happened in March", where
 /// vector search found something in March) gets a bar of one. Asked only
 /// when the searches found something inside the span; when they found
-/// nothing at all, recall takes the span's records without a bar.
+/// nothing at all, recall takes the span's records without a bar. The
+/// keywords are `keywords`, the query's each once (see
+/// [`distinct_keywords`]).
 ///
 /// Only the hits inside the span are a measure of what the span holds, and
 /// only those recall could return: a bar taken from every full-text hit was
@@ -8628,6 +8709,7 @@ impl JoinEvidence<'_> {
 fn window_keyword_bar(
     pool: &std::collections::HashMap<RecordId, RecallCandidate>,
     range: &crate::temporal::TimeRange,
+    keywords: &[String],
     cfg: &crate::scoring::RecallConfig,
 ) -> usize {
     pool.values()
@@ -8639,13 +8721,13 @@ fn window_keyword_bar(
         })
         .map(|c| {
             crate::scoring::keyword_word_count(
-                &cfg.query_keywords,
+                keywords,
                 &crate::util::searchable_text(&c.record.data),
             )
         })
         .max()
         .filter(|&held| held > 0)
-        .unwrap_or(cfg.query_keywords.len())
+        .unwrap_or(keywords.len())
 }
 
 /// The candidates recall follows graph links from and measures graph

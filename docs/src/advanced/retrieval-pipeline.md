@@ -252,18 +252,36 @@ One joins only when the query has evidence for it: by its best stored
 vector it is at least as close to the query as the least close record
 vector search kept, or it holds enough of the query's keywords as whole
 words (counted in the best chunk of each record's searchable text, as the
-keyword-overlap signal takes it). Whole words as full-text search's
-tokenizer splits text, on anything but letters and digits: `db` is no word
-of "feedback", nor `id` of "decided". The keyword-overlap signal every
-candidate is ranked on counts a keyword where a word starts with it:
-"complete" in "completed", but not "lease" in "release". How many keywords
-are enough depends on the source:
+keyword-overlap signal takes it, each keyword once: for "fix fix auth" a
+record holding "fix" holds one of two, though ranking counts "fix" twice).
+Whole words as full-text search's tokenizer splits text, on anything but
+letters and digits: `db` is no word of "feedback", nor `id` of "decided".
+The keyword-overlap signal every candidate is ranked on counts a keyword
+where a word starts with it: "complete" in "completed", but not "lease" in
+"release". How many keywords are enough depends on the source:
 
-- **A graph link**: one. Its seed is a search hit that passed recall's
-  filters, so the link already relates the record to what the query found;
-  measured against the hits instead, a record linked to the best of 200
-  hits holding all of "connection pool timeout" did not join on two of the
-  three words (probe scenario `hub-link-two-of-three`).
+- **A graph link**: more than half of those its seed holds: one where the
+  seed holds one or none, two where it holds two or three. A record that
+  several seeds link to is measured against the lowest of their bars, so
+  where one of them holds a single keyword, a record a hub also links to
+  needs only one word, whatever the hub holds. The seed is a search hit
+  that passed recall's filters, so the link already relates the record
+  to what the query found; measured against the hits
+  instead, a record linked to the best of 200 hits holding all of
+  "connection pool timeout" did not join on two of the three words (probe
+  scenario `hub-link-two-of-three`). One word is not enough where the seed
+  holds two: with 300 old notes holding "auth fix", a hub hit "auth fix
+  session" linked to 60 fresh notes holding "fix" alone let them join, and
+  recency put them over the answer (scenario `hub-common-word`). Without
+  vector support the bar is strict: a record holding one of three words,
+  linked from a seed holding all three, does not join (scenario
+  `H-hub-oldest-link-noqtc`), and one linked from a seed holding two must
+  hold both. It tells no keyword from another: a seed holding any one
+  keyword lets in links holding any one, so the same fresh notes join
+  through a hub "auth fixed session" (it holds "auth", not "fix") as through
+  a hub "fix session", and with full-text search alone rank over the answer
+  (scenario `hub-holding-only-the-common-word`). Every link bar measured
+  lets them in; a count of keywords cannot keep them out.
 - **The span**: as many as the search hit inside the span holding the
   most, of the hits recall can return that pass its filters; every keyword
   when none of those holds one (they matched on meaning alone). A query

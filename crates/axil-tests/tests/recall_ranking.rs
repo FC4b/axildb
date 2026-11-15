@@ -545,10 +545,20 @@ fn graph_proximity_needs_an_entity_the_query_names() {
 /// Shares one word ("pool") with "connection pool timeout" among many, so its
 /// cosine to the query is positive but below every record that shares one
 /// word in six: vector search does not reach it past 200 of those. One word
-/// is evidence enough for a link from a search hit, not for a span whose
-/// hit holds all three.
+/// is evidence enough for a link from a search hit holding one, not from one
+/// holding all three, nor for a span whose hit holds all three.
 const FAINT_MATCH: &str = "the retry budget for hosts behind the shared pool of slow \
                            workers in staging east west north south region";
+
+/// Holds two words of "connection pool timeout" ("pool", "timeout") among
+/// 28, so its cosine to the query is below every record that shares one word
+/// in six, under the bag of words and the realistic embedder both: vector
+/// search does not reach it past 200 of those. Two words are more than half
+/// of the three a search hit holding all of them holds, so they are evidence
+/// for a link from it.
+const FAINT_TWO_WORDS: &str = "the retry budget for hosts behind the shared pool of slow \
+                               workers in staging east west north south region after the \
+                               long timeout on the billing ledger replicas";
 
 /// Shares no word with "connection pool timeout": its cosine to the query is
 /// 0 and it holds none of the query's keywords.
@@ -567,9 +577,9 @@ const EVERY_WORD_LONG: &str = "the connection pool timeout we traced to the retr
 
 /// A store where vector search cannot reach `target`: 200 old records share
 /// one word with the query, filling the vector candidates, and `target`
-/// matches the query only faintly. It is new, so it outscores them once it
-/// is a candidate. `best` matches the query outright; `unmatched` matches
-/// nothing and is newest of all. Returns `(best, target, unmatched)`.
+/// holds two of its three words among many. It is new, so it outscores them
+/// once it is a candidate. `best` matches the query outright; `unmatched`
+/// matches nothing and is newest of all. Returns `(best, target, unmatched)`.
 fn out_of_reach(db: &Axil) -> [axil_core::RecordId; 3] {
     let now = Utc::now();
     for i in 0..200 {
@@ -588,7 +598,7 @@ fn out_of_reach(db: &Axil) -> [axil_core::RecordId; 3] {
         )
         .unwrap();
     let target = db
-        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
+        .insert_at("context", json!({ "summary": FAINT_TWO_WORDS }), now)
         .unwrap();
     let unmatched = db
         .insert_at("context", json!({ "summary": NO_MATCH }), now)
@@ -742,40 +752,44 @@ fn a_record_joined_through_a_link_does_not_decide_the_span() {
             builder = builder.with_timeseries_engine().unwrap();
         }
         let db = builder.build().unwrap();
+        // Records sharing a word with the query fill vector search's places
+        // ahead of the March record; they are in another scope, so the
+        // filter keeps them out of the list.
         april_distractors(&db);
         let best = db
             .insert_at(
                 "decisions",
-                json!({"summary": "connection pool timeout"}),
+                json!({"summary": "connection pool timeout", "_scope": "team"}),
                 Utc.with_ymd_and_hms(2026, 4, 3, 9, 0, 0).unwrap(),
             )
             .unwrap();
-        // In March, linked to the best hit, and matching the query faintly:
-        // it joins, but no search found it.
+        // In March, linked to the best hit, and holding two of the three
+        // query words beyond vector reach: it joins, but no search found it.
         let march = db
             .insert_at(
                 "context",
-                json!({ "summary": FAINT_MATCH }),
+                json!({ "summary": FAINT_TWO_WORDS, "_scope": "team" }),
                 Utc.with_ymd_and_hms(2026, 3, 20, 9, 0, 0).unwrap(),
             )
             .unwrap();
         db.relate(&best.id, "relates_to", &march.id, None).unwrap();
         let cfg = RecallConfig {
             now: Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap(),
+            scope_filter: vec!["team".to_string()],
             ..no_qtc()
         };
 
         // Everything the searches found is in April: the span is set aside
-        // and the hits stay, the joined March record among them.
+        // and the hit stays, the joined March record with it. Had the span
+        // held, only the March record would be left.
         let results = db
             .recall("connection pool timeout in March", 5, Some(cfg))
             .unwrap();
-        let top: Vec<String> = results.iter().map(|r| r.record.id.to_string()).collect();
-        assert_eq!(top.len(), 5, "timed={timed}: {top:?}");
-        assert_eq!(top[0], best.id.to_string(), "timed={timed}");
-        if let Some(joined) = results.iter().find(|r| r.record.id == march.id) {
-            assert_eq!(joined.explanation.joined_via.as_deref(), Some("graph"));
-        }
+        let top = joins(&results);
+        assert_eq!(top.len(), 2, "timed={timed}: {top:?}");
+        assert_eq!(results[0].record.id, best.id, "timed={timed}: {top:?}");
+        assert_eq!(results[1].record.id, march.id, "timed={timed}: {top:?}");
+        assert_eq!(top[1].1.as_deref(), Some("graph"), "timed={timed}");
     }
 }
 
@@ -1357,16 +1371,13 @@ fn a_span_question_without_keywords_joins_the_span_s_closest_records() {
     }
 }
 
-#[test]
-fn a_link_from_a_hit_joins_on_two_of_three_query_words_where_every_hit_holds_all() {
-    // 200 old hits hold all three words; the record linked to the best hit
-    // holds two. Measured against the hits, it was no evidence, though the
-    // link from a hit that passed the filters relates it to the query.
-    let dir = tempfile::tempdir().unwrap();
-    let fts_graph = dir.path().join("link-fts-graph.axil");
-    let vec_graph = dir.path().join("link-vec-graph.axil");
-    let every = dir.path().join("link-every.axil");
-    let stores = [
+/// Stores with the graph index: full-text search alone, vectors alone (on
+/// the word-hash embedder) and every engine but time.
+fn link_stores(dir: &std::path::Path) -> Vec<(&'static str, Axil)> {
+    let fts_graph = dir.join("link-fts-graph.axil");
+    let vec_graph = dir.join("link-vec-graph.axil");
+    let every = dir.join("link-every.axil");
+    vec![
         (
             "full-text and graph",
             Axil::open(&fts_graph)
@@ -1396,9 +1407,176 @@ fn a_link_from_a_hit_joins_on_two_of_three_query_words_where_every_hit_holds_all
                 .build()
                 .unwrap(),
         ),
-    ];
+    ]
+}
+
+/// 300 old notes holding "auth" and "fix"; the answer, "auth fix shipped",
+/// 20 days old; a hub hit "auth fix session", 30 days old, linked to 60
+/// fresh notes holding "fix" alone.
+fn common_word_hub(db: &Axil, now: chrono::DateTime<Utc>) {
+    let old: Vec<_> = (0..300)
+        .map(|i| {
+            (
+                json!({ "summary": format!("auth fix note {i} for the login service") }),
+                now - Duration::days(100 + i % 100),
+            )
+        })
+        .collect();
+    db.insert_batch_at("notes", old).unwrap();
+    db.insert_at(
+        "decisions",
+        json!({"summary": "auth fix shipped"}),
+        now - Duration::days(20),
+    )
+    .unwrap();
+    let hub = db
+        .insert_at(
+            "sessions",
+            json!({"summary": "auth fix session"}),
+            now - Duration::days(30),
+        )
+        .unwrap();
+    for i in 0..60 {
+        let fresh = db
+            .insert_at(
+                "context",
+                json!({ "summary": format!("quick fix for the flaky test {i}") }),
+                now - Duration::hours(i + 1),
+            )
+            .unwrap();
+        db.relate(&hub.id, "touched", &fresh.id, None).unwrap();
+    }
+}
+
+/// Asserts that recall for `query` on the [`common_word_hub`] store puts
+/// the answer first and none of the fresh notes in the top five.
+fn answer_over_common_word_links(
+    engines: &str,
+    db: &Axil,
+    query: &str,
+    now: chrono::DateTime<Utc>,
+) {
+    let results = db
+        .recall(query, 20, Some(RecallConfig { now, ..no_qtc() }))
+        .unwrap();
+    let top = joins(&results);
+    assert_eq!(
+        top[0].0, "auth fix shipped",
+        "{engines}, {query:?}: {top:?}"
+    );
+    assert!(
+        top.iter().take(5).all(|(s, _)| !s.starts_with("quick fix")),
+        "{engines}, {query:?}: {top:?}"
+    );
+}
+
+#[test]
+fn fresh_links_holding_one_common_word_do_not_rank_over_the_answer() {
+    // On a bar of one word for a link, the fresh notes holding "fix" alone
+    // joined through the hub, and recency put them over the answer.
+    let dir = tempfile::tempdir().unwrap();
     let now = Utc::now();
-    for (engines, db) in &stores {
+    for (engines, db) in link_stores(dir.path()) {
+        common_word_hub(&db, now);
+        answer_over_common_word_links(engines, &db, "auth fix", now);
+    }
+}
+
+#[test]
+fn a_query_word_said_twice_counts_once_toward_the_link_bar() {
+    // Counted as often as the query says it, "fix" made the hub hold three
+    // keywords and each fresh note two, enough to join over the answer.
+    let dir = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    for (engines, db) in link_stores(dir.path()) {
+        common_word_hub(&db, now);
+        for query in ["fix fix auth", "fix auth fix", "auth auth fix"] {
+            answer_over_common_word_links(engines, &db, query, now);
+        }
+    }
+}
+
+#[test]
+fn a_record_several_seeds_link_to_is_measured_against_the_lowest_bar() {
+    // 200 old notes hold "timeout"; the best hit holds all three query
+    // words and a second hit, "pool sizing", one. A fresh record holding
+    // "timeout" alone needs one word on a link from the second and two on
+    // one from the best, so it joins wherever the second links to it,
+    // whether the best does too or not.
+    for (from_best, from_other, should_join) in [
+        (true, true, true),
+        (false, true, true),
+        (true, false, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        for (engines, db) in link_stores(dir.path()) {
+            let old: Vec<_> = (0..200)
+                .map(|i| {
+                    (
+                        json!({ "summary": format!("timeout note {i} alpha beta") }),
+                        now - Duration::days(1000),
+                    )
+                })
+                .collect();
+            db.insert_batch_at("notes", old).unwrap();
+            let best = db
+                .insert_at(
+                    "decisions",
+                    json!({"summary": "connection pool timeout"}),
+                    now - Duration::days(1000),
+                )
+                .unwrap();
+            let other = db
+                .insert_at(
+                    "decisions",
+                    json!({"summary": "pool sizing"}),
+                    now - Duration::days(900),
+                )
+                .unwrap();
+            let linked = db
+                .insert_at(
+                    "context",
+                    json!({
+                        "summary": "timeout retry budget hosts lorem ipsum dolor sit amet \
+                                    consectetur adipiscing elit"
+                    }),
+                    now,
+                )
+                .unwrap();
+            if from_best {
+                db.relate(&best.id, "relates_to", &linked.id, None).unwrap();
+            }
+            if from_other {
+                db.relate(&other.id, "relates_to", &linked.id, None)
+                    .unwrap();
+            }
+            let results = db
+                .recall(
+                    "connection pool timeout",
+                    20,
+                    Some(RecallConfig { now, ..no_qtc() }),
+                )
+                .unwrap();
+            let joined = results.iter().find(|r| r.record.id == linked.id);
+            assert_eq!(
+                joined.map(|r| r.explanation.joined_via.as_deref()),
+                should_join.then_some(Some("graph")),
+                "{engines}, from the best {from_best}, from the other {from_other}: {:?}",
+                joins(&results)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_link_from_a_hit_joins_on_two_of_three_query_words_where_every_hit_holds_all() {
+    // 200 old hits hold all three words; the record linked to the best hit
+    // holds two. Measured against the hits, it was no evidence, though the
+    // link from a hit that passed the filters relates it to the query.
+    let dir = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    for (engines, db) in &link_stores(dir.path()) {
         let hits: Vec<_> = (0..200)
             .map(|i| {
                 let filler: Vec<String> = (0..20).map(|k| format!("f{i}y{k}")).collect();
@@ -1647,9 +1825,10 @@ fn under_realistic_cosines_a_record_that_matches_nothing_still_does_not_join() {
     let best = db
         .insert_at("decisions", json!({ "summary": query }), at(3, 12))
         .unwrap();
-    // Each pair: one matching faintly (a keyword), one matching nothing.
+    // Linked: one holding two of the three keywords beyond vector reach,
+    // one matching nothing.
     let linked_faint = db
-        .insert_at("context", json!({ "summary": FAINT_MATCH }), at(4, 9))
+        .insert_at("context", json!({ "summary": FAINT_TWO_WORDS }), at(4, 9))
         .unwrap();
     let linked_unmatched = db
         .insert_at("context", json!({ "summary": NO_MATCH }), at(4, 9))
@@ -1752,10 +1931,14 @@ fn entity_rows_take_no_place_among_a_seeds_links() {
         )
         .unwrap();
     // Linked first, so older than every entity row below; out of the
-    // search's reach. It holds one query word ("pool"), which is enough for
-    // a link from a search hit, while every hit holds all three.
+    // search's reach, its text longer than every hit's. It holds every
+    // query word, more than half of the three the seed holds.
     let linked = db
-        .insert_at("context", json!({ "summary": FAINT_MATCH }), now)
+        .insert_at(
+            "context",
+            json!({ "summary": format!("connection pool timeout: {FAINT_MATCH}") }),
+            now,
+        )
         .unwrap();
     db.relate(&hit.id, "relates_to", &linked.id, None).unwrap();
     // Built, as the first entity lookup of an insert builds it.
