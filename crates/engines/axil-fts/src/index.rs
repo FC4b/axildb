@@ -3,11 +3,12 @@ use std::path::Path;
 
 use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use tantivy::collector::TopDocs;
+use tantivy::directory::error::LockError;
 use tantivy::directory::MmapDirectory;
 use tantivy::query::{BooleanQuery, Occur, QueryParser, TermQuery};
 use tantivy::schema::{Field, IndexRecordOption, Schema, Value, STORED, STRING, TEXT};
 use tantivy::snippet::SnippetGenerator;
-use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
+use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, TantivyError, Term};
 
 use axil_core::record::RecordId;
 use axil_core::AxilError;
@@ -130,7 +131,7 @@ impl FtsIndex {
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()
-            .map_err(|e: tantivy::TantivyError| {
+            .map_err(|e: TantivyError| {
                 AxilError::plugin(format!("failed to create FTS reader: {e}"))
             })?;
 
@@ -153,10 +154,14 @@ impl FtsIndex {
         })
     }
 
+    /// The index's one writer. While another handle holds it, in this process
+    /// or another, this fails with [`AxilError::Busy`] as the database's other
+    /// stores do, so a caller can wait and open again.
     fn open_writer(index: &Index) -> axil_core::Result<IndexWriter> {
-        index
-            .writer(WRITER_HEAP_BYTES)
-            .map_err(|e| AxilError::plugin(format!("failed to create FTS writer: {e}")))
+        index.writer(WRITER_HEAP_BYTES).map_err(|e| match e {
+            TantivyError::LockFailure(LockError::LockBusy, _) => AxilError::Busy,
+            e => AxilError::plugin(format!("failed to create FTS writer: {e}")),
+        })
     }
 
     /// The writer, locked.
