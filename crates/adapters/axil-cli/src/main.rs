@@ -7410,7 +7410,9 @@ const BUSY_RETRY_ATTEMPTS: u32 = 3;
 const BUSY_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// True if an `anyhow` error chain bottoms out in
-/// [`axil_core::AxilError::Busy`] — the single-writer lock is contended.
+/// [`axil_core::AxilError::Busy`] — another handle holds one of the database's
+/// stores (core, or an Engine's such as the full-text writer), so waiting may
+/// clear it.
 ///
 /// Open helpers wrap the core error with `.context(...)`, so the `Busy` is
 /// nested in the chain rather than the outermost error; this walks the chain
@@ -7418,15 +7420,6 @@ const BUSY_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(50
 fn is_busy_chain(err: &anyhow::Error) -> bool {
     err.chain()
         .any(|c| matches!(c.downcast_ref::<axil_core::AxilError>(), Some(e) if e.is_busy()))
-}
-
-/// True if an open failed only because another process holds a lock the
-/// open needs: the single-writer lock ([`is_busy_chain`]) or the full-text
-/// index's writer lock, which tantivy reports as `LockBusy` and the FTS
-/// engine passes on as text. Waiting may clear either.
-#[cfg_attr(not(unix), allow(dead_code))] // the daemon, unix-only, is its caller
-fn is_lock_contention(err: &anyhow::Error) -> bool {
-    is_busy_chain(err) || err.chain().any(|c| c.to_string().contains("LockBusy"))
 }
 
 /// How long a test waits for a lock a child of another test may hold. The
@@ -7438,7 +7431,7 @@ fn is_lock_contention(err: &anyhow::Error) -> bool {
 #[cfg(test)]
 const INHERITED_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Run `open` again while it fails only on a lock ([`is_lock_contention`]),
+/// Run `open` again while it fails only on a lock ([`is_busy_chain`]),
 /// for up to [`INHERITED_LOCK_WAIT`]. The last result is returned either
 /// way, so a lock that stays held still fails the test.
 #[cfg(test)]
@@ -7448,7 +7441,7 @@ fn retry_while_contended<T, E: Into<anyhow::Error>>(
     let deadline = std::time::Instant::now() + INHERITED_LOCK_WAIT;
     loop {
         match open().map_err(Into::into) {
-            Err(e) if is_lock_contention(&e) && std::time::Instant::now() < deadline => {
+            Err(e) if is_busy_chain(&e) && std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             result => return result,

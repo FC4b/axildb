@@ -556,7 +556,7 @@ impl Server {
                     self.set_fresh(before);
                     break state;
                 }
-                Err(e) if crate::is_lock_contention(&e) && Instant::now() < deadline => {
+                Err(e) if crate::is_busy_chain(&e) && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(100));
                 }
                 Err(e) => return Err(Unopened::Unservable(format!("{e:#}"))),
@@ -1298,7 +1298,7 @@ impl Server {
                 }
                 // A request panicked; the daemon is stopping.
                 Err(ReopenError::Poisoned) => return,
-                Err(ReopenError::Open(e)) if crate::is_lock_contention(&e) => {
+                Err(ReopenError::Open(e)) if crate::is_busy_chain(&e) => {
                     self.held_elsewhere();
                     thread::sleep(HELD_ELSEWHERE_RETRY);
                 }
@@ -1641,7 +1641,7 @@ impl Server {
                 Err(ReopenError::Poisoned) => {
                     break Outcome::Failed("a request panicked".to_string())
                 }
-                Err(ReopenError::Open(e)) if crate::is_lock_contention(&e) => {
+                Err(ReopenError::Open(e)) if crate::is_busy_chain(&e) => {
                     self.held_elsewhere();
                     // The old handle is closed: a lease asked for is
                     // granted, and its end opens the database again.

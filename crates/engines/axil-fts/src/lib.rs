@@ -249,6 +249,18 @@ mod tests {
     }
 
     #[test]
+    fn opening_an_index_another_handle_holds_is_busy() {
+        let (plugin, dir) = temp_fts_engine();
+        let db_path = dir.path().join("test.axil");
+        match FtsEngine::open(&db_path) {
+            Err(e) => assert!(e.is_busy(), "expected Busy, got {e}"),
+            Ok(_) => panic!("a second handle opened an index that is held"),
+        }
+        drop(plugin);
+        assert!(FtsEngine::open(&db_path).is_ok());
+    }
+
+    #[test]
     fn auto_index_on_insert() {
         let (plugin, _dir) = temp_fts_engine();
         let record = Record::new(
