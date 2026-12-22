@@ -111,7 +111,7 @@ axil-core = { path = "crates/axil-core", version = "2.3.0" }
 axil-bundle = { path = "crates/axil-bundle", version = "2.1.4" }
 axil-vector = { path = "crates/engines/axil-vector", version = "2.3.0" }
 axil-graph = { path = "crates/engines/axil-graph", version = "2.1.4" }
-axil-fts = { path = "crates/engines/axil-fts", version = "2.1.4" }
+axil-fts = { path = "crates/engines/axil-fts", version = "2.1.5" }
 axil-timeseries = { path = "crates/engines/axil-timeseries", version = "2.1.4" }
 axil-memory = { path = "crates/extensions/axil-memory", version = "2.2.0" }
 axil-indexer = { path = "crates/extensions/axil-indexer", version = "2.2.2" }
@@ -123,7 +123,7 @@ axil-workspace = { path = "crates/extensions/axil-workspace", version = "2.1.4" 
 axil-sync = { path = "crates/extensions/axil-sync", version = "2.1.4" }
 axil-atlas-proto = { path = "crates/proto/axil-atlas-proto", version = "2.1.1" }
 axil-runtime = { path = "crates/adapters/axil-runtime", version = "2.1.4" }
-axil-mcp = { path = "crates/adapters/axil-mcp", version = "2.2.1" }
+axil-mcp = { path = "crates/adapters/axil-mcp", version = "2.2.2" }
 axil-ql = { path = "crates/adapters/axil-ql", version = "2.3.0" }
 
 serde = { version = "1", features = ["derive"] }
