@@ -60,7 +60,7 @@ jobs:
       # axil-vector default features pull in no ONNX/model deps (the HNSW
       # correctness oracle is model-free and deterministic), so it runs here on
       # the per-PR gate alongside the other model-free crates.
-      - name: cargo test (storage + graph + fts + timeseries + ql + scip + vector)
+      - name: cargo test (storage + graph + fts + timeseries + ql + scip + checkpoint + vector)
         run: >
           cargo test
           -p axil-core
@@ -69,6 +69,7 @@ jobs:
           -p axil-timeseries
           -p axil-ql
           -p axil-scip
+          -p axil-checkpoint
           -p axil-vector
       # axil-decide's pure logic (calibration math, batch planning, pinned-file
       # install and verification) needs no model; it links ONNX Runtime, which
