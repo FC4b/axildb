@@ -4,8 +4,8 @@
 //! and stores compact records in an Axil database. It supports both full
 //! and incremental re-indexing.
 
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::SystemTime;
@@ -14,7 +14,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, RecordId};
+use axil_core::{Axil, Record, RecordId};
 
 use crate::config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
 use crate::markdown::{section_canonical_id, split_sections};
@@ -103,6 +103,29 @@ struct ProxyDedupCache {
     touched: std::collections::HashSet<String>,
 }
 
+/// A row of [`TABLE_FILES`].
+struct StoredFile {
+    id: RecordId,
+    /// `None` if the file was not indexed, only named by the code graph.
+    content_hash: Option<String>,
+}
+
+#[derive(Default)]
+struct StoredFiles {
+    by_path: HashMap<String, StoredFile>,
+    /// Further rows for a file that has one in `by_path`.
+    repeated: Vec<RecordId>,
+}
+
+impl StoredFiles {
+    /// Every row the indexer wrote.
+    fn indexed_rows(&self) -> impl Iterator<Item = &RecordId> {
+        let indexed = |row: &&StoredFile| row.content_hash.is_some();
+        let rows = self.by_path.values().filter(indexed).map(|row| &row.id);
+        rows.chain(&self.repeated)
+    }
+}
+
 /// The main project indexer.
 pub struct ProjectIndexer<'a> {
     db: &'a Axil,
@@ -141,12 +164,14 @@ impl<'a> ProjectIndexer<'a> {
         self.progress.start(files.len());
 
         // Clear existing index tables
+        let stored = self.stored_files()?;
         self.clear_index_tables()?;
 
         // Parse and index each file
         let mut file_records = Vec::new();
         let mut all_symbols = Vec::new();
-        let mut file_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = Vec::new();
+        let mut parsed_files: Vec<(ScannedFile, ParsedFile, String)> = Vec::new();
+        let mut file_rows: Vec<Value> = Vec::new();
         let mut total_source_tokens = 0usize;
 
         let mut total_lines = 0usize;
@@ -165,21 +190,32 @@ impl<'a> ProjectIndexer<'a> {
             total_source_tokens += token::estimate_tokens(&source);
             total_lines += line_count;
 
-            let file_data = build_file_record(scanned, &parsed, &source);
-            let record = self.db.insert(TABLE_FILES, file_data)?;
-            // Auto-embed summary for vector search (silently skip if no embedder)
-            let _ = self.db.embed_field(&record.id, "summary");
-            file_records.push((scanned.rel_path.clone(), record.id.clone(), parsed.clone()));
-            file_meta.push((scanned.clone(), parsed.clone(), source, record.id.clone()));
+            file_rows.push(build_file_record(scanned, &parsed, &source));
 
             if self.config.symbol_depth != "none" {
                 for sym in &parsed.symbols {
                     all_symbols.push((scanned.rel_path.clone(), sym.clone()));
                 }
             }
+            parsed_files.push((scanned.clone(), parsed, source));
 
             self.progress.file_indexed(i + 1, &scanned.rel_path);
         }
+        self.progress.phase("files");
+        let ids = self.store_files(&stored, file_rows)?;
+        let mut file_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = Vec::new();
+        for ((scanned, parsed, source), id) in parsed_files.into_iter().zip(ids) {
+            file_records.push((scanned.rel_path.clone(), id.clone(), parsed.clone()));
+            file_meta.push((scanned, parsed, source, id));
+        }
+        // Rows of files that are gone, or were never to be indexed.
+        let current: HashSet<&RecordId> = file_records.iter().map(|(_, id, _)| id).collect();
+        let outdated: Vec<RecordId> = stored
+            .indexed_rows()
+            .filter(|id| !current.contains(id))
+            .cloned()
+            .collect();
+        let _ = self.db.delete_internal_batch(&outdated);
 
         // Index modules (group by directory)
         self.progress.phase("modules");
@@ -296,17 +332,7 @@ impl<'a> ProjectIndexer<'a> {
         } = scanner::scan_files(root, &self.config, Some(self.db.path()));
         self.progress.start(current_files.len());
 
-        // Build a map of stored file records: path → (record_id, content_hash)
-        let stored_files = self.db.list(TABLE_FILES)?;
-        let mut stored_map: HashMap<String, (RecordId, String)> = HashMap::new();
-        for record in &stored_files {
-            if let (Some(path), Some(hash)) = (
-                record.data.get("path").and_then(|v| v.as_str()),
-                record.data.get("content_hash").and_then(|v| v.as_str()),
-            ) {
-                stored_map.insert(path.to_string(), (record.id.clone(), hash.to_string()));
-            }
-        }
+        let stored = self.stored_files()?;
 
         // Determine which files changed
         let mut changed_count = 0usize;
@@ -324,12 +350,11 @@ impl<'a> ProjectIndexer<'a> {
             };
             let current_hash = hash_content(&source);
 
-            if let Some((_, stored_hash)) = stored_map.get(&scanned.rel_path) {
-                if *stored_hash == current_hash {
-                    unchanged_count += 1;
-                    self.progress.file_indexed(i + 1, &scanned.rel_path);
-                    continue;
-                }
+            let row = stored.by_path.get(&scanned.rel_path);
+            if row.is_some_and(|row| row.content_hash.as_ref() == Some(&current_hash)) {
+                unchanged_count += 1;
+                self.progress.file_indexed(i + 1, &scanned.rel_path);
+                continue;
             }
             changed_count += 1;
             changed_sources.push((scanned, source));
@@ -339,11 +364,17 @@ impl<'a> ProjectIndexer<'a> {
         // Detect deleted files
         let current_paths: std::collections::HashSet<&str> =
             current_files.iter().map(|f| f.rel_path.as_str()).collect();
-        let has_deletes = stored_map
-            .keys()
-            .any(|p| !current_paths.contains(p.as_str()));
+        let mut outdated: Vec<RecordId> = stored
+            .by_path
+            .iter()
+            .filter(|(path, row)| {
+                row.content_hash.is_some() && !current_paths.contains(path.as_str())
+            })
+            .map(|(_, row)| row.id.clone())
+            .collect();
+        outdated.extend(stored.repeated.iter().cloned());
 
-        if changed_count == 0 && !has_deletes {
+        if changed_count == 0 && outdated.is_empty() {
             // No indexed file changed, but the run may still have been made
             // from another root, or found other files too large to index.
             self.refresh_project_record(root, &skipped_large)?;
@@ -367,12 +398,7 @@ impl<'a> ProjectIndexer<'a> {
             .map(|(s, _)| s.rel_path.as_str())
             .collect();
 
-        // Delete records for removed/changed files
-        for (path, (id, _)) in &stored_map {
-            if !current_paths.contains(path.as_str()) || changed_paths.contains(path.as_str()) {
-                let _ = self.db.delete(id);
-            }
-        }
+        let _ = self.db.delete_internal_batch(&outdated);
 
         // Delete old symbols for changed/deleted files
         let symbols = self.db.list(TABLE_SYMBOLS)?;
@@ -393,25 +419,28 @@ impl<'a> ProjectIndexer<'a> {
 
         // Re-index changed files (using cached source strings — no re-read)
         let mut new_symbols = Vec::new();
-        let mut changed_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = Vec::new();
+        let mut parsed_files: Vec<ParsedFile> = Vec::new();
+        let mut file_rows: Vec<Value> = Vec::new();
         for (scanned, source) in &changed_sources {
             let parsed = parser::parse_file(source, scanned.language, self.config.index_private);
-            let file_data = build_file_record(scanned, &parsed, source);
-            let record = self.db.insert(TABLE_FILES, file_data)?;
-            let _ = self.db.embed_field(&record.id, "summary");
-            changed_meta.push((
-                (*scanned).clone(),
-                parsed.clone(),
-                source.clone(),
-                record.id.clone(),
-            ));
+            file_rows.push(build_file_record(scanned, &parsed, source));
 
             if self.config.symbol_depth != "none" {
                 for sym in &parsed.symbols {
                     new_symbols.push((scanned.rel_path.clone(), sym.clone()));
                 }
             }
+            parsed_files.push(parsed);
         }
+        let ids = self.store_files(&stored, file_rows)?;
+        let changed_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = changed_sources
+            .iter()
+            .zip(parsed_files)
+            .zip(ids)
+            .map(|(((scanned, source), parsed), id)| {
+                ((*scanned).clone(), parsed, source.clone(), id)
+            })
+            .collect();
 
         let inserted_symbols = self.index_symbols_with_records(&new_symbols)?;
         let symbol_count = inserted_symbols.len();
@@ -497,7 +526,9 @@ impl<'a> ProjectIndexer<'a> {
             let _ = self.db.delete(&m.id);
         }
 
-        let all_file_records = self.db.list(TABLE_FILES)?;
+        let mut all_file_records = self.db.list(TABLE_FILES)?;
+        // Not those that only the code graph knows, such as generated files.
+        all_file_records.retain(|record| record.data.get("content_hash").is_some());
         let full_records: Vec<(String, RecordId, ParsedFile)> = all_file_records
             .iter()
             .map(|rec| {
@@ -618,21 +649,84 @@ impl<'a> ProjectIndexer<'a> {
         Ok(())
     }
 
+    /// Remove the rows of an earlier index, but for those of files: see
+    /// [`ProjectIndexer::store_files`].
     fn clear_index_tables(&self) -> axil_core::Result<()> {
         for table in &[
             TABLE_PROJECT,
-            TABLE_FILES,
             TABLE_MODULES,
             TABLE_SYMBOLS,
             TABLE_DEPS,
             TABLE_CODE_PROXIES,
         ] {
             let records = self.db.list(table)?;
-            for record in records {
-                let _ = self.db.delete(&record.id);
-            }
+            let ids: Vec<RecordId> = records.into_iter().map(|r| r.id).collect();
+            let _ = self.db.delete_internal_batch(&ids);
         }
         Ok(())
+    }
+
+    /// The rows there are for files.
+    fn stored_files(&self) -> axil_core::Result<StoredFiles> {
+        let mut stored = StoredFiles::default();
+        for record in self.db.list(TABLE_FILES)? {
+            let text = |field| record.data.get(field).and_then(|v| v.as_str());
+            let Some(path) = text("path") else {
+                continue;
+            };
+            let row = StoredFile {
+                id: record.id.clone(),
+                content_hash: text("content_hash").map(String::from),
+            };
+            match stored.by_path.entry(path.to_string()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(row);
+                }
+                // A row that only names the file, from an ingest of the code
+                // graph, gives way to an indexed one. The next ingest removes
+                // it, once its edges are on the other.
+                Entry::Occupied(mut entry) if row.content_hash.is_some() => {
+                    if entry.get().content_hash.is_none() {
+                        entry.insert(row);
+                    } else {
+                        stored.repeated.push(row.id);
+                    }
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Store the row of each file, in the place of the one there is, and embed
+    /// its summary. Returns the ids of the rows, in order.
+    ///
+    /// A file keeps its row because others are linked to it: the code graph's
+    /// `defined_in` and `imports` edges end there. They would go with the row,
+    /// and only the next refresh of the graph would bring them back.
+    fn store_files(
+        &self,
+        stored: &StoredFiles,
+        files: Vec<Value>,
+    ) -> axil_core::Result<Vec<RecordId>> {
+        let rows: Vec<Record> = files
+            .into_iter()
+            .map(|data| {
+                let path = data.get("path").and_then(|v| v.as_str());
+                let id = path
+                    .and_then(|path| stored.by_path.get(path))
+                    .map(|row| row.id.clone());
+                let mut row = Record::new(TABLE_FILES, data);
+                row.id = id.unwrap_or(row.id);
+                row
+            })
+            .collect();
+        self.db.replace_internal_batch(&rows)?;
+        for row in &rows {
+            // For vector search. Silently skipped without an embedder.
+            let _ = self.db.embed_field(&row.id, "summary");
+        }
+        Ok(rows.into_iter().map(|row| row.id).collect())
     }
 
     /// Insert a `CodeProxy` and explicitly embed + FTS-index it.
