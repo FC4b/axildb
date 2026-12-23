@@ -75,6 +75,9 @@ pub struct ReqCtx {
     /// An open database the command uses instead of opening its own, when
     /// it is the command's database. See [`hot_db`].
     pub warm: Option<WarmDb>,
+    /// The directory of whoever asked for the command, if that is not this
+    /// process's own. See [`current_dir`].
+    pub cwd: Option<PathBuf>,
 }
 
 impl Default for ReqCtx {
@@ -86,6 +89,7 @@ impl Default for ReqCtx {
             stdin: None,
             slow_query_log: true,
             warm: None,
+            cwd: None,
         }
     }
 }
@@ -470,6 +474,14 @@ pub fn stderr_is_terminal() -> bool {
 /// True unless the installed request turned it off.
 pub fn slow_query_log_enabled() -> bool {
     REQ.with(|r| r.borrow().as_ref().is_none_or(|ctx| ctx.slow_query_log))
+}
+
+/// The directory a path the user gave is relative to: that of whoever asked
+/// for the command, which a process that runs it for them does not share.
+#[cfg_attr(not(any(feature = "indexer", feature = "scip")), allow(dead_code))]
+pub fn current_dir() -> Option<PathBuf> {
+    let asked_from = REQ.with(|r| r.borrow().as_ref().and_then(|ctx| ctx.cwd.clone()));
+    asked_from.or_else(|| std::env::current_dir().ok())
 }
 
 /// The identity of the database at `path`: its directory, canonicalized,
@@ -862,6 +874,19 @@ pub(crate) mod tests {
         };
         let (_, _, on) = capture(off, slow_query_log_enabled);
         assert!(!on);
+    }
+
+    #[test]
+    fn a_request_has_the_directory_it_came_from() {
+        let own = std::env::current_dir().unwrap();
+        assert_eq!(current_dir().unwrap(), own);
+        assert_eq!(capture(ReqCtx::default(), current_dir).2.unwrap(), own);
+        let from_elsewhere = ReqCtx {
+            cwd: Some(PathBuf::from("/elsewhere")),
+            ..ReqCtx::default()
+        };
+        let (_, _, cwd) = capture(from_elsewhere, current_dir);
+        assert_eq!(cwd.unwrap(), Path::new("/elsewhere"));
     }
 
     #[test]

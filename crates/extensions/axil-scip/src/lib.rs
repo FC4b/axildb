@@ -34,6 +34,7 @@ mod nodes;
 pub mod proto;
 mod reconcile;
 mod source;
+mod walk;
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -49,6 +50,7 @@ pub use proto::{decode_index, symbol_role};
 use reconcile::WantedEdges;
 pub use reconcile::{missing_projects, remove_sources, EdgeSource, RemovedSources};
 pub use source::project_base;
+pub use walk::{neighborhood, Reached};
 
 pub const EDGE_DEFINED_IN: &str = "defined_in";
 pub const EDGE_REFERENCES: &str = "references";

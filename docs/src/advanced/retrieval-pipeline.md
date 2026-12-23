@@ -374,7 +374,9 @@ file to every other.
 For code recall specifically, `--trace-graph` on `code-search`,
 `recall-for-file`, and `recall-for-entity` walks SCIP edges from the
 proxy hits via the `canonical_id` bridge — surfacing callers/callees of
-the symbol the agent just retrieved.
+the symbol the agent just retrieved. The two recall commands take the
+nearest symbols first and do not walk through symbols from outside the
+project: two functions have nothing in common for both calling `unwrap`.
 
 ## Step 6 — Sort + offset + limit
 

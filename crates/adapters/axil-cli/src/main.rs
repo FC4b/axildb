@@ -22,6 +22,8 @@ mod contradictions;
 #[cfg(unix)]
 mod daemon;
 mod features;
+#[cfg(any(feature = "indexer", feature = "scip"))]
+mod file_lookup;
 mod hook_brain;
 mod install_wizard;
 #[cfg(feature = "scip")]
@@ -2563,8 +2565,8 @@ enum Command {
     ///
     /// Accepts either a display name (resolved via `_entity_aliases`) or a
     /// raw SCIP canonical id. Surfaces memories attached to the entity +
-    /// its 1-hop neighbors on `calls`, `references`, `implements`, and
-    /// `defined_in → file → mentions`.
+    /// its 1-hop neighbors on `calls`, `references`, `implements` and
+    /// `type_of`.
     #[cfg(feature = "scip")]
     #[command(name = "recall-for-entity")]
     RecallForEntity {
@@ -2573,8 +2575,8 @@ enum Command {
         /// Maximum hop depth (default 1).
         #[arg(long, default_value = "1")]
         depth: usize,
-        /// Comma-separated edge types to traverse (default: all of calls,
-        /// references, implements, type_of, defined_in).
+        /// Comma-separated edge types to traverse (default: calls,
+        /// references, implements, type_of).
         #[arg(long)]
         edge_types: Option<String>,
         /// Scopes to resolve the display name through (repeatable).
@@ -4124,82 +4126,79 @@ fn follow_bridges_for_entity(
     Ok((hits, trace))
 }
 
-/// Pass 4 of `recall-for-file`: walk SCIP-grounded entity edges rooted
-/// at the file's `_idx_files` row and surface memories attached to
-/// entities defined in this file plus their 1-hop neighbors (callers,
-/// callees, references, implementations). Deduped via `seen_ids`.
+/// The `mentions` edges to an entity, in the same order every time.
+#[cfg(feature = "scip")]
+fn mentions_of(
+    gi: &dyn axil_core::GraphIndex,
+    entity: axil_core::RecordId,
+) -> axil_core::Result<Vec<axil_core::EdgeInfo>> {
+    let mut mentions = gi.edges(
+        entity,
+        Some(axil_core::util::edge_types::MENTIONS),
+        axil_core::Direction::In,
+    )?;
+    mentions.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(mentions)
+}
+
+/// Pass 4 of `recall-for-file`: surface up to `limit` memories about the
+/// entities defined in the file with these `_idx_files` rows, and after those
+/// about their 1-hop neighbors (callers, callees, references,
+/// implementations). Deduped via `seen_ids`.
+///
+/// A hook waits for this, and a widely used file has thousands of neighbors.
+/// So it looks at them one after the other, only until it has enough, and at
+/// no more than `MOST_NEIGHBORS`.
 #[cfg(feature = "scip")]
 fn scip_entity_pass(
     db: &axil_core::Axil,
-    file: &str,
-    short_name: &str,
+    file_rows: &[&axil_core::Record],
     seen_ids: &mut std::collections::HashSet<String>,
-    top_k: usize,
+    limit: usize,
 ) -> Vec<Value> {
+    use axil_core::Direction;
+
+    // The most any file of Axil itself has is 2,948, which take about 0.1 s.
+    const MOST_NEIGHBORS: usize = 10_000;
+
     let mut out = Vec::new();
-    let Some(gi) = db.graph_index_ref() else {
+    let Some(gi) = db.graph_index_ref().filter(|_| limit > 0) else {
         return out;
     };
-
-    // Find the `_idx_files` row for this path. `recall-for-file` Pass 3
-    // already has this machinery; we re-do it so the function works even
-    // when `indexer` feature is off.
-    let Ok(rows) = db.list("_idx_files") else {
-        return out;
+    // Ids alone, which the graph has at hand without reading any edge. One
+    // that can't be looked up only costs its own matches.
+    let linked = |id: &axil_core::RecordId, edge_type, direction| {
+        let ids = gi.neighbors(id.clone(), Some(edge_type), direction);
+        let mut ids = ids.unwrap_or_default();
+        ids.sort();
+        ids
     };
-    let file_row = rows.into_iter().find(|r| {
-        r.data
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(|p| p == file || p.ends_with(short_name))
-            .unwrap_or(false)
-    });
-    let Some(file_row) = file_row else { return out };
-
-    // Entities with `defined_in` edge into this file.
-    let incoming = match gi.edges(
-        file_row.id.clone(),
-        Some(axil_scip::EDGE_DEFINED_IN),
-        axil_core::Direction::In,
-    ) {
-        Ok(v) => v,
-        Err(_) => return out,
-    };
-    let mut entity_ids: Vec<axil_core::RecordId> = incoming.into_iter().map(|e| e.from).collect();
-
-    // Expand 1 hop across calls/references/implements so we can surface
-    // memories about callers/callees of each entity in this file.
-    let mut neighbors: Vec<axil_core::RecordId> = Vec::new();
-    for eid in &entity_ids {
-        for etype in &[
+    let defined: Vec<axil_core::RecordId> = file_rows
+        .iter()
+        .flat_map(|row| linked(&row.id, axil_scip::EDGE_DEFINED_IN, Direction::In))
+        .collect();
+    let around = defined.iter().flat_map(|id| {
+        let edge_types = [
             axil_scip::EDGE_CALLS,
             axil_scip::EDGE_REFERENCES,
             axil_scip::EDGE_IMPLEMENTS,
             axil_scip::EDGE_TYPE_OF,
-        ] {
-            if let Ok(edges) = gi.edges(eid.clone(), Some(*etype), axil_core::Direction::Both) {
-                for e in edges {
-                    let other = if &e.from == eid { e.to } else { e.from };
-                    neighbors.push(other);
-                }
-            }
-        }
-    }
-    entity_ids.extend(neighbors);
-    entity_ids.sort();
-    entity_ids.dedup();
+        ];
+        let linked = &linked;
+        edge_types
+            .into_iter()
+            .flat_map(move |edge_type| linked(id, edge_type, Direction::Both))
+    });
 
     // For each entity, follow `mentions` inbound edges to the memory
     // records that mention it, filtered to user tables.
-    for eid in entity_ids.iter().take(top_k * 3) {
-        let Ok(mentions) = gi.edges(
-            eid.clone(),
-            Some(axil_core::util::edge_types::MENTIONS),
-            axil_core::Direction::In,
-        ) else {
-            continue;
-        };
-        for edge in mentions {
+    let mut seen_entities = std::collections::HashSet::new();
+    let entities = defined.iter().cloned().chain(around);
+    for id in entities
+        .filter(|id| seen_entities.insert(id.clone()))
+        .take(defined.len() + MOST_NEIGHBORS)
+    {
+        for edge in mentions_of(gi, id).unwrap_or_default() {
             let rid_str = edge.from.to_string();
             if !seen_ids.insert(rid_str.clone()) {
                 continue;
@@ -4230,7 +4229,7 @@ fn scip_entity_pass(
                 "source": "entity_graph",
                 "confidence": confidence,
             }));
-            if out.len() >= top_k {
+            if out.len() >= limit {
                 return out;
             }
         }
@@ -16015,7 +16014,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             };
 
             // Locate the `_entities` row.
-            let entities = db.list("_entities").unwrap_or_default();
+            let entities = db.list("_entities")?;
             let entity_row = entities.into_iter().find(|r| {
                 r.data.get("canonical_id").and_then(|v| v.as_str()) == Some(canonical_id.as_str())
             });
@@ -16049,75 +16048,35 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 return Ok(EXIT_OK);
             };
 
-            // BFS out to `depth` hops, collecting visited entity ids +
-            // per-hop trace when requested.
-            let mut frontier: Vec<(axil_core::RecordId, usize, String, String)> = vec![(
-                entity_row.id.clone(),
-                0,
-                "seed".to_string(),
-                "direct".to_string(),
-            )];
-            let mut visited: std::collections::HashSet<axil_core::RecordId> =
-                [entity_row.id.clone()].into_iter().collect();
+            // The nearest first, so that `top_k` cuts off the farthest.
+            let collected = axil_scip::neighborhood(
+                gi,
+                std::slice::from_ref(&entity_row.id),
+                &traversal_types,
+                depth,
+            )?;
             let mut trace: Vec<Value> = Vec::new();
-            let mut collected: Vec<axil_core::RecordId> = vec![entity_row.id.clone()];
-
-            while let Some((nid, d, via_edge, confidence)) = frontier.pop() {
-                if trace_graph {
-                    trace.push(json!({
-                        "entity_id": nid.to_string(),
-                        "depth": d,
-                        "via": via_edge,
-                        "confidence": confidence,
-                        "layer": "_entities",
-                    }));
-                }
-                if d >= depth {
-                    continue;
-                }
-                for etype in &traversal_types {
-                    if let Ok(edges) =
-                        gi.edges(nid.clone(), Some(*etype), axil_core::Direction::Both)
-                    {
-                        for e in edges {
-                            let other = if e.from == nid {
-                                e.to.clone()
-                            } else {
-                                e.from.clone()
-                            };
-                            if visited.insert(other.clone()) {
-                                let conf = e
-                                    .properties
-                                    .get("confidence")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("direct")
-                                    .to_string();
-                                frontier.push((other.clone(), d + 1, etype.to_string(), conf));
-                                collected.push(other);
-                            }
-                        }
-                    }
-                }
+            for node in collected.iter().filter(|_| trace_graph) {
+                trace.push(json!({
+                    "entity_id": node.id.to_string(),
+                    "depth": node.depth,
+                    "via": node.via.as_deref().unwrap_or("seed"),
+                    "confidence": node.confidence,
+                    "layer": db.get(&node.id)?.map(|row| row.table),
+                }));
             }
 
             // For every collected entity, follow `mentions` inbound to
             // real memory records.
             let mut hits: Vec<Value> = Vec::new();
             let mut seen_records = std::collections::HashSet::new();
-            for eid in &collected {
-                let Ok(mentions) = gi.edges(
-                    eid.clone(),
-                    Some(axil_core::util::edge_types::MENTIONS),
-                    axil_core::Direction::In,
-                ) else {
-                    continue;
-                };
-                for edge in mentions {
+            for node in &collected {
+                for edge in mentions_of(gi, node.id.clone())? {
                     let rid_str = edge.from.to_string();
                     if !seen_records.insert(rid_str.clone()) {
                         continue;
                     }
-                    let Ok(Some(record)) = db.get(&edge.from) else {
+                    let Some(record) = db.get(&edge.from)? else {
                         continue;
                     };
                     if record.table.starts_with('_') {
@@ -16134,14 +16093,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         "importance": axil_core::importance::get_importance(&record.data),
                         "source": "entity_graph",
                     }));
-                    if hits.len() >= top_k {
-                        break;
-                    }
                 }
                 if hits.len() >= top_k {
                     break;
                 }
             }
+            hits.truncate(top_k);
 
             // Pass-4: follow `_entity_bridges` to sibling
             // members where the bridge confidence clears the workspace's
@@ -16288,40 +16245,42 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
             });
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = db.list("_idx_files").unwrap_or_default();
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = file_lookup::indexed_file(&file_rows, &db_path, &file);
+
             // Pass 3: related files from index graph (imports, same module)
             #[cfg(feature = "indexer")]
             {
-                let idx_files = db.list("_idx_files").unwrap_or_default();
-                // Find the indexed file record matching this path
-                let idx_match = idx_files.iter().find(|r| {
-                    r.data
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .map(|p| p == file || p.ends_with(&short_name))
-                        .unwrap_or(false)
-                });
-                if let Some(idx_record) = idx_match {
-                    // Get graph neighbors (files that import/are imported by this file)
+                if let Some(idx_record) = file_rows.first() {
+                    // Graph neighbors: files that import or are imported by
+                    // this one, whichever of its rows they are linked to.
                     if db.has_graph_index() {
-                        if let Ok(neighbors) =
-                            db.neighbors(&idx_record.id, None, axil_core::Direction::Both)
-                        {
-                            let related: Vec<Value> = neighbors.iter()
-                                .filter(|n| n.table == "_idx_files")
-                                .take(5)
-                                .map(|n| json!({
+                        let mut seen: std::collections::HashSet<axil_core::RecordId> =
+                            file_rows.iter().map(|row| row.id.clone()).collect();
+                        let related: Vec<Value> = file_rows
+                            .iter()
+                            .filter_map(|row| {
+                                db.neighbors(&row.id, None, axil_core::Direction::Both).ok()
+                            })
+                            .flatten()
+                            .filter(|n| n.table == "_idx_files" && seen.insert(n.id.clone()))
+                            .take(5)
+                            .map(|n| {
+                                json!({
                                     "path": n.data.get("path").cloned().unwrap_or(Value::Null),
                                     "language": n.data.get("language").cloned().unwrap_or(Value::Null),
                                     "summary": n.data.get("summary").cloned().unwrap_or(Value::Null),
-                                }))
-                                .collect();
-                            if !related.is_empty() {
-                                hits.push(json!({
-                                    "match": "related_files",
-                                    "file": file,
-                                    "related": related,
-                                }));
-                            }
+                                })
+                            })
+                            .collect();
+                        if !related.is_empty() {
+                            hits.push(json!({
+                                "match": "related_files",
+                                "file": file,
+                                "related": related,
+                            }));
                         }
                     }
                     // Include the file's own summary from the index, with the
@@ -16342,8 +16301,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
 
                 // Impact analysis: what breaks if this file changes
-                let impact = axil_indexer::impact::impact(&db, &file);
-                if let Ok(report) = impact {
+                let path = file_rows.first().and_then(|row| row.data["path"].as_str());
+                let impact = path.map(|path| axil_indexer::impact::impact(&db, path));
+                if let Some(Ok(report)) = impact {
                     if !report.direct_dependents.is_empty() {
                         hits.push(json!({
                             "match": "impact_analysis",
@@ -16360,9 +16320,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // For each entity whose `defined_in` edge points at this file,
             // surface memories attached to callers/callees/references.
             #[cfg(feature = "scip")]
-            if db.has_graph_index() {
-                let mut pass4 = scip_entity_pass(&db, &file, &short_name, &mut seen_ids, top_k);
-                hits.append(&mut pass4);
+            {
+                // What comes after `top_k` is cut off below.
+                let limit = top_k.saturating_sub(hits.len());
+                hits.extend(scip_entity_pass(&db, &file_rows, &mut seen_ids, limit));
             }
 
             // Pass 5: dependency docs for the file's imports.
