@@ -54,6 +54,11 @@ const ADJACENCY_FORMAT: u8 = 1;
 /// takes seven.
 const SYNC_CHUNK: usize = 50_000;
 
+/// Most edges one write transaction of a batch delete removes. Each takes
+/// three rows with it, spread over three trees, and redb keeps every page a
+/// transaction changes until it commits.
+const DELETE_CHUNK: usize = 25_000;
+
 // ── On-disk adjacency ───────────────────────────────────────────────
 
 /// One adjacency entry: an edge seen from one of its endpoints.
@@ -639,8 +644,8 @@ impl<'t> DiskWriter<'t> {
 
     /// Remove every edge touching `node`, from both directions. Needs no
     /// edge JSON: the node's adjacency entries name both endpoints. Returns
-    /// whether the node had any entry.
-    fn remove_node(&mut self, node: &str) -> Result<bool> {
+    /// how many entries the node had.
+    fn remove_node(&mut self, node: &str) -> Result<usize> {
         let collect =
             |table: &MultimapTable<'t, &'static str, &'static [u8]>| -> Result<Vec<Vec<u8>>> {
                 let mut values = Vec::new();
@@ -667,7 +672,7 @@ impl<'t> DiskWriter<'t> {
             self.edges.remove(entry.edge_id)?;
             self.unlink(entry.other, entry.edge_type, node, entry.edge_id)?;
         }
-        Ok(!outgoing.is_empty() || !incoming.is_empty())
+        Ok(outgoing.len() + incoming.len())
     }
 
     /// Remove the given edges and every adjacency entry naming them, by
@@ -1434,6 +1439,102 @@ impl GraphEngine {
         }
     }
 
+    /// Delete many edges, a chunk of them per transaction. Returns how many
+    /// existed.
+    ///
+    /// Each chunk is atomic; the whole isn't. An error leaves the chunks
+    /// before it deleted, and a repeated call deletes the rest.
+    pub fn delete_edges(&self, edge_ids: &[RecordId]) -> Result<usize> {
+        self.delete_edges_in_chunks(edge_ids, DELETE_CHUNK)
+    }
+
+    fn delete_edges_in_chunks(&self, edge_ids: &[RecordId], chunk: usize) -> Result<usize> {
+        let mut deleted = 0;
+        match self.store()? {
+            Store::Disk => {
+                for ids in edge_ids.chunks(chunk) {
+                    let txn = self.graph_db.begin_write()?;
+                    let removed = {
+                        let mut w = DiskWriter::open(&txn)?;
+                        let mut removed = 0;
+                        for id in ids {
+                            removed += usize::from(w.remove(id.as_str())?);
+                        }
+                        if removed > 0 {
+                            w.finish()?;
+                        }
+                        removed
+                    };
+                    if removed > 0 {
+                        txn.commit()?;
+                    } else {
+                        txn.abort()?;
+                    }
+                    deleted += removed;
+                }
+            }
+            Store::Memory(index) => {
+                let mut idx = index.write();
+                for ids in edge_ids.chunks(chunk) {
+                    let present: Vec<RecordId> = ids
+                        .iter()
+                        .filter(|id| idx.edges.contains_key(id))
+                        .cloned()
+                        .collect();
+                    self.remove_edges_from_disk(&present)?;
+                    // Counted here and not from `present`, which has an id
+                    // twice if the caller passed it twice.
+                    deleted += present.iter().filter(|id| idx.remove(id).is_some()).count();
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Delete every edge of these records. A transaction ends with the first
+    /// record that brings it to `chunk` edges, so each record's edges go
+    /// together.
+    fn delete_edges_of(&self, ids: &[RecordId], chunk: usize) -> Result<()> {
+        if matches!(self.store()?, Store::Memory(_)) {
+            for id in ids {
+                self.on_record_delete(id)?;
+            }
+            return Ok(());
+        }
+        // As for a single record: most have no edges, and a read settles it.
+        let connected = self.with_view(|view, _| {
+            let mut connected = Vec::new();
+            for id in ids {
+                if view.has_entries(id.as_str())? {
+                    connected.push(id);
+                }
+            }
+            Ok(connected)
+        })?;
+        let mut rest = connected.into_iter().peekable();
+        while rest.peek().is_some() {
+            let txn = self.graph_db.begin_write()?;
+            let removed = {
+                let mut w = DiskWriter::open(&txn)?;
+                let mut removed = 0;
+                while removed < chunk {
+                    let Some(id) = rest.next() else { break };
+                    removed += w.remove_node(id.as_str())?;
+                }
+                if removed > 0 {
+                    w.finish()?;
+                }
+                removed
+            };
+            if removed > 0 {
+                txn.commit()?;
+            } else {
+                txn.abort()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Get an edge by ID. `None` also when the store can't be loaded (the
     /// load error is printed once).
     pub fn get_edge(&self, edge_id: &RecordId) -> Option<Edge> {
@@ -1700,7 +1801,7 @@ impl Engine for GraphEngine {
                 let txn = self.graph_db.begin_write()?;
                 let changed = {
                     let mut w = DiskWriter::open(&txn)?;
-                    let changed = w.remove_node(id.as_str())?;
+                    let changed = w.remove_node(id.as_str())? > 0;
                     if changed {
                         w.finish()?;
                     }
@@ -1734,9 +1835,24 @@ impl Engine for GraphEngine {
             }
         }
     }
+
+    fn on_records_delete(&self, ids: &[RecordId]) -> Result<()> {
+        self.delete_edges_of(ids, DELETE_CHUNK)
+    }
 }
 
 // ── GraphIndex trait ────────────────────────────────────────────────
+
+fn edge_info(edge: Edge) -> EdgeInfo {
+    EdgeInfo {
+        id: edge.id,
+        from: edge.from,
+        to: edge.to,
+        edge_type: edge.edge_type,
+        properties: edge.properties,
+        created_at: edge.created_at.to_rfc3339(),
+    }
+}
 
 impl GraphIndex for GraphEngine {
     fn ensure_loaded(&self) -> Result<()> {
@@ -1770,6 +1886,30 @@ impl GraphIndex for GraphEngine {
         self.delete_edge(edge_id)
     }
 
+    fn unrelate_batch(&self, edge_ids: &[RecordId]) -> Result<usize> {
+        self.delete_edges(edge_ids)
+    }
+
+    fn for_each_edge(&self, visit: &mut dyn FnMut(EdgeInfo)) -> Result<()> {
+        match self.store()? {
+            Store::Disk => self.with_view(|view, corrupt| {
+                for row in view.edges.iter()? {
+                    let (id, bytes) = row?;
+                    if let Some(edge) = decode_edge(id.value(), bytes.value(), corrupt) {
+                        visit(edge_info(edge));
+                    }
+                }
+                Ok(())
+            }),
+            Store::Memory(index) => {
+                for edge in index.read().edges.values() {
+                    visit(edge_info(edge.clone()));
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn traverse(&self, start: RecordId, path: &[TraversalStep]) -> Result<Vec<RecordId>> {
         self.traverse_ids(&start, path)
     }
@@ -1792,14 +1932,7 @@ impl GraphIndex for GraphEngine {
         Ok(self
             .try_get_edges(&id, edge_type, direction)?
             .into_iter()
-            .map(|e| EdgeInfo {
-                id: e.id,
-                from: e.from,
-                to: e.to,
-                edge_type: e.edge_type,
-                properties: e.properties,
-                created_at: e.created_at.to_rfc3339(),
-            })
+            .map(edge_info)
             .collect())
     }
 
@@ -2426,6 +2559,19 @@ mod adjacency_parity_tests {
         );
         assert_eq!(all, want, "all_edge_ids");
 
+        let mut visited = Vec::new();
+        GraphIndex::for_each_edge(g, &mut |e| visited.push(e)).unwrap();
+        assert_eq!(visited.len(), oracle.edges.len(), "for_each_edge");
+        let distinct: HashSet<&RecordId> = visited.iter().map(|e| &e.id).collect();
+        assert_eq!(distinct.len(), visited.len(), "an edge visited twice");
+        for e in &visited {
+            let expected = &oracle.edges[&e.id];
+            assert_eq!(e.created_at, expected.created_at.to_rfc3339());
+            assert_eq!((&e.from, &e.to), (&expected.from, &expected.to));
+            assert_eq!(e.edge_type, expected.edge_type);
+            assert_eq!(e.properties, expected.properties);
+        }
+
         for (id, expected) in &oracle.edges {
             let got = g.get_edge(id).expect("edge present");
             assert_eq!(got.from, expected.from);
@@ -2580,7 +2726,25 @@ mod adjacency_parity_tests {
                         oracle.add(dup);
                     }
                 }
-                68..=84 => {
+                68..=73 => {
+                    // Several at once, in small chunks, with ids that are
+                    // not there and ids given twice.
+                    let mut existing: Vec<RecordId> = oracle.edges.keys().cloned().collect();
+                    existing.sort();
+                    let mut doomed = vec![RecordId::new()];
+                    for _ in 0..rng.below(6) {
+                        if !existing.is_empty() {
+                            doomed.push(rng.pick(&existing).clone());
+                        }
+                    }
+                    let expected = doomed
+                        .iter()
+                        .filter(|id| oracle.remove(id).is_some())
+                        .count();
+                    let chunk = 1 + rng.below(3);
+                    assert_eq!(g.delete_edges_in_chunks(&doomed, chunk).unwrap(), expected);
+                }
+                74..=84 => {
                     let mut existing: Vec<RecordId> = oracle.edges.keys().cloned().collect();
                     existing.sort();
                     let target = if existing.is_empty() || rng.chance(10) {
@@ -2591,10 +2755,22 @@ mod adjacency_parity_tests {
                     let expected = oracle.remove(&target).is_some();
                     assert_eq!(g.delete_edge(&target).unwrap(), expected);
                 }
-                _ => {
+                _ if rng.chance(50) => {
                     let node = rng.pick(nodes).clone();
                     g.on_record_delete(&node).unwrap();
                     oracle.remove_edges_for_record(&node);
+                }
+                _ => {
+                    // Several records, one of them maybe twice and one
+                    // without edges, a few edges per transaction.
+                    let mut doomed = vec![RecordId::new()];
+                    for _ in 0..rng.below(3) {
+                        doomed.push(rng.pick(nodes).clone());
+                    }
+                    g.delete_edges_of(&doomed, 1 + rng.below(4)).unwrap();
+                    for node in &doomed {
+                        oracle.remove_edges_for_record(node);
+                    }
                 }
             }
             if step % check_every == 0 {

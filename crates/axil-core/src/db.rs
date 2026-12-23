@@ -358,6 +358,18 @@ pub trait VectorSpaceFactory: Send + Sync {
     fn remove_from_space(&self, main_path: &Path, space: &str, id: &RecordId) -> Result<()> {
         self.open_space(main_path, space, None)?.on_record_delete(id)
     }
+
+    /// [`VectorSpaceFactory::remove_from_space`] for many ids, opening the
+    /// space once.
+    fn remove_many_from_space(
+        &self,
+        main_path: &Path,
+        space: &str,
+        ids: &[RecordId],
+    ) -> Result<()> {
+        self.open_space(main_path, space, None)?
+            .on_records_delete(ids)
+    }
 }
 
 /// True if `name` is a valid vector-space name (`[a-z0-9_-]{1,32}`).
@@ -2187,44 +2199,7 @@ impl Axil {
                 vi.on_record_delete(id)?;
             }
 
-            // Fan the delete out to named vector spaces as well — a vector
-            // added via `add_vector_in` must not outlive its record as an
-            // orphan that can shadow live results in that space. Best-effort:
-            // the record is already gone from storage at this point.
-            if let Some(ref factory) = self.vector_space_factory {
-                match factory.space_names(&self.path) {
-                    Ok(spaces) => {
-                        // A space this handle already has open deletes through
-                        // its live index; any other is cleaned in its durable
-                        // store without being loaded. The cache read lock is
-                        // held throughout so no concurrent open can take the
-                        // file between the check and the direct delete.
-                        match self.vector_space_cache.read() {
-                            Ok(cache) => {
-                                for space in spaces {
-                                    let result = match cache.get(&space) {
-                                        Some(vi) => vi.on_record_delete(id),
-                                        None => factory.remove_from_space(&self.path, &space, id),
-                                    };
-                                    if let Err(e) = result {
-                                        crate::diagln!(
-                                            "warning: vector space '{space}' cleanup failed \
-                                             for {id}: {e}"
-                                        );
-                                    }
-                                }
-                            }
-                            Err(_) => crate::diagln!(
-                                "warning: named-space delete cleanup skipped: \
-                                 vector space cache lock poisoned"
-                            ),
-                        }
-                    }
-                    Err(e) => {
-                        crate::diagln!("warning: named-space delete cleanup skipped: {e}");
-                    }
-                }
-            }
+            self.delete_from_vector_spaces(std::slice::from_ref(id));
 
             // Cascade-delete graph edges referencing this record.
             if let Some(ref gi) = self.graph_index {
@@ -2306,6 +2281,171 @@ impl Axil {
         let elapsed = timer.finish();
         crate::otel::record_operation("delete", &table_name, elapsed);
         Ok(deleted)
+    }
+
+    /// Fan a delete out to the named vector spaces: a vector added via
+    /// `add_vector_in` must not outlive its record as an orphan that can
+    /// shadow live results in that space. Best-effort: the records are
+    /// already gone from storage at this point.
+    fn delete_from_vector_spaces(&self, ids: &[RecordId]) {
+        let Some(ref factory) = self.vector_space_factory else {
+            return;
+        };
+        let spaces = match factory.space_names(&self.path) {
+            Ok(spaces) => spaces,
+            Err(e) => {
+                crate::diagln!("warning: named-space delete cleanup skipped: {e}");
+                return;
+            }
+        };
+        // A space this handle already has open deletes through its live
+        // index; any other is cleaned in its durable store without being
+        // loaded. The cache read lock is held throughout so no concurrent
+        // open can take the file between the check and the direct delete.
+        let Ok(cache) = self.vector_space_cache.read() else {
+            crate::diagln!(
+                "warning: named-space delete cleanup skipped: vector space cache lock poisoned"
+            );
+            return;
+        };
+        for space in spaces {
+            let result = match (cache.get(&space), ids) {
+                (Some(vi), _) => vi.on_records_delete(ids),
+                (None, [id]) => factory.remove_from_space(&self.path, &space, id),
+                (None, _) => factory.remove_many_from_space(&self.path, &space, ids),
+            };
+            if let Err(e) = result {
+                let which = match ids {
+                    [id] => id.to_string(),
+                    _ => format!("{} records", ids.len()),
+                };
+                crate::diagln!("warning: vector space '{space}' cleanup failed for {which}: {e}");
+            }
+        }
+    }
+
+    /// Delete many rows of internal (`_`-prefixed) tables at once: one
+    /// storage transaction, and one call to each engine. Ids without a record
+    /// are skipped. Returns how many rows were deleted.
+    ///
+    /// For the upkeep of derived data, where a cleanup can remove tens of
+    /// thousands of rows and [`Axil::delete`] would commit to every engine's
+    /// file for each. It does what `delete` does for an internal row, edges
+    /// included, except that it does not doubt the beliefs drawn from an
+    /// entity fact. Each row gets an entry in the audit log, as it did when
+    /// [`Axil::audit_inserts`] recorded it.
+    ///
+    /// An id of a record in any other table is an error, and then nothing is
+    /// deleted.
+    pub fn delete_internal_batch(&self, ids: &[RecordId]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let timer = self.metrics.start_timer(OpType::Delete);
+        let rows = self
+            .storage
+            .delete_many(ids, self.vector_store_detached, true)?;
+        if !rows.is_empty() {
+            let ids: Vec<RecordId> = rows.iter().map(|(id, _)| id.clone()).collect();
+            for plugin in &self.plugins {
+                if let Err(_e) = plugin.on_records_delete(&ids) {
+                    // Storage already committed — same rationale as insert.
+                }
+            }
+            if let Some(ref vi) = self.vector_index {
+                vi.on_records_delete(&ids)?;
+            }
+            self.delete_from_vector_spaces(&ids);
+            if let Some(ref gi) = self.graph_index {
+                gi.on_records_delete(&ids)?;
+            }
+            if let Some(ref tsi) = self.timeseries_index {
+                tsi.on_records_delete(&ids)?;
+            }
+            if let Some(ref fi) = self.fts_index {
+                fi.on_records_delete(&ids)?;
+            }
+            if self
+                .audit_enabled
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                for (id, table) in &rows {
+                    self.write_audit_entry("delete", id, table);
+                }
+            }
+        }
+        timer.finish();
+        Ok(rows.len())
+    }
+
+    /// Store rows of internal (`_`-prefixed) tables, each in place of the one
+    /// with the same id if there is one: one storage transaction, and one call
+    /// to each engine.
+    ///
+    /// For derived data that is made anew but should keep what others attached
+    /// to it. It leaves everything as deleting the old row and inserting the
+    /// new one would, but for the edges, which a delete takes with it. So the
+    /// engines forget the old text and vector, and as after an insert the
+    /// caller indexes and embeds the new. ([`Axil::update`] would add all text
+    /// of an internal row to the full-text index.)
+    ///
+    /// A row of any other table is an error, and then nothing is stored.
+    pub fn replace_internal_batch(&self, rows: &[Record]) -> Result<()> {
+        if let Some(row) = rows.iter().find(|row| !row.table.starts_with('_')) {
+            return Err(AxilError::InvalidQuery(format!(
+                "record {} is in '{}', which is not an internal table",
+                row.id, row.table
+            )));
+        }
+        let timer = self.metrics.start_timer(OpType::Insert);
+        let mut replaced: Vec<RecordId> = Vec::new();
+        for row in rows {
+            let Some(before) = self.storage.get(&row.id)? else {
+                continue;
+            };
+            if before.table != row.table {
+                return Err(AxilError::InvalidQuery(format!(
+                    "record {} is in '{}', not in '{}'",
+                    row.id, before.table, row.table
+                )));
+            }
+            replaced.push(row.id.clone());
+        }
+        // Before the rows: noted for nothing, a vector is made again.
+        if self.vector_store_detached {
+            self.storage.note_vectors_to_delete(&replaced)?;
+        }
+        self.storage.insert_batch(rows)?;
+        if !replaced.is_empty() {
+            for plugin in &self.plugins {
+                if let Err(_e) = plugin.on_records_delete(&replaced) {
+                    // Storage already committed — same rationale as insert.
+                }
+            }
+            // The rows are stored, so an engine that is busy is no reason to
+            // fail: the old text stays findable until the next time.
+            let forget = |engine: &dyn Engine| {
+                if let Err(e) = engine.on_records_delete(&replaced) {
+                    crate::diagln!(
+                        "warning: {} still holds what {} replaced records were: {e}",
+                        engine.name(),
+                        replaced.len()
+                    );
+                }
+            };
+            if let Some(ref vi) = self.vector_index {
+                forget(vi.as_ref());
+            }
+            self.delete_from_vector_spaces(&replaced);
+            if let Some(ref tsi) = self.timeseries_index {
+                forget(tsi.as_ref());
+            }
+            if let Some(ref fi) = self.fts_index {
+                forget(fi.as_ref());
+            }
+        }
+        timer.finish();
+        Ok(())
     }
 
     /// Update a record's data.

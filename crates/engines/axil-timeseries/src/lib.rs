@@ -291,11 +291,13 @@ impl TimeSeriesEngine {
         Ok(())
     }
 
-    fn remove_entry_from_disk(&self, record_id: &RecordId) -> Result<()> {
+    fn remove_entries_from_disk(&self, record_ids: &[&RecordId]) -> Result<()> {
         let txn = self.ts_db.begin_write()?;
         {
             let mut table = txn.open_table(TIME_TABLE)?;
-            table.remove(record_id.as_str())?;
+            for id in record_ids {
+                table.remove(id.as_str())?;
+            }
         }
         txn.commit()?;
         Ok(())
@@ -356,11 +358,23 @@ impl Engine for TimeSeriesEngine {
     }
 
     fn on_record_delete(&self, id: &RecordId) -> Result<()> {
+        self.on_records_delete(std::slice::from_ref(id))
+    }
+
+    /// One commit for all of them.
+    fn on_records_delete(&self, ids: &[RecordId]) -> Result<()> {
         // Hold write lock across disk + memory to prevent a concurrent
         // insert/update from resurrecting the entry after deletion.
         let mut idx = self.index.write();
-        if idx.entries.contains_key(id) {
-            self.remove_entry_from_disk(id)?;
+        let held: Vec<&RecordId> = ids
+            .iter()
+            .filter(|id| idx.entries.contains_key(*id))
+            .collect();
+        if held.is_empty() {
+            return Ok(());
+        }
+        self.remove_entries_from_disk(&held)?;
+        for id in held {
             idx.remove(id);
         }
         Ok(())
