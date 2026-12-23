@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "axil-scip"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "axil-graph",
@@ -553,6 +553,7 @@ dependencies = [
  "http-body-util",
  "indicatif",
  "libc",
+ "prost",
  "redb",
  "rustyline",
  "serde",

@@ -120,6 +120,7 @@ libc = "0.2"
 redb = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+prost = "0.13"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [features]

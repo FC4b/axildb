@@ -91,8 +91,17 @@ fn two_files_with_a_local_each() -> Vec<proto::Document> {
 }
 
 fn write_index(dir: &tempfile::TempDir, documents: Vec<proto::Document>) -> std::path::PathBuf {
+    write_index_with_externals(dir, documents, vec![])
+}
+
+fn write_index_with_externals(
+    dir: &tempfile::TempDir,
+    documents: Vec<proto::Document>,
+    external_symbols: Vec<proto::SymbolInformation>,
+) -> std::path::PathBuf {
     let index = proto::Index {
         documents,
+        external_symbols,
         ..Default::default()
     };
     let path = dir.path().join("index.scip");
@@ -263,17 +272,64 @@ fn a_local_does_not_stand_in_for_a_provisional_entity() {
         (1, 0)
     );
     assert_eq!(canonical_ids(&db, "_entities"), [RUN, HELPER]);
+
+    // External symbols carry no language, so they match a provisional entity
+    // that has none either.
+    let (db, dir) = open_db();
+    let no_language = json!({ "name": "helper", "canonical_id": "provisional:abc" });
+    db.insert("_entities", no_language).unwrap();
+    let path = write_index_with_externals(&dir, vec![], vec![info("local 1", "helper")]);
+    assert_eq!(ingest_scip(&db, &path).unwrap().provisional_upgraded, 0);
+    assert_eq!(canonical_ids(&db, "_entities"), ["provisional:abc"]);
 }
 
 #[test]
 fn a_dry_run_counts_what_a_real_run_writes() {
     let (db, dir) = open_db();
-    let path = write_index(&dir, two_files_with_a_local_each());
+    // `run` calls itself, from inside a closure too: neither is an edge.
+    let mut documents = two_files_with_a_local_each();
+    documents[0]
+        .occurrences
+        .extend([reference(RUN, 3), reference(RUN, 10), reference(LOGIN, 11)]);
+    // One provisional entity the index grounds, and one it can't tell apart.
+    documents.push(doc(
+        "src/util.rs",
+        vec![def(HELPER, 1, 5)],
+        vec![
+            info(HELPER, "helper"),
+            info("rust-analyzer cargo app 0.1.0 a/new().", "new"),
+            info("rust-analyzer cargo app 0.1.0 b/new().", "new"),
+        ],
+    ));
+    for name in ["helper", "new"] {
+        let provisional = json!({
+            "name": name,
+            "canonical_id": format!("provisional:{name}"),
+            "entity_type": { "code_symbol": { "lang_hint": "rust" } },
+        });
+        db.insert("_entities", provisional).unwrap();
+    }
+    let path = write_index(&dir, documents);
     let dry = ingest_scip_opts(&db, &path, IngestOptions { dry_run: true }).unwrap();
-    let real = ingest_scip(&db, &path).unwrap();
+    assert_eq!(
+        canonical_ids(&db, "_entities"),
+        ["provisional:helper", "provisional:new"]
+    );
+    assert!(db.list("_idx_files").unwrap().is_empty());
+    assert_eq!(db.graph_index_ref().unwrap().edge_count(), 0);
 
-    assert_eq!(dry.total_edges(), real.total_edges());
-    assert_eq!(dry.symbol_count, real.symbol_count);
+    let real = ingest_scip(&db, &path).unwrap();
+    let counts = |r: &IngestReport| {
+        let mut v = serde_json::to_value(r).unwrap();
+        v.as_object_mut().unwrap().remove("applied");
+        v
+    };
+    assert_eq!(counts(&dry), counts(&real));
+    assert_eq!(real.calls_edges, 1);
+    assert_eq!(
+        (real.provisional_upgraded, real.provisional_ambiguous),
+        (1, 1)
+    );
     assert_eq!(
         db.graph_index_ref().unwrap().edge_count(),
         real.total_edges()

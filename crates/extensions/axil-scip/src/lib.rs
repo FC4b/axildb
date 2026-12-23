@@ -11,18 +11,21 @@
 //!
 //! Edges emitted:
 //!   - `entity-[:defined_in]->file` (direct)
-//!   - `entity-[:references]->entity` (direct, from `SymbolInformation.relationships.is_reference`)
+//!   - `entity-[:references]->entity` (direct, from `SymbolInformation.relationships.is_reference`;
+//!     heuristic, a definition that names one of the project's types, fields or constants)
 //!   - `entity-[:implements]->entity` (direct, from `is_implementation`)
 //!   - `entity-[:type_of]->entity` (direct, from `is_type_definition`)
-//!   - `entity-[:calls]->entity` (heuristic: enclosing-range match)
+//!   - `entity-[:calls]->entity` (heuristic: a definition that names a function, method or macro)
 //!   - `file-[:imports]->file` (heuristic: `SymbolRole::Import`)
 //!
 //! Document-local symbols (`local 3`: variables, closures, …) get no entity
-//! and no edges.
+//! and no edges. Neither do references to types and values from outside the
+//! project; see [`IngestReport::skipped_references`].
 
 pub mod proto;
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -42,18 +45,51 @@ pub const EDGE_IMPORTS: &str = "imports";
 pub const TABLE_ENTITIES: &str = "_entities";
 pub const TABLE_IDX_FILES: &str = "_idx_files";
 
-/// Whether a SCIP symbol is local to its document (`local 3`).
+/// Whether a SCIP symbol can be a node of the graph.
 ///
-/// SCIP numbers these per document, so the same string names unrelated
-/// variables in different files. As a graph node it would join every file
-/// that has one, and no other document can refer to it anyway, so the ingest
-/// leaves local symbols out altogether.
-fn is_local_symbol(symbol: &str) -> bool {
-    symbol.starts_with("local ")
+/// One that is local to its document (`local 3`) can't. SCIP numbers these
+/// per document, so the same string names unrelated variables in different
+/// files. As a node it would join every file that has one, and no other
+/// document can refer to it anyway.
+///
+/// Nor can the empty symbol: an occurrence without one only highlights
+/// syntax.
+fn is_node(symbol: &str) -> bool {
+    !symbol.is_empty() && !symbol.starts_with("local ")
+}
+
+/// The edge that a definition gets to a symbol it names, or `None` if that
+/// reference stays out of the graph.
+///
+/// SCIP records that a symbol is named, not what is done with it, so the kind
+/// of symbol decides, read from its last descriptor: `f().` or `f(+1).` is a
+/// function or method and `m!` a macro. Naming one of those is taken as a call
+/// wherever it is defined, so "what uses this library function?" still works.
+/// Types and values (`T#`, `field.`) are worth an edge only inside the project
+/// (`in_project`): every file names `String` or `Option`, so as nodes they
+/// would connect everything to everything. A module (`module/`) does the same
+/// within the project, since naming it is only the path to something else that
+/// is named as well: `crate::auth::login` names the whole crate. Parameters
+/// (`(p)`) and type parameters (`[T]`) mean nothing outside the definition
+/// they belong to.
+///
+/// A name that needs other characters is quoted with backticks, inside the
+/// descriptor's own punctuation, so the last characters are always that
+/// punctuation.
+fn reference_edge(symbol: &str, in_project: bool) -> Option<&'static str> {
+    if !is_node(symbol) {
+        return None;
+    }
+    if symbol.ends_with(").") || symbol.ends_with('!') {
+        return Some(EDGE_CALLS);
+    }
+    let left_out = symbol.ends_with(['/', ')', ']']);
+    (in_project && !left_out).then_some(EDGE_REFERENCES)
 }
 
 /// Summary of an ingest run. `applied = false` indicates a dry-run.
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct IngestReport {
     pub applied: bool,
     pub indexer_name: String,
@@ -66,6 +102,10 @@ pub struct IngestReport {
     pub type_of_edges: usize,
     pub calls_edges: usize,
     pub imports_edges: usize,
+    /// References inside a definition that get no edge all the same: to local
+    /// variables, parameters and modules, and to types, fields and constants
+    /// from outside the project.
+    pub skipped_references: usize,
     /// Entities created for symbols not yet seen.
     pub entities_created: usize,
     /// Provisional entities rewritten to grounded canonical ids.
@@ -116,7 +156,10 @@ pub fn ingest_scip(db: &Axil, scip_path: &Path) -> Result<IngestReport> {
 #[derive(Debug, Clone, Default)]
 pub struct IngestOptions {
     /// When true, don't write anything. Count would-be operations and
-    /// return the report.
+    /// return the report. The passes run exactly as they do for real, down
+    /// to the ids they hand out, so that the counts match; only the writes
+    /// are left out. The counts are for this index alone: a dry run of
+    /// another one does not know what this one would have stored.
     pub dry_run: bool,
 }
 
@@ -162,10 +205,19 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     // live. This map keys `symbol_string → (document_path, display_name,
     // kind, language)`.
     let mut symbol_info: HashMap<String, SymbolMeta> = HashMap::new();
+    // The symbols this index defines: the project's own.
+    let mut in_project: HashSet<&str> = HashSet::new();
     for doc in &index.documents {
+        in_project.extend(doc.symbols.iter().map(|s| s.symbol.as_str()));
+        in_project.extend(
+            doc.occurrences
+                .iter()
+                .filter(|o| (o.symbol_roles & symbol_role::DEFINITION) != 0)
+                .map(|o| o.symbol.as_str()),
+        );
         let axil_lang = normalize_scip_language(&doc.language);
         for sym in &doc.symbols {
-            if is_local_symbol(&sym.symbol) {
+            if !is_node(&sym.symbol) {
                 continue;
             }
             symbol_info.insert(
@@ -180,6 +232,9 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
         }
     }
     for sym in &index.external_symbols {
+        if !is_node(&sym.symbol) {
+            continue;
+        }
         symbol_info.entry(sym.symbol.clone()).or_insert(SymbolMeta {
             document: None,
             display_name: sym.display_name.clone(),
@@ -194,14 +249,26 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     // rows for SCIP symbols. That way `ensure_entity_record` finds the
     // rewritten row in the cache and doesn't insert a duplicate.
     let provisional_candidates = load_provisional_entities(db)?;
-    if !opts.dry_run && !provisional_candidates.is_empty() {
-        upgrade_provisional_entities(db, &provisional_candidates, &symbol_info, &mut report)?;
-    }
+    let upgraded = if provisional_candidates.is_empty() {
+        Vec::new()
+    } else {
+        upgrade_provisional_entities(
+            db,
+            &provisional_candidates,
+            &symbol_info,
+            &mut report,
+            opts.dry_run,
+        )?
+    };
 
     // We need to create / find entity records lazily during the passes;
     // cache by canonical SCIP symbol string. Load AFTER the provisional
     // upgrade so we pick up rewritten canonical ids.
     let mut entity_cache = load_entity_cache(db)?;
+    // Already in there after a real run; a dry run left the rows as they were.
+    for (symbol, id) in upgraded {
+        entity_cache.entry(symbol).or_insert(id);
+    }
     let mut alias_seen = if opts.dry_run {
         AliasDedupe::new()
     } else {
@@ -248,12 +315,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
                 edge_buf.len(),
             );
         }
-        let file_rid = if opts.dry_run {
-            // Use a synthetic id so counts still work without writing.
-            RecordId::new()
-        } else {
-            ensure_file_record(db, &doc.relative_path, &mut file_cache)?
-        };
+        let file_rid = ensure_file_record(db, &doc.relative_path, &mut file_cache, opts.dry_run)?;
 
         // Walk occurrences once, grouping by enclosing definition.
         // Definitions on this document give us both an `entity` row and
@@ -262,78 +324,78 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
         let mut defs_in_doc: Vec<(&proto::Occurrence, RecordId)> = Vec::new();
         for occ in &doc.occurrences {
             let is_def = (occ.symbol_roles & symbol_role::DEFINITION) != 0;
-            if !is_def || is_local_symbol(&occ.symbol) {
+            if !is_def || !is_node(&occ.symbol) {
                 continue;
             }
             let def_location = scip_def_location(&doc.relative_path, occ);
-            let entity_rid = if opts.dry_run {
-                RecordId::new()
-            } else {
-                ensure_entity_record(
-                    &occ.symbol,
-                    symbol_info.get(&occ.symbol),
-                    def_location.as_ref(),
-                    &mut entity_cache,
-                    &mut alias_seen,
-                    &mut report,
-                    &mut entity_buf,
-                    &mut alias_buf,
-                )?
-            };
-            if !opts.dry_run {
-                edge_buf.push(
-                    entity_rid.clone(),
-                    EDGE_DEFINED_IN,
-                    file_rid.clone(),
-                    Confidence::Direct,
-                );
-            }
+            let entity_rid = ensure_entity_record(
+                &occ.symbol,
+                symbol_info.get(&occ.symbol),
+                def_location.as_ref(),
+                &mut entity_cache,
+                &mut alias_seen,
+                &mut report,
+                &mut entity_buf,
+                &mut alias_buf,
+            )?;
+            edge_buf.push(
+                entity_rid.clone(),
+                EDGE_DEFINED_IN,
+                file_rid.clone(),
+                Confidence::Direct,
+            );
             report.defined_in_edges += 1;
             defs_in_doc.push((occ, entity_rid));
         }
 
-        // Pass 3 (same document): `calls` edges via enclosing-range
-        // heuristic. For each non-Definition occurrence X, find the
-        // definition D whose range encloses X's range; emit `D calls X`.
+        let enclosing = EnclosingDefinitions::new(&defs_in_doc);
+
+        // Pass 3 (same document): `calls` and `references` edges via
+        // enclosing-range heuristic. For each non-Definition occurrence X,
+        // find the definition D whose range encloses X's range; emit
+        // `D calls X` or `D references X`, by what kind of symbol X is.
         for occ in &doc.occurrences {
             let roles = occ.symbol_roles;
             let is_def = (roles & symbol_role::DEFINITION) != 0;
-            if is_def || is_local_symbol(&occ.symbol) {
+            if is_def || occ.symbol.is_empty() {
                 continue;
             }
             // Skip import roles here — they drive file imports separately.
             if (roles & symbol_role::IMPORT) != 0 {
                 continue;
             }
-            let Some(caller_rid) = find_enclosing_definition(&defs_in_doc, occ) else {
+            let Some(caller_rid) = enclosing.around(occ) else {
                 continue;
             };
-            let callee_rid = if opts.dry_run {
-                RecordId::new()
-            } else {
-                ensure_entity_record(
-                    &occ.symbol,
-                    symbol_info.get(&occ.symbol),
-                    None,
-                    &mut entity_cache,
-                    &mut alias_seen,
-                    &mut report,
-                    &mut entity_buf,
-                    &mut alias_buf,
-                )?
+            let known = in_project.contains(occ.symbol.as_str());
+            let Some(edge_type) = reference_edge(&occ.symbol, known) else {
+                report.skipped_references += 1;
+                continue;
             };
-            if caller_rid == callee_rid {
+            let callee_rid = ensure_entity_record(
+                &occ.symbol,
+                symbol_info.get(&occ.symbol),
+                None,
+                &mut entity_cache,
+                &mut alias_seen,
+                &mut report,
+                &mut entity_buf,
+                &mut alias_buf,
+            )?;
+            if *caller_rid == callee_rid {
                 continue; // a definition can't "call" itself in this sense.
             }
-            if !opts.dry_run {
-                edge_buf.push(
-                    caller_rid.clone(),
-                    EDGE_CALLS,
-                    callee_rid.clone(),
-                    Confidence::Heuristic,
-                );
+            edge_buf.push(
+                caller_rid.clone(),
+                edge_type,
+                callee_rid,
+                Confidence::Heuristic,
+            );
+            if edge_type == EDGE_CALLS {
+                report.calls_edges += 1;
+            } else {
+                report.references_edges += 1;
             }
-            report.calls_edges += 1;
         }
 
         // Pass 4: file-level `imports` edges (heuristic).
@@ -356,19 +418,13 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
             if !seen_imports.insert(other_doc.to_string()) {
                 continue;
             }
-            let other_rid = if opts.dry_run {
-                RecordId::new()
-            } else {
-                ensure_file_record(db, other_doc, &mut file_cache)?
-            };
-            if !opts.dry_run {
-                edge_buf.push(
-                    file_rid.clone(),
-                    EDGE_IMPORTS,
-                    other_rid,
-                    Confidence::Heuristic,
-                );
-            }
+            let other_rid = ensure_file_record(db, other_doc, &mut file_cache, opts.dry_run)?;
+            edge_buf.push(
+                file_rid.clone(),
+                EDGE_IMPORTS,
+                other_rid,
+                Confidence::Heuristic,
+            );
             report.imports_edges += 1;
         }
     }
@@ -378,72 +434,51 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     // and apply to the symbol they're attached to.
     for doc in &index.documents {
         for sym in &doc.symbols {
-            if is_local_symbol(&sym.symbol) {
+            if !is_node(&sym.symbol) {
                 continue;
             }
-            let from_rid = if opts.dry_run {
-                RecordId::new()
-            } else {
-                ensure_entity_record(
-                    &sym.symbol,
-                    symbol_info.get(&sym.symbol),
+            let from_rid = ensure_entity_record(
+                &sym.symbol,
+                symbol_info.get(&sym.symbol),
+                None,
+                &mut entity_cache,
+                &mut alias_seen,
+                &mut report,
+                &mut entity_buf,
+                &mut alias_buf,
+            )?;
+            for rel in &sym.relationships {
+                if !is_node(&rel.symbol) {
+                    continue;
+                }
+                let to_rid = ensure_entity_record(
+                    &rel.symbol,
+                    symbol_info.get(&rel.symbol),
                     None,
                     &mut entity_cache,
                     &mut alias_seen,
                     &mut report,
                     &mut entity_buf,
                     &mut alias_buf,
-                )?
-            };
-            for rel in &sym.relationships {
-                if is_local_symbol(&rel.symbol) {
-                    continue;
-                }
-                let to_rid = if opts.dry_run {
-                    RecordId::new()
-                } else {
-                    ensure_entity_record(
-                        &rel.symbol,
-                        symbol_info.get(&rel.symbol),
-                        None,
-                        &mut entity_cache,
-                        &mut alias_seen,
-                        &mut report,
-                        &mut entity_buf,
-                        &mut alias_buf,
-                    )?
+                )?;
+                let mut relate = |edge_type| {
+                    edge_buf.push(
+                        from_rid.clone(),
+                        edge_type,
+                        to_rid.clone(),
+                        Confidence::Direct,
+                    );
                 };
                 if rel.is_reference {
-                    if !opts.dry_run {
-                        edge_buf.push(
-                            from_rid.clone(),
-                            EDGE_REFERENCES,
-                            to_rid.clone(),
-                            Confidence::Direct,
-                        );
-                    }
+                    relate(EDGE_REFERENCES);
                     report.references_edges += 1;
                 }
                 if rel.is_implementation {
-                    if !opts.dry_run {
-                        edge_buf.push(
-                            from_rid.clone(),
-                            EDGE_IMPLEMENTS,
-                            to_rid.clone(),
-                            Confidence::Direct,
-                        );
-                    }
+                    relate(EDGE_IMPLEMENTS);
                     report.implements_edges += 1;
                 }
                 if rel.is_type_definition {
-                    if !opts.dry_run {
-                        edge_buf.push(
-                            from_rid.clone(),
-                            EDGE_TYPE_OF,
-                            to_rid.clone(),
-                            Confidence::Direct,
-                        );
-                    }
+                    relate(EDGE_TYPE_OF);
                     report.type_of_edges += 1;
                 }
             }
@@ -678,14 +713,21 @@ fn display_name_from_symbol(symbol: &str) -> String {
 /// The cache must be preloaded by `load_file_cache` so the per-call
 /// `db.list` scan never reaches here on the hot path. Stub rows carry
 /// `_scip_stub: true` so the full indexer's incremental pass can
-/// distinguish them from its own writes.
+/// distinguish them from its own writes. A dry run hands out an id for the
+/// row it would create.
 fn ensure_file_record(
     db: &Axil,
     relative_path: &str,
     cache: &mut HashMap<String, RecordId>,
+    dry_run: bool,
 ) -> Result<RecordId> {
     if let Some(id) = cache.get(relative_path) {
         return Ok(id.clone());
+    }
+    if dry_run {
+        let id = RecordId::new();
+        cache.insert(relative_path.to_string(), id.clone());
+        return Ok(id);
     }
     let rec = db.insert(
         TABLE_IDX_FILES,
@@ -872,6 +914,12 @@ impl EdgeBuffer {
         // about the same triple twice. The HashSet pays for itself
         // because SCIP frequently emits the same (defined_in, calls)
         // edge from multiple occurrences in the same document.
+        //
+        // The first of them wins, so put what the index states before what
+        // was inferred from ranges: both can produce the same `references`
+        // edge, and its confidence should be the stronger one.
+        self.pending
+            .sort_by_key(|spec| matches!(spec.3, Confidence::Heuristic));
         let mut seen_in_batch: HashSet<(RecordId, &'static str, RecordId)> = HashSet::new();
         let mut deduped: Vec<(RecordId, &'static str, RecordId, Confidence)> =
             Vec::with_capacity(self.pending.len());
@@ -930,40 +978,59 @@ impl EdgeBuffer {
     }
 }
 
-/// Find the Definition occurrence in `defs_in_doc` whose range encloses
-/// `needle`'s range. Returns the entity RecordId of the enclosing def.
-/// Ties are broken by tightest enclosure (smallest byte span).
-fn find_enclosing_definition(
-    defs_in_doc: &[(&proto::Occurrence, RecordId)],
-    needle: &proto::Occurrence,
-) -> Option<RecordId> {
-    let (n_line, n_col) = first_point(&needle.range)?;
-    let mut best: Option<(&RecordId, i64)> = None;
-    for (def_occ, rid) in defs_in_doc {
+/// Finds the definition around a position in a document: the tightest one, if
+/// several enclose it, and the first in the index of those that tie.
+struct EnclosingDefinitions {
+    /// The positions where the answer changes, in order, each with the answer
+    /// from there on.
+    changes: Vec<((i32, i32), Option<RecordId>)>,
+}
+
+impl EnclosingDefinitions {
+    fn new(defs_in_doc: &[(&proto::Occurrence, RecordId)]) -> Self {
         // Prefer `enclosing_range` when the indexer supplies it; it
         // spans the full body of the definition. Otherwise fall back to
         // `range` (just the name), which will miss nested calls — that's
         // an acknowledged heuristic gap.
-        let span = if !def_occ.enclosing_range.is_empty() {
-            range_span(&def_occ.enclosing_range)
-        } else {
-            range_span(&def_occ.range)
-        };
-        let Some(((s_line, s_col), (e_line, e_col), width)) = span else {
-            continue;
-        };
-        // Is (n_line, n_col) inside [(s_line,s_col), (e_line,e_col))?
-        let after_start = (n_line, n_col) >= (s_line, s_col);
-        let before_end = (n_line, n_col) < (e_line, e_col);
-        if after_start && before_end {
-            match best {
-                None => best = Some((rid, width)),
-                Some((_, w)) if width < w => best = Some((rid, width)),
-                _ => {}
+        let mut spans: Vec<_> = defs_in_doc
+            .iter()
+            .enumerate()
+            .filter_map(|(place, (def, id))| {
+                let range = match def.enclosing_range.is_empty() {
+                    true => &def.range,
+                    false => &def.enclosing_range,
+                };
+                let (start, end, width) = range_span(range)?;
+                Some((start, end, (width, place), id))
+            })
+            .collect();
+        let mut positions: Vec<(i32, i32)> = spans.iter().flat_map(|s| [s.0, s.1]).collect();
+        positions.sort_unstable();
+        positions.dedup();
+        spans.sort_by_key(|span| span.0);
+
+        let mut coming = spans.into_iter().peekable();
+        // Those that have started, the tightest on top. One that has ended
+        // is only in the way there.
+        let mut open = BinaryHeap::new();
+        let mut changes = Vec::with_capacity(positions.len());
+        for position in positions {
+            while let Some((_, end, width, id)) = coming.next_if(|span| span.0 <= position) {
+                open.push(Reverse((width, end, id)));
             }
+            while open.peek().is_some_and(|top| top.0 .1 <= position) {
+                open.pop();
+            }
+            changes.push((position, open.peek().map(|top| top.0 .2.clone())));
         }
+        Self { changes }
     }
-    best.map(|(rid, _)| rid.clone())
+
+    fn around(&self, occurrence: &proto::Occurrence) -> Option<&RecordId> {
+        let position = first_point(&occurrence.range)?;
+        let after = self.changes.partition_point(|(from, _)| *from <= position);
+        self.changes[..after].last()?.1.as_ref()
+    }
 }
 
 fn first_point(range: &[i32]) -> Option<(i32, i32)> {
@@ -1002,13 +1069,16 @@ fn range_span(range: &[i32]) -> Option<((i32, i32), (i32, i32), i64)> {
 
 /// Rewrite provisional canonical ids into their SCIP-grounded form when
 /// `display_name + lang_hint` match exactly one SCIP symbol. Never
-/// silently merges on ambiguous matches.
+/// silently merges on ambiguous matches. Returns the symbols the rewritten
+/// rows now stand for; a dry run only works out what they would be.
 fn upgrade_provisional_entities(
     db: &Axil,
     candidates: &[ProvisionalEntity],
     symbol_info: &HashMap<String, SymbolMeta>,
     report: &mut IngestReport,
-) -> Result<()> {
+    dry_run: bool,
+) -> Result<Vec<(String, RecordId)>> {
+    let mut upgraded = Vec::new();
     // Pre-group SCIP symbols by (display_name, language) for fast lookup.
     let mut by_name_lang: HashMap<(String, Option<String>), Vec<&String>> = HashMap::new();
     for (sym_str, meta) in symbol_info {
@@ -1047,6 +1117,11 @@ fn upgrade_provisional_entities(
             continue;
         }
         let grounded = matches[0].as_str();
+        report.provisional_upgraded += 1;
+        upgraded.push((grounded.to_string(), prov.record_id.clone()));
+        if dry_run {
+            continue;
+        }
         if grounded_ids.contains(grounded) {
             db.merge_entities(&prov.old_canonical_id, grounded)?;
         } else if let Some(r) = db.get(&prov.record_id)? {
@@ -1059,9 +1134,8 @@ fn upgrade_provisional_entities(
                 db.update(&prov.record_id, Value::Object(map))?;
             }
         }
-        report.provisional_upgraded += 1;
     }
-    Ok(())
+    Ok(upgraded)
 }
 
 // ── Discovery: `axil doctor` helper ──────────────────────────────────
@@ -1173,4 +1247,121 @@ pub fn wait_for_stable(path: &Path, timeout: std::time::Duration) -> Result<bool
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_is_a_call_a_project_reference_or_nothing() {
+        const CALLS: Option<&str> = Some(EDGE_CALLS);
+        const REFERENCES: Option<&str> = Some(EDGE_REFERENCES);
+        let core = "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core";
+        // (symbol, edge when the project defines it, edge when it doesn't)
+        for (symbol, inside, outside) in [
+            ("rust-analyzer cargo app 0.1.0 auth/login().", CALLS, CALLS),
+            (
+                "scip-typescript npm app 1.0.0 src/`a.ts`/f(+1).",
+                CALLS,
+                CALLS,
+            ),
+            (
+                "scip-python python app 1.0 `app.auth`/User#login().",
+                CALLS,
+                CALLS,
+            ),
+            (
+                &format!("{core} result/impl#[`Result<T, E>`]unwrap()."),
+                CALLS,
+                CALLS,
+            ),
+            (&format!("{core} macros/assert_eq!"), CALLS, CALLS),
+            ("rust-analyzer cargo app 0.1.0 user/User#", REFERENCES, None),
+            (&format!("{core} option/Option#Some#"), REFERENCES, None),
+            (
+                "rust-analyzer cargo app 0.1.0 user/User#id.",
+                REFERENCES,
+                None,
+            ),
+            // A field, whatever its quoted name looks like.
+            (
+                "scip-typescript npm app 1.0.0 src/`a.ts`/T#`f()`.",
+                REFERENCES,
+                None,
+            ),
+            (
+                "scip-typescript npm app 1.0.0 src/`a.ts`/T#`f().`.",
+                REFERENCES,
+                None,
+            ),
+            ("rust-analyzer cargo app 0.1.0 crate/", None, None),
+            (&format!("{core} macros/builtin/test:"), REFERENCES, None),
+            (
+                "scip-python python app 1.0 `app.auth`/login().(user)",
+                None,
+                None,
+            ),
+            ("rust-analyzer cargo app 0.1.0 id/Id#[T]", None, None),
+            ("local 3", None, None),
+            ("local f().", None, None),
+            ("", None, None),
+        ] {
+            assert_eq!(reference_edge(symbol, true), inside, "inside: {symbol}");
+            assert_eq!(reference_edge(symbol, false), outside, "outside: {symbol}");
+        }
+    }
+
+    #[test]
+    fn the_enclosing_definition_is_the_tightest_and_then_the_first() {
+        let mut state = 7u64;
+        let mut below = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % n) as i32
+        };
+        for _ in 0..300 {
+            let definitions: Vec<proto::Occurrence> = (0..below(7))
+                .map(|_| {
+                    let (line, column) = (below(6), below(4));
+                    let range = match below(3) {
+                        0 => vec![line, column, column + below(4)],
+                        1 => vec![line, column, line + below(4), below(4)],
+                        _ => vec![],
+                    };
+                    let mut definition = proto::Occurrence::default();
+                    match below(2) {
+                        0 => definition.range = range,
+                        _ => definition.enclosing_range = range,
+                    }
+                    definition
+                })
+                .collect();
+            let definitions: Vec<(&proto::Occurrence, RecordId)> =
+                definitions.iter().map(|d| (d, RecordId::new())).collect();
+            let enclosing = EnclosingDefinitions::new(&definitions);
+            for line in 0..10 {
+                for column in 0..8 {
+                    let mut expected: Option<(i64, &RecordId)> = None;
+                    for (definition, id) in &definitions {
+                        let span = range_span(&definition.enclosing_range)
+                            .or_else(|| range_span(&definition.range));
+                        let Some((start, end, width)) = span else {
+                            continue;
+                        };
+                        let encloses = start <= (line, column) && (line, column) < end;
+                        if encloses && expected.is_none_or(|(tightest, _)| width < tightest) {
+                            expected = Some((width, id));
+                        }
+                    }
+                    let needle = proto::Occurrence {
+                        range: vec![line, column, column + 1],
+                        ..Default::default()
+                    };
+                    assert_eq!(enclosing.around(&needle), expected.map(|(_, id)| id));
+                }
+            }
+        }
+    }
 }

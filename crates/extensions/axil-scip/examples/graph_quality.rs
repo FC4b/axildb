@@ -14,8 +14,14 @@
 //!   cargo run --release -p axil-scip --example graph_quality -- --db <memory.axil>
 //!
 //! `--db` copies the database into a temporary directory and reads the copy,
-//! so the source is never opened. On Windows the copy fails while another
-//! process holds the file; run it again.
+//! so the source is never opened. It stops if another process has the files
+//! open (on Windows) or changed one while they were being copied, because the
+//! records and the edges would then be from different moments; run it again.
+//! Let nothing else write to the database meanwhile: a writer that is between
+//! its two files for as long as the copy takes goes unnoticed.
+//!
+//! A symbol counts as the project's own if a stored edge says where it is
+//! defined. The few that an index lists without a definition count as external.
 //!
 //! Prints one JSON object on stdout; progress goes to stderr.
 
@@ -63,7 +69,7 @@ fn kind(symbol: &str) -> &'static str {
 fn proposed(kind: &str, in_project: bool) -> &'static str {
     match (kind, in_project) {
         ("function" | "macro", _) => "calls",
-        ("type" | "term" | "namespace" | "meta" | "other", true) => "references",
+        ("type" | "term" | "meta" | "other", true) => "references",
         _ => "dropped",
     }
 }
@@ -102,9 +108,11 @@ fn open(path: &Path) -> Axil {
 }
 
 /// Live and total bytes of every table in the graph file. The database must
-/// be closed: redb gives a file to one handle at a time.
+/// be closed: redb gives a file to one handle at a time. Call it before
+/// [`open`], which builds the adjacency tables a store may not have yet.
 fn storage(db_path: &Path) -> Value {
     let path = companion_path(db_path, ".graph");
+    let file = std::fs::metadata(&path).expect("metadata").len();
     let db = Database::open(&path).expect("open graph file");
     let txn = db.begin_read().expect("begin read");
     let mut tables = serde_json::Map::new();
@@ -131,7 +139,6 @@ fn storage(db_path: &Path) -> Value {
             .and_then(|t| Ok(t.stats()?));
         add(name, stats.expect("table stats"));
     }
-    let file = std::fs::metadata(&path).expect("metadata").len();
     json!({ "live_mb": mb(live), "file_mb": mb(file), "tables": tables })
 }
 
@@ -180,7 +187,7 @@ fn graph(db: &Axil) -> Value {
 
     let mut by_type: BTreeMap<String, u64> = BTreeMap::new();
     let mut degree: HashMap<String, u64> = HashMap::new();
-    let mut file_of: HashMap<String, String> = HashMap::new();
+    let mut files_of: HashMap<String, HashSet<String>> = HashMap::new();
     let mut calls: Vec<(String, String)> = Vec::new();
     for from in sources {
         for e in gi.edges(from, None, Direction::Out).expect("edges") {
@@ -189,7 +196,7 @@ fn graph(db: &Axil) -> Value {
             *degree.entry(to.clone()).or_default() += 1;
             match e.edge_type.as_str() {
                 EDGE_DEFINED_IN => {
-                    file_of.entry(from).or_insert(to);
+                    files_of.entry(from).or_default().insert(to);
                 }
                 EDGE_CALLS => calls.push((from, to)),
                 _ => {}
@@ -208,9 +215,9 @@ fn graph(db: &Axil) -> Value {
     let mut locals: HashMap<&str, (u64, HashSet<&str>)> = HashMap::new();
     for (from, to) in &calls {
         let k = kind(symbols.get(to).map_or("", String::as_str));
-        // SCIP gives every symbol the index defines a Definition occurrence,
+        // SCIP gives a symbol the index defines a Definition occurrence,
         // which the ingest turns into a `defined_in` edge.
-        let in_project = file_of.contains_key(to);
+        let in_project = files_of.contains_key(to);
         *targets.entry(k).or_default() += 1;
         *scopes
             .entry(if in_project { "project" } else { "external" })
@@ -221,8 +228,10 @@ fn graph(db: &Axil) -> Value {
         if k == "local" {
             let entry = locals.entry(to).or_default();
             entry.0 += 1;
-            if let Some(file) = file_of.get(from) {
-                entry.1.insert(file);
+            // A caller several files define (another shared local) doesn't
+            // say which of them this call is in, so it is no evidence.
+            if let Some(files) = files_of.get(from).filter(|f| f.len() == 1) {
+                entry.1.extend(files.iter().map(String::as_str));
             }
         }
     }
@@ -263,6 +272,31 @@ fn graph(db: &Axil) -> Value {
     })
 }
 
+/// Copy the database and its graph file to `to`, or say why the copy can't be
+/// trusted.
+fn copy_database(from: &Path, to: &Path) -> Result<(), String> {
+    let files = [
+        (from.to_path_buf(), to.to_path_buf()),
+        (companion_path(from, ".graph"), companion_path(to, ".graph")),
+    ];
+    let state = || -> std::io::Result<Vec<_>> {
+        files
+            .iter()
+            .map(|(f, _)| std::fs::metadata(f).and_then(|m| Ok((m.len(), m.modified()?))))
+            .collect()
+    };
+    let before = state().map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    for (f, t) in &files {
+        eprintln!("copying {}", f.display());
+        std::fs::copy(f, t)
+            .map_err(|e| format!("cannot copy {}: {e} (is axil running?)", f.display()))?;
+    }
+    if state().map_err(|e| e.to_string())? != before {
+        return Err("the database changed while it was being copied".into());
+    }
+    Ok(())
+}
+
 fn usage() -> ! {
     eprintln!("usage: graph_quality --fresh <index.scip>... | --db <memory.axil>");
     std::process::exit(2);
@@ -297,27 +331,17 @@ fn main() {
             out["ingests"] = ingests.into();
         }
         "--db" if paths.len() == 1 => {
-            for (from, to) in [
-                (paths[0].clone(), db_path.clone()),
-                (
-                    companion_path(&paths[0], ".graph"),
-                    companion_path(&db_path, ".graph"),
-                ),
-            ] {
-                eprintln!("copying {}", from.display());
-                if let Err(e) = std::fs::copy(&from, &to) {
-                    eprintln!("cannot copy {}: {e} (is axil running?)", from.display());
-                    std::process::exit(1);
-                }
+            if let Err(e) = copy_database(&paths[0], &db_path) {
+                eprintln!("{e}; run it again");
+                // `exit` runs no destructors, and what was copied is large.
+                drop(dir);
+                std::process::exit(1);
             }
         }
         _ => usage(),
     }
-    {
-        let db = open(&db_path);
-        eprintln!("reading the graph");
-        out["graph"] = graph(&db);
-    }
     out["storage"] = storage(&db_path);
+    eprintln!("reading the graph");
+    out["graph"] = graph(&open(&db_path));
     println!("{}", serde_json::to_string_pretty(&out).expect("json"));
 }

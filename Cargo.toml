@@ -119,7 +119,7 @@ axil-fts = { path = "crates/engines/axil-fts", version = "2.1.4" }
 axil-timeseries = { path = "crates/engines/axil-timeseries", version = "2.1.4" }
 axil-memory = { path = "crates/extensions/axil-memory", version = "2.2.0" }
 axil-indexer = { path = "crates/extensions/axil-indexer", version = "3.0.0" }
-axil-scip = { path = "crates/extensions/axil-scip", version = "2.1.4" }
+axil-scip = { path = "crates/extensions/axil-scip", version = "3.0.0" }
 axil-docs = { path = "crates/extensions/axil-docs", version = "2.1.4" }
 axil-checkpoint = { path = "crates/extensions/axil-checkpoint", version = "2.1.4" }
 axil-decide = { path = "crates/extensions/axil-decide", version = "0.1.0" }

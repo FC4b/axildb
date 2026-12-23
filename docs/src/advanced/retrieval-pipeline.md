@@ -365,6 +365,12 @@ types include the SCIP set (`defined_in`, `references`, `calls`,
 `implements`, `type_of`, `imports`) plus memory-domain edges (`mentions`,
 `supersedes`, `documents`, `session_checkpoint_for`).
 
+`calls` leads to functions, methods and macros, including a dependency's.
+`references` leads to the types, fields and constants of the project itself.
+A dependency's types and values get no edge, and neither do modules, local
+variables and parameters: `String` or `crate` as a node would connect every
+file to every other.
+
 For code recall specifically, `--trace-graph` on `code-search`,
 `recall-for-file`, and `recall-for-entity` walks SCIP edges from the
 proxy hits via the `canonical_id` bridge — surfacing callers/callees of
