@@ -113,9 +113,10 @@ If no explicit checkpoint was written, boot **derives** one from the
 latest session's `summary`, `status`, `files_touched`, and unresolved
 errors, and labels it as derived so the agent knows the difference.
 There is also a freshness rule: a stored checkpoint is treated as stale
-once a *newer* session exists that never wrote its own checkpoint, so
-boot falls back to deriving from the newer session rather than replaying
-an unrelated one.
+once a session that *began* after it was written has been recorded, so
+boot falls back to deriving from the latest session rather than replaying
+unrelated work. Closing the session that wrote the checkpoint does not
+make it stale.
 
 End to end, a multi-hour session's history reaches the next session as a
 handful of structured lines instead of a re-grep of the whole repo. See

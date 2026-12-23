@@ -39,7 +39,7 @@ mod extension;
 
 pub use extension::CheckpointExtension;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -542,19 +542,17 @@ fn resolve_record_reference(db: &Axil, id: &str) -> Option<String> {
 /// fall back to a derived one. Used by [`CheckpointExtension::boot_block`]
 /// and any MCP/CLI read paths.
 ///
-/// **Freshness rule:** a stored checkpoint is stale once a session newer
-/// than the checkpoint itself exists — the next agent started fresh work
-/// without writing a checkpoint for it, so replaying the prior session's
-/// "Resume Here" would point at unrelated context. We compare
-/// `created_at` rather than session ids so two rows landing in the
-/// same second can't make freshness order-dependent.
+/// **Freshness rule:** a stored checkpoint is stale once a session that
+/// began after it was written has a row — the next agent started fresh
+/// work without writing a checkpoint for it, so replaying the prior
+/// session's "Resume Here" would point at unrelated context. When a row
+/// was written says nothing: a session's row can be written at its close,
+/// after its own checkpoint (see [`session_began`]).
 pub fn current_checkpoint(db: &Axil) -> Option<(Checkpoint, Source)> {
-    let latest_session = latest_session_record(db);
     if let Ok(Some(row)) = latest_checkpoint(db) {
-        let stale = latest_session
-            .as_ref()
-            .map(|s| s.created_at > row.created_at)
-            .unwrap_or(false);
+        let stale = db
+            .list(TABLE_SESSIONS)
+            .is_ok_and(|rows| rows.iter().any(|s| session_began(s) > row.created_at));
         if !stale {
             if let Ok(h) = serde_json::from_value::<Checkpoint>(row.data.clone()) {
                 if !h.is_empty() {
@@ -566,12 +564,14 @@ pub fn current_checkpoint(db: &Axil) -> Option<(Checkpoint, Source)> {
     derive_checkpoint_from_session(db).map(|h| (h, Source::Derived))
 }
 
-/// Fetch the most-recent session row, for staleness comparisons.
-fn latest_session_record(db: &Axil) -> Option<Record> {
-    db.list(TABLE_SESSIONS)
-        .ok()?
-        .into_iter()
-        .max_by_key(|r| r.created_at)
+/// When the session a `_sessions` row describes began: its `started_at`,
+/// or, for a row without one, when the row was written.
+fn session_began(row: &Record) -> DateTime<Utc> {
+    row.data
+        .get("started_at")
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map_or(row.created_at, |t| t.with_timezone(&Utc))
 }
 
 /// How `current_checkpoint` produced the returned [`Checkpoint`] — explicit
@@ -792,6 +792,55 @@ mod tests {
             "derived checkpoint must reflect the newer session's summary, \
              not the stale checkpoint's text",
         );
+    }
+
+    /// The hook writes a session's `_sessions` row when the session closes,
+    /// so the row of the session that wrote a checkpoint is always created
+    /// after it.
+    #[test]
+    fn a_sessions_own_closing_row_does_not_hide_its_checkpoint() {
+        let (db, _dir) = temp_db();
+        let started_at = Utc::now().to_rfc3339();
+        let h = Checkpoint::from_value(json!({"goal": "replay me"})).unwrap();
+        snapshot(&db, &h).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        db.insert(
+            TABLE_SESSIONS,
+            json!({"session": "s1", "files_changed": ["a.rs"], "started_at": started_at}),
+        )
+        .unwrap();
+
+        let (got, src) = current_checkpoint(&db).expect("must have current checkpoint");
+        assert_eq!(src, Source::Stored);
+        assert_eq!(got.goal.as_deref(), Some("replay me"));
+    }
+
+    /// The other side of the rule: a session that began after the
+    /// checkpoint and closed without writing one is newer work.
+    #[test]
+    fn a_session_begun_after_the_checkpoint_hides_it() {
+        let (db, _dir) = temp_db();
+        let h = Checkpoint::from_value(json!({"goal": "earlier work"})).unwrap();
+        snapshot(&db, &h).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        db.insert(
+            TABLE_SESSIONS,
+            json!({
+                "session": "s2",
+                "summary": "later work",
+                "started_at": Utc::now().to_rfc3339(),
+            }),
+        )
+        .unwrap();
+        // A session that began earlier and closed last changes nothing.
+        db.insert(
+            TABLE_SESSIONS,
+            json!({"session": "s0", "summary": "older", "started_at": "2026-01-01T00:00:00Z"}),
+        )
+        .unwrap();
+
+        let (_, src) = current_checkpoint(&db).expect("must have current checkpoint");
+        assert_eq!(src, Source::Derived);
     }
 
     #[test]
