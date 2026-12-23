@@ -112,11 +112,10 @@ axil boot --boot-format narrative  # plain-text narrative (Resume Here first)
 If no explicit checkpoint was written, boot **derives** one from the
 latest session's `summary`, `status`, `files_touched`, and unresolved
 errors, and labels it as derived so the agent knows the difference.
-There is also a freshness rule: a stored checkpoint is treated as stale
-once a session that *began* after it was written has been recorded, so
-boot falls back to deriving from the latest session rather than replaying
-unrelated work. Closing the session that wrote the checkpoint does not
-make it stale.
+A stored checkpoint is replayed until a newer one replaces it, with the
+time it was written. When a session's hooks have recorded file edits
+after that time, the block says so, and the agent should check the
+current code before following it.
 
 End to end, a multi-hour session's history reaches the next session as a
 handful of structured lines instead of a re-grep of the whole repo. See
