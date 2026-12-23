@@ -16,6 +16,9 @@
 //!   - `entity-[:type_of]->entity` (direct, from `is_type_definition`)
 //!   - `entity-[:calls]->entity` (heuristic: enclosing-range match)
 //!   - `file-[:imports]->file` (heuristic: `SymbolRole::Import`)
+//!
+//! Document-local symbols (`local 3`: variables, closures, …) get no entity
+//! and no edges.
 
 pub mod proto;
 
@@ -38,6 +41,16 @@ pub const EDGE_IMPORTS: &str = "imports";
 
 pub const TABLE_ENTITIES: &str = "_entities";
 pub const TABLE_IDX_FILES: &str = "_idx_files";
+
+/// Whether a SCIP symbol is local to its document (`local 3`).
+///
+/// SCIP numbers these per document, so the same string names unrelated
+/// variables in different files. As a graph node it would join every file
+/// that has one, and no other document can refer to it anyway, so the ingest
+/// leaves local symbols out altogether.
+fn is_local_symbol(symbol: &str) -> bool {
+    symbol.starts_with("local ")
+}
 
 /// Summary of an ingest run. `applied = false` indicates a dry-run.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -152,6 +165,9 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     for doc in &index.documents {
         let axil_lang = normalize_scip_language(&doc.language);
         for sym in &doc.symbols {
+            if is_local_symbol(&sym.symbol) {
+                continue;
+            }
             symbol_info.insert(
                 sym.symbol.clone(),
                 SymbolMeta {
@@ -241,11 +257,12 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
 
         // Walk occurrences once, grouping by enclosing definition.
         // Definitions on this document give us both an `entity` row and
-        // a `defined_in` edge to the file.
+        // a `defined_in` edge to the file. Local ones are left out here too,
+        // so a call inside a closure is credited to the function around it.
         let mut defs_in_doc: Vec<(&proto::Occurrence, RecordId)> = Vec::new();
         for occ in &doc.occurrences {
             let is_def = (occ.symbol_roles & symbol_role::DEFINITION) != 0;
-            if !is_def {
+            if !is_def || is_local_symbol(&occ.symbol) {
                 continue;
             }
             let def_location = scip_def_location(&doc.relative_path, occ);
@@ -281,7 +298,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
         for occ in &doc.occurrences {
             let roles = occ.symbol_roles;
             let is_def = (roles & symbol_role::DEFINITION) != 0;
-            if is_def {
+            if is_def || is_local_symbol(&occ.symbol) {
                 continue;
             }
             // Skip import roles here — they drive file imports separately.
@@ -361,6 +378,9 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     // and apply to the symbol they're attached to.
     for doc in &index.documents {
         for sym in &doc.symbols {
+            if is_local_symbol(&sym.symbol) {
+                continue;
+            }
             let from_rid = if opts.dry_run {
                 RecordId::new()
             } else {
@@ -376,6 +396,9 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
                 )?
             };
             for rel in &sym.relationships {
+                if is_local_symbol(&rel.symbol) {
+                    continue;
+                }
                 let to_rid = if opts.dry_run {
                     RecordId::new()
                 } else {
