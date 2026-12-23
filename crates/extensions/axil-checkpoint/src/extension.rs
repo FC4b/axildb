@@ -16,8 +16,8 @@ use axil_core::{
 use serde_json::{json, Value};
 
 use crate::{
-    current_checkpoint, render_resume_block, write_for_session, write_with_active_session, Checkpoint,
-    CheckpointError, CheckpointKind, Source,
+    age_note, current_checkpoint, render_resume_block, write_for_session,
+    write_with_active_session, Checkpoint, CheckpointError, CheckpointKind, Source,
 };
 
 /// `axil-checkpoint` as an Axil Extension.
@@ -120,12 +120,13 @@ impl Extension for CheckpointExtension {
     fn boot_block(&self, db: &Axil) -> Option<String> {
         let (checkpoint, source) = current_checkpoint(db)?;
         let body = render_resume_block(db, &checkpoint)?;
-        // Tag the source so the agent knows whether the prior session
-        // actually wrote a checkpoint or we're guessing from leftovers.
-        Some(if source == Source::Derived {
-            format!("{body}- _(source: derived — no explicit checkpoint stored)_\n")
-        } else {
-            body
+        // A stored checkpoint says how old it is; a derived one says that
+        // nothing was stored and this is a guess from leftovers.
+        Some(match source {
+            Source::Stored => format!("{body}{}", age_note(db).unwrap_or_default()),
+            Source::Derived => {
+                format!("{body}- _(source: derived — no explicit checkpoint stored)_\n")
+            }
         })
     }
 
@@ -294,7 +295,10 @@ fn handle_show(db: &Axil) -> CliOutput {
 fn handle_show_mcp(db: &Axil) -> Value {
     match current_checkpoint(db) {
         Some((checkpoint, source)) => {
-            let block = render_resume_block(db, &checkpoint).unwrap_or_default();
+            let mut block = render_resume_block(db, &checkpoint).unwrap_or_default();
+            if source == Source::Stored {
+                block.push_str(&age_note(db).unwrap_or_default());
+            }
             json!({
                 "source": source.as_str(),
                 "checkpoint": checkpoint,
