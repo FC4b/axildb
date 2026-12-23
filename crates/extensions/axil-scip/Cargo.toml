@@ -18,3 +18,4 @@ prost = "0.13"
 [dev-dependencies]
 tempfile = { workspace = true }
 prost = "0.13"
+redb = { workspace = true }

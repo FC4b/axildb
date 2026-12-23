@@ -432,6 +432,7 @@ dependencies = [
  "axil-graph",
  "chrono",
  "prost",
+ "redb",
  "serde",
  "serde_json",
  "tempfile",

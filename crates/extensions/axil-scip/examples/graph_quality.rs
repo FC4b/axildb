@@ -1,0 +1,323 @@
+//! What the SCIP-derived code graph actually holds.
+//!
+//! Edge counts alone don't show whether the graph is any good: a `calls` edge
+//! to `String`, or to a node that several files' unrelated local variables
+//! share, counts the same as a real call. This reports what the edges point
+//! at, how many entities are really document-local symbols, which nodes are
+//! hubs, and how many bytes each table of the graph file stores.
+//!
+//! Usage:
+//!   # a fresh ingest into an empty database: what today's code produces
+//!   cargo run --release -p axil-scip --example graph_quality -- --fresh <index.scip>...
+//!
+//!   # an existing database: what is in there now, old edges included
+//!   cargo run --release -p axil-scip --example graph_quality -- --db <memory.axil>
+//!
+//! `--db` copies the database into a temporary directory and reads the copy,
+//! so the source is never opened. On Windows the copy fails while another
+//! process holds the file; run it again.
+//!
+//! Prints one JSON object on stdout; progress goes to stderr.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use axil_core::{companion_path, Axil, Direction, RecordId};
+use axil_graph::AxilBuilderGraphExt;
+use axil_scip::{ingest_scip, EDGE_CALLS, EDGE_DEFINED_IN, TABLE_ENTITIES};
+use redb::{Database, MultimapTableHandle, ReadableDatabase, ReadableTableMetadata, TableHandle};
+use serde_json::{json, Value};
+
+const HUBS: usize = 10;
+
+/// The kind of thing a SCIP symbol names, from its last descriptor.
+///
+/// Kept apart from the ingest's own classification on purpose: a probe that
+/// shares code with what it measures can't catch that code being wrong.
+fn kind(symbol: &str) -> &'static str {
+    if symbol.starts_with("local ") {
+        "local"
+    } else if symbol.starts_with("provisional:") {
+        "provisional"
+    } else if symbol.ends_with(").") {
+        // A term whose name ends in `)` is backtick-escaped, so this is
+        // always a method descriptor: `name().` or `name(+1).`.
+        "function"
+    } else {
+        match symbol.chars().last() {
+            Some('!') => "macro",
+            Some('#') => "type",
+            Some('.') => "term",
+            Some('/') => "namespace",
+            Some(':') => "meta",
+            Some(']') => "type_parameter",
+            Some(')') => "parameter",
+            _ => "other",
+        }
+    }
+}
+
+/// What a kind would become if `calls` meant only calls: a call, a reference
+/// worth keeping when it stays inside the project, or nothing.
+fn proposed(kind: &str, in_project: bool) -> &'static str {
+    match (kind, in_project) {
+        ("function" | "macro", _) => "calls",
+        ("type" | "term" | "namespace" | "meta" | "other", true) => "references",
+        _ => "dropped",
+    }
+}
+
+fn mb(bytes: u64) -> f64 {
+    (bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0
+}
+
+fn pct(part: u64, whole: u64) -> f64 {
+    if whole == 0 {
+        return 0.0;
+    }
+    (part as f64 / whole as f64 * 1000.0).round() / 10.0
+}
+
+/// `{name: {edges, percent}}`, for a breakdown of `whole`.
+fn shares(counts: &BTreeMap<&str, u64>, whole: u64) -> Value {
+    counts
+        .iter()
+        .map(|(k, n)| {
+            (
+                k.to_string(),
+                json!({ "edges": n, "percent": pct(*n, whole) }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn open(path: &Path) -> Axil {
+    Axil::open(path)
+        .with_graph_engine()
+        .expect("open graph store")
+        .build()
+        .expect("open database")
+}
+
+/// Live and total bytes of every table in the graph file. The database must
+/// be closed: redb gives a file to one handle at a time.
+fn storage(db_path: &Path) -> Value {
+    let path = companion_path(db_path, ".graph");
+    let db = Database::open(&path).expect("open graph file");
+    let txn = db.begin_read().expect("begin read");
+    let mut tables = serde_json::Map::new();
+    let mut live = 0;
+    let mut add = |name: String, stats: redb::TableStats| {
+        live += stats.stored_bytes();
+        tables.insert(
+            name,
+            json!({
+                "live_mb": mb(stats.stored_bytes()),
+                "fragmented_mb": mb(stats.fragmented_bytes()),
+            }),
+        );
+    };
+    for t in txn.list_tables().expect("list tables") {
+        let name = t.name().to_string();
+        let stats = txn.open_untyped_table(t).and_then(|t| Ok(t.stats()?));
+        add(name, stats.expect("table stats"));
+    }
+    for t in txn.list_multimap_tables().expect("list multimap tables") {
+        let name = t.name().to_string();
+        let stats = txn
+            .open_untyped_multimap_table(t)
+            .and_then(|t| Ok(t.stats()?));
+        add(name, stats.expect("table stats"));
+    }
+    let file = std::fs::metadata(&path).expect("metadata").len();
+    json!({ "live_mb": mb(live), "file_mb": mb(file), "tables": tables })
+}
+
+/// A name for a node that isn't a symbol: its table, and its path if it has one.
+fn label(db: &Axil, id: &str) -> String {
+    let record = RecordId::from_string(id)
+        .ok()
+        .and_then(|id| db.get(&id).ok().flatten());
+    match record {
+        Some(r) => match r.data.get("path").and_then(Value::as_str) {
+            Some(path) => format!("{}: {path}", r.table),
+            None => format!("{}: {id}", r.table),
+        },
+        None => id.to_string(),
+    }
+}
+
+fn graph(db: &Axil) -> Value {
+    let gi = db.graph_index_ref().expect("graph index");
+    let mut symbols: HashMap<String, String> = HashMap::new();
+    for r in db.list(TABLE_ENTITIES).expect("list entities") {
+        if let Some(cid) = r.data.get("canonical_id").and_then(Value::as_str) {
+            symbols.insert(r.id.to_string(), cid.to_string());
+        }
+    }
+    let local_aliases = db
+        .list(axil_core::SCIP_ALIAS_TABLE)
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| {
+            r.data
+                .get("canonical_id")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.starts_with("local "))
+        })
+        .count();
+
+    let mut sources: Vec<_> = gi
+        .all_edge_ids()
+        .expect("list edges")
+        .into_iter()
+        .map(|(_, from, _)| from)
+        .collect();
+    sources.sort();
+    sources.dedup();
+
+    let mut by_type: BTreeMap<String, u64> = BTreeMap::new();
+    let mut degree: HashMap<String, u64> = HashMap::new();
+    let mut file_of: HashMap<String, String> = HashMap::new();
+    let mut calls: Vec<(String, String)> = Vec::new();
+    for from in sources {
+        for e in gi.edges(from, None, Direction::Out).expect("edges") {
+            let (from, to) = (e.from.to_string(), e.to.to_string());
+            *degree.entry(from.clone()).or_default() += 1;
+            *degree.entry(to.clone()).or_default() += 1;
+            match e.edge_type.as_str() {
+                EDGE_DEFINED_IN => {
+                    file_of.entry(from).or_insert(to);
+                }
+                EDGE_CALLS => calls.push((from, to)),
+                _ => {}
+            }
+            *by_type.entry(e.edge_type).or_default() += 1;
+        }
+    }
+
+    let total = calls.len() as u64;
+    let mut targets: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut scopes: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut verdicts: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut from_local = 0u64;
+    let mut project_calls = 0u64;
+    // Per local-variable node: its callers' count and the files they are in.
+    let mut locals: HashMap<&str, (u64, HashSet<&str>)> = HashMap::new();
+    for (from, to) in &calls {
+        let k = kind(symbols.get(to).map_or("", String::as_str));
+        // SCIP gives every symbol the index defines a Definition occurrence,
+        // which the ingest turns into a `defined_in` edge.
+        let in_project = file_of.contains_key(to);
+        *targets.entry(k).or_default() += 1;
+        *scopes
+            .entry(if in_project { "project" } else { "external" })
+            .or_default() += 1;
+        *verdicts.entry(proposed(k, in_project)).or_default() += 1;
+        project_calls += u64::from(in_project && matches!(k, "function" | "macro"));
+        from_local += u64::from(symbols.get(from).is_some_and(|s| kind(s) == "local"));
+        if k == "local" {
+            let entry = locals.entry(to).or_default();
+            entry.0 += 1;
+            if let Some(file) = file_of.get(from) {
+                entry.1.insert(file);
+            }
+        }
+    }
+    let shared: Vec<_> = locals.values().filter(|(_, f)| f.len() > 1).collect();
+
+    let mut hubs: Vec<_> = degree.into_iter().collect();
+    hubs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let hubs: Vec<Value> = hubs
+        .iter()
+        .take(HUBS)
+        .map(|(id, n)| {
+            let name = symbols.get(id).cloned().unwrap_or_else(|| label(db, id));
+            json!({ "degree": n, "node": name })
+        })
+        .collect();
+
+    json!({
+        "edges": by_type.values().sum::<u64>(),
+        "edges_by_type": by_type,
+        "entities": symbols.len(),
+        "local_entities": symbols.values().filter(|s| kind(s) == "local").count(),
+        "local_aliases": local_aliases,
+        "calls": {
+            "total": total,
+            "by_target_kind": shares(&targets, total),
+            "by_target_scope": shares(&scopes, total),
+            "to_project_function_or_macro": { "edges": project_calls, "percent": pct(project_calls, total) },
+            "credited_to_a_local": { "edges": from_local, "percent": pct(from_local, total) },
+            "if_calls_meant_calls": shares(&verdicts, total),
+        },
+        "local_nodes_called": {
+            "nodes": locals.len(),
+            "shared_by_several_files": shared.len(),
+            "edges_to_shared": shared.iter().map(|(n, _)| n).sum::<u64>(),
+            "most_files_sharing_one": shared.iter().map(|(_, f)| f.len()).max().unwrap_or(0),
+        },
+        "hubs": hubs,
+    })
+}
+
+fn usage() -> ! {
+    eprintln!("usage: graph_quality --fresh <index.scip>... | --db <memory.axil>");
+    std::process::exit(2);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (mode, paths) = args.split_first().unwrap_or_else(|| usage());
+    let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    if paths.is_empty() {
+        usage();
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db_path = dir.path().join("probe.axil");
+
+    let mut out = json!({ "mode": mode.trim_start_matches('-') });
+    match mode.as_str() {
+        "--fresh" => {
+            let db = open(&db_path);
+            let mut ingests = Vec::new();
+            for p in &paths {
+                eprintln!("ingesting {}", p.display());
+                let start = Instant::now();
+                let report = ingest_scip(&db, p).expect("ingest");
+                ingests.push(json!({
+                    "input": p.file_name().map(|n| n.to_string_lossy()),
+                    "input_bytes": std::fs::metadata(p).expect("metadata").len(),
+                    "seconds": (start.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                    "report": report,
+                }));
+            }
+            out["ingests"] = ingests.into();
+        }
+        "--db" if paths.len() == 1 => {
+            for (from, to) in [
+                (paths[0].clone(), db_path.clone()),
+                (
+                    companion_path(&paths[0], ".graph"),
+                    companion_path(&db_path, ".graph"),
+                ),
+            ] {
+                eprintln!("copying {}", from.display());
+                if let Err(e) = std::fs::copy(&from, &to) {
+                    eprintln!("cannot copy {}: {e} (is axil running?)", from.display());
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => usage(),
+    }
+    {
+        let db = open(&db_path);
+        eprintln!("reading the graph");
+        out["graph"] = graph(&db);
+    }
+    out["storage"] = storage(&db_path);
+    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+}
