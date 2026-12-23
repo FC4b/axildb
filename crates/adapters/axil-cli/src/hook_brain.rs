@@ -1046,6 +1046,14 @@ impl SessionFiles {
             .unwrap_or_default()
     }
 
+    /// When this session's first event ran.
+    fn started_at(&self) -> Option<String> {
+        std::fs::read_to_string(self.path("started"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     /// A line-count mark into the manifest (`turn`, `flushed`).
     fn mark(&self, name: &str) -> usize {
         std::fs::read_to_string(self.path(name))
@@ -1093,6 +1101,7 @@ impl HookCtx {
     }
 
     fn dispatch(&self) -> Result<()> {
+        self.note_session_start();
         match self.event.kind {
             EventKind::UserPrompt => self.on_user_prompt(),
             EventKind::SessionStart => {
@@ -1119,6 +1128,16 @@ impl HookCtx {
             EventKind::PostTool => self.on_post_tool(),
             EventKind::Stop => self.on_stop(),
             EventKind::SessionEnd => self.on_session_end(),
+        }
+    }
+
+    /// Note when this session's state began, at its first event whichever
+    /// that is: not every install sends a session start. The `_sessions` row
+    /// carries it, which tells a session's own closing row from newer work.
+    fn note_session_start(&self) {
+        let path = self.sfile("started");
+        if !path.exists() {
+            let _ = std::fs::write(path, now_iso());
         }
     }
 
@@ -1529,6 +1548,7 @@ impl HookCtx {
             content: truncate_utf8(&content, 4000).to_string(),
             problems,
             ended_at: now_iso(),
+            started_at: files.started_at(),
         };
         if !self.enqueue(&job) {
             return;
@@ -2426,6 +2446,11 @@ enum Job {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problems: Option<String>,
         ended_at: String,
+        /// When the session's state began (see
+        /// [`HookCtx::note_session_start`]). `None` in a job queued before
+        /// this was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at: Option<String>,
     },
 }
 
@@ -3494,6 +3519,7 @@ fn run_job(
             content,
             problems,
             ended_at,
+            started_at,
         } => {
             if !files.is_empty() {
                 let row = if meta.did("store") {
@@ -3505,7 +3531,7 @@ fn run_job(
                         .and_then(|out| serde_json::from_str(out.trim()).ok())
                         .unwrap_or_else(|| json!([]));
                     let entity_count = entities.as_array().map_or(0, Vec::len);
-                    let record = json!({
+                    let mut record = json!({
                         "session": session,
                         "files_changed": files,
                         "file_count": files.len(),
@@ -3513,6 +3539,9 @@ fn run_job(
                         "entity_count": entity_count,
                         "ended_at": ended_at,
                     });
+                    if let Some(at) = started_at {
+                        record["started_at"] = json!(at);
+                    }
                     let args = ["store".into(), "_sessions".into(), record.to_string()];
                     let Some(stored) = run_step(runner, claim, meta, &args, None, None) else {
                         return Ok(());
@@ -4693,6 +4722,39 @@ mod tests {
             },
             table_index_left: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The start time is noted at a session's first event, stays put, and
+    /// goes out with the session's close.
+    #[test]
+    fn a_sessions_close_carries_when_the_session_began() {
+        let project = tempfile::tempdir().unwrap();
+        let session = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let db = data.path().join("memory.axil");
+
+        let mut ctx = edit_ctx(project.path(), session.path());
+        ctx.event.kind = EventKind::Stop;
+        assert_eq!(ctx.files.started_at(), None);
+        ctx.dispatch().unwrap();
+        assert!(ctx.files.started_at().is_some());
+        std::fs::write(ctx.sfile("started"), "2026-10-14T23:00:00Z").unwrap();
+        ctx.dispatch().unwrap();
+        assert_eq!(
+            ctx.files.started_at().as_deref(),
+            Some("2026-10-14T23:00:00Z")
+        );
+
+        ctx.db = Some(db.clone());
+        // No drainer: the job stays where it was queued.
+        ctx.exe = data.path().join("no-such-axil");
+        ctx.post_edit_log("src/lib.rs", None).unwrap();
+        ctx.flush_session(&ctx.files);
+        let queued = queue_files(&queue_dir(&db), "job");
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        let job = std::fs::read_to_string(&queued[0]).unwrap();
+        let job: Value = serde_json::from_str(&job).unwrap();
+        assert_eq!(job["started_at"], "2026-10-14T23:00:00Z", "{job}");
     }
 
     #[test]
@@ -6412,6 +6474,7 @@ mod tests {
             content: "fn validate_token() {}".into(),
             problems: problems.map(str::to_string),
             ended_at: "2026-10-15T00:00:00Z".into(),
+            started_at: Some("2026-10-14T23:00:00Z".into()),
         }
     }
 
@@ -6449,6 +6512,7 @@ mod tests {
                     "entities": [{"name": "validate_token", "type": "code"}],
                     "entity_count": 1,
                     "ended_at": "2026-10-15T00:00:00Z",
+                    "started_at": "2026-10-14T23:00:00Z",
                 })
             ),
             "auto-link 01M4Z06PE0FK6QVKK92X7R6JPE".to_string(),
