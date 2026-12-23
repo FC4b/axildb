@@ -21,8 +21,19 @@
 //! Document-local symbols (`local 3`: variables, closures, …) get no entity
 //! and no edges. Neither do references to types and values from outside the
 //! project; see [`IngestReport::skipped_references`].
+//!
+//! An index is the whole truth about its project. Each edge records which
+//! project it came from, and an ingest replaces what earlier ones of the same
+//! project left: edges that no longer hold are removed, as are symbols that
+//! nothing refers to any more. Everything else in the graph stays, including
+//! what links memories to code. See [`IngestOptions::partial`] for an index
+//! that covers only part of its project, and [`remove_sources`] for projects
+//! that no longer exist.
 
+mod nodes;
 pub mod proto;
+mod reconcile;
+mod source;
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -31,9 +42,13 @@ use std::time::SystemTime;
 
 use axil_core::{Axil, AxilError, RecordId, Result};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
+use nodes::{Nodes, Symbols};
 pub use proto::{decode_index, symbol_role};
+use reconcile::WantedEdges;
+pub use reconcile::{missing_projects, remove_sources, EdgeSource, RemovedSources};
+pub use source::project_base;
 
 pub const EDGE_DEFINED_IN: &str = "defined_in";
 pub const EDGE_REFERENCES: &str = "references";
@@ -41,6 +56,16 @@ pub const EDGE_IMPLEMENTS: &str = "implements";
 pub const EDGE_TYPE_OF: &str = "type_of";
 pub const EDGE_CALLS: &str = "calls";
 pub const EDGE_IMPORTS: &str = "imports";
+
+/// Every type of edge an ingest makes.
+const EDGE_TYPES: [&str; 6] = [
+    EDGE_DEFINED_IN,
+    EDGE_REFERENCES,
+    EDGE_IMPLEMENTS,
+    EDGE_TYPE_OF,
+    EDGE_CALLS,
+    EDGE_IMPORTS,
+];
 
 pub const TABLE_ENTITIES: &str = "_entities";
 pub const TABLE_IDX_FILES: &str = "_idx_files";
@@ -92,6 +117,10 @@ fn reference_edge(symbol: &str, in_project: bool) -> Option<&'static str> {
 #[non_exhaustive]
 pub struct IngestReport {
     pub applied: bool,
+    /// The project the index describes, as `<language>:<directory>` with the
+    /// directory relative to the repository, for example `rust:.` or
+    /// `python:clients/python`. Every edge records it.
+    pub source: String,
     pub indexer_name: String,
     pub indexer_version: String,
     pub symbol_count: usize,
@@ -106,8 +135,17 @@ pub struct IngestReport {
     /// variables, parameters and modules, and to types, fields and constants
     /// from outside the project.
     pub skipped_references: usize,
+    /// Edges the index stands for that were not stored yet.
+    pub edges_added: usize,
+    /// Edges of an earlier ingest that no longer hold.
+    pub edges_removed: usize,
     /// Entities created for symbols not yet seen.
     pub entities_created: usize,
+    /// Entities of the version of the project before this one that now stand
+    /// for the same symbol of this version.
+    pub entities_carried_over: usize,
+    /// Entities of an earlier ingest that nothing refers to any more.
+    pub entities_removed: usize,
     /// Provisional entities rewritten to grounded canonical ids.
     pub provisional_upgraded: usize,
     /// Provisional entities left alone because SCIP didn't provide
@@ -147,8 +185,9 @@ impl Confidence {
 
 /// Ingest a SCIP index file into the given Axil database.
 ///
-/// Idempotent: re-ingesting the same file produces the same graph — no
-/// duplicate edges, no duplicate entity rows.
+/// Afterwards the graph holds what the index says about its project, and
+/// nothing an earlier index of that project said that is no longer so. Ingesting
+/// the same file again changes nothing.
 pub fn ingest_scip(db: &Axil, scip_path: &Path) -> Result<IngestReport> {
     ingest_scip_opts(db, scip_path, IngestOptions::default())
 }
@@ -161,6 +200,11 @@ pub struct IngestOptions {
     /// are left out. The counts are for this index alone: a dry run of
     /// another one does not know what this one would have stored.
     pub dry_run: bool,
+    /// When true, remove and rename nothing: only add to what is stored, and
+    /// note where the symbols it defines are now. For an index that covers
+    /// part of its project, such as one build target: taken as the whole
+    /// project, it would remove what the indexes of the other parts brought in.
+    pub partial: bool,
 }
 
 pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Result<IngestReport> {
@@ -184,11 +228,18 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
 
     let bytes = std::fs::read(scip_path)
         .map_err(|e| AxilError::plugin(format!("reading {}: {e}", scip_path.display())))?;
-    let index =
+    let mut index =
         decode_index(&bytes).map_err(|e| AxilError::plugin(format!("SCIP decode failed: {e}")))?;
+    let source = source::of_index(&index, scip_path, &project_base(db.path()));
+    let mut documents: HashSet<String> = HashSet::new();
+    documents.extend(index.documents.iter().map(source::document_path));
+    source::use_repository_paths(&mut index, &source);
+    documents.extend(index.documents.iter().map(source::document_path));
+    let index = index;
 
     let mut report = IngestReport {
         applied: !opts.dry_run,
+        source: source.clone(),
         ..Default::default()
     };
 
@@ -199,6 +250,9 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
         }
     }
     report.document_count = index.documents.len();
+    // An index without documents (an empty file decodes as one) is no
+    // evidence that the project is gone.
+    let only_add = opts.partial || index.documents.is_empty();
 
     // Pass 1: index all SymbolInformation rows across documents + externals
     // so we know which symbols have Definition occurrences and where they
@@ -207,14 +261,24 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     let mut symbol_info: HashMap<String, SymbolMeta> = HashMap::new();
     // The symbols this index defines: the project's own.
     let mut in_project: HashSet<&str> = HashSet::new();
+    let mut definitions: HashMap<&str, DefLocation> = HashMap::new();
+    // Every symbol that appears in the index at all.
+    let mut named: HashSet<&str> = HashSet::new();
     for doc in &index.documents {
         in_project.extend(doc.symbols.iter().map(|s| s.symbol.as_str()));
-        in_project.extend(
-            doc.occurrences
-                .iter()
-                .filter(|o| (o.symbol_roles & symbol_role::DEFINITION) != 0)
-                .map(|o| o.symbol.as_str()),
-        );
+        for occ in &doc.occurrences {
+            named.insert(&occ.symbol);
+            if (occ.symbol_roles & symbol_role::DEFINITION) != 0 {
+                in_project.insert(&occ.symbol);
+                if let Some(location) = scip_def_location(&doc.relative_path, occ) {
+                    definitions.entry(&occ.symbol).or_insert(location);
+                }
+            }
+        }
+        for sym in &doc.symbols {
+            named.insert(&sym.symbol);
+            named.extend(sym.relationships.iter().map(|rel| rel.symbol.as_str()));
+        }
         let axil_lang = normalize_scip_language(&doc.language);
         for sym in &doc.symbols {
             if !is_node(&sym.symbol) {
@@ -232,6 +296,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
         }
     }
     for sym in &index.external_symbols {
+        named.insert(&sym.symbol);
         if !is_node(&sym.symbol) {
             continue;
         }
@@ -246,8 +311,8 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     report.symbol_count = symbol_info.len();
 
     // Pass 0 — upgrade provisional entities BEFORE we start creating new
-    // rows for SCIP symbols. That way `ensure_entity_record` finds the
-    // rewritten row in the cache and doesn't insert a duplicate.
+    // rows for SCIP symbols. That way the rewritten row is found and no
+    // duplicate is made.
     let provisional_candidates = load_provisional_entities(db)?;
     let upgraded = if provisional_candidates.is_empty() {
         Vec::new()
@@ -261,37 +326,18 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
         )?
     };
 
-    // We need to create / find entity records lazily during the passes;
-    // cache by canonical SCIP symbol string. Load AFTER the provisional
-    // upgrade so we pick up rewritten canonical ids.
-    let mut entity_cache = load_entity_cache(db)?;
-    // Already in there after a real run; a dry run left the rows as they were.
-    for (symbol, id) in upgraded {
-        entity_cache.entry(symbol).or_insert(id);
-    }
-    let mut alias_seen = if opts.dry_run {
-        AliasDedupe::new()
-    } else {
-        load_alias_dedupe(db)?
+    let symbols = Symbols {
+        meta: &symbol_info,
+        definitions: &definitions,
+        in_project: &in_project,
+        named: &named,
+        documents: &documents,
     };
-
-    // All edge writes funnel through here so we commit them in a
-    // single redb txn at the end.
-    let mut edge_buf = EdgeBuffer::new();
-    // Same idea for entity rows + alias rows: queue with synchronous
-    // ID allocation, flush at the end. Without this the per-record
-    // redb commits dominate ingest wall time on large indexes.
-    let mut entity_buf = EntityBuffer::new();
-    let mut alias_buf = AliasBuffer::new();
-
-    // Pass 2: emit `defined_in` edges (direct) for every document's
-    // Definition occurrences, and materialize file records if missing.
-    // Preload existing `_idx_files` rows so per-file lookups are O(1).
-    let mut file_cache: HashMap<String, RecordId> = if opts.dry_run {
-        HashMap::new()
-    } else {
-        load_file_cache(db)?
-    };
+    // Rows are created lazily during the passes and written, like the edges,
+    // at the end: per-record commits would dominate the time an ingest of a
+    // large index takes.
+    let mut nodes = Nodes::load(db, symbols, &source, !only_add, upgraded)?;
+    let mut edges = WantedEdges::default();
 
     // Progress line: SCIP ingest on a 14-crate workspace processes
     // hundreds of documents; without periodic output users see nothing
@@ -305,18 +351,18 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
             report.symbol_count
         );
     }
+    // Pass 2: emit `defined_in` edges (direct) for every document's
+    // Definition occurrences, and materialize file records if missing.
     for (doc_idx, doc) in index.documents.iter().enumerate() {
         if progress_enabled && doc_idx > 0 && doc_idx % progress_interval == 0 {
             axil_core::diagln!(
-                "axil ingest-scip: {}/{} docs, {} entities, {} edges queued",
+                "axil ingest-scip: {}/{} docs, {} new entities, {} edges",
                 doc_idx,
                 total_docs,
-                report.entities_created,
-                edge_buf.len(),
+                nodes.created(),
+                edges.len(),
             );
         }
-        let file_rid = ensure_file_record(db, &doc.relative_path, &mut file_cache, opts.dry_run)?;
-
         // Walk occurrences once, grouping by enclosing definition.
         // Definitions on this document give us both an `entity` row and
         // a `defined_in` edge to the file. Local ones are left out here too,
@@ -327,24 +373,13 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
             if !is_def || !is_node(&occ.symbol) {
                 continue;
             }
-            let def_location = scip_def_location(&doc.relative_path, occ);
-            let entity_rid = ensure_entity_record(
-                &occ.symbol,
-                symbol_info.get(&occ.symbol),
-                def_location.as_ref(),
-                &mut entity_cache,
-                &mut alias_seen,
-                &mut report,
-                &mut entity_buf,
-                &mut alias_buf,
-            )?;
-            edge_buf.push(
+            let entity_rid = nodes.entity(&occ.symbol);
+            edges.add(
                 entity_rid.clone(),
                 EDGE_DEFINED_IN,
-                file_rid.clone(),
+                nodes.file(&doc.relative_path),
                 Confidence::Direct,
             );
-            report.defined_in_edges += 1;
             defs_in_doc.push((occ, entity_rid));
         }
 
@@ -372,30 +407,16 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
                 report.skipped_references += 1;
                 continue;
             };
-            let callee_rid = ensure_entity_record(
-                &occ.symbol,
-                symbol_info.get(&occ.symbol),
-                None,
-                &mut entity_cache,
-                &mut alias_seen,
-                &mut report,
-                &mut entity_buf,
-                &mut alias_buf,
-            )?;
+            let callee_rid = nodes.entity(&occ.symbol);
             if *caller_rid == callee_rid {
                 continue; // a definition can't "call" itself in this sense.
             }
-            edge_buf.push(
+            edges.add(
                 caller_rid.clone(),
                 edge_type,
                 callee_rid,
                 Confidence::Heuristic,
             );
-            if edge_type == EDGE_CALLS {
-                report.calls_edges += 1;
-            } else {
-                report.references_edges += 1;
-            }
         }
 
         // Pass 4: file-level `imports` edges (heuristic).
@@ -418,14 +439,12 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
             if !seen_imports.insert(other_doc.to_string()) {
                 continue;
             }
-            let other_rid = ensure_file_record(db, other_doc, &mut file_cache, opts.dry_run)?;
-            edge_buf.push(
-                file_rid.clone(),
+            edges.add(
+                nodes.file(&doc.relative_path),
                 EDGE_IMPORTS,
-                other_rid,
+                nodes.file(other_doc),
                 Confidence::Heuristic,
             );
-            report.imports_edges += 1;
         }
     }
 
@@ -437,79 +456,53 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
             if !is_node(&sym.symbol) {
                 continue;
             }
-            let from_rid = ensure_entity_record(
-                &sym.symbol,
-                symbol_info.get(&sym.symbol),
-                None,
-                &mut entity_cache,
-                &mut alias_seen,
-                &mut report,
-                &mut entity_buf,
-                &mut alias_buf,
-            )?;
+            let from_rid = nodes.entity(&sym.symbol);
             for rel in &sym.relationships {
                 if !is_node(&rel.symbol) {
                     continue;
                 }
-                let to_rid = ensure_entity_record(
-                    &rel.symbol,
-                    symbol_info.get(&rel.symbol),
-                    None,
-                    &mut entity_cache,
-                    &mut alias_seen,
-                    &mut report,
-                    &mut entity_buf,
-                    &mut alias_buf,
-                )?;
-                let mut relate = |edge_type| {
-                    edge_buf.push(
-                        from_rid.clone(),
-                        edge_type,
-                        to_rid.clone(),
-                        Confidence::Direct,
-                    );
-                };
-                if rel.is_reference {
-                    relate(EDGE_REFERENCES);
-                    report.references_edges += 1;
-                }
-                if rel.is_implementation {
-                    relate(EDGE_IMPLEMENTS);
-                    report.implements_edges += 1;
-                }
-                if rel.is_type_definition {
-                    relate(EDGE_TYPE_OF);
-                    report.type_of_edges += 1;
+                for (stated, edge_type) in [
+                    (rel.is_reference, EDGE_REFERENCES),
+                    (rel.is_implementation, EDGE_IMPLEMENTS),
+                    (rel.is_type_definition, EDGE_TYPE_OF),
+                ] {
+                    if stated {
+                        edges.add(
+                            from_rid.clone(),
+                            edge_type,
+                            nodes.entity(&rel.symbol),
+                            Confidence::Direct,
+                        );
+                    }
                 }
             }
         }
     }
 
-    // Flush all buffered writes. Entity + alias rows land in `.axil`
-    // (one redb file) and edges land in `.axil.graph` (separate redb
-    // file), so the two flushes hit independent stores. Order is
-    // independent because RecordIds are pre-allocated at queue-time
-    // and edges store opaque IDs — we flush core first so a
-    // partial-failure leaves a queryable entity table even if the
-    // edge txn errors.
+    report.defined_in_edges = edges.count(EDGE_DEFINED_IN);
+    report.references_edges = edges.count(EDGE_REFERENCES);
+    report.implements_edges = edges.count(EDGE_IMPLEMENTS);
+    report.type_of_edges = edges.count(EDGE_TYPE_OF);
+    report.calls_edges = edges.count(EDGE_CALLS);
+    report.imports_edges = edges.count(EDGE_IMPORTS);
+    report.entities_created = nodes.created();
+    report.entities_carried_over = nodes.renamed();
+
+    let changes = reconcile::compare(db, &mut nodes, edges, &source, only_add)?;
+    report.edges_added = changes.edges_added();
+    report.edges_removed = changes.edges_removed();
+    report.entities_removed = changes.entities_removed();
     if !opts.dry_run {
         if progress_enabled {
             axil_core::diagln!(
-                "axil ingest-scip: flushing {} entities, {} aliases, {} edges",
-                entity_buf.pending.len(),
-                alias_buf.pending.len(),
-                edge_buf.len(),
+                "axil ingest-scip: writing {} new entities, {} new edges; removing {} edges, {} entities",
+                report.entities_created,
+                report.edges_added,
+                report.edges_removed,
+                report.entities_removed,
             );
         }
-        flush_entities_and_aliases(db, &mut entity_buf, &mut alias_buf)?;
-        let pending = edge_buf.len();
-        let written = edge_buf.flush(db)?;
-        if progress_enabled {
-            axil_core::diagln!(
-                "axil ingest-scip: wrote {written} new edges ({} dedup'd)",
-                pending.saturating_sub(written),
-            );
-        }
+        changes.apply(db, &mut nodes)?;
     }
 
     Ok(report)
@@ -524,17 +517,6 @@ struct SymbolMeta {
     #[allow(dead_code)]
     kind: i32,
     language: Option<String>,
-}
-
-fn load_entity_cache(db: &Axil) -> Result<HashMap<String, RecordId>> {
-    let rows = db.list(TABLE_ENTITIES)?;
-    let mut cache = HashMap::with_capacity(rows.len());
-    for r in rows {
-        if let Some(cid) = r.data.get("canonical_id").and_then(|v| v.as_str()) {
-            cache.insert(cid.to_string(), r.id);
-        }
-    }
-    Ok(cache)
 }
 
 #[derive(Debug, Clone)]
@@ -552,7 +534,8 @@ fn load_provisional_entities(db: &Axil) -> Result<Vec<ProvisionalEntity>> {
         let Some(cid) = r.data.get("canonical_id").and_then(|v| v.as_str()) else {
             continue;
         };
-        if !cid.starts_with("provisional:") {
+        // A row that was merged into another one stays, marked as such.
+        if !cid.starts_with("provisional:") || r.data.get("_merged_into").is_some() {
             continue;
         }
         let display = r
@@ -578,96 +561,11 @@ fn load_provisional_entities(db: &Axil) -> Result<Vec<ProvisionalEntity>> {
     Ok(out)
 }
 
-/// Look up an entity record by SCIP canonical id; create it if missing.
-/// Local de-dupe set for alias registration during one ingest pass.
-/// `(alias, scope, canonical_id)` — avoids the per-call table scan that
-/// `Axil::register_entity_alias` does. Pre-seeded from the table so a
-/// second ingest over the same SCIP file stays O(1) per alias.
-type AliasDedupe = std::collections::HashSet<(String, String, String)>;
-
-fn load_alias_dedupe(db: &Axil) -> Result<AliasDedupe> {
-    let rows = db.list(axil_core::SCIP_ALIAS_TABLE).unwrap_or_default();
-    let mut set = AliasDedupe::with_capacity(rows.len());
-    for r in rows {
-        let a = r.data.get("alias").and_then(|v| v.as_str());
-        let s = r.data.get("scope").and_then(|v| v.as_str());
-        let c = r.data.get("canonical_id").and_then(|v| v.as_str());
-        if let (Some(a), Some(s), Some(c)) = (a, s, c) {
-            set.insert((a.to_string(), s.to_string(), c.to_string()));
-        }
-    }
-    Ok(set)
-}
-
 /// Definition location captured from a SCIP Definition occurrence —
 /// (path, line_start, line_end), all 1-indexed lines. Stored on the
 /// `_entities` row at insert time so the indexer's proxy builder can
 /// fill `line_end` precisely without re-parsing SCIP later.
 type DefLocation = (String, usize, usize);
-
-#[allow(clippy::too_many_arguments)]
-fn ensure_entity_record(
-    symbol: &str,
-    meta: Option<&SymbolMeta>,
-    def_location: Option<&DefLocation>,
-    cache: &mut HashMap<String, RecordId>,
-    alias_seen: &mut AliasDedupe,
-    report: &mut IngestReport,
-    entity_buf: &mut EntityBuffer,
-    alias_buf: &mut AliasBuffer,
-) -> Result<RecordId> {
-    if let Some(id) = cache.get(symbol) {
-        return Ok(id.clone());
-    }
-    let (display_name, language) = match meta {
-        Some(m) => (
-            if m.display_name.is_empty() {
-                display_name_from_symbol(symbol)
-            } else {
-                m.display_name.clone()
-            },
-            m.language.clone(),
-        ),
-        None => (display_name_from_symbol(symbol), None),
-    };
-    let entity_type = json!({
-        "code_symbol": { "lang_hint": language }
-    });
-    let mut data = json!({
-        "name": display_name,
-        "canonical_id": symbol,
-        "entity_type": entity_type,
-        "source_text": "scip",
-    });
-    if let Some((path, ls, le)) = def_location {
-        let obj = data.as_object_mut().expect("entity data is an object");
-        obj.insert("def_path".into(), json!(path));
-        obj.insert("def_line_start".into(), json!(ls));
-        obj.insert("def_line_end".into(), json!(le));
-    }
-    let id = entity_buf.queue(data);
-    cache.insert(symbol.to_string(), id.clone());
-    report.entities_created += 1;
-
-    if !display_name.is_empty() {
-        let mut scopes: Vec<String> = Vec::with_capacity(3);
-        if let Some(lang) = language.as_deref() {
-            scopes.push(format!("lang:{lang}"));
-        }
-        if let Some(file) = meta.and_then(|m| m.document.as_deref()) {
-            scopes.push(format!("file:{file}"));
-        }
-        scopes.push("global".into());
-        for scope in scopes {
-            let key = (display_name.clone(), scope.clone(), symbol.to_string());
-            if alias_seen.insert(key) {
-                alias_buf.queue(&display_name, &scope, symbol);
-            }
-        }
-    }
-
-    Ok(id)
-}
 
 /// Map SCIP's `Document.language` string (e.g. `"Rust"`, `"TypeScript"`,
 /// `"Python"`) onto the short language tag the regex extractor emits
@@ -705,276 +603,6 @@ fn display_name_from_symbol(symbol: &str) -> String {
         symbol.to_string()
     } else {
         leaf.to_string()
-    }
-}
-
-/// Look up an `_idx_files` row by path; create a stub if none exists.
-///
-/// The cache must be preloaded by `load_file_cache` so the per-call
-/// `db.list` scan never reaches here on the hot path. Stub rows carry
-/// `_scip_stub: true` so the full indexer's incremental pass can
-/// distinguish them from its own writes. A dry run hands out an id for the
-/// row it would create.
-fn ensure_file_record(
-    db: &Axil,
-    relative_path: &str,
-    cache: &mut HashMap<String, RecordId>,
-    dry_run: bool,
-) -> Result<RecordId> {
-    if let Some(id) = cache.get(relative_path) {
-        return Ok(id.clone());
-    }
-    if dry_run {
-        let id = RecordId::new();
-        cache.insert(relative_path.to_string(), id.clone());
-        return Ok(id);
-    }
-    let rec = db.insert(
-        TABLE_IDX_FILES,
-        json!({
-            "path": relative_path,
-            "summary": "",
-            "imports": [],
-            "exports": [],
-            "_scip_stub": true,
-        }),
-    )?;
-    cache.insert(relative_path.to_string(), rec.id.clone());
-    Ok(rec.id)
-}
-
-/// Preload the `_idx_files` cache so per-file `ensure_file_record` calls
-/// don't each do a full table scan. O(F) one-shot read at ingest start.
-fn load_file_cache(db: &Axil) -> Result<HashMap<String, RecordId>> {
-    let rows = db.list(TABLE_IDX_FILES)?;
-    let mut cache = HashMap::with_capacity(rows.len());
-    for r in rows {
-        if let Some(path) = r.data.get("path").and_then(|v| v.as_str()) {
-            cache.insert(path.to_string(), r.id);
-        }
-    }
-    Ok(cache)
-}
-
-/// Buffer of pending entity inserts. IDs are allocated synchronously
-/// at `queue` time so callers can immediately use them in graph edges,
-/// while the actual `_entities` storage write is deferred to a single
-/// batched txn at flush time. Mirrors the pattern in `EdgeBuffer`.
-struct EntityBuffer {
-    pending: Vec<axil_core::Record>,
-}
-
-impl EntityBuffer {
-    fn new() -> Self {
-        Self {
-            pending: Vec::new(),
-        }
-    }
-
-    /// Allocate a `RecordId` and queue the insert. Returns the ID
-    /// synchronously so subsequent edge writes can reference it.
-    fn queue(&mut self, data: Value) -> RecordId {
-        let record = axil_core::Record::new(TABLE_ENTITIES, data);
-        let id = record.id.clone();
-        self.pending.push(record);
-        id
-    }
-}
-
-/// Buffer of pending `_scip_aliases` rows. The single-call alias
-/// registrar (`db.register_entity_alias`) does a full table scan per
-/// call to dedupe — fine at one or two aliases, O(N²) at thousands.
-/// This buffer dedupes against a preloaded snapshot once, then writes
-/// new rows in a single batch.
-struct AliasBuffer {
-    pending: Vec<axil_core::Record>,
-}
-
-impl AliasBuffer {
-    fn new() -> Self {
-        Self {
-            pending: Vec::new(),
-        }
-    }
-
-    fn queue(&mut self, alias_name: &str, scope: &str, canonical_id: &str) {
-        self.pending.push(axil_core::Record::new(
-            axil_core::SCIP_ALIAS_TABLE,
-            json!({
-                "alias": alias_name,
-                "scope": scope,
-                "canonical_id": canonical_id,
-            }),
-        ));
-    }
-}
-
-/// Flush entity + alias buffers in a single redb write transaction.
-/// Both target the same `.axil` core store, so concatenating them
-/// folds two fsyncs into one — `Storage::insert_batch` already groups
-/// records by table internally, so the call shape is unchanged.
-///
-/// Side effects mirror what `Axil::insert` does for these tables in
-/// the per-record path:
-/// - Per-record `insert` audit entries via `Axil::audit_inserts`.
-///   Required so `axil audit-log` doesn't have a SCIP-shaped hole.
-/// - Atlas canonical-ID publish for each `_entities` row.
-///   `run_insert_hooks` short-circuits on `_`-prefixed tables in
-///   `Axil::insert`, so there's nothing to replay there.
-///
-/// Failure window note: the per-record path called `audit` and
-/// `publish` immediately after each `storage.insert` succeeded. The
-/// batch path commits all rows first, then loops the post-commit
-/// side effects. If the process dies between the commit and the
-/// audit/publish loop, the local DB has the new rows while the audit
-/// log and any canonical-ID subscriber miss them. This is acceptable
-/// because:
-///   - the audit log is durable on a best-effort basis already
-///     (writes are unsynced unless the global `audit_enabled` flag
-///     enforces durability),
-///   - the `CanonicalPublisher` seam is fire-and-forget by contract
-///     (the default has no subscriber; an external coordinator that
-///     implements it may drop events under load), so the guarantee is
-///     "publish may miss events" rather than "transactionally
-///     consistent". The widened window is a coverage degradation for
-///     SCIP ingest only, never a correctness regression for the local DB.
-fn flush_entities_and_aliases(
-    db: &Axil,
-    entity_buf: &mut EntityBuffer,
-    alias_buf: &mut AliasBuffer,
-) -> Result<()> {
-    if entity_buf.pending.is_empty() && alias_buf.pending.is_empty() {
-        return Ok(());
-    }
-    // `_entities` and `_scip_aliases` are both internal — importance
-    // scoring, consent defaults, vector embedding, and auto-link
-    // hooks all skip naturally inside the storage layer's batch path.
-    let mut combined: Vec<axil_core::Record> =
-        Vec::with_capacity(entity_buf.pending.len() + alias_buf.pending.len());
-    combined.append(&mut entity_buf.pending);
-    combined.append(&mut alias_buf.pending);
-    db.storage().insert_batch(&combined)?;
-    db.audit_inserts(&combined);
-    for record in &combined {
-        if record.table == TABLE_ENTITIES {
-            db.publish_canonical_for_record(record);
-        }
-    }
-    Ok(())
-}
-
-/// Buffer of pending edge writes. SCIP ingest produces ~200k edges on
-/// a 10 MB workspace index; persisting each in its own redb txn turned
-/// ingest into a 15-minute job. The
-/// buffer collects intent during the multi-pass walk, then flushes the
-/// whole batch through `GraphIndex::relate_batch` (single redb txn) at
-/// the end of ingest.
-///
-/// Idempotence is preserved by deduping against existing edges at
-/// flush time — same (from, edge_type, to) triple as the per-call
-/// `relate_once` it replaced.
-struct EdgeBuffer {
-    pending: Vec<(RecordId, &'static str, RecordId, Confidence)>,
-}
-
-impl EdgeBuffer {
-    fn new() -> Self {
-        Self {
-            pending: Vec::new(),
-        }
-    }
-
-    fn push(
-        &mut self,
-        from: RecordId,
-        edge_type: &'static str,
-        to: RecordId,
-        confidence: Confidence,
-    ) {
-        self.pending.push((from, edge_type, to, confidence));
-    }
-
-    fn len(&self) -> usize {
-        self.pending.len()
-    }
-
-    /// Persist all buffered edges in a single graph-store txn,
-    /// deduping against in-buffer dupes and against edges already on
-    /// disk. Returns the number actually written. Empties the buffer.
-    fn flush(&mut self, db: &Axil) -> Result<usize> {
-        if self.pending.is_empty() {
-            return Ok(0);
-        }
-        let Some(gi) = db.graph_index_ref() else {
-            self.pending.clear();
-            return Ok(0);
-        };
-
-        // Drop in-batch duplicates so we don't ask the graph index
-        // about the same triple twice. The HashSet pays for itself
-        // because SCIP frequently emits the same (defined_in, calls)
-        // edge from multiple occurrences in the same document.
-        //
-        // The first of them wins, so put what the index states before what
-        // was inferred from ranges: both can produce the same `references`
-        // edge, and its confidence should be the stronger one.
-        self.pending
-            .sort_by_key(|spec| matches!(spec.3, Confidence::Heuristic));
-        let mut seen_in_batch: HashSet<(RecordId, &'static str, RecordId)> = HashSet::new();
-        let mut deduped: Vec<(RecordId, &'static str, RecordId, Confidence)> =
-            Vec::with_capacity(self.pending.len());
-        for spec in self.pending.drain(..) {
-            let key = (spec.0.clone(), spec.1, spec.2.clone());
-            if seen_in_batch.insert(key) {
-                deduped.push(spec);
-            }
-        }
-
-        // First-ingest fast path: when the graph store is empty no
-        // existing edge can collide, so skip all the per-`from`
-        // existence reads. This is the common case (a fresh DB ingest
-        // is exactly zero existing edges) and saves O(unique-froms)
-        // in-memory walks.
-        let skip_disk_dedup = gi.edge_count() == 0;
-
-        // Group by `from` only — one outbound read per source vertex,
-        // filter by edge_type in-memory. Grouping by (from, edge_type)
-        // would call `gi.edges` once per type per source, paying for
-        // the same `outgoing[from]` walk multiple times on heavy
-        // sources (a definition typically has `defined_in`, `calls`,
-        // and `references` edges all rooted at the same id).
-        let mut by_from: HashMap<RecordId, Vec<(&'static str, RecordId, Confidence)>> =
-            HashMap::new();
-        for (from, etype, to, conf) in deduped {
-            by_from.entry(from).or_default().push((etype, to, conf));
-        }
-
-        let mut to_write: Vec<(RecordId, String, RecordId, Value)> = Vec::new();
-        for (from, targets) in by_from {
-            let existing: HashSet<(String, RecordId)> = if skip_disk_dedup {
-                HashSet::new()
-            } else {
-                gi.edges(from.clone(), None, axil_core::Direction::Out)?
-                    .into_iter()
-                    .map(|e| (e.edge_type, e.to))
-                    .collect()
-            };
-            for (etype, to, conf) in targets {
-                if existing.contains(&(etype.to_string(), to.clone())) {
-                    continue;
-                }
-                to_write.push((
-                    from.clone(),
-                    etype.to_string(),
-                    to,
-                    json!({ "confidence": conf.as_str(), "scip_grounded": true }),
-                ));
-            }
-        }
-
-        let count = to_write.len();
-        gi.relate_batch(to_write)?;
-        Ok(count)
     }
 }
 
@@ -1096,7 +724,7 @@ fn upgrade_provisional_entities(
     // Build a single set of all canonical ids currently in `_entities` so
     // the per-candidate `has_grounded` check is O(1) instead of an
     // O(N²) repeated table scan.
-    let grounded_ids: std::collections::HashSet<String> = db
+    let mut grounded_ids: std::collections::HashSet<String> = db
         .list(TABLE_ENTITIES)?
         .into_iter()
         .filter_map(|r| {
@@ -1119,10 +747,12 @@ fn upgrade_provisional_entities(
         let grounded = matches[0].as_str();
         report.provisional_upgraded += 1;
         upgraded.push((grounded.to_string(), prov.record_id.clone()));
+        // Also when an earlier candidate has just become that symbol.
+        let taken = !grounded_ids.insert(grounded.to_string());
         if dry_run {
             continue;
         }
-        if grounded_ids.contains(grounded) {
+        if taken {
             db.merge_entities(&prov.old_canonical_id, grounded)?;
         } else if let Some(r) = db.get(&prov.record_id)? {
             if let Value::Object(mut map) = r.data {

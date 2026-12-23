@@ -14,6 +14,7 @@ use std::fs;
 use serde_json::{json, Value};
 
 use axil_core::Axil;
+use axil_fts::AxilBuilderFtsExt;
 use axil_indexer::recall::{recall_with_related, related_memories_for_proxies, RecallResult};
 use axil_indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES, TABLE_CODE_REFS_INDEX};
 
@@ -290,6 +291,38 @@ fn pointer_attached_memories_match_by_proxy_id() {
 }
 
 #[test]
+fn scip_backfill_reaches_the_text_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Axil::open(dir.path().join("test.axil"))
+        .with_fts_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    write_rust_fixture(dir.path());
+    ProjectIndexer::new(&db, IndexConfig::default())
+        .index_full(dir.path())
+        .unwrap();
+    let find = |word| db.search_field(word, "canonical_id", 10).unwrap().len();
+    let mut alias = json!({"alias": "recall", "scope": "file:src/lib.rs"});
+    alias["canonical_id"] = json!("scip cargo fixture alpha recall().");
+    let row = db
+        .insert(axil_core::SCIP_ALIAS_TABLE, alias.clone())
+        .unwrap();
+    axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    assert_eq!((find("alpha"), find("beta")), (1, 0));
+    alias["canonical_id"] = json!("scip cargo fixture beta recall().");
+    db.update(&row.id, alias).unwrap();
+    axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    let of_a_proxy = |word| {
+        let found = db.search_field(word, "canonical_id", 10).unwrap();
+        let mut tables = found.into_iter().map(|(record, _)| record.table);
+        tables.any(|table| table == TABLE_CODE_PROXIES)
+    };
+    assert!(!of_a_proxy("alpha"));
+    assert!(of_a_proxy("beta"));
+}
+
+#[test]
 fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     // Index a Rust fixture (no SCIP), then synthesize a `_scip_aliases`
     // row that maps `(src/lib.rs, recall) -> canonical_id`. Run the
@@ -367,6 +400,36 @@ fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     assert_eq!(report2.upgraded, 0);
     // vector_search is still ambiguous and still unupgraded.
     assert_eq!(report2.ambiguous, 1);
+
+    // A release gives the symbol another version, so another id. The proxy
+    // follows, or nothing would lead from it to the graph any more.
+    let released = "rust-analyzer cargo fixture 0.2.0 src/lib.rs/recall().";
+    let alias = db
+        .list(axil_core::SCIP_ALIAS_TABLE)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.data["canonical_id"] == canonical)
+        .unwrap();
+    let mut data = alias.data.clone();
+    data["canonical_id"] = json!(released);
+    db.update(&alias.id, data).unwrap();
+    // The version before may still be known, for a project that calls it.
+    let before = json!({"alias": "recall", "scope": "global", "canonical_id": canonical});
+    db.insert(axil_core::SCIP_ALIAS_TABLE, before).unwrap();
+    let report3 = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    assert_eq!(report3.upgraded, 1);
+    let moved = db.get(&after.id).unwrap().unwrap();
+    assert_eq!(moved.data["canonical_id"].as_str(), Some(released));
+    assert_ne!(moved.data["proxy_id"].as_str(), Some(new_proxy_id));
+
+    // A symbol that is only known by where it is defined counts as well.
+    let entity = json!({"name": "x", "canonical_id": "by-place", "def_path": "src/lib.rs"});
+    db.insert("_entities", entity).unwrap();
+    let mut data = moved.data.clone();
+    data["canonical_id"] = json!("by-place");
+    db.update(&moved.id, data).unwrap();
+    let report4 = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    assert_eq!(report4.upgraded, 0);
 }
 
 #[test]

@@ -305,6 +305,25 @@ for the full list.
 
 Polyglot repos are swept in one run. Detection walks subfolders (depth ≤ 4; `node_modules`, `target`, dot-dirs, and gitignored dirs skipped), so a monorepo with `frontend/package.json` and `backend/pyproject.toml` — even with no marker at the root — gets each indexer run from its own project directory. Single-project repos keep writing `.axil/index.scip`; polyglot repos write one `.axil/index-<lang>-<dir>-<hash>.scip` per project (the short hash keeps lossy-slug siblings like `web-ui` / `web.ui` from sharing a file), and a leftover single-file `index.scip` is retired automatically once a full sweep covers every project. A missing indexer binary skips that project with an install hint instead of failing the sweep; an explicit `--language` keeps the old hard-error contract. `--if-stale` is checked per project, and a project whose indexer isn't installed counts as non-actionable so it can't defeat the fast path. A failed ingest removes its `.scip` so the next refresh retries instead of being masked by freshness.
 
+**What an ingest replaces.** An index is the whole truth about its project, so an
+ingest makes the graph match it: edges the code no longer has are removed, and so
+are symbols nothing refers to any more. Every edge records the project it came
+from (the language and the directory from the repository, such as `rust:.` or
+`python:clients/python`; the report calls it `source`), and an ingest leaves
+other projects' edges alone. What didn't come from an index always stays, above
+all what links memories to code. A release changes the version in every symbol's
+name; the ingest renames the rows it has, so memories stay linked.
+
+- `edges_added`, `edges_removed`, `entities_removed` and `entities_carried_over`
+  in the report say what changed. `axil ingest-scip --dry-run` says it beforehand.
+- Use `axil ingest-scip --partial` for an index that covers only part of its
+  project, such as one build target. It only adds.
+- `refresh` also removes what is left of projects whose files are all gone
+  (`removed_projects` in the output).
+- A graph from an older version is cleaned by its first refresh. That one takes
+  longer than usual. If it is interrupted, the next one finishes it. The file
+  does not get smaller by itself; `axil compact` gives the free space back.
+
 The brain hook (`axil hook run`) calls `axil scip refresh --if-stale --in-background --quiet` when a session starts, so SCIP stays fresh transparently — in polyglot repos this now keeps *every* language's index fresh, not just the first detected one. Lock file at `.axil/scip-refresh.lock` prevents concurrent spawns; child runs under `nohup` to survive parent shell exit. Staleness threshold (14 days by default) matches `axil doctor`'s SCIP warning.
 
 > To refresh the structural proxy index (`axil index`) **and** the SCIP graph in a single call, use [`axil reindex`](./code-search.md#refresh-everything-axil-reindex) — the proxy layer rebuilds in the foreground and the SCIP refresh is spawned in the background, the same machinery described here.

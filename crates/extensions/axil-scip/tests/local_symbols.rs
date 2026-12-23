@@ -229,8 +229,9 @@ fn an_import_of_a_local_does_not_match_another_files_local() {
     let report = ingest(&db, &dir, documents);
 
     assert_eq!(report.imports_edges, 0);
+    // src/lib.rs has nothing to be linked by.
     let files = db.list("_idx_files").unwrap();
-    assert_eq!(files.len(), 3);
+    assert_eq!(files.len(), 2);
     for file in files {
         assert!(neighbors(&db, &file.id, EDGE_IMPORTS, Direction::Both).is_empty());
     }
@@ -310,7 +311,15 @@ fn a_dry_run_counts_what_a_real_run_writes() {
         db.insert("_entities", provisional).unwrap();
     }
     let path = write_index(&dir, documents);
-    let dry = ingest_scip_opts(&db, &path, IngestOptions { dry_run: true }).unwrap();
+    let dry = ingest_scip_opts(
+        &db,
+        &path,
+        IngestOptions {
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(
         canonical_ids(&db, "_entities"),
         ["provisional:helper", "provisional:new"]
