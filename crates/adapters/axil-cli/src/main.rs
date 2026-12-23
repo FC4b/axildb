@@ -7255,10 +7255,7 @@ fn attach_detected_engines(mut builder: axil_core::AxilBuilder) -> Result<axil_c
     // register (`[extensions] disabled`). An Engine with a companion file on
     // disk but listed in `[engines] disabled` is skipped — the operator can keep
     // the data and turn the Engine off for a session without a rebuild.
-    let config = path
-        .parent()
-        .and_then(|dir| axil_core::load_config_from(dir).ok())
-        .unwrap_or_default();
+    let config = config_beside(&path);
 
     #[cfg(feature = "vector")]
     {
@@ -7501,6 +7498,13 @@ fn open_waiting_for_writer(mut open: impl FnMut() -> Result<Axil>) -> Result<Axi
     }
 }
 
+/// The `axil.toml` in the database's directory, or the defaults.
+fn config_beside(path: &Path) -> axil_core::AxilConfig {
+    path.parent()
+        .and_then(|dir| axil_core::load_config_from(dir).ok())
+        .unwrap_or_default()
+}
+
 /// Open for a hot read command, tolerating a concurrent writer.
 ///
 /// Axil is single-writer: while another process holds the writable handle, a
@@ -7512,7 +7516,9 @@ fn open_waiting_for_writer(mut open: impl FnMut() -> Result<Axil>) -> Result<Axi
 /// writer sessions (redb's shared lock can't coexist with a live writer's
 /// exclusive lock). The fallback serves committed records (boot/get/list) but
 /// attaches no companion engines, so vector/FTS-backed features degrade to what
-/// the core store alone can answer.
+/// the core store alone can answer. Extensions are registered as in a normal
+/// open: their boot blocks, the checkpoint's "Resume Here" among them, need
+/// only those records.
 fn open_read_command(path: &Path) -> Result<Axil> {
     match retry_busy_open(|| open_with_all_detected(path)) {
         Ok(db) => Ok(db),
@@ -7526,15 +7532,17 @@ fn open_read_command(path: &Path) -> Result<Axil> {
                  (engine-backed features like vector recall are unavailable until \
                  the writer is idle)."
             );
-            Axil::open(path)
-                .read_only(true)
-                .with_degraded_engine(axil_core::DegradedEngine {
-                    engine: "all".into(),
-                    reason: "another axil process holds the writer lock, so this read-only \
+            let builder =
+                Axil::open(path)
+                    .read_only(true)
+                    .with_degraded_engine(axil_core::DegradedEngine {
+                        engine: "all".into(),
+                        reason: "another axil process holds the writer lock, so this read-only \
                              open attached no engines (no vector, graph or full-text search)"
-                        .into(),
-                    fix: "retry once the other axil process has finished".into(),
-                })
+                            .into(),
+                        fix: "retry once the other axil process has finished".into(),
+                    });
+            axil_bundle::register_builtin_extensions(builder, &config_beside(path))
                 .build()
                 .context("failed to open database read-only")
         }

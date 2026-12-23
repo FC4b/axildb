@@ -97,6 +97,10 @@ jobs:
           cargo test -p axildb --test vector_model_identity --test vector_store_safety --test vector_store_sizing
           cargo test -p axildb --bin axil -- rebuild_vector_store_tests a_database_whose_store_holds_another_models_vectors_is_not_served
           cargo test -p axil-mcp --features embed --lib
+      # A held full-text writer lock is a busy database: writes wait, reads
+      # fall back, the hook drainer queues its job again. Model-free.
+      - name: cargo test (full-text writer lock — CLI)
+        run: cargo test -p axildb --test fts_writer_lock
       # Model-free exact-output cross-surface oracle (API vs AxilQL vs MCP
       # parity). The rest of axil-tests stays out of the per-PR gate — some of
       # those tests need ONNX models.

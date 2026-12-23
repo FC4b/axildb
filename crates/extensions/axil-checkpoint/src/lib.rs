@@ -368,11 +368,14 @@ pub fn latest_checkpoint(db: &Axil) -> Result<Option<Record>> {
         .max_by_key(|r| r.created_at))
 }
 
+/// Files listed from a hook's row, which can name hundreds.
+const DERIVED_FILES_MAX: usize = 10;
+
 /// Internal adapter — derive a best-effort checkpoint from the latest
 /// session record when no explicit checkpoint has been stored. Surfaces
-/// the existing `summary`, `decisions_made`, and `files_touched`
-/// fields that `axil-memory::end_session` already writes, plus a
-/// `next_steps` list mined from unresolved error / context rows.
+/// the `summary` and `files_touched` that `axil-memory::end_session`
+/// writes, or the `files_changed` of a hook's closing row, plus open
+/// questions mined from unresolved error rows.
 ///
 /// Returns `None` when there's nothing meaningful to show (empty DB,
 /// or a brand-new session with no fields populated).
@@ -389,12 +392,19 @@ pub fn derive_checkpoint_from_session(db: &Axil) -> Option<Checkpoint> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let state = data
+    let mut state = data
         .get("status")
         .and_then(|v| v.as_str())
         .map(|s| format!("last session {s}"));
 
-    let files = string_array(data, "files_touched");
+    let mut files = string_array(data, "files_touched");
+    if files.is_empty() {
+        files = string_array(data, "files_changed");
+        if !files.is_empty() {
+            state.get_or_insert(format!("last recorded work changed {} file(s)", files.len()));
+            files.truncate(DERIVED_FILES_MAX);
+        }
+    }
 
     // next_steps stays empty in the derived path — prior `decisions_made`
     // are *completed* actions, not pending ones. Surfacing them as
@@ -717,6 +727,23 @@ mod tests {
         assert!(h.next_steps.is_empty());
         assert_eq!(h.references.len(), 1);
         assert_eq!(h.references[0].kind, REF_KIND_FILE);
+    }
+
+    /// A hook's closing row names the files it saw edited, and has no summary
+    /// or status of its own.
+    #[test]
+    fn derive_uses_the_files_a_hook_recorded() {
+        let (db, _dir) = temp_db();
+        let files: Vec<String> = (0..12).map(|i| format!("src/f{i:02}.rs")).collect();
+        db.insert(TABLE_SESSIONS, json!({"session": "s", "files_changed": files}))
+            .unwrap();
+        let h = derive_checkpoint_from_session(&db).expect("derive should produce a checkpoint");
+        assert_eq!(h.references.len(), 10, "boot stays short");
+        assert_eq!(h.references[0].reference, "src/f00.rs");
+        assert_eq!(
+            h.state.as_deref(),
+            Some("last recorded work changed 12 file(s)")
+        );
     }
 
     #[test]

@@ -104,6 +104,65 @@ fn a_command_that_does_not_wait_says_the_database_is_busy() {
     assert!(stderr.contains("database busy"), "stderr: {stderr}");
 }
 
+/// Boot that can't get the writer opens read-only, and still says where to
+/// resume.
+#[cfg(feature = "checkpoint")]
+#[test]
+fn boot_keeps_the_resume_block_past_a_held_full_text_writer() {
+    let project = Project::new();
+    let wrote = project
+        .command(&["checkpoint", r#"{"goal":"resume me"}"#])
+        .output()
+        .unwrap();
+    assert!(wrote.status.success(), "checkpoint: {wrote:?}");
+    let _held = project.hold_writer();
+
+    let out = project.command(&["boot"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "boot failed: {stderr}");
+    assert!(stderr.contains("opening read-only"), "stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("## Resume Here"), "stdout: {stdout}");
+    assert!(stdout.contains("resume me"), "stdout: {stdout}");
+}
+
+/// A hook's queued write that meets a held writer goes back to the queue,
+/// rather than being dropped as failed, and runs once the writer is free.
+#[test]
+fn a_queued_write_waits_out_a_held_full_text_writer() {
+    let project = Project::new();
+    let queue = project.dir.path().join("hook-queue");
+    std::fs::create_dir_all(&queue).unwrap();
+    let job = queue.join("20000101T000000Z-1-0.job");
+    let store = json!({
+        "op": "axil",
+        "db_file": "memory.axil",
+        "args": ["store", "notes", r#"{"summary":"queued while held"}"#],
+    });
+    std::fs::write(&job, store.to_string()).unwrap();
+    let drain = || {
+        let out = project
+            .command(&["hook", "drain"])
+            // A debug build then gives a busy step up at once, not after
+            // minutes of retries.
+            .env("AXIL_DEBUG_BUSY_WAIT_MS", "0")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "drain: {out:?}");
+    };
+
+    let held = project.hold_writer();
+    drain();
+    assert!(job.exists(), "the job was not queued again");
+
+    drop(held);
+    drain();
+    assert!(!job.exists(), "the job is still queued");
+    let listed = project.command(&["list", "notes"]).output().unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(listed.matches("queued while held").count(), 1, "{listed}");
+}
+
 #[test]
 fn list_reads_past_a_held_full_text_writer() {
     let project = Project::new();
