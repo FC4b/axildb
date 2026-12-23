@@ -3950,41 +3950,52 @@ impl Axil {
         })
     }
 
+    /// The ids of the edges in `graph` with a record at one end that is gone.
+    fn orphaned_edges(&self, graph: &dyn GraphIndex) -> Result<Vec<RecordId>> {
+        let edges = graph.all_edge_ids()?;
+        if edges.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Most records are at the end of many edges, so this reads which there
+        // are once, instead of a record or two for each edge.
+        let records: std::collections::HashSet<RecordId> =
+            self.storage.all_record_ids()?.into_iter().collect();
+        Ok(edges
+            .into_iter()
+            .filter(|(_, from, to)| !records.contains(from) || !records.contains(to))
+            .map(|(id, _, _)| id)
+            .collect())
+    }
+
     /// Count orphaned edges (edges pointing to deleted records).
     fn count_orphaned_edges(&self) -> usize {
-        if let Some(ref gi) = self.graph_index {
-            gi.all_edge_ids()
-                .ok()
-                .map(|edges| {
-                    edges
-                        .iter()
-                        .filter(|(_, from, to)| {
-                            self.storage.get(from).ok().flatten().is_none()
-                                || self.storage.get(to).ok().flatten().is_none()
-                        })
-                        .count()
-                })
-                .unwrap_or(0)
-        } else {
-            0
-        }
+        let graph = self.graph_index.as_deref();
+        let orphans = graph.and_then(|graph| self.orphaned_edges(graph).ok());
+        orphans.map_or(0, |edges| edges.len())
     }
 
     /// Remove orphaned edges. Returns count removed.
     pub fn clean_orphaned_edges(&self) -> usize {
-        let mut cleaned = 0;
-        if let Some(ref gi) = self.graph_index {
-            if let Ok(edges) = gi.all_edge_ids() {
-                for (edge_id, from, to) in &edges {
-                    let from_exists = self.storage.get(from).ok().flatten().is_some();
-                    let to_exists = self.storage.get(to).ok().flatten().is_some();
-                    if (!from_exists || !to_exists) && gi.unrelate(edge_id).unwrap_or(false) {
-                        cleaned += 1;
-                    }
-                }
+        let Some(graph) = self.graph_index.as_deref() else {
+            return 0;
+        };
+        let orphans = match self.orphaned_edges(graph) {
+            Ok(orphans) => orphans,
+            Err(e) => {
+                crate::diagln!("warning: orphaned edges were not looked for: {e}");
+                return 0;
             }
-        }
-        cleaned
+        };
+        graph.unrelate_batch(&orphans).unwrap_or_else(|e| {
+            crate::diagln!("warning: orphaned edges were not all removed: {e}");
+            // Some may be: see `GraphIndex::unrelate_batch`.
+            let Ok(left) = graph.all_edge_ids() else {
+                return 0;
+            };
+            let left: std::collections::HashSet<&RecordId> =
+                left.iter().map(|(edge, _, _)| edge).collect();
+            orphans.iter().filter(|edge| !left.contains(edge)).count()
+        })
     }
 
     /// Remove vectors in the default index whose record no longer exists.
@@ -5521,29 +5532,39 @@ impl Axil {
         // 4. Graph: orphaned edges
         if let Some(ref gi) = self.graph_index {
             let edge_count = gi.edge_count();
-            let mut orphaned = 0;
-            if let Ok(edges) = gi.all_edge_ids() {
-                for (_, from, to) in &edges {
-                    let from_exists = self.storage.get(from).ok().flatten().is_some();
-                    let to_exists = self.storage.get(to).ok().flatten().is_some();
-                    if !from_exists || !to_exists {
-                        orphaned += 1;
-                    }
-                }
-            }
-            if orphaned == 0 {
-                checks.push(CheckResult {
+            checks.push(match self.orphaned_edges(gi.as_ref()).map(|e| e.len()) {
+                Err(e) => CheckResult {
+                    name: "graph_store".to_string(),
+                    status: Severity::Error,
+                    detail: format!("the graph can't be read: {e}"),
+                    fix: None,
+                },
+                Ok(0) => CheckResult {
                     name: "orphaned_edges".to_string(),
                     status: Severity::Ok,
                     detail: format!("{edge_count} edges, no orphans"),
                     fix: None,
-                });
-            } else {
-                checks.push(CheckResult {
+                },
+                Ok(orphaned) => CheckResult {
                     name: "orphaned_edges".to_string(),
                     status: Severity::Warning,
                     detail: format!("{orphaned} orphaned edges found (of {edge_count} total)"),
                     fix: Some("axil heal".to_string()),
+                },
+            });
+            // Past it every new link is refused, a memory's as well as an
+            // index's. Say so while there is room to do something about it.
+            let is_near = |limit: &usize| edge_count >= limit - limit / 5;
+            if let Some(limit) = gi.edge_limit().filter(is_near) {
+                checks.push(CheckResult {
+                    name: "edge_limit".to_string(),
+                    status: Severity::Warning,
+                    detail: format!("{edge_count} edges, and the graph takes {limit}"),
+                    fix: Some(
+                        "axil scip refresh, after leaving generated and vendored code out of \
+                         what is indexed"
+                            .to_string(),
+                    ),
                 });
             }
         }

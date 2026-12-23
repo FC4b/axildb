@@ -931,8 +931,22 @@ impl AdjacencyIndex {
 
 // ── Limits ──────────────────────────────────────────────────────────
 
-/// Maximum number of edges allowed in a single graph store.
-const MAX_EDGES: usize = 1_000_000;
+/// How many edges a store takes.
+#[derive(Clone, Copy)]
+struct EdgeLimits {
+    /// While the file answers every question ([`Store::Disk`]). An operation
+    /// then costs what it touches, however many edges there are, so this only
+    /// stops a writer that has gone wrong. Axil 2.3 and earlier took no more than
+    /// `in_memory` here too, and don't open a store with more.
+    on_disk: usize,
+    /// While every edge is held in memory ([`Store::Memory`]).
+    in_memory: usize,
+}
+
+const EDGE_LIMITS: EdgeLimits = EdgeLimits {
+    on_disk: 10_000_000,
+    in_memory: 1_000_000,
+};
 
 /// Maximum byte size for edge property JSON.
 const MAX_EDGE_PROPERTY_BYTES: usize = 65_536; // 64 KB
@@ -976,6 +990,7 @@ pub struct GraphEngine {
     /// [`Self::prepare`] for what settling costs). A failed setup is kept,
     /// so every later operation reports it.
     store: OnceLock<std::result::Result<Store, String>>,
+    limits: EdgeLimits,
 }
 
 impl GraphEngine {
@@ -1013,6 +1028,7 @@ impl GraphEngine {
         Ok(Self {
             graph_db,
             store: OnceLock::new(),
+            limits: EDGE_LIMITS,
         })
     }
 
@@ -1084,23 +1100,38 @@ impl GraphEngine {
     /// each case took on the 161k-edge dogfood snapshot.
     ///
     /// A failure falls back to memory for this engine and leaves the tables
-    /// for the next open to fix, so a read never fails because of it.
+    /// for the next open to fix. A read fails because of it only if the
+    /// store has too many edges to hold in memory.
     fn prepare(&self) -> Result<Store> {
-        match self.sync_adjacency() {
-            Ok(()) => {
-                let count = DiskView::open(&self.graph_db)?.edges.len()? as usize;
-                if count > MAX_EDGES {
-                    return Err(AxilError::Plugin(Box::new(std::io::Error::other(format!(
-                        "graph store has {count} edges, exceeding limit of {MAX_EDGES}"
-                    )))));
-                }
-                Ok(Store::Disk)
-            }
-            Err(e) => {
-                axil_core::diagln!("axil: graph adjacency tables unavailable ({e}); loading every edge into memory");
-                Ok(Store::Memory(RwLock::new(self.load_index()?)))
-            }
+        self.settle(self.sync_adjacency())
+    }
+
+    /// The backend to use, given how bringing the adjacency tables up to date
+    /// went.
+    ///
+    /// A store on disk is used whatever its size: only adding edges is
+    /// limited, so a store that a later version let grow further can still be
+    /// read and cleaned up.
+    fn settle(&self, synced: Result<()>) -> Result<Store> {
+        let Err(e) = synced else {
+            return Ok(Store::Disk);
+        };
+        let count = {
+            let txn = self.graph_db.begin_read()?;
+            txn.open_table(EDGES_TABLE)?.len()? as usize
+        };
+        let limit = self.limits.in_memory;
+        if count > limit {
+            return Err(AxilError::Plugin(Box::new(std::io::Error::other(format!(
+                "the lookup tables of its {count} edges can't be updated ({e}), and more than \
+                 {limit} edges are too many to load into memory instead. No edge is lost. Once \
+                 the cause is gone, a full disk for example, the next command updates them"
+            )))));
         }
+        axil_core::diagln!(
+            "axil: graph adjacency tables unavailable ({e}); loading every edge into memory"
+        );
+        Ok(Store::Memory(RwLock::new(self.load_index()?)))
     }
 
     /// Whether the adjacency tables were last written against the edges
@@ -1225,13 +1256,6 @@ impl GraphEngine {
             txn.commit()?;
         }
 
-        if adj.edge_count() > MAX_EDGES {
-            return Err(AxilError::Plugin(Box::new(std::io::Error::other(format!(
-                "graph store has {} edges, exceeding limit of {MAX_EDGES}",
-                adj.edge_count()
-            )))));
-        }
-
         Ok(adj)
     }
 
@@ -1292,24 +1316,24 @@ impl GraphEngine {
         Ok(())
     }
 
-    /// Store already-built edges, enforcing MAX_EDGES against the count at
-    /// write time. `batch` only selects the limit error's wording.
+    /// Store already-built edges: all of them, or none if that would be more
+    /// than the store takes.
     ///
     /// On disk the count check and the writes share one redb write
     /// transaction, which redb serializes, so concurrent callers can't
     /// exceed the limit. In memory the index's write lock is held across
     /// the check, the disk write and the index update for the same reason;
     /// disk is written before memory so a crash leaves them consistent.
-    fn add_edges(&self, edges: &[Edge], batch: bool) -> Result<()> {
-        let limit_error = || {
-            if batch {
-                AxilError::InvalidQuery(format!(
-                    "edge limit reached ({MAX_EDGES}); batch of {} would exceed",
-                    edges.len()
-                ))
-            } else {
-                AxilError::InvalidQuery(format!("edge limit reached ({MAX_EDGES})"))
+    fn add_edges(&self, edges: &[Edge]) -> Result<()> {
+        let check_room = |count: usize, limit: usize| {
+            if count + edges.len() <= limit {
+                return Ok(());
             }
+            Err(AxilError::InvalidQuery(format!(
+                "edge limit reached: the graph has {count} edges and takes {limit}, \
+                 so {} more don't fit",
+                edges.len()
+            )))
         };
         // Serialize outside any transaction so its time is dominated by
         // I/O, not CPU.
@@ -1326,10 +1350,7 @@ impl GraphEngine {
                 let txn = self.graph_db.begin_write()?;
                 {
                     let mut w = DiskWriter::open(&txn)?;
-                    let count = w.edges.len()? as usize;
-                    if count + edges.len() > MAX_EDGES {
-                        return Err(limit_error());
-                    }
+                    check_room(w.edges.len()? as usize, self.limits.on_disk)?;
                     w.insert_all(edges, &serialized)?;
                     w.finish()?;
                 }
@@ -1337,10 +1358,7 @@ impl GraphEngine {
             }
             Store::Memory(index) => {
                 let mut idx = index.write();
-                let count = idx.edge_count();
-                if count + edges.len() > MAX_EDGES {
-                    return Err(limit_error());
-                }
+                check_room(idx.edge_count(), self.limits.in_memory)?;
                 let txn = self.graph_db.begin_write()?;
                 {
                     let mut table = txn.open_table(EDGES_TABLE)?;
@@ -1361,7 +1379,7 @@ impl GraphEngine {
     /// Create a directed edge between two records.
     ///
     /// The count check and the write are atomic, so concurrent callers
-    /// cannot exceed MAX_EDGES.
+    /// cannot exceed the edge limit.
     pub fn create_edge(
         &self,
         from: RecordId,
@@ -1371,14 +1389,14 @@ impl GraphEngine {
     ) -> Result<Edge> {
         Self::validate_edge(edge_type, &properties)?;
         let edge = Edge::new(from, edge_type, to, properties);
-        self.add_edges(std::slice::from_ref(&edge), false)?;
+        self.add_edges(std::slice::from_ref(&edge))?;
         Ok(edge)
     }
 
     /// Create many directed edges in a single redb transaction.
     ///
     /// Drop-in batched equivalent of `create_edge` — same validation
-    /// (control-char check, property size, MAX_EDGES) but folds the N
+    /// (control-char check, property size, edge limit) but folds the N
     /// per-edge `begin_write/commit` pairs into one. SCIP ingest spends
     /// >90% of its wall time in those commits; batching cuts an
     /// edge-heavy workload from minutes to seconds (see dogfood friction #8).
@@ -1396,9 +1414,7 @@ impl GraphEngine {
             .into_iter()
             .map(|(from, edge_type, to, props)| Edge::new(from, &edge_type, to, props))
             .collect();
-        // Enforced against the post-batch count so a partial batch can't
-        // push the store over MAX_EDGES.
-        self.add_edges(&edges, true)?;
+        self.add_edges(&edges)?;
         Ok(edges)
     }
 
@@ -1720,6 +1736,15 @@ impl GraphEngine {
         }
     }
 
+    /// How many edges the store takes. `None` when it can't be loaded.
+    pub fn edge_limit(&self) -> Option<usize> {
+        match self.store() {
+            Ok(Store::Disk) => Some(self.limits.on_disk),
+            Ok(Store::Memory(_)) => Some(self.limits.in_memory),
+            Err(_) => None,
+        }
+    }
+
     /// Every edge as `(edge_id, from, to)`, read from the outgoing adjacency
     /// table, which carries all three without decoding edge JSON.
     fn try_all_edge_ids(&self) -> Result<Vec<(RecordId, RecordId, RecordId)>> {
@@ -1938,6 +1963,10 @@ impl GraphIndex for GraphEngine {
 
     fn edge_count(&self) -> usize {
         GraphEngine::edge_count(self)
+    }
+
+    fn edge_limit(&self) -> Option<usize> {
+        GraphEngine::edge_limit(self)
     }
 
     fn all_edge_ids(&self) -> Result<Vec<(RecordId, RecordId, RecordId)>> {
@@ -2709,7 +2738,7 @@ mod adjacency_parity_tests {
                     // Temporal edges go through the path both creators use.
                     let n = 1 + rng.below(4);
                     let edges: Vec<Edge> = (0..n).map(|_| temporal_edge(rng, nodes)).collect();
-                    g.add_edges(&edges, edges.len() > 1).unwrap();
+                    g.add_edges(&edges).unwrap();
                     for e in edges {
                         oracle.add(e);
                     }
@@ -3052,6 +3081,91 @@ mod adjacency_parity_tests {
         assert!(!g.adjacency_is_current().unwrap());
         assert_parity(&g, &oracle, &nodes, &mut rng);
         assert!(g.adjacency_is_current().unwrap());
+    }
+
+    fn failure() -> AxilError {
+        AxilError::Plugin(Box::new(std::io::Error::other("disk full")))
+    }
+
+    /// `n` edges in a row, from a new node each.
+    fn specs(n: usize) -> Vec<(RecordId, String, RecordId, Value)> {
+        let to = RecordId::new();
+        (0..n)
+            .map(|_| (RecordId::new(), "calls".into(), to.clone(), json!({})))
+            .collect()
+    }
+
+    #[test]
+    fn edges_over_the_limit_are_refused_and_nothing_is_written() {
+        for in_memory in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut g = GraphEngine::open(graph_path(&dir)).unwrap();
+            g.limits = match in_memory {
+                false => EdgeLimits {
+                    on_disk: 5,
+                    in_memory: 0,
+                },
+                true => EdgeLimits {
+                    on_disk: 0,
+                    in_memory: 5,
+                },
+            };
+            if in_memory {
+                force_memory(&g);
+            }
+            assert_eq!(GraphIndex::edge_limit(&g), Some(5));
+            g.create_edges_batch(specs(3)).unwrap();
+            let refused = g.create_edges_batch(specs(3)).unwrap_err().to_string();
+            for part in ["has 3 edges", "takes 5", "3 more"] {
+                assert!(refused.contains(part), "{refused}");
+            }
+            assert_eq!(g.edge_count(), 3);
+            let kept = g.create_edges_batch(specs(2)).unwrap();
+            let (from, _, to, props) = specs(1).remove(0);
+            g.create_edge(from.clone(), "calls", to.clone(), props.clone())
+                .unwrap_err();
+            assert_eq!(g.edge_count(), 5);
+            // Deleting makes room.
+            assert!(g.delete_edge(&kept[0].id).unwrap());
+            g.create_edge(from, "calls", to, props).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_store_over_the_limit_can_be_read_and_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let edges = {
+            let g = GraphEngine::open(graph_path(&dir)).unwrap();
+            g.create_edges_batch(specs(8)).unwrap()
+        };
+        let mut g = GraphEngine::open(graph_path(&dir)).unwrap();
+        g.limits.on_disk = 5;
+        assert!(is_disk(&g));
+        assert_eq!(g.edge_count(), 8);
+        let to = &edges[0].to;
+        assert_eq!(g.get_edges(to, None, Direction::In).len(), 8);
+        let ids: Vec<RecordId> = edges[..4].iter().map(|e| e.id.clone()).collect();
+        assert_eq!(GraphIndex::unrelate_batch(&g, &ids).unwrap(), 4);
+        g.create_edges_batch(specs(1)).unwrap();
+        g.create_edges_batch(specs(1)).unwrap_err();
+    }
+
+    #[test]
+    fn a_store_too_large_for_memory_says_why_it_is_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = GraphEngine::open(graph_path(&dir)).unwrap();
+        g.create_edges_batch(specs(4)).unwrap();
+        g.limits.in_memory = 4;
+        assert!(matches!(g.settle(Err(failure())), Ok(Store::Memory(_))));
+        g.limits.in_memory = 3;
+        let Err(e) = g.settle(Err(failure())) else {
+            panic!("4 edges were loaded where 3 are allowed");
+        };
+        let e = e.to_string();
+        for part in ["disk full", "4 edges", "No edge is lost"] {
+            assert!(e.contains(part), "{e}");
+        }
+        assert!(matches!(g.settle(Ok(())), Ok(Store::Disk)));
     }
 
     #[test]
@@ -3497,7 +3611,7 @@ mod adjacency_parity_tests {
         let first = Edge::new(a.clone(), "knows", b.clone(), json!({}));
         let mut second = Edge::new(a.clone(), "likes", c.clone(), json!({}));
         second.id = first.id.clone();
-        g.add_edges(&[first, second.clone()], true).unwrap();
+        g.add_edges(&[first, second.clone()]).unwrap();
         assert_eq!(g.edge_count(), 1);
         assert_eq!(g.neighbor_ids(&a, None, Direction::Out), vec![c]);
         assert!(g.neighbor_ids(&b, None, Direction::In).is_empty());
@@ -3530,7 +3644,7 @@ mod adjacency_parity_tests {
         let (gone, kept) = edges.split_at(2700);
         {
             let g = GraphEngine::open(&path).unwrap();
-            g.add_edges(&edges, true).unwrap();
+            g.add_edges(&edges).unwrap();
             let txn = g.graph_db.begin_write().unwrap();
             {
                 let mut w = DiskWriter::open(&txn).unwrap();
@@ -3578,10 +3692,7 @@ mod adjacency_parity_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = graph_path(&dir);
         let edges = padded_edges(3000, 400);
-        GraphEngine::open(&path)
-            .unwrap()
-            .add_edges(&edges, true)
-            .unwrap();
+        GraphEngine::open(&path).unwrap().add_edges(&edges).unwrap();
 
         let r = compact_graph_store(&path).unwrap().unwrap();
         assert!(!r.compacted, "{r:?}");

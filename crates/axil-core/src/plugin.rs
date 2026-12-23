@@ -375,6 +375,13 @@ pub trait GraphIndex: Engine {
         0
     }
 
+    /// How many edges the index takes in all, if that is limited. More are
+    /// refused, by [`relate_batch`](Self::relate_batch) before any of them is
+    /// stored.
+    fn edge_limit(&self) -> Option<usize> {
+        None
+    }
+
     /// List all edge IDs in the graph index (for diagnostic checks).
     fn all_edge_ids(&self) -> Result<Vec<(RecordId, RecordId, RecordId)>> {
         Ok(Vec::new())

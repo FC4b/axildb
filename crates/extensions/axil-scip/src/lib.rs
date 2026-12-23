@@ -494,6 +494,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     report.edges_added = changes.edges_added();
     report.edges_removed = changes.edges_removed();
     report.entities_removed = changes.entities_removed();
+    changes.check_room(db)?;
     if !opts.dry_run {
         if progress_enabled {
             axil_core::diagln!(

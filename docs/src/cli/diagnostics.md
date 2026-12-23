@@ -324,6 +324,15 @@ name; the ingest renames the rows it has, so memories stay linked.
   longer than usual. If it is interrupted, the next one finishes it. The file
   does not get smaller by itself; `axil compact` gives the free space back.
 
+**How large a graph can get.** A database takes 10,000,000 edges. An ingest that
+would exceed that adds nothing and says so, and `doctor` warns from 80% on
+(`edge_limit`). Leaving generated and vendored code out of what is indexed is the
+usual way to stay below. An ingest works in memory: one of a generated project
+with 2,000,000 edges took about 2.5 minutes and 7 GB of memory on a desktop PC,
+and made a graph file of 2 GB
+([measurement](https://github.com/FC4b/axildb/blob/main/benchmarks/results/graph-edge-limit-2026-12-24.json)).
+Axil 2.3 and earlier took 1,000,000 edges, and do not open a graph with more.
+
 The brain hook (`axil hook run`) calls `axil scip refresh --if-stale --in-background --quiet` when a session starts, so SCIP stays fresh transparently — in polyglot repos this now keeps *every* language's index fresh, not just the first detected one. Lock file at `.axil/scip-refresh.lock` prevents concurrent spawns; child runs under `nohup` to survive parent shell exit. Staleness threshold (14 days by default) matches `axil doctor`'s SCIP warning.
 
 > To refresh the structural proxy index (`axil index`) **and** the SCIP graph in a single call, use [`axil reindex`](./code-search.md#refresh-everything-axil-reindex) — the proxy layer rebuilds in the foreground and the SCIP refresh is spawned in the background, the same machinery described here.

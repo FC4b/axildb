@@ -223,6 +223,34 @@ fn detect_problems_finds_expired_records() {
     assert!(expired.unwrap().auto_fixable);
 }
 
+/// Whichever end is gone. Edges with both ends stay.
+#[test]
+fn an_edge_at_a_record_that_is_gone_is_found_and_removed() {
+    let (db, _dir) = temp_db_with_graph();
+    let a = db.insert("t", json!({"n": 1})).unwrap().id;
+    let b = db.insert("t", json!({"n": 2})).unwrap().id;
+    let graph = db.graph_index_ref().unwrap();
+    let gone = axil_core::RecordId::new();
+    let link = |from: &axil_core::RecordId, to: &axil_core::RecordId| {
+        graph
+            .relate(from.clone(), "knows", to.clone(), json!({}))
+            .unwrap()
+    };
+    let kept = link(&a, &b);
+    link(&a, &gone);
+    link(&gone, &b);
+
+    let orphans = |db: &Axil| {
+        let checks = db.doctor().unwrap().checks;
+        let check = checks.into_iter().find(|c| c.name == "orphaned_edges");
+        check.unwrap().detail
+    };
+    assert_eq!(orphans(&db), "2 orphaned edges found (of 3 total)");
+    assert_eq!(db.clean_orphaned_edges(), 2);
+    assert_eq!(orphans(&db), "1 edges, no orphans");
+    assert_eq!(graph.all_edge_ids().unwrap(), [(kept, a, b)]);
+}
+
 #[test]
 fn detect_problems_finds_orphaned_edges() {
     let (db, _dir) = temp_db_with_graph();

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axil_core::plugin::{Capability, Engine};
@@ -88,6 +88,8 @@ struct Failing {
     inner: GraphEngine,
     writes_left: AtomicIsize,
     after_writing: AtomicBool,
+    /// How many edges it takes, as far as it says.
+    limit: AtomicUsize,
 }
 
 impl Failing {
@@ -200,6 +202,9 @@ impl GraphIndex for Failing {
     fn edge_count(&self) -> usize {
         self.inner.edge_count()
     }
+    fn edge_limit(&self) -> Option<usize> {
+        Some(self.limit.load(Ordering::Relaxed))
+    }
 }
 
 struct Repo {
@@ -219,6 +224,7 @@ impl Repo {
             inner: GraphEngine::open(&path).unwrap(),
             writes_left: AtomicIsize::new(isize::MAX),
             after_writing: AtomicBool::new(false),
+            limit: AtomicUsize::new(usize::MAX),
         });
         let db = Axil::open(&path)
             .with_graph_index(graph.clone())
@@ -1059,6 +1065,39 @@ fn an_unreadable_or_empty_index_removes_nothing() {
         ("rust:.", 0)
     );
     assert_eq!(repo.everything(), before);
+}
+
+/// Symbols without their edges would look like a graph, and an ingest that
+/// first removes what is outdated would lose a part of the one there is.
+#[test]
+fn an_index_that_does_not_fit_leaves_the_graph_as_it_is() {
+    let repo = Repo::new();
+    repo.ingest(&repo.root(app()));
+    let before = repo.everything();
+    let count = repo.edges().len();
+    repo.graph.limit.store(count + 1, Ordering::Relaxed);
+    let new = "rust-analyzer cargo app 0.1.0 retry/again().";
+    let mut documents = app();
+    documents.remove(0);
+    documents.push(doc("src/retry.rs", vec![def(new, 1, &[LOGIN])]));
+    let path = repo.write(&repo.root(documents));
+    for dry_run in [true, false] {
+        let options = IngestOptions {
+            dry_run,
+            ..Default::default()
+        };
+        let error = ingest_scip_opts(&repo.db, &path, options).unwrap_err();
+        let error = error.to_string();
+        let says = format!("has {count} edges and takes {}, so the 2", count + 1);
+        assert!(error.contains(&says), "{error}");
+        assert_eq!(repo.everything(), before);
+    }
+
+    // What adds nothing always fits.
+    repo.graph.limit.store(count - 1, Ordering::Relaxed);
+    repo.ingest(&repo.root(app()));
+    repo.graph.limit.store(count + 2, Ordering::Relaxed);
+    ingest_scip(&repo.db, &path).unwrap();
 }
 
 #[test]

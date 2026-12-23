@@ -1,4 +1,8 @@
-use axil_core::{Axil, Metrics, OpType, Severity};
+use std::sync::Arc;
+
+use axil_core::plugin::{Capability, Engine};
+use axil_core::{Axil, AxilError, Direction, EdgeInfo, GraphIndex, Metrics, OpType};
+use axil_core::{Record, RecordId, Result, Severity, TraversalStep};
 use axil_graph::AxilBuilderGraphExt;
 use serde_json::json;
 
@@ -373,4 +377,106 @@ fn human_bytes_formatting() {
     assert_eq!(axil_core::human_bytes(1024), "1.0 KB");
     assert_eq!(axil_core::human_bytes(1024 * 1024), "1.0 MB");
     assert_eq!(axil_core::human_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
+}
+
+// ── The size of the graph ─────────────────────────────────────────────
+
+/// A graph that says it has so many edges and takes so many. Without a count
+/// it can't be read.
+struct GraphOf {
+    count: Option<usize>,
+    limit: usize,
+}
+
+impl Engine for GraphOf {
+    fn name(&self) -> &str {
+        "graph"
+    }
+    fn capabilities(&self) -> Vec<Capability> {
+        vec![]
+    }
+    fn on_record_insert(&self, _: &Record) -> Result<()> {
+        Ok(())
+    }
+    fn on_record_delete(&self, _: &RecordId) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl GraphIndex for GraphOf {
+    fn relate(&self, _: RecordId, _: &str, _: RecordId, _: serde_json::Value) -> Result<RecordId> {
+        unimplemented!()
+    }
+    fn unrelate(&self, _: &RecordId) -> Result<bool> {
+        Ok(false)
+    }
+    fn traverse(&self, _: RecordId, _: &[TraversalStep]) -> Result<Vec<RecordId>> {
+        Ok(vec![])
+    }
+    fn neighbors(&self, _: RecordId, _: Option<&str>, _: Direction) -> Result<Vec<RecordId>> {
+        Ok(vec![])
+    }
+    fn edges(&self, _: RecordId, _: Option<&str>, _: Direction) -> Result<Vec<EdgeInfo>> {
+        Ok(vec![])
+    }
+    fn edge_count(&self) -> usize {
+        self.count.unwrap_or(0)
+    }
+    fn edge_limit(&self) -> Option<usize> {
+        self.count.map(|_| self.limit)
+    }
+    fn all_edge_ids(&self) -> Result<Vec<(RecordId, RecordId, RecordId)>> {
+        match self.count {
+            Some(_) => Ok(vec![]),
+            None => Err(AxilError::plugin("too many edges")),
+        }
+    }
+}
+
+fn doctor_checks(graph: GraphOf) -> Vec<axil_core::CheckResult> {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Axil::open(dir.path().join("test.axil"))
+        .with_graph_index(Arc::new(graph))
+        .build()
+        .unwrap();
+    db.doctor().unwrap().checks
+}
+
+#[test]
+fn doctor_warns_before_the_graph_is_full() {
+    for (count, limit, warns) in [
+        (0, 1000, false),
+        (799, 1000, false),
+        (800, 1000, true),
+        (1000, 1000, true),
+        // 80% of it is a little more than 800.
+        (800, 1001, false),
+        (801, 1001, true),
+    ] {
+        let checks = doctor_checks(GraphOf {
+            count: Some(count),
+            limit,
+        });
+        let check = checks.iter().find(|c| c.name == "edge_limit");
+        assert_eq!(check.is_some(), warns, "{count} edges of {limit}");
+        if let Some(check) = check {
+            assert_eq!(check.status, Severity::Warning);
+            let says = format!("{count} edges, and the graph takes {limit}");
+            assert_eq!(check.detail, says);
+            assert!(check.fix.is_some());
+        }
+    }
+}
+
+#[test]
+fn doctor_reports_a_graph_it_cannot_read() {
+    let checks = doctor_checks(GraphOf {
+        count: None,
+        limit: 1000,
+    });
+    let check = checks.iter().find(|c| c.name == "graph_store").unwrap();
+    assert_eq!(check.status, Severity::Error);
+    assert!(check.detail.contains("too many edges"), "{}", check.detail);
+    // Not as an empty graph without a fault in it.
+    assert!(!checks.iter().any(|c| c.name == "orphaned_edges"));
 }

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use axil_core::SCIP_ALIAS_TABLE;
-use axil_core::{Axil, Direction, EdgeInfo, GraphIndex, Record, RecordId, Result};
+use axil_core::{Axil, AxilError, Direction, EdgeInfo, GraphIndex, Record, RecordId, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -112,6 +112,29 @@ impl Changes {
 
     pub fn entities_removed(&self) -> usize {
         self.rows.entities.len()
+    }
+
+    /// Fail if the graph doesn't take that many more edges, before anything is
+    /// written. What is removed makes no room yet: it goes last.
+    ///
+    /// Another thread can still take the room in between. That interrupts the
+    /// ingest like a kill does, and the next one finishes it or says so here.
+    pub fn check_room(&self, db: &Axil) -> Result<()> {
+        let Some(graph) = db.graph_index_ref() else {
+            return Ok(());
+        };
+        let (count, more) = (graph.edge_count(), self.missing.len() + self.placed.len());
+        match graph.edge_limit() {
+            Some(limit) if more > 0 && count + more > limit => {
+                let message = format!(
+                    "the graph has {count} edges and takes {limit}, so the {more} this index \
+                     adds don't fit. None was added. Leave generated and vendored code out \
+                     of the index, or give parts of the repository a database of their own"
+                );
+                Err(AxilError::InvalidQuery(message))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Write it all, in an order that lets the next ingest finish what a kill

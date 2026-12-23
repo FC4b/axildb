@@ -13,6 +13,10 @@
 //!   # an existing database: what is in there now, old edges included
 //!   cargo run --release -p axil-scip --example graph_quality -- --db <memory.axil>
 //!
+//!   # a made-up project of about that many edges, ingested twice: what a
+//!   # size no index at hand has costs, and what looking at it again costs
+//!   cargo run --release -p axil-scip --example graph_quality -- --generated 2000000
+//!
 //! `--db` copies the database into a temporary directory and reads the copy,
 //! so the source is never opened. It stops if another process has the files
 //! open (on Windows) or changed one while they were being copied, because the
@@ -31,7 +35,8 @@ use std::time::Instant;
 
 use axil_core::{companion_path, Axil, Direction, RecordId};
 use axil_graph::AxilBuilderGraphExt;
-use axil_scip::{ingest_scip, EDGE_CALLS, EDGE_DEFINED_IN, TABLE_ENTITIES};
+use axil_scip::{ingest_scip, proto, EDGE_CALLS, EDGE_DEFINED_IN, TABLE_ENTITIES};
+use prost::Message;
 use redb::{Database, MultimapTableHandle, ReadableDatabase, ReadableTableMetadata, TableHandle};
 use serde_json::{json, Value};
 
@@ -297,24 +302,110 @@ fn copy_database(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The index of a made-up project that gives about `edges` edges, at close
+/// to the edges per symbol and the share of calls Axil's own index has.
+fn generated(edges: usize) -> proto::Index {
+    const FUNCTIONS: usize = 20;
+    const TYPES: usize = 4;
+    const CALLS: usize = 5;
+    const USES: usize = 2;
+    const LINES: usize = 30;
+    let files = (edges / (FUNCTIONS * (1 + CALLS + USES) + TYPES)).max(1);
+
+    let module = |file: usize| {
+        format!(
+            "rust-analyzer cargo made-up 1.0.0 area{}/file{file}",
+            file / 50
+        )
+    };
+    let function = |file: usize, n: usize| format!("{}/do_step_{n}().", module(file));
+    let type_ = |file: usize, n: usize| format!("{}/Thing{n}#", module(file));
+    // The same project on every run, so that two runs can be compared.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut pick = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+
+    let documents = (0..files)
+        .map(|file| {
+            let mut occurrences = Vec::new();
+            let mut symbols = Vec::new();
+            let mut define = |symbol: String, line: usize, lines: usize| {
+                symbols.push(proto::SymbolInformation {
+                    symbol: symbol.clone(),
+                    ..Default::default()
+                });
+                proto::Occurrence {
+                    range: vec![line as i32, 3, 12],
+                    enclosing_range: vec![line as i32, 0, (line + lines) as i32, 1],
+                    symbol,
+                    symbol_roles: proto::symbol_role::DEFINITION,
+                    ..Default::default()
+                }
+            };
+            for n in 0..FUNCTIONS {
+                let line = n * LINES;
+                occurrences.push(define(function(file, n), line, LINES - 2));
+                for used in 0..CALLS + USES {
+                    let symbol = match used < CALLS {
+                        true => function(pick(files), pick(FUNCTIONS)),
+                        false => type_(pick(files), pick(TYPES)),
+                    };
+                    occurrences.push(proto::Occurrence {
+                        range: vec![(line + 1 + used) as i32, 8, 20],
+                        symbol,
+                        ..Default::default()
+                    });
+                }
+            }
+            for n in 0..TYPES {
+                occurrences.push(define(type_(file, n), (FUNCTIONS + n) * LINES, 5));
+            }
+            proto::Document {
+                language: "Rust".into(),
+                relative_path: format!("src/area{}/file{file}.rs", file / 50),
+                occurrences,
+                symbols,
+                ..Default::default()
+            }
+        })
+        .collect();
+    proto::Index {
+        documents,
+        ..Default::default()
+    }
+}
+
 fn usage() -> ! {
-    eprintln!("usage: graph_quality --fresh <index.scip>... | --db <memory.axil>");
+    eprintln!(
+        "usage: graph_quality --fresh <index.scip>... | --db <memory.axil> | --generated <edges>"
+    );
     std::process::exit(2);
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mode, paths) = args.split_first().unwrap_or_else(|| usage());
-    let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let mut paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
     if paths.is_empty() {
         usage();
     }
     let dir = tempfile::tempdir().expect("temp dir");
     let db_path = dir.path().join("probe.axil");
+    if mode == "--generated" {
+        let edges = paths[0].to_str().and_then(|n| n.parse().ok());
+        let index = generated(edges.unwrap_or_else(|| usage()));
+        let path = dir.path().join("generated.scip");
+        std::fs::write(&path, index.encode_to_vec()).expect("write the index");
+        paths = vec![path.clone(), path];
+    }
 
     let mut out = json!({ "mode": mode.trim_start_matches('-') });
     match mode.as_str() {
-        "--fresh" => {
+        "--fresh" | "--generated" => {
             let db = open(&db_path);
             let mut ingests = Vec::new();
             for p in &paths {
