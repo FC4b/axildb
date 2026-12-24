@@ -98,14 +98,19 @@ fn language_of_tool(tool: &str) -> String {
 
 /// `project_root` as a path. Indexers write it as a `file:` URI, more or
 /// less: `file:///home/me/app`, `file:///d:/app`, but also `file://d:\app`.
+/// `file://server/share/app` is `\\server\share\app`.
 fn project_dir(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://").unwrap_or(uri);
+    let after_scheme = uri.strip_prefix("file://");
+    let rest = after_scheme.unwrap_or(uri);
     if rest.is_empty() {
         return None;
     }
-    let rest = rest
-        .strip_prefix("localhost/")
-        .map_or_else(|| rest.to_string(), |after_host| format!("/{after_host}"));
+    let is_path = rest.starts_with(['/', '\\', '.']) || rest.as_bytes().get(1) == Some(&b':');
+    let rest = match rest.strip_prefix("localhost/") {
+        Some(after_host) => format!("/{after_host}"),
+        None if after_scheme.is_some() && !is_path => format!("//{rest}"),
+        None => rest.to_string(),
+    };
     let as_path = |text: &str| {
         let bytes = text.as_bytes();
         // `/d:/app` is a Windows path behind the slash that ends the host.
@@ -157,17 +162,23 @@ fn place(path: &Path, base: &Path) -> String {
         Ok(path) => path.strip_prefix(real(base)).map(Path::to_path_buf),
         Err(_) => path.strip_prefix(base).map(Path::to_path_buf),
     };
-    let shown = |p: &Path| {
-        let text = p.to_string_lossy().replace('\\', "/");
-        match text.strip_prefix("//?/") {
-            Some(plain) => plain.to_string(),
-            None => text,
-        }
-    };
     match inside {
         Ok(inside) if inside.as_os_str().is_empty() => ".".into(),
-        Ok(inside) => shown(&inside),
-        Err(_) => shown(&real(path)),
+        Ok(inside) => with_slashes(&inside),
+        Err(_) => with_slashes(&real(path)),
+    }
+}
+
+/// A path with `/`, and without the `\\?\` that Windows puts before one it has
+/// resolved.
+fn with_slashes(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    if let Some(share) = text.strip_prefix("//?/UNC/") {
+        return format!("//{share}");
+    }
+    match text.strip_prefix("//?/") {
+        Some(plain) => plain.to_string(),
+        None => text,
     }
 }
 
@@ -263,6 +274,27 @@ mod tests {
         ] {
             assert!(paths(source).eq(expected), "{source}");
         }
+    }
+
+    /// On another computer too: `\\?\UNC\…` is not a directory called `UNC`.
+    #[test]
+    fn a_project_on_a_network_share_is_elsewhere() {
+        for (path, shown) in [
+            (r"\\?\UNC\server\share\app", "//server/share/app"),
+            (r"\\server\share\app", "//server/share/app"),
+            (r"\\?\D:\app", "D:/app"),
+            (r"clients\python", "clients/python"),
+        ] {
+            assert_eq!(with_slashes(Path::new(path)), shown);
+            let dir = format!("rust:{shown}");
+            let is_inside = dir_under_base(&dir).is_some();
+            assert_eq!(is_inside, shown.starts_with("clients"), "{path}");
+        }
+        let repo = tempfile::tempdir().unwrap();
+        // This computer: Windows asks for the share.
+        let index = index("rust-analyzer", "file://127.0.0.1/none/my%20app");
+        let source = of_index(&index, Path::new("index.scip"), repo.path());
+        assert_eq!(source, "rust://127.0.0.1/none/my app");
     }
 
     #[test]

@@ -278,13 +278,8 @@ fn compare_all(
                 holds
             }),
             // Where it starts tells whose it is. One of this project that is
-            // still right is written again, with its source. One on a
-            // document-local symbol was never right.
-            Origin::SomeIndex => {
-                !nodes.is_local(&edge.from)
-                    && !nodes.is_local(&edge.to)
-                    && !nodes.is_of_this_project(&edge.from)
-            }
+            // still right is written again, with its source.
+            Origin::SomeIndex => nodes.is_of_another_project(&edge),
         };
         if holds {
             ends.keep(edge, |id| nodes.is_known(id));
@@ -329,8 +324,13 @@ impl Ends {
     /// at a row that is gone goes too: it is what an interrupted cleanup
     /// leaves.
     fn settle(&mut self, db: &Axil, outdated: &mut Vec<RecordId>) -> Result<()> {
+        if self.unsettled.is_empty() {
+            return Ok(());
+        }
+        // Read once: it can be every edge of a large project.
+        let records: HashSet<RecordId> = db.storage().all_record_ids()?.into_iter().collect();
         for edge in std::mem::take(&mut self.unsettled) {
-            if db.get(&edge.from)?.is_some() && db.get(&edge.to)?.is_some() {
+            if records.contains(&edge.from) && records.contains(&edge.to) {
                 self.linked.extend([edge.from, edge.to]);
             } else {
                 self.drop(edge, outdated);
@@ -349,13 +349,13 @@ pub(crate) struct NodesOfOthers {
     pub linked: HashSet<RecordId>,
 }
 
-/// `is_ours` tells of an edge that doesn't record its project whether it is of
-/// this one, by where it starts. An edge at a row that is not known accounts
-/// for nothing: it is what an interrupted cleanup leaves.
+/// `is_anothers` tells it of an edge that doesn't record its project. An edge
+/// at a row that is not known accounts for nothing: it is what an interrupted
+/// cleanup leaves.
 pub(crate) fn nodes_of_others(
     db: &Axil,
     source: &str,
-    is_ours: &dyn Fn(&RecordId) -> bool,
+    is_anothers: &dyn Fn(&EdgeInfo) -> bool,
     is_known: &dyn Fn(&RecordId) -> bool,
 ) -> Result<NodesOfOthers> {
     let mut others = NodesOfOthers::default();
@@ -363,7 +363,7 @@ pub(crate) fn nodes_of_others(
         graph.for_each_edge(&mut |edge| {
             let is_of_another = match Origin::of(&edge) {
                 Origin::Elsewhere => false,
-                Origin::SomeIndex => !is_ours(&edge.from),
+                Origin::SomeIndex => is_anothers(&edge),
                 Origin::Index(of) => of != source,
             };
             if is_of_another && is_known(&edge.from) && is_known(&edge.to) {
@@ -395,8 +395,12 @@ pub fn missing_projects(db: &Axil) -> Result<BTreeSet<String>> {
                 if !files.contains_key(source) {
                     files.insert(source.to_string(), HashSet::new());
                 }
-                if edge.edge_type == EDGE_DEFINED_IN || edge.edge_type == EDGE_IMPORTS {
-                    files.get_mut(source).expect("just made").insert(edge.to);
+                let files = files.get_mut(source).expect("just made");
+                match edge.edge_type.as_str() {
+                    EDGE_DEFINED_IN => files.extend([edge.to]),
+                    // From one file to another.
+                    EDGE_IMPORTS => files.extend([edge.from, edge.to]),
+                    _ => {}
                 }
             }
         })?;
@@ -433,8 +437,8 @@ pub enum EdgeSource<'a> {
     /// [`IngestReport::source`](crate::IngestReport::source).
     Project(&'a str),
     /// It is not known, as versions stored them that did not record it. The
-    /// language is, for an edge that starts at a symbol: named as for a
-    /// project, for example `rust`.
+    /// language is, for an edge that starts at a symbol that isn't local to a
+    /// document: named as for a project, for example `rust`.
     Unrecorded(Option<&'a str>),
 }
 
@@ -474,7 +478,9 @@ pub fn remove_sources(
     let known: HashSet<&RecordId> = entities.iter().chain(&files).map(|row| &row.id).collect();
     let languages: HashMap<&RecordId, String> = entities
         .iter()
-        .filter_map(|row| Some((&row.id, language_of_symbol(scip_symbol(row)?))))
+        .filter_map(|row| Some((&row.id, scip_symbol(row)?)))
+        .filter(|(_, symbol)| symbol_parts(symbol).is_some())
+        .map(|(id, symbol)| (id, language_of_symbol(symbol)))
         .collect();
     let mut projects: HashMap<String, bool> = HashMap::new();
     let mut unrecorded: HashMap<Option<&str>, bool> = HashMap::new();

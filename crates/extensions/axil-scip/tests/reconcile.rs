@@ -510,10 +510,14 @@ fn what_is_not_from_an_index_stays() {
     repo.link(&run, "calls", &login, json!({"by": "agent"}));
     repo.link(&spawn, "calls", &run, json!({}));
     let links = repo.graph().links;
+    // Nothing links to this one, and it only sounds like a symbol.
+    let word = json!({"name": "Local Storage", "canonical_id": "local storage", "source_text": "Local Storage"});
+    let word = repo.db.insert("_entities", word).unwrap().id;
 
     repo.ingest(&repo.root(vec![doc("src/main.rs", vec![def(RUN, 1, &[])])]));
     let graph = repo.graph();
     assert_eq!(graph.links, links);
+    assert!(repo.db.get(&word).unwrap().is_some());
     assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
     // The function is gone from the code, and its row with no place there.
     // What is known about it is still found by its name.
@@ -860,7 +864,9 @@ fn a_symbol_with_two_rows_keeps_the_names_another_project_gives_it() {
     // without a name for the package, or with one.
     let unnamed = Some("scip-typescript npm . . `main.ts`/main().");
     let named = Some("scip-typescript npm a 1.0.0 `util.ts`/trim().");
-    let cases = [unnamed, named, None].map(|now| [(now, true), (now, false)]);
+    // Or as before.
+    let same = Some(shared);
+    let cases = [unnamed, named, same, None].map(|now| [(now, true), (now, false)]);
     for (now, remembered) in cases.concat() {
         let repo = Repo::new();
         let of_b = repo.ingest(&project(&repo, "b", defines())).source;
@@ -899,14 +905,14 @@ fn a_symbol_with_two_rows_keeps_the_names_another_project_gives_it() {
             }
         }
         scopes.sort();
-        assert_eq!(
-            scopes,
-            ["file:b/util.ts", "global", "lang:rust"],
-            "{now:?}, {remembered}"
-        );
+        let is_there = now == same;
+        let all = ["file:a/util.ts", "file:b/util.ts", "global", "lang:rust"];
+        let expected = &all[usize::from(!is_there)..];
+        assert_eq!(scopes, expected, "{now:?}, {remembered}");
         let row = repo.db.get(&of_a).unwrap();
-        assert_eq!(row.is_some(), remembered);
-        assert_eq!(row.and_then(|r| r.data.get("def_path").cloned()), None);
+        assert_eq!(row.is_some(), remembered || is_there);
+        let place = row.and_then(|r| r.data.get("def_path").cloned());
+        assert_eq!(place, is_there.then(|| json!("a/util.ts")));
     }
 }
 
@@ -1291,6 +1297,94 @@ fn an_older_ingests_graph_is_cleaned() {
     graph
         .without_symbols_kept_for_links()
         .assert_is(&fresh.graph(), "");
+}
+
+/// Every document has a `local 4`, and it is another one in the next index.
+#[test]
+fn a_numbered_variable_of_an_older_ingest_is_only_kept_for_its_memory() {
+    let repo = Repo::new();
+    let mut documents = app();
+    documents[0].occurrences.extend(def("local 4", 3, &[]));
+    documents[0].symbols.push(proto::SymbolInformation {
+        symbol: "local 4".into(),
+        ..Default::default()
+    });
+    repo.ingest(&repo.root(documents.clone()));
+    repo.forget_sources();
+    let login = repo.entity(LOGIN).unwrap().id;
+    let made = || json!({"confidence": "direct", "scip_grounded": true});
+    let rows = [("src/main.rs", "one"), ("src/auth.rs", "two")].map(|(path, note)| {
+        let entity = json!({
+            "name": "retry",
+            "canonical_id": "local 4",
+            "source_text": "scip",
+            "entity_type": {"code_symbol": {"lang_hint": "rust"}},
+            "def_path": path,
+        });
+        let row = repo.db.insert("_entities", entity).unwrap().id;
+        for scope in ["global", "lang:rust", &format!("file:{path}")] {
+            let alias = json!({"alias": "retry", "scope": scope, "canonical_id": "local 4"});
+            repo.db.insert("_scip_aliases", alias).unwrap();
+        }
+        let mut files = repo.db.list("_idx_files").unwrap();
+        files.retain(|file| file.data["path"] == path);
+        // The indexer can have removed a file with all edges to it.
+        if path == "src/main.rs" {
+            repo.link(&row, "defined_in", &files[0].id, made());
+        }
+        repo.link(&row, "calls", &login, made());
+        let note = repo.note(note);
+        repo.link(&note, "mentions", &row, json!({}));
+        (row, note)
+    });
+
+    let next = repo.root(at_version(documents, "0.2.0"));
+    repo.ingest(&next);
+    for (row, note) in rows {
+        let data = repo.db.get(&row).unwrap().unwrap().data;
+        assert_eq!(data.get("def_path"), None);
+        assert_eq!(data["entity_type"]["code_symbol"]["lang_hint"], json!(null));
+        let links = repo.graph.inner.edges(note, None, Direction::Out).unwrap();
+        assert!(links.len() == 1 && links[0].to == row, "each its own");
+    }
+    let mut aliases = repo.graph().aliases;
+    aliases.retain(|alias| alias.0 == "local 4");
+    assert_eq!(aliases.len(), 2, "one of each");
+    assert!(aliases.iter().all(|a| a.1.contains("\"global\"")));
+    // Its call did not count as one of another project, which would still
+    // need the version before.
+    let next_login = LOGIN.replace("0.1.0", "0.2.0");
+    assert_eq!(repo.entity(&next_login).unwrap().id, login);
+    let before = repo.everything();
+    repo.ingest(&next);
+    assert_eq!(repo.everything(), before);
+
+    // Without another ingest, they go once every language was looked at: they
+    // do not say which is theirs.
+    let row = json!({"name": "x", "canonical_id": "local 9", "source_text": "scip"});
+    let row = repo.db.insert("_entities", row).unwrap().id;
+    repo.link(&row, "calls", &login, made());
+    let every = |source: EdgeSource| source == EdgeSource::Unrecorded(None);
+    let removed = remove_sources(&repo.db, &every, false).unwrap();
+    assert_eq!((removed.edges_removed, removed.entities_removed), (1, 1));
+    assert_eq!(repo.everything(), before);
+}
+
+/// A file that only imports from others is as good a sign of its project.
+#[test]
+fn a_project_with_only_a_file_of_imports_left_is_not_gone() {
+    let repo = Repo::new();
+    let show = "scip-typescript npm web 1.0.0 `old.ts`/show().";
+    let mut imports = doc("index.ts", vec![]);
+    let import = occurrence(show, 1, symbol_role::IMPORT);
+    imports.occurrences.push(import);
+    let documents = vec![imports, doc("old.ts", vec![def(show, 1, &[])])];
+    let web = index("scip-typescript", repo.dir.path(), "old", documents);
+    assert_eq!(repo.ingest(&web).imports_edges, 1);
+    let missing = missing_projects(&repo.db).unwrap();
+    assert_eq!(missing, BTreeSet::from(["typescript:old".to_string()]));
+    std::fs::write(repo.dir.path().join("old/index.ts"), "").unwrap();
+    assert!(missing_projects(&repo.db).unwrap().is_empty());
 }
 
 #[test]

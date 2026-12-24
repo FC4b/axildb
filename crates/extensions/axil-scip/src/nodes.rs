@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use axil_core::{Axil, Record, RecordId, Result, SCIP_ALIAS_TABLE};
+use axil_core::{Axil, EdgeInfo, Record, RecordId, Result, SCIP_ALIAS_TABLE};
 use serde_json::{json, Value};
 
 use crate::reconcile::{nodes_of_others, NodesOfOthers};
@@ -76,12 +76,16 @@ fn text<'r>(row: &'r Record, field: &str) -> Option<&'r str> {
 }
 
 /// A row that stands for a SCIP symbol, as opposed to a word or a name found
-/// in a memory's text.
+/// in a memory's text, such as "local storage".
 pub(crate) fn scip_symbol(row: &Record) -> Option<&str> {
     let symbol = text(row, "canonical_id")?;
-    let scip = symbol.starts_with("local ")
-        || (text(row, "source_text") == Some("scip") && symbol_parts(symbol).is_some());
+    let scip = text(row, "source_text") == Some("scip")
+        && (is_document_local(symbol) || symbol_parts(symbol).is_some());
     scip.then_some(symbol)
+}
+
+fn is_document_local(symbol: &str) -> bool {
+    symbol.starts_with("local ")
 }
 
 /// A file's row that only a SCIP ingest has written so far.
@@ -143,8 +147,10 @@ pub(crate) struct Nodes<'a> {
     entities: HashMap<RecordId, Record>,
     /// The row that stands for each symbol.
     by_symbol: HashMap<String, RecordId>,
-    /// The symbols that more than one row stands for.
+    /// The symbols that more than one row stands for, and for each the files
+    /// that other projects define it in, by any of its rows.
     repeated: HashSet<String>,
+    repeated_elsewhere: HashMap<String, HashSet<String>>,
     /// `_scip_aliases` rows by the symbol they lead to.
     aliases: HashMap<String, Vec<Record>>,
     /// `_idx_files` rows by path, and which of them only a SCIP ingest made.
@@ -197,6 +203,7 @@ impl<'a> Nodes<'a> {
             entities: HashMap::new(),
             by_symbol: HashMap::new(),
             repeated: HashSet::new(),
+            repeated_elsewhere: HashMap::new(),
             aliases: HashMap::new(),
             files: HashMap::new(),
             file_paths: HashMap::new(),
@@ -289,9 +296,10 @@ impl<'a> Nodes<'a> {
         nodes.entities = rows.into_iter().map(|r| (r.id.clone(), r)).collect();
         // Another part of the project may still be at the earlier version.
         if complete {
-            let is_ours = |from: &RecordId| nodes.is_of_this_project(from);
+            let is_of_another = |edge: &EdgeInfo| nodes.is_of_another_project(edge);
             let is_known = |id: &RecordId| nodes.is_known(id);
-            nodes.others = nodes_of_others(db, source, &is_ours, &is_known)?;
+            nodes.others = nodes_of_others(db, source, &is_of_another, &is_known)?;
+            nodes.repeated_elsewhere = nodes.places_elsewhere(&nodes.repeated);
             nodes.take_over_earlier_versions(&order);
         }
         Ok(nodes)
@@ -518,6 +526,11 @@ impl<'a> Nodes<'a> {
                 }
             }
         }
+        // Aliases go by the symbol, whichever of its rows the other project
+        // has.
+        let by_any_row = self.repeated_elsewhere.get(symbol);
+        let is_elsewhere =
+            |path: &str| elsewhere.contains(path) || by_any_row.is_some_and(|by| by.contains(path));
         known.retain(|alias| {
             if text(alias, "alias") != Some(&name) {
                 return true;
@@ -529,7 +542,7 @@ impl<'a> Nodes<'a> {
             }
             let outdated = match scope.strip_prefix("file:") {
                 // Such as the file it was in before it moved.
-                Some(path) => (file.is_some() || ours) && !elsewhere.contains(path),
+                Some(path) => (file.is_some() || ours) && !is_elsewhere(path),
                 None => scope.starts_with("lang:") && (language.is_some() || ours),
             };
             if outdated {
@@ -583,19 +596,26 @@ impl<'a> Nodes<'a> {
     /// Whether this node was made from a document-local symbol, by an ingest
     /// that did not leave those out yet.
     pub fn is_local(&self, id: &RecordId) -> bool {
-        self.entities
-            .get(id)
-            .and_then(|row| text(row, "canonical_id"))
-            .is_some_and(|symbol| symbol.starts_with("local "))
+        let symbol = self.entities.get(id).and_then(scip_symbol);
+        symbol.is_some_and(is_document_local)
     }
 
     pub fn is_known(&self, id: &RecordId) -> bool {
         self.entities.contains_key(id) || self.file_paths.contains_key(id)
     }
 
+    /// Whether an edge from an index that doesn't record its project is of
+    /// another one, and still right as far as can be told. One on a
+    /// document-local symbol was never right.
+    pub fn is_of_another_project(&self, edge: &EdgeInfo) -> bool {
+        !self.is_local(&edge.from)
+            && !self.is_local(&edge.to)
+            && !self.is_of_this_project(&edge.from)
+    }
+
     /// Whether an edge that doesn't record its project is of this one, by where
     /// it starts: every edge starts at a symbol or a file of its own project.
-    pub fn is_of_this_project(&self, from: &RecordId) -> bool {
+    fn is_of_this_project(&self, from: &RecordId) -> bool {
         if let Some(path) = self.file_paths.get(from) {
             return self.symbols.documents.contains(&path.replace('\\', "/"));
         }
@@ -645,7 +665,8 @@ impl<'a> Nodes<'a> {
                 repeated_and_kept.insert(symbol);
             }
             // The package may have another name now, and not be ours by that.
-            let is_not_here = (self.is_ours(symbol) || undefined.contains(id))
+            // Nor is one local to a document ever here.
+            let is_not_here = (!is_node(symbol) || self.is_ours(symbol) || undefined.contains(id))
                 && !self.symbols.in_project.contains(symbol);
             if is_not_here {
                 gone.push(id.clone());

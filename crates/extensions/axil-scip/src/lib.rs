@@ -266,10 +266,13 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     // Every symbol that appears in the index at all.
     let mut named: HashSet<&str> = HashSet::new();
     for doc in &index.documents {
-        in_project.extend(doc.symbols.iter().map(|s| s.symbol.as_str()));
+        // Not the ones local to a document: every document has a `local 1`,
+        // and it is another one in the next index.
+        let symbols = doc.symbols.iter().map(|s| s.symbol.as_str());
+        in_project.extend(symbols.filter(|symbol| is_node(symbol)));
         for occ in &doc.occurrences {
             named.insert(&occ.symbol);
-            if (occ.symbol_roles & symbol_role::DEFINITION) != 0 {
+            if (occ.symbol_roles & symbol_role::DEFINITION) != 0 && is_node(&occ.symbol) {
                 in_project.insert(&occ.symbol);
                 if let Some(location) = scip_def_location(&doc.relative_path, occ) {
                     definitions.entry(&occ.symbol).or_insert(location);
