@@ -202,6 +202,12 @@ jobs:
             echo "::warning::No pre-26 Xcode found; using default $(xcode-select -p)"
           fi
           cc --version || true
+      # Restoring writes over files it holds locked. Windows keeps every other
+      # handle out of a locked file and Unix does not, so the Linux test job
+      # can't catch a restore that only works on Unix.
+      - name: cargo test (snapshot restore)
+        shell: bash
+        run: cargo test -p axil-core --lib -- snapshot::tests
       # The first embed auto-downloads bge-small from HuggingFace, and HF
       # 504s / rate-limits shared runner IPs often enough that an every-run
       # download is a standing flake source (observed live on PR #29: a
