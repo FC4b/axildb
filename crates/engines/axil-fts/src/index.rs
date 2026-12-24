@@ -311,9 +311,16 @@ impl FtsIndex {
 
     /// Remove all indexed documents for a record ID.
     pub fn remove_document(&self, id: &RecordId) -> axil_core::Result<()> {
+        self.remove_documents(std::slice::from_ref(id))
+    }
+
+    /// Remove all indexed documents for each of these record IDs, with one
+    /// commit.
+    pub fn remove_documents(&self, ids: &[RecordId]) -> axil_core::Result<()> {
         let mut writer = self.writer()?;
-        let term = Term::from_field_text(self.id_field, id.as_str());
-        writer.delete_term(term);
+        for id in ids {
+            writer.delete_term(Term::from_field_text(self.id_field, id.as_str()));
+        }
         Self::commit_writer(&mut writer, &self.reader)
     }
 

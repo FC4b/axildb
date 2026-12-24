@@ -183,9 +183,15 @@ fn dry_run_does_not_write() {
     let path = dir.path().join("index.scip");
     std::fs::write(&path, &buf).unwrap();
 
-    let report =
-        axil_scip::ingest_scip_opts(&db, &path, axil_scip::IngestOptions { dry_run: true })
-            .unwrap();
+    let report = axil_scip::ingest_scip_opts(
+        &db,
+        &path,
+        axil_scip::IngestOptions {
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(!report.applied);
     assert!(report.defined_in_edges >= 2);
     // Nothing written to storage.
@@ -306,9 +312,15 @@ fn dry_run_into_graphless_db_is_allowed() {
     let scip_path = dir.path().join("index.scip");
     std::fs::write(&scip_path, &buf).unwrap();
 
-    let report =
-        axil_scip::ingest_scip_opts(&db, &scip_path, axil_scip::IngestOptions { dry_run: true })
-            .expect("dry_run must succeed without graph plugin");
+    let report = axil_scip::ingest_scip_opts(
+        &db,
+        &scip_path,
+        axil_scip::IngestOptions {
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .expect("dry_run must succeed without graph plugin");
     assert!(!report.applied);
     assert!(report.defined_in_edges >= 2);
 }

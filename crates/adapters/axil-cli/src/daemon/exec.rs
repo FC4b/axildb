@@ -577,6 +577,7 @@ fn execute(
         stdin: req.stdin,
         slow_query_log: req.slow_query_log,
         warm: Some(warm),
+        cwd: Some(req.cwd),
         ..ReqCtx::default()
     };
     let (printed, result) = cli_io::capture_in_order(ctx, || {
@@ -1037,6 +1038,28 @@ mod tests {
             };
             let got = execute_captured(request(&args, &proj, None, None), &state);
             assert_eq!(got, Err(expected), "{}", c.name);
+        }
+    }
+
+    /// The database is found from the client's directory, and so is a file: one
+    /// that is there and not indexed is not another of its name.
+    #[cfg(feature = "indexer")]
+    #[test]
+    fn a_file_is_looked_for_in_the_clients_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = build_fixture(tmp.path()).canonicalize().unwrap();
+        std::fs::create_dir(proj.join("docs")).unwrap();
+        std::fs::write(proj.join("docs/cache.rs"), "").unwrap();
+        for (dir, is_indexed) in [("src", true), ("docs", false)] {
+            let args = ["recall-for-file", "cache.rs"];
+            let cwd = proj.join(dir);
+            let got = {
+                let state = open_state(&proj.join(".axil/memory.axil")).unwrap();
+                served(request(&args, &cwd, None, None), &state)
+            };
+            let out = String::from_utf8_lossy(&got.0);
+            assert_eq!(out.contains("file_index"), is_indexed, "{dir}: {out}");
+            assert_eq!(got.0, one_shot_at(&args, None, &cwd, None).0, "{dir}");
         }
     }
 

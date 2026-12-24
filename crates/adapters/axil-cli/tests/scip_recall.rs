@@ -1,0 +1,424 @@
+//! What an ingested SCIP index lets `recall-for-entity` and `recall-for-file`
+//! find, through the `axil` binary: the memories about code this code really
+//! uses, and not those about code that only happens to use `String` too.
+#![cfg(feature = "scip")]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use axil_core::{Axil, RecordId};
+use axil_graph::AxilBuilderGraphExt;
+use axil_scip::proto::{self, symbol_role};
+use prost::Message;
+use serde_json::{json, Value};
+
+const HANDLE: &str = "rust-analyzer cargo app 0.1.0 api/handle().";
+const LOGIN: &str = "rust-analyzer cargo app 0.1.0 auth/login().";
+const CONFIG: &str = "rust-analyzer cargo app 0.1.0 config/Config#";
+const EXPORT: &str = "rust-analyzer cargo app 0.1.0 report/export().";
+const STRING: &str =
+    "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc string/String#";
+
+/// `api::handle` calls `login` and takes a `Config`. `report::export` has
+/// nothing to do with it, but both name `String` and have a first variable.
+struct Project {
+    dir: tempfile::TempDir,
+}
+
+impl Project {
+    fn new() -> Self {
+        Self::with(vec![
+            doc("src/api.rs", HANDLE, &[LOGIN, CONFIG, STRING, "local 1"]),
+            doc("src/auth.rs", LOGIN, &[]),
+            doc("src/config.rs", CONFIG, &[]),
+            doc("src/report.rs", EXPORT, &[STRING, "local 1"]),
+        ])
+    }
+
+    fn with(documents: Vec<proto::Document>) -> Self {
+        let project = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        drop(project.open());
+        let index = proto::Index {
+            documents,
+            ..Default::default()
+        };
+        let scip = project.dir.path().join("index.scip");
+        std::fs::write(&scip, index.encode_to_vec()).unwrap();
+        project.axil(&["ingest-scip", scip.to_str().unwrap()]);
+        project
+    }
+
+    fn db(&self) -> PathBuf {
+        self.dir.path().join("memory.axil")
+    }
+
+    fn open(&self) -> Axil {
+        Axil::open(self.db())
+            .with_graph_engine()
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    fn add_file_row(&self, row: Value) -> RecordId {
+        self.open().insert("_idx_files", row).unwrap().id
+    }
+
+    /// Store a decision that mentions the entity of each symbol that has one.
+    fn remember(&self, summary: &str, symbols: &[&str]) {
+        let db = self.open();
+        let record = db
+            .insert("decisions", json!({ "summary": summary }))
+            .unwrap();
+        for entity in db.list("_entities").unwrap() {
+            if symbols.iter().any(|s| entity.data["canonical_id"] == **s) {
+                mention(&db, &record.id, &entity.id);
+            }
+        }
+    }
+
+    fn axil(&self, args: &[&str]) -> Value {
+        self.axil_in("", args)
+    }
+
+    /// Run it in a directory of the project.
+    fn axil_in(&self, dir: &str, args: &[&str]) -> Value {
+        let home: &Path = self.dir.path();
+        let out = Command::new(env!("CARGO_BIN_EXE_axil"))
+            .current_dir(home.join(dir))
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("AXIL_DAEMON", "off")
+            .env_remove("AXIL_DB")
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .arg("--db")
+            .arg(self.db())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "axil {args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("axil {args:?} printed no JSON ({e}): {out:?}"))
+    }
+
+    /// The summaries a recall command returns, in its order.
+    fn recalled_in_order(&self, args: &[&str]) -> Vec<String> {
+        summaries(&self.axil(args))
+    }
+
+    /// The same, sorted.
+    fn recalled(&self, args: &[&str]) -> Vec<String> {
+        let mut found = self.recalled_in_order(args);
+        found.sort();
+        found
+    }
+}
+
+fn summaries(out: &Value) -> Vec<String> {
+    out["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no results array: {out}"))
+        .iter()
+        .map(|r| r["summary"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn mention(db: &Axil, record: &RecordId, entity: &RecordId) {
+    db.relate(record, "mentions", entity, None).unwrap();
+}
+
+/// A file that defines `symbol`, with a body that names each of `uses`.
+fn doc(path: &str, symbol: &str, uses: &[&str]) -> proto::Document {
+    let definition = |symbol: &str, line: i32, end: i32| proto::Occurrence {
+        range: vec![line, 4, 10],
+        symbol: symbol.into(),
+        symbol_roles: symbol_role::DEFINITION,
+        enclosing_range: vec![line, 0, end, 0],
+        ..Default::default()
+    };
+    let mut occurrences = vec![definition(symbol, 1, 50)];
+    for (line, used) in (10..).zip(uses) {
+        if used.starts_with("local ") {
+            occurrences.push(definition(used, line, line));
+        }
+        occurrences.push(proto::Occurrence {
+            range: vec![line, 20, 30],
+            symbol: (*used).into(),
+            symbol_roles: symbol_role::READ_ACCESS,
+            ..Default::default()
+        });
+    }
+    proto::Document {
+        language: "Rust".into(),
+        relative_path: path.into(),
+        occurrences,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn recall_follows_what_the_code_uses_and_not_what_everything_uses() {
+    let project = Project::new();
+    project.remember("tokens expire after an hour", &[LOGIN]);
+    project.remember("read the port once at startup", &[CONFIG]);
+    project.remember("write rows in batches", &[EXPORT]);
+    // What an agent stores about a type everybody uses, or an older ingest's
+    // local variable, says nothing about this function.
+    project.remember("prefer borrowed text", &[STRING, "local 1"]);
+
+    let used = [
+        "read the port once at startup",
+        "tokens expire after an hour",
+    ];
+    assert_eq!(
+        project.recalled(&["recall-for-entity", HANDLE, "--depth", "3"]),
+        used
+    );
+    assert_eq!(project.recalled(&["recall-for-file", "src/api.rs"]), used);
+    // And the other way: nothing leads from the export to the handler.
+    assert_eq!(
+        project.recalled(&["recall-for-file", "src/report.rs"]),
+        ["write rows in batches"]
+    );
+    // What uses the type: a reference is followed back to the code it is in.
+    assert_eq!(
+        project.recalled(&["recall-for-entity", CONFIG, "--depth", "2"]),
+        used
+    );
+}
+
+fn function(name: &str) -> String {
+    format!("rust-analyzer cargo app 0.1.0 {name}().")
+}
+
+#[test]
+fn the_nearest_memories_come_first() {
+    // `a` calls `b1`..`b4`, each of those the `c` of its number, and that the `d`.
+    let names = |of: &str| [1, 2, 3, 4].map(|n| function(&format!("{of}{n}")));
+    let (a, b, c, d) = (function("a"), names("b"), names("c"), names("d"));
+    let mut documents = vec![doc("src/a.rs", &a, &b.each_ref().map(String::as_str))];
+    for n in 0..4 {
+        documents.push(doc(&format!("src/b{n}.rs"), &b[n], &[&c[n]]));
+        documents.push(doc(&format!("src/c{n}.rs"), &c[n], &[&d[n]]));
+        documents.push(doc(&format!("src/d{n}.rs"), &d[n], &[]));
+    }
+    let project = Project::with(documents);
+    for n in 0..4 {
+        project.remember(&format!("farther {n}"), &[&d[n]]);
+        project.remember(&format!("far {n}"), &[&c[n]]);
+        project.remember(&format!("near {n}"), &[&b[n]]);
+    }
+    project.remember("here", &[&a]);
+
+    let walk = ["recall-for-entity", &a, "--depth", "3", "--top-k"];
+    let of = |top_k| project.recalled_in_order(&[&walk[..], &[top_k]].concat());
+    let all = of("20");
+    let distance: Vec<&str> = all.iter().map(|s| s.split(' ').next().unwrap()).collect();
+    let by_distance = [("here", 1), ("near", 4), ("far", 4), ("farther", 4)];
+    let nearest_first = by_distance.map(|(name, times)| vec![name; times]).concat();
+    assert_eq!(distance, nearest_first);
+    assert_eq!(of("5"), all[..5]);
+    assert_eq!(of("9"), all[..9]);
+    let trace = ["recall-for-entity", &a, "--depth", "2", "--trace-graph"];
+    let trace = project.axil(&trace)["trace"].clone();
+    let depths: Vec<u64> = trace
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hop| hop["depth"].as_u64().unwrap())
+        .collect();
+    assert_eq!(depths, [0, 1, 1, 1, 1, 2, 2, 2, 2]);
+    assert_eq!(trace[0]["via"], "seed");
+    let trace = [
+        "recall-for-entity",
+        &a,
+        "--trace-graph",
+        "--edge-types",
+        "defined_in",
+    ];
+    let trace = project.axil(&trace)["trace"].clone();
+    let layers = [&trace[0]["layer"], &trace[1]["layer"]];
+    assert_eq!(layers, ["_entities", "_idx_files"]);
+    assert!(of("0").is_empty());
+
+    // What the file itself defines comes before what that calls.
+    let of_file = project.recalled_in_order(&["recall-for-file", "src/a.rs"]);
+    assert_eq!(of_file[0], "here");
+    assert!(of_file[1..].iter().all(|s| s.starts_with("near")));
+    assert_eq!(of_file.len(), 5);
+    let two = project.recalled_in_order(&["recall-for-file", "src/a.rs", "--top-k", "2"]);
+    assert_eq!(two, of_file[..2]);
+}
+
+#[test]
+fn what_everything_calls_connects_nothing() {
+    let unwrap = "rust-analyzer cargo core 1.0 option/Option#unwrap().";
+    let (parse, print) = (function("parse"), function("print"));
+    let project = Project::with(vec![
+        doc("src/parse.rs", &parse, &[unwrap]),
+        doc("src/print.rs", &print, &[unwrap]),
+    ]);
+    project.remember("tabs count as one", &[&parse]);
+    project.remember("wrap at eighty", &[&print]);
+    project.remember("panics are fine in tests", &[unwrap]);
+
+    // The walk gets to `unwrap`, but not from there to whoever calls it.
+    assert_eq!(
+        project.recalled(&["recall-for-entity", &parse, "--depth", "3"]),
+        ["panics are fine in tests", "tabs count as one"]
+    );
+    // Unless that is the question.
+    assert_eq!(project.recalled(&["recall-for-entity", unwrap]).len(), 3);
+}
+
+#[test]
+fn a_file_is_not_mistaken_for_one_with_the_same_name() {
+    let [api, user, web] = ["api", "user", "web"].map(function);
+    let project = Project::with(vec![
+        doc("src/api/mod.rs", &api, &[]),
+        doc("src/user/mod.rs", &user, &[]),
+        doc("web/src/page.rs", &web, &[]),
+    ]);
+    project.remember("version the routes", &[&api]);
+    project.remember("names are unique", &[&user]);
+    project.remember("render on the server", &[&web]);
+    let of = |file: &str| project.recalled(&["recall-for-file", file]);
+    assert_eq!(of("src/user/mod.rs"), ["names are unique"]);
+    assert_eq!(of("src\\user\\mod.rs"), ["names are unique"]);
+    let absolute = project.dir.path().join("src/api/mod.rs");
+    assert_eq!(of(absolute.to_str().unwrap()), ["version the routes"]);
+    if cfg!(windows) {
+        assert_eq!(of("SRC\\User\\Mod.rs"), ["names are unique"]);
+    }
+    // From an agent that was started in `web`.
+    assert_eq!(of("src/page.rs"), ["render on the server"]);
+    // About to be made: with its whole path it can't be the one in `web`.
+    let new = project.dir.path().join("src/page.rs");
+    assert!(of(new.to_str().unwrap()).is_empty());
+    // One of two, and one that ends like another's name.
+    assert!(of("mod.rs").is_empty());
+    assert!(of("age.rs").is_empty());
+    // A new file, which is not the one in `web`.
+    std::fs::create_dir_all(project.dir.path().join("src")).unwrap();
+    std::fs::write(project.dir.path().join("src/page.rs"), "").unwrap();
+    assert!(of("src/page.rs").is_empty());
+}
+
+/// An agent that was started further down names files from there.
+#[test]
+fn a_file_is_also_looked_for_from_the_working_directory() {
+    let [admin, web, draft] = ["admin", "web", "draft"].map(function);
+    let project = Project::with(vec![
+        doc("admin/src/page.rs", &admin, &[]),
+        doc("web/src/page.rs", &web, &[]),
+        doc("admin/src/draft.rs", &draft, &[]),
+    ]);
+    project.remember("only admins see it", &[&admin]);
+    project.remember("render on the server", &[&web]);
+    project.remember("drafts are private", &[&draft]);
+    let in_web = |file: &str| summaries(&project.axil_in("web", &["recall-for-file", file]));
+    std::fs::create_dir_all(project.dir.path().join("web/src")).unwrap();
+    // From the root it could be either of two.
+    assert!(project
+        .recalled(&["recall-for-file", "src/page.rs"])
+        .is_empty());
+    assert_eq!(in_web("src/page.rs"), ["render on the server"]);
+    assert_eq!(in_web("../admin/src/page.rs"), ["only admins see it"]);
+    assert_eq!(in_web("./src/page.rs"), ["render on the server"]);
+    // The only one there is, until `web` has its own, which is not indexed.
+    assert_eq!(in_web("src/draft.rs"), ["drafts are private"]);
+    std::fs::write(project.dir.path().join("web/src/draft.rs"), "").unwrap();
+    assert!(in_web("src/draft.rs").is_empty());
+}
+
+/// SCIP makes a row for a file that was not indexed yet, and in a database of
+/// an older version the indexer has made one of its own since.
+#[test]
+fn a_file_with_two_rows_has_what_either_knows() {
+    let project = Project::new();
+    project.remember("lock after five tries", &[LOGIN]);
+    let case = if cfg!(windows) {
+        "SRC/Auth.rs"
+    } else {
+        "src/auth.rs"
+    };
+    project.add_file_row(json!({ "path": case, "summary": "Checks who it is" }));
+    // As an older version stored it on Windows.
+    project.add_file_row(json!({ "path": "tools\\gen.rs", "summary": "Makes the tables" }));
+
+    for file in [
+        "src/auth.rs",
+        "auth.rs",
+        "src//auth.rs",
+        "tools/../src/auth.rs",
+    ] {
+        let mut found = project.recalled(&["recall-for-file", file]);
+        if cfg!(feature = "indexer") {
+            assert_eq!(found.remove(0), "Checks who it is", "{file}");
+        }
+        assert_eq!(found, ["lock after five tries"], "{file}");
+    }
+    if cfg!(feature = "indexer") {
+        for file in ["tools/gen.rs", "tools\\gen.rs", "gen.rs"] {
+            let found = project.recalled(&["recall-for-file", file]);
+            assert_eq!(found, ["Makes the tables"], "{file}");
+        }
+    }
+}
+
+/// What depends on a file is asked for the same file as everything else.
+#[cfg(feature = "indexer")]
+#[test]
+fn impact_is_that_of_the_very_file() {
+    let project = Project::new();
+    project.add_file_row(json!({ "path": "src/api/mod.rs", "_scip_stub": true }));
+    let [api, user, app] = ["api", "user", "app"].map(|name| {
+        let file = project.add_file_row(json!({ "path": format!("src/{name}/mod.rs") }));
+        let db = project.open();
+        let module = db.insert("_idx_modules", json!({ "name": name })).unwrap();
+        db.relate(&module.id, "contains", &file, None).unwrap();
+        module.id
+    });
+    let db = project.open();
+    db.relate(&app, "depends_on", &api, None).unwrap();
+    db.relate(&api, "depends_on", &user, None).unwrap();
+    drop(db);
+    let dependents = |file: &str| {
+        let out = project.axil(&["recall-for-file", file]);
+        let results = out["results"].as_array().unwrap().clone();
+        let mut impact = results
+            .into_iter()
+            .filter(|r| r["match"] == "impact_analysis");
+        impact.next().map(|r| r["direct_dependents"].clone())
+    };
+    assert_eq!(
+        dependents("src/api/mod.rs"),
+        Some(json!(["src/app/mod.rs"]))
+    );
+    let absolute = project.dir.path().join("src/user/mod.rs");
+    let absolute = absolute.to_str().unwrap();
+    assert_eq!(dependents(absolute), Some(json!(["src/api/mod.rs"])));
+    // Any of the three.
+    assert_eq!(dependents("mod.rs"), None);
+}
+
+/// `..` after a link leads to where the link points, not back to its place.
+#[cfg(unix)]
+#[test]
+fn a_path_through_a_link_is_the_file_it_leads_to() {
+    let [here, below] = ["here", "below"].map(function);
+    let project = Project::with(vec![doc("x.rs", &here, &[]), doc("sub/x.rs", &below, &[])]);
+    project.remember("the one in the root", &[&here]);
+    project.remember("the one in sub", &[&below]);
+    let root = project.dir.path();
+    std::fs::create_dir_all(root.join("sub/dir")).unwrap();
+    for file in ["x.rs", "sub/x.rs"] {
+        std::fs::write(root.join(file), "").unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("sub/dir"), root.join("link")).unwrap();
+    let of = |file: &str| project.recalled(&["recall-for-file", file]);
+    assert_eq!(of("link/../x.rs"), ["the one in sub"]);
+    assert_eq!(of("sub/../x.rs"), ["the one in the root"]);
+}

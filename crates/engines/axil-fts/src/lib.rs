@@ -130,6 +130,14 @@ impl Engine for FtsEngine {
         self.index.remove_document(id)
     }
 
+    /// One commit for all of them; a commit is what a delete costs here.
+    fn on_records_delete(&self, ids: &[RecordId]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.index.remove_documents(ids)
+    }
+
     /// Flush the Tantivy write buffer so the on-disk index reflects every
     /// document indexed so far, and wait for background segment merges. The
     /// per-record `index_text`/`on_record_*` paths already commit, but a

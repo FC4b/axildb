@@ -36,15 +36,18 @@ pub struct ImpactReport {
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
-/// Find a file record whose `path` field contains `target_path` (substring match).
+/// Find the file record with this `path`, or else one whose path contains
+/// `target_path`. If a file has two, that of the indexer: one that SCIP made
+/// is in no module.
 fn find_file_record<'a>(files: &'a [Record], target_path: &str) -> Option<&'a Record> {
-    files.iter().find(|r| {
-        r.data
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(|p| p.contains(target_path))
-            .unwrap_or(false)
-    })
+    let path = |r: &'a Record| r.data.get("path").and_then(|v| v.as_str());
+    files
+        .iter()
+        .filter(|r| path(r).is_some_and(|p| p.contains(target_path)))
+        .min_by_key(|r| {
+            let is_stub = r.data.get("_scip_stub").is_some();
+            (path(r) != Some(target_path), is_stub)
+        })
 }
 
 /// Find the module record that contains a given file (via `contains` edge

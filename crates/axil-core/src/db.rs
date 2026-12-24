@@ -358,6 +358,18 @@ pub trait VectorSpaceFactory: Send + Sync {
     fn remove_from_space(&self, main_path: &Path, space: &str, id: &RecordId) -> Result<()> {
         self.open_space(main_path, space, None)?.on_record_delete(id)
     }
+
+    /// [`VectorSpaceFactory::remove_from_space`] for many ids, opening the
+    /// space once.
+    fn remove_many_from_space(
+        &self,
+        main_path: &Path,
+        space: &str,
+        ids: &[RecordId],
+    ) -> Result<()> {
+        self.open_space(main_path, space, None)?
+            .on_records_delete(ids)
+    }
 }
 
 /// True if `name` is a valid vector-space name (`[a-z0-9_-]{1,32}`).
@@ -2187,44 +2199,7 @@ impl Axil {
                 vi.on_record_delete(id)?;
             }
 
-            // Fan the delete out to named vector spaces as well — a vector
-            // added via `add_vector_in` must not outlive its record as an
-            // orphan that can shadow live results in that space. Best-effort:
-            // the record is already gone from storage at this point.
-            if let Some(ref factory) = self.vector_space_factory {
-                match factory.space_names(&self.path) {
-                    Ok(spaces) => {
-                        // A space this handle already has open deletes through
-                        // its live index; any other is cleaned in its durable
-                        // store without being loaded. The cache read lock is
-                        // held throughout so no concurrent open can take the
-                        // file between the check and the direct delete.
-                        match self.vector_space_cache.read() {
-                            Ok(cache) => {
-                                for space in spaces {
-                                    let result = match cache.get(&space) {
-                                        Some(vi) => vi.on_record_delete(id),
-                                        None => factory.remove_from_space(&self.path, &space, id),
-                                    };
-                                    if let Err(e) = result {
-                                        crate::diagln!(
-                                            "warning: vector space '{space}' cleanup failed \
-                                             for {id}: {e}"
-                                        );
-                                    }
-                                }
-                            }
-                            Err(_) => crate::diagln!(
-                                "warning: named-space delete cleanup skipped: \
-                                 vector space cache lock poisoned"
-                            ),
-                        }
-                    }
-                    Err(e) => {
-                        crate::diagln!("warning: named-space delete cleanup skipped: {e}");
-                    }
-                }
-            }
+            self.delete_from_vector_spaces(std::slice::from_ref(id));
 
             // Cascade-delete graph edges referencing this record.
             if let Some(ref gi) = self.graph_index {
@@ -2306,6 +2281,148 @@ impl Axil {
         let elapsed = timer.finish();
         crate::otel::record_operation("delete", &table_name, elapsed);
         Ok(deleted)
+    }
+
+    /// Fan a delete out to the named vector spaces: a vector added via
+    /// `add_vector_in` must not outlive its record as an orphan that can
+    /// shadow live results in that space. Best-effort: the records are
+    /// already gone from storage at this point.
+    fn delete_from_vector_spaces(&self, ids: &[RecordId]) {
+        let Some(ref factory) = self.vector_space_factory else {
+            return;
+        };
+        let spaces = match factory.space_names(&self.path) {
+            Ok(spaces) => spaces,
+            Err(e) => {
+                crate::diagln!("warning: named-space delete cleanup skipped: {e}");
+                return;
+            }
+        };
+        // A space this handle already has open deletes through its live
+        // index; any other is cleaned in its durable store without being
+        // loaded. The cache read lock is held throughout so no concurrent
+        // open can take the file between the check and the direct delete.
+        let Ok(cache) = self.vector_space_cache.read() else {
+            crate::diagln!(
+                "warning: named-space delete cleanup skipped: vector space cache lock poisoned"
+            );
+            return;
+        };
+        for space in spaces {
+            let result = match (cache.get(&space), ids) {
+                (Some(vi), _) => vi.on_records_delete(ids),
+                (None, [id]) => factory.remove_from_space(&self.path, &space, id),
+                (None, _) => factory.remove_many_from_space(&self.path, &space, ids),
+            };
+            if let Err(e) = result {
+                let which = match ids {
+                    [id] => id.to_string(),
+                    _ => format!("{} records", ids.len()),
+                };
+                crate::diagln!("warning: vector space '{space}' cleanup failed for {which}: {e}");
+            }
+        }
+    }
+
+    /// Delete many rows of internal (`_`-prefixed) tables at once: one
+    /// storage transaction, and one call to each engine. Ids without a record
+    /// are skipped. Returns how many rows were deleted.
+    ///
+    /// For the upkeep of derived data, where a cleanup can remove tens of
+    /// thousands of rows and [`Axil::delete`] would commit to every engine's
+    /// file for each. It does what `delete` does for an internal row, edges
+    /// included, except that it does not doubt the beliefs drawn from an
+    /// entity fact. Like `delete` it leaves internal rows out of the audit
+    /// log; see [`Axil::audit_deletes`].
+    ///
+    /// An id of a record in any other table is an error, and then nothing is
+    /// deleted.
+    pub fn delete_internal_batch(&self, ids: &[RecordId]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let timer = self.metrics.start_timer(OpType::Delete);
+        let rows = self
+            .storage
+            .delete_many(ids, self.vector_store_detached, true)?;
+        if !rows.is_empty() {
+            let ids: Vec<RecordId> = rows.iter().map(|(id, _)| id.clone()).collect();
+            for plugin in &self.plugins {
+                if let Err(_e) = plugin.on_records_delete(&ids) {
+                    // Storage already committed — same rationale as insert.
+                }
+            }
+            if let Some(ref vi) = self.vector_index {
+                vi.on_records_delete(&ids)?;
+            }
+            self.delete_from_vector_spaces(&ids);
+            if let Some(ref gi) = self.graph_index {
+                gi.on_records_delete(&ids)?;
+            }
+            if let Some(ref tsi) = self.timeseries_index {
+                tsi.on_records_delete(&ids)?;
+            }
+            if let Some(ref fi) = self.fts_index {
+                fi.on_records_delete(&ids)?;
+            }
+        }
+        timer.finish();
+        Ok(rows.len())
+    }
+
+    /// Store rows of internal (`_`-prefixed) tables, each in place of the one
+    /// with the same id if there is one: one storage transaction, and one call
+    /// to each engine.
+    ///
+    /// For derived data that is made anew but should keep what others attached
+    /// to it. It leaves everything as deleting the old row and inserting the
+    /// new one would, but for the edges, which a delete takes with it. So the
+    /// engines forget the old text and vector, and as after an insert the
+    /// caller indexes and embeds the new. ([`Axil::update`] would add all text
+    /// of an internal row to the full-text index.)
+    ///
+    /// A row of any other table is an error, and then nothing is stored.
+    pub fn replace_internal_batch(&self, rows: &[Record]) -> Result<()> {
+        if let Some(row) = rows.iter().find(|row| !row.table.starts_with('_')) {
+            return Err(AxilError::InvalidQuery(format!(
+                "record {} is in '{}', which is not an internal table",
+                row.id, row.table
+            )));
+        }
+        let timer = self.metrics.start_timer(OpType::Insert);
+        let replaced = self
+            .storage
+            .replace_many(rows, self.vector_store_detached)?;
+        if !replaced.is_empty() {
+            for plugin in &self.plugins {
+                if let Err(_e) = plugin.on_records_delete(&replaced) {
+                    // Storage already committed — same rationale as insert.
+                }
+            }
+            // The rows are stored, so an engine that is busy is no reason to
+            // fail: the old text stays findable until the next time.
+            let forget = |engine: &dyn Engine| {
+                if let Err(e) = engine.on_records_delete(&replaced) {
+                    crate::diagln!(
+                        "warning: {} still holds what {} replaced records were: {e}",
+                        engine.name(),
+                        replaced.len()
+                    );
+                }
+            };
+            if let Some(ref vi) = self.vector_index {
+                forget(vi.as_ref());
+            }
+            self.delete_from_vector_spaces(&replaced);
+            if let Some(ref tsi) = self.timeseries_index {
+                forget(tsi.as_ref());
+            }
+            if let Some(ref fi) = self.fts_index {
+                forget(fi.as_ref());
+            }
+        }
+        timer.finish();
+        Ok(())
     }
 
     /// Update a record's data.
@@ -3810,41 +3927,52 @@ impl Axil {
         })
     }
 
+    /// The ids of the edges in `graph` with a record at one end that is gone.
+    fn orphaned_edges(&self, graph: &dyn GraphIndex) -> Result<Vec<RecordId>> {
+        let edges = graph.all_edge_ids()?;
+        if edges.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Most records are at the end of many edges, so this reads which there
+        // are once, instead of a record or two for each edge.
+        let records: std::collections::HashSet<RecordId> =
+            self.storage.all_record_ids()?.into_iter().collect();
+        Ok(edges
+            .into_iter()
+            .filter(|(_, from, to)| !records.contains(from) || !records.contains(to))
+            .map(|(id, _, _)| id)
+            .collect())
+    }
+
     /// Count orphaned edges (edges pointing to deleted records).
     fn count_orphaned_edges(&self) -> usize {
-        if let Some(ref gi) = self.graph_index {
-            gi.all_edge_ids()
-                .ok()
-                .map(|edges| {
-                    edges
-                        .iter()
-                        .filter(|(_, from, to)| {
-                            self.storage.get(from).ok().flatten().is_none()
-                                || self.storage.get(to).ok().flatten().is_none()
-                        })
-                        .count()
-                })
-                .unwrap_or(0)
-        } else {
-            0
-        }
+        let graph = self.graph_index.as_deref();
+        let orphans = graph.and_then(|graph| self.orphaned_edges(graph).ok());
+        orphans.map_or(0, |edges| edges.len())
     }
 
     /// Remove orphaned edges. Returns count removed.
     pub fn clean_orphaned_edges(&self) -> usize {
-        let mut cleaned = 0;
-        if let Some(ref gi) = self.graph_index {
-            if let Ok(edges) = gi.all_edge_ids() {
-                for (edge_id, from, to) in &edges {
-                    let from_exists = self.storage.get(from).ok().flatten().is_some();
-                    let to_exists = self.storage.get(to).ok().flatten().is_some();
-                    if (!from_exists || !to_exists) && gi.unrelate(edge_id).unwrap_or(false) {
-                        cleaned += 1;
-                    }
-                }
+        let Some(graph) = self.graph_index.as_deref() else {
+            return 0;
+        };
+        let orphans = match self.orphaned_edges(graph) {
+            Ok(orphans) => orphans,
+            Err(e) => {
+                crate::diagln!("warning: orphaned edges were not looked for: {e}");
+                return 0;
             }
-        }
-        cleaned
+        };
+        graph.unrelate_batch(&orphans).unwrap_or_else(|e| {
+            crate::diagln!("warning: orphaned edges were not all removed: {e}");
+            // Some may be: see `GraphIndex::unrelate_batch`.
+            let Ok(left) = graph.all_edge_ids() else {
+                return 0;
+            };
+            let left: std::collections::HashSet<&RecordId> =
+                left.iter().map(|(edge, _, _)| edge).collect();
+            orphans.iter().filter(|edge| !left.contains(edge)).count()
+        })
     }
 
     /// Remove vectors in the default index whose record no longer exists.
@@ -5157,26 +5285,34 @@ impl Axil {
         if table.starts_with('_') {
             return;
         }
-        self.write_audit_entry(operation, record_id, table);
+        self.write_audit_entries(operation, [(record_id, table)]);
     }
 
-    /// Append a single audit entry to the log.
+    /// Append an audit entry for each of these records and their tables, all
+    /// in one transaction.
     ///
     /// Unconditional: callers own the `audit_enabled` gate and any
     /// table-prefix filtering. Shared by `audit` (per-record, user
-    /// tables) and `audit_inserts` (bulk imports, internal tables).
-    fn write_audit_entry(&self, operation: &str, record_id: &RecordId, table: &str) {
-        let entry = AuditEntry {
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            operation: operation.to_string(),
-            record_id: record_id.to_string(),
-            table: table.to_string(),
-        };
-        if let Ok(bytes) = serde_json::to_vec(&entry) {
-            let key = self.log_key();
-            let _ = self.storage.append_audit(&key, &bytes);
-            let _ = self.storage.trim_audit(MAX_AUDIT_ENTRIES);
+    /// tables) and by `audit_inserts` and `audit_deletes` (bulk imports,
+    /// internal tables).
+    fn write_audit_entries<'r>(
+        &self,
+        operation: &str,
+        records: impl IntoIterator<Item = (&'r RecordId, &'r str)>,
+    ) {
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for (record_id, table) in records {
+            let entry = AuditEntry {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                operation: operation.to_string(),
+                record_id: record_id.to_string(),
+                table: table.to_string(),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&entry) {
+                entries.push((self.log_key(), bytes));
+            }
         }
+        let _ = self.storage.append_audit_batch(&entries, MAX_AUDIT_ENTRIES);
     }
 
     /// Get the audit log. Entries are returned newest first.
@@ -5381,29 +5517,39 @@ impl Axil {
         // 4. Graph: orphaned edges
         if let Some(ref gi) = self.graph_index {
             let edge_count = gi.edge_count();
-            let mut orphaned = 0;
-            if let Ok(edges) = gi.all_edge_ids() {
-                for (_, from, to) in &edges {
-                    let from_exists = self.storage.get(from).ok().flatten().is_some();
-                    let to_exists = self.storage.get(to).ok().flatten().is_some();
-                    if !from_exists || !to_exists {
-                        orphaned += 1;
-                    }
-                }
-            }
-            if orphaned == 0 {
-                checks.push(CheckResult {
+            checks.push(match self.orphaned_edges(gi.as_ref()).map(|e| e.len()) {
+                Err(e) => CheckResult {
+                    name: "graph_store".to_string(),
+                    status: Severity::Error,
+                    detail: format!("the graph can't be read: {e}"),
+                    fix: None,
+                },
+                Ok(0) => CheckResult {
                     name: "orphaned_edges".to_string(),
                     status: Severity::Ok,
                     detail: format!("{edge_count} edges, no orphans"),
                     fix: None,
-                });
-            } else {
-                checks.push(CheckResult {
+                },
+                Ok(orphaned) => CheckResult {
                     name: "orphaned_edges".to_string(),
                     status: Severity::Warning,
                     detail: format!("{orphaned} orphaned edges found (of {edge_count} total)"),
                     fix: Some("axil heal".to_string()),
+                },
+            });
+            // Past it every new link is refused, a memory's as well as an
+            // index's. Say so while there is room to do something about it.
+            let is_near = |limit: &usize| edge_count >= limit - limit / 5;
+            if let Some(limit) = gi.edge_limit().filter(is_near) {
+                checks.push(CheckResult {
+                    name: "edge_limit".to_string(),
+                    status: Severity::Warning,
+                    detail: format!("{edge_count} edges, and the graph takes {limit}"),
+                    fix: Some(
+                        "axil scip refresh, after leaving generated and vendored code out of \
+                         what is indexed"
+                            .to_string(),
+                    ),
                 });
             }
         }
@@ -7164,9 +7310,21 @@ impl Axil {
         // `_`-prefixed rows a bulk import created (`_entities`,
         // `_scip_aliases`) — surfacing bulk imports in `axil audit-log`
         // so it has no "SCIP-shaped hole" is exactly this method's job.
-        for r in records {
-            self.write_audit_entry("insert", &r.id, &r.table);
+        let records = records.iter().map(|r| (&r.id, r.table.as_str()));
+        self.write_audit_entries("insert", records);
+    }
+
+    /// Append one `delete` audit-log entry for each of these rows of `table`:
+    /// what a bulk import removes again of the rows it had
+    /// [`Axil::audit_inserts`] record.
+    pub fn audit_deletes(&self, table: &str, ids: &[RecordId]) {
+        if !self
+            .audit_enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
         }
+        self.write_audit_entries("delete", ids.iter().map(|id| (id, table)));
     }
 
     /// Atlas publish: every `_entities` row with a

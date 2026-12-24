@@ -1,0 +1,63 @@
+{
+ "what": "What a graph of two million edges costs: a made-up project with the edges per symbol and the share of calls that this repo's own index has, ingested into an empty database and then once more without a change.",
+ "date": "2026-12-24",
+ "machine": "Windows 11 Pro, 16 logical CPUs",
+ "command": "cargo run --release -p axil-scip --example graph_quality -- --generated 2000000",
+ "index_mb": 157.8,
+ "edges": 1999961,
+ "edges_by_type": {
+  "calls": 1219487,
+  "defined_in": 292680,
+  "references": 487794
+ },
+ "symbols": 292680,
+ "ingests": [
+  {
+   "which": "first",
+   "seconds": 145.7,
+   "peak_memory_mb": 7095,
+   "edges_added": 1999961,
+   "edges_removed": 0,
+   "entities_created": 292680,
+   "symbol_count": 292680,
+   "document_count": 12195
+  },
+  {
+   "which": "again, unchanged",
+   "seconds": 73.6,
+   "peak_memory_mb": 5142,
+   "edges_added": 0,
+   "edges_removed": 0,
+   "entities_created": 0,
+   "symbol_count": 292680,
+   "document_count": 12195
+  }
+ ],
+ "graph_file": {
+  "file_mb": 2056.0,
+  "live_mb": 787.9,
+  "tables": {
+   "adj_in": {
+    "fragmented_mb": 102.5,
+    "live_mb": 127.7
+   },
+   "adj_out": {
+    "fragmented_mb": 99.4,
+    "live_mb": 127.7
+   },
+   "edges": {
+    "fragmented_mb": 440.4,
+    "live_mb": 532.5
+   },
+   "graph_meta": {
+    "fragmented_mb": 0.0,
+    "live_mb": 0.0
+   }
+  }
+ },
+ "notes": [
+  "`peak_memory_mb` is the working set of the process, looked at every 0.4 s from outside.",
+  "One run on a machine doing little else. A run with builds and tests alongside took 118.8 s and 80.8 s, and one that wrote the edges in portions of 50,000 took 169.2 s and 135.1 s at the same memory and file size, so the time is indicative only and portions are not worth it.",
+  "Nothing larger was measured. The limit of 10,000,000 edges would be about five times these numbers if they grow in proportion, which is an estimate."
+ ]
+}

@@ -482,10 +482,24 @@ impl Engine for VectorEngine {
         Ok(())
     }
 
+    // Both delete on disk first. If that fails the vector stays in the live
+    // index too, where a search for orphans finds it.
+
     fn on_record_delete(&self, id: &RecordId) -> axil_core::Result<()> {
         let _mutation = self.mutation.lock();
+        delete_vector(&self.vector_db, id)?;
         self.index.write().remove(id);
-        delete_vector(&self.vector_db, id)
+        Ok(())
+    }
+
+    fn on_records_delete(&self, ids: &[RecordId]) -> axil_core::Result<()> {
+        let _mutation = self.mutation.lock();
+        delete_held_vectors(&self.vector_db, ids)?;
+        let mut index = self.index.write();
+        for id in ids {
+            index.remove(id);
+        }
+        Ok(())
     }
 }
 
@@ -783,6 +797,20 @@ impl axil_core::VectorSpaceFactory for VectorSpaceFactory {
         delete_vector(&db, id)
     }
 
+    fn remove_many_from_space(
+        &self,
+        main_path: &Path,
+        space: &str,
+        ids: &[RecordId],
+    ) -> axil_core::Result<()> {
+        let vec_path = vector_space_db_path(main_path, space);
+        if !vec_path.exists() {
+            return Ok(());
+        }
+        let db = Database::open(&vec_path).map_err(open_err)?;
+        delete_held_vectors(&db, ids)
+    }
+
     fn space_meta(&self, main_path: &Path, space: &str) -> axil_core::Result<(usize, usize)> {
         let vec_path = vector_space_db_path(main_path, space);
         if !vec_path.exists() {
@@ -939,28 +967,33 @@ fn delete_vectors_batch(db: &Database, ids: &[RecordId]) -> axil_core::Result<()
 
 /// Delete a vector from the vector database.
 fn delete_vector(db: &Database, id: &RecordId) -> axil_core::Result<()> {
-    // Most deletes have nothing here — a record that was never embedded, or a
-    // named space that never held the id (the record-delete fan-out visits
-    // every space). A read txn answers that without a durable write commit.
+    delete_held_vectors(db, std::slice::from_ref(id))
+}
+
+/// Delete the vectors the database holds among these ids.
+///
+/// Most deletes have nothing here — a record that was never embedded, or a
+/// named space that never held the id (the record-delete fan-out visits every
+/// space). A read txn answers that without a durable write commit.
+fn delete_held_vectors(db: &Database, ids: &[RecordId]) -> axil_core::Result<()> {
+    let mut held = Vec::new();
     {
         let txn = db.begin_read().map_err(plugin_err)?;
-        match txn.open_table(VECTORS_TABLE) {
-            Ok(table) => {
-                if table.get(id.as_str()).map_err(plugin_err)?.is_none() {
-                    return Ok(());
-                }
-            }
+        let table = match txn.open_table(VECTORS_TABLE) {
+            Ok(table) => table,
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
             Err(e) => return Err(plugin_err(e)),
+        };
+        for id in ids {
+            if table.get(id.as_str()).map_err(plugin_err)?.is_some() {
+                held.push(id.clone());
+            }
         }
     }
-    let txn = db.begin_write().map_err(plugin_err)?;
-    {
-        let mut table = txn.open_table(VECTORS_TABLE).map_err(plugin_err)?;
-        table.remove(id.as_str()).map_err(plugin_err)?;
+    if held.is_empty() {
+        return Ok(());
     }
-    txn.commit().map_err(plugin_err)?;
-    Ok(())
+    delete_vectors_batch(db, &held)
 }
 
 /// Map a redb open error. "Held open by another process" becomes the retryable

@@ -57,6 +57,18 @@ pub trait Engine: Send + Sync {
     /// Called after a record is deleted.
     fn on_record_delete(&self, id: &RecordId) -> Result<()>;
 
+    /// Called after many records are deleted at once.
+    ///
+    /// The default calls [`Engine::on_record_delete`] for each. An engine
+    /// that commits on every call should override this to commit once or in
+    /// large parts: a cleanup can delete tens of thousands of rows.
+    fn on_records_delete(&self, ids: &[RecordId]) -> Result<()> {
+        for id in ids {
+            self.on_record_delete(id)?;
+        }
+        Ok(())
+    }
+
     /// Durably persist any buffered state so the engine's on-disk files reflect
     /// every write accepted so far, and finish any background work that would
     /// still change those files.
@@ -306,6 +318,39 @@ pub trait GraphIndex: Engine {
     /// Delete an edge by ID. Returns true if the edge existed.
     fn unrelate(&self, edge_id: &RecordId) -> Result<bool>;
 
+    /// Delete many edges. Returns how many of them existed.
+    ///
+    /// Not atomic as a whole: an index may commit part of the ids at a time,
+    /// so a call that fails or is killed can leave some of them deleted. Each
+    /// edge is either there or gone, and calling again deletes the rest.
+    fn unrelate_batch(&self, edge_ids: &[RecordId]) -> Result<usize> {
+        let mut deleted = 0;
+        for id in edge_ids {
+            deleted += usize::from(self.unrelate(id)?);
+        }
+        Ok(deleted)
+    }
+
+    /// Call `visit` once for every edge, in no particular order.
+    ///
+    /// `visit` must not use the index: an implementation may hold a lock on
+    /// it for the whole walk. Collect what to change and change it after.
+    fn for_each_edge(&self, visit: &mut dyn FnMut(EdgeInfo)) -> Result<()> {
+        let mut sources: Vec<RecordId> = self
+            .all_edge_ids()?
+            .into_iter()
+            .map(|(_, from, _)| from)
+            .collect();
+        sources.sort();
+        sources.dedup();
+        for from in sources {
+            for edge in self.edges(from, None, Direction::Out)? {
+                visit(edge);
+            }
+        }
+        Ok(())
+    }
+
     /// Traverse a path starting from a record, returning the IDs reached.
     fn traverse(&self, start: RecordId, path: &[TraversalStep]) -> Result<Vec<RecordId>>;
 
@@ -328,6 +373,13 @@ pub trait GraphIndex: Engine {
     /// Total number of edges in the graph index.
     fn edge_count(&self) -> usize {
         0
+    }
+
+    /// How many edges the index takes in all, if that is limited. More are
+    /// refused, by [`relate_batch`](Self::relate_batch) before any of them is
+    /// stored.
+    fn edge_limit(&self) -> Option<usize> {
+        None
     }
 
     /// List all edge IDs in the graph index (for diagnostic checks).

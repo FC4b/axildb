@@ -426,12 +426,13 @@ dependencies = [
 
 [[package]]
 name = "axil-scip"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "axil-graph",
  "chrono",
  "prost",
+ "redb",
  "serde",
  "serde_json",
  "tempfile",
@@ -552,6 +553,7 @@ dependencies = [
  "http-body-util",
  "indicatif",
  "libc",
+ "prost",
  "redb",
  "rustyline",
  "serde",

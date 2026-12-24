@@ -102,11 +102,20 @@ jobs:
       # fall back, the hook drainer queues its job again. Model-free.
       - name: cargo test (full-text writer lock — CLI)
         run: cargo test -p axildb --test fts_writer_lock
+      # What the code graph is for, end to end: ingest a SCIP index, then ask
+      # `recall-for-entity` for memories about a symbol's neighbors; and
+      # refresh a repository whose projects change, with stand-in indexers.
+      # Model-free.
+      - name: cargo test (code graph recall and refresh — CLI)
+        run: cargo test -p axildb --test scip_recall --test scip_refresh
       # Model-free exact-output cross-surface oracle (API vs AxilQL vs MCP
       # parity). The rest of axil-tests stays out of the per-PR gate — some of
       # those tests need ONNX models.
-      - name: cargo test (axil-tests behavior oracle)
-        run: cargo test -p axil-tests --test behavior_oracle
+      # Beside it, that deleting many records at once leaves every engine as
+      # deleting them one by one does, and that indexing a project again leaves
+      # the code graph's edges in place.
+      - name: cargo test (axil-tests behavior oracle, batch deletes, re-index)
+        run: cargo test -p axil-tests --test behavior_oracle --test delete_internal_batch --test index_keeps_file_rows
 
   recall-gate:
     name: recall-quality gate (needle retention)

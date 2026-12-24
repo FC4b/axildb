@@ -223,9 +223,14 @@ axil recall-for-entity recall --scope cargo:axil-core --scope cargo:axildb
 |------|---------|--------|
 | `--top-k <N>` | `10` | Max records to return |
 | `--depth <N>` | `1` | Max hop depth for graph traversal |
-| `--edge-types <CSV>` | `calls,references,implements,type_of,defined_in` | Which SCIP edge types to follow |
+| `--edge-types <CSV>` | `calls,references,implements,type_of` | Which SCIP edge types to follow |
 | `--scope <STR>` | (repeatable) | Resolve the display name through these scopes — useful for cross-language disambiguation (`cargo:axil-core` vs `npm:axil-ui`) |
 | `--trace-graph` | off | Annotate each hop with the layer (`_idx_files` or `_entities`) and confidence |
+
+The nearest symbols come first, so `--top-k` cuts off the farthest. The walk
+reaches symbols from outside the project, such as `unwrap`, but does not go on
+from there to everything else that calls them. Ask for one of those by name to
+get its callers.
 
 ### Cross-language disambiguation
 

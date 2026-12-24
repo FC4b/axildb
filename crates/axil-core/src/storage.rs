@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::Utc;
@@ -1284,57 +1285,115 @@ impl Storage {
         }
 
         let txn = self.begin_write()?;
-        {
-            let mut tbl = txn.open_table(RECORDS)?;
-            let mut membership = Membership::open(&txn)?;
-            let entities_listed = records.iter().any(|r| r.table == ENTITIES_TABLE);
-            let listed_before = entities_listed
-                .then(|| membership.entity_fingerprint())
-                .transpose()?;
-            let maintain = self.entity_index_write_begin(&txn, listed_before.as_deref())?;
-
-            for record in records {
-                let bytes = self.encode_body(record)?;
-                tbl.insert(record.id.as_str(), bytes.as_slice())?;
-
-                // A batch never removes an id from another table's list, so
-                // an id only ever joins `_entities` here. Syncing per record,
-                // in order, leaves the key of the last body written for a
-                // repeated id — the body `records` ends up holding.
-                let entity_membership = if record.table == ENTITIES_TABLE {
-                    EntityMembership::Join
-                } else {
-                    EntityMembership::Keep
-                };
-                self.sync_entity_key(
-                    &txn,
-                    maintain,
-                    record.id.as_str(),
-                    entity_membership,
-                    Some(&record.data),
-                )?;
-
-                #[cfg(feature = "cdc")]
-                self.append_changelog(
-                    &txn,
-                    "insert",
-                    &record.table,
-                    record.id.as_str(),
-                    None,
-                    self.cdc_capture_values().then(|| record.data.clone()),
-                )?;
-            }
-
-            // Listed in batch order; an id the batch repeats, or that the
-            // table already lists, keeps its first place.
-            membership.join_all(records.iter().map(|r| (r.table.as_str(), r.id.as_str())))?;
-            if maintain && entities_listed {
-                Self::entity_index_write_finish(&txn, &membership.entity_fingerprint()?)?;
-            }
-        }
+        self.write_batch(&txn, records)?;
         txn.commit()?;
 
         Ok(records.iter().map(|r| r.id.clone()).collect())
+    }
+
+    /// The body of [`Storage::insert_batch`].
+    fn write_batch(&self, txn: &WriteTransaction, records: &[Record]) -> Result<()> {
+        let mut tbl = txn.open_table(RECORDS)?;
+        let mut membership = Membership::open(txn)?;
+        let entities_listed = records.iter().any(|r| r.table == ENTITIES_TABLE);
+        let listed_before = entities_listed
+            .then(|| membership.entity_fingerprint())
+            .transpose()?;
+        let maintain = self.entity_index_write_begin(txn, listed_before.as_deref())?;
+
+        for record in records {
+            let bytes = self.encode_body(record)?;
+            tbl.insert(record.id.as_str(), bytes.as_slice())?;
+
+            // A batch never removes an id from another table's list, so
+            // an id only ever joins `_entities` here. Syncing per record,
+            // in order, leaves the key of the last body written for a
+            // repeated id — the body `records` ends up holding.
+            let entity_membership = if record.table == ENTITIES_TABLE {
+                EntityMembership::Join
+            } else {
+                EntityMembership::Keep
+            };
+            self.sync_entity_key(
+                txn,
+                maintain,
+                record.id.as_str(),
+                entity_membership,
+                Some(&record.data),
+            )?;
+
+            #[cfg(feature = "cdc")]
+            self.append_changelog(
+                txn,
+                "insert",
+                &record.table,
+                record.id.as_str(),
+                None,
+                self.cdc_capture_values().then(|| record.data.clone()),
+            )?;
+        }
+
+        // Listed in batch order; an id the batch repeats, or that the
+        // table already lists, keeps its first place.
+        membership.join_all(records.iter().map(|r| (r.table.as_str(), r.id.as_str())))?;
+        if maintain && entities_listed {
+            Self::entity_index_write_finish(txn, &membership.entity_fingerprint()?)?;
+        }
+        Ok(())
+    }
+
+    /// Store records, each in place of the one with its id if there is one,
+    /// in one transaction. Returns the ids that had a record.
+    ///
+    /// An id that has a record in another table, stored or in the batch, is
+    /// an error, and then nothing is stored.
+    ///
+    /// With `note_vectors` it is noted, as for
+    /// [`Storage::delete_noting_vector`], that the vectors of the replaced
+    /// records have to go. Whoever clears the note embeds a record that is
+    /// still there again.
+    pub(crate) fn replace_many(
+        &self,
+        records: &[Record],
+        note_vectors: bool,
+    ) -> Result<Vec<RecordId>> {
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let txn = self.begin_write()?;
+        let mut replaced: Vec<RecordId> = Vec::new();
+        {
+            let stored = txn.open_table(RECORDS)?;
+            let mut table_of: HashMap<&str, String> = HashMap::with_capacity(records.len());
+            for record in records {
+                let id = record.id.as_str();
+                if !table_of.contains_key(id) {
+                    let table = match stored.get(id)? {
+                        Some(guard) => {
+                            replaced.push(record.id.clone());
+                            self.decode_body(id, guard.value())?.table
+                        }
+                        None => record.table.clone(),
+                    };
+                    table_of.insert(id, table);
+                }
+                if table_of[id] != record.table {
+                    return Err(AxilError::InvalidQuery(format!(
+                        "record {id} is in '{}', not in '{}'",
+                        table_of[id], record.table
+                    )));
+                }
+            }
+            if note_vectors && !replaced.is_empty() {
+                let mut notes = txn.open_table(PENDING_VECTOR_DELETES)?;
+                for id in &replaced {
+                    notes.insert(id.as_str(), ())?;
+                }
+            }
+        }
+        self.write_batch(&txn, records)?;
+        txn.commit()?;
+        Ok(replaced)
     }
 
     /// Get a record by ID.
@@ -1365,55 +1424,91 @@ impl Storage {
     /// [`Storage::pending_vector_deletes`]). The note is written only when the
     /// record existed. Returns `true` if the record existed.
     pub(crate) fn delete_noting_vector(&self, id: &RecordId, note_vector: bool) -> Result<bool> {
+        let deleted = self.delete_many(std::slice::from_ref(id), note_vector, false)?;
+        Ok(!deleted.is_empty())
+    }
+
+    /// Delete the records that exist among `ids`, in one transaction, and
+    /// return each with the table it was in. `note_vectors` is as for
+    /// [`Storage::delete_noting_vector`].
+    ///
+    /// With `internal_only`, an id of a record outside the internal
+    /// (`_`-prefixed) tables is an error, and nothing is deleted.
+    pub(crate) fn delete_many(
+        &self,
+        ids: &[RecordId],
+        note_vectors: bool,
+        internal_only: bool,
+    ) -> Result<Vec<(RecordId, String)>> {
         let txn = self.begin_write()?;
+        let mut deleted: Vec<(RecordId, String)> = Vec::new();
         {
             let mut records = txn.open_table(RECORDS)?;
 
-            // Read the record within the write transaction to get table name
-            // (and, for CDC value capture, its pre-image body).
-            let (table_name, _cdc_before) = match records.get(id.as_str())? {
-                Some(guard) => {
-                    let bytes: &[u8] = guard.value();
-                    let record = self.decode_body(id.as_str(), bytes)?;
-                    #[cfg(feature = "cdc")]
-                    let before = self.cdc_capture_values().then(|| record.data.clone());
-                    #[cfg(not(feature = "cdc"))]
-                    let before: Option<serde_json::Value> = None;
-                    (record.table, before)
+            // Read the records within the write transaction to get their
+            // tables (and, for CDC value capture, their pre-image bodies).
+            let mut _cdc_before: Vec<Option<serde_json::Value>> = Vec::new();
+            let mut seen = std::collections::HashSet::with_capacity(ids.len());
+            for id in ids {
+                if !seen.insert(id.as_str()) {
+                    continue;
                 }
-                None => return Ok(false),
-            };
+                let Some(guard) = records.get(id.as_str())? else {
+                    continue;
+                };
+                let bytes: &[u8] = guard.value();
+                let record = self.decode_body(id.as_str(), bytes)?;
+                if internal_only && !record.table.starts_with('_') {
+                    return Err(AxilError::InvalidQuery(format!(
+                        "record {id} is in '{}', which is not an internal table",
+                        record.table
+                    )));
+                }
+                #[cfg(feature = "cdc")]
+                _cdc_before.push(self.cdc_capture_values().then_some(record.data));
+                deleted.push((id.clone(), record.table));
+            }
+            if deleted.is_empty() {
+                return Ok(deleted);
+            }
 
-            records.remove(id.as_str())?;
-            if note_vector {
-                txn.open_table(PENDING_VECTOR_DELETES)?
-                    .insert(id.as_str(), ())?;
+            for (id, _) in &deleted {
+                records.remove(id.as_str())?;
+            }
+            if note_vectors {
+                let mut notes = txn.open_table(PENDING_VECTOR_DELETES)?;
+                for (id, _) in &deleted {
+                    notes.insert(id.as_str(), ())?;
+                }
             }
 
             let mut membership = Membership::open(&txn)?;
-            let entities_listed = table_name == ENTITIES_TABLE;
+            let entities_listed = deleted.iter().any(|(_, table)| table == ENTITIES_TABLE);
             let listed_before = entities_listed
                 .then(|| membership.entity_fingerprint())
                 .transpose()?;
             let maintain = self.entity_index_write_begin(&txn, listed_before.as_deref())?;
-            membership.leave(&table_name, id.as_str())?;
-
-            let entity_membership = if table_name == ENTITIES_TABLE {
-                EntityMembership::Leave
-            } else {
-                EntityMembership::Keep
-            };
-            self.sync_entity_key(&txn, maintain, id.as_str(), entity_membership, None)?;
+            for (id, table) in &deleted {
+                membership.leave(table, id.as_str())?;
+                let entity_membership = if table == ENTITIES_TABLE {
+                    EntityMembership::Leave
+                } else {
+                    EntityMembership::Keep
+                };
+                self.sync_entity_key(&txn, maintain, id.as_str(), entity_membership, None)?;
+            }
             if maintain && entities_listed {
                 Self::entity_index_write_finish(&txn, &membership.entity_fingerprint()?)?;
             }
 
             #[cfg(feature = "cdc")]
-            self.append_changelog(&txn, "delete", &table_name, id.as_str(), _cdc_before, None)?;
+            for ((id, table), before) in deleted.iter().zip(_cdc_before) {
+                self.append_changelog(&txn, "delete", table, id.as_str(), before, None)?;
+            }
         }
         txn.commit()?;
 
-        Ok(true)
+        Ok(deleted)
     }
 
     /// Ids of records deleted with a vector note (see
@@ -1432,6 +1527,7 @@ impl Storage {
         }
         Ok(ids)
     }
+
 
     /// Clear these ids' vector notes, once their vectors are gone.
     pub(crate) fn clear_pending_vector_deletes(&self, ids: &[RecordId]) -> Result<()> {
@@ -2426,9 +2522,39 @@ impl Storage {
         Ok(())
     }
 
+    /// Append audit log entries, oldest first, and remove the oldest ones so
+    /// that at most `max` remain, in one transaction.
+    pub(crate) fn append_audit_batch(
+        &self,
+        entries: &[(String, Vec<u8>)],
+        max: usize,
+    ) -> Result<()> {
+        // The rest would be removed at once.
+        let entries = &entries[entries.len().saturating_sub(max)..];
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let txn = self.begin_write()?;
+        {
+            let mut table = txn.open_table(AUDIT_LOG)?;
+            for (key, entry) in entries {
+                table.insert(key.as_str(), entry.as_slice())?;
+            }
+        }
+        Self::trim_audit_in(&txn, max)?;
+        txn.commit()?;
+        Ok(())
+    }
+
     /// Trim audit log to keep at most `max` entries (removes oldest).
     pub fn trim_audit(&self, max: usize) -> Result<()> {
         let txn = self.begin_write()?;
+        Self::trim_audit_in(&txn, max)?;
+        txn.commit()?;
+        Ok(())
+    }
+
+    fn trim_audit_in(txn: &WriteTransaction, max: usize) -> Result<()> {
         {
             let mut table = txn.open_table(AUDIT_LOG)?;
             let count = table.len()? as usize;
@@ -2451,7 +2577,6 @@ impl Storage {
                 }
             }
         }
-        txn.commit()?;
         Ok(())
     }
 
@@ -2962,6 +3087,42 @@ mod tests {
 
         storage.clear_pending_vector_deletes(&[noted]).unwrap();
         assert!(storage.pending_vector_deletes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_many_reports_what_it_deleted_and_can_be_held_to_internal_tables() {
+        let (storage, _dir) = temp_storage();
+        let put = |table: &str| storage.insert(&Record::new(table, json!({}))).unwrap();
+        let (entity, alias, note) = (put("_entities"), put("_scip_aliases"), put("notes"));
+
+        let ids = [entity.clone(), note.clone(), alias.clone()];
+        assert!(storage.delete_many(&ids, true, true).is_err());
+        assert_eq!(storage.total_records().unwrap(), 3, "nothing was deleted");
+        assert!(storage.pending_vector_deletes().unwrap().is_empty());
+
+        let ids = [
+            entity.clone(),
+            RecordId::new(),
+            alias.clone(),
+            entity.clone(),
+        ];
+        assert_eq!(
+            storage.delete_many(&ids, true, true).unwrap(),
+            vec![
+                (entity.clone(), "_entities".to_string()),
+                (alias.clone(), "_scip_aliases".to_string())
+            ]
+        );
+        assert_eq!(storage.tables().unwrap(), vec!["notes"]);
+        let mut noted = storage.pending_vector_deletes().unwrap();
+        noted.sort();
+        let mut expected = vec![entity, alias];
+        expected.sort();
+        assert_eq!(noted, expected);
+        assert!(storage
+            .delete_many(&[RecordId::new()], true, true)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -3727,6 +3888,14 @@ mod tests {
                         storage = open_indexed(&path);
                         trusted = true;
                         "rebuild"
+                    }
+                    // Delete several at once: ids already gone, ids twice.
+                    9 if !ids.is_empty() => {
+                        let doomed: Vec<RecordId> = (0..1 + rng.below(4))
+                            .map(|_| rng.pick(&ids).clone())
+                            .collect();
+                        storage.delete_many(&doomed, false, false).unwrap();
+                        "delete many"
                     }
                     // An older binary inserts a fresh row or deletes any row.
                     10 => {
@@ -4951,6 +5120,16 @@ mod tests {
                             storage.delete(&id).unwrap();
                             model.delete(id.as_str());
                             "delete"
+                        }
+                        8 if !ids.is_empty() && rng.below(2) == 0 => {
+                            let doomed: Vec<RecordId> = (0..1 + rng.below(4))
+                                .map(|_| rng.pick(&ids).clone())
+                                .collect();
+                            storage.delete_many(&doomed, false, false).unwrap();
+                            for id in &doomed {
+                                model.delete(id.as_str());
+                            }
+                            "delete many"
                         }
                         8 => {
                             drop(storage);

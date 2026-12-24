@@ -201,10 +201,7 @@ pub fn detected_languages(projects: &[ScipProject]) -> Vec<&'static str> {
 /// str`, or None when unsupported. One lookup serves validation and
 /// static-str narrowing, so the supported set lives only in [`MARKERS`].
 pub fn normalize_language(lang: &str) -> Option<&'static str> {
-    MARKERS
-        .iter()
-        .map(|(_, l)| *l)
-        .find(|l| *l == lang)
+    MARKERS.iter().map(|(_, l)| *l).find(|l| *l == lang)
 }
 
 /// Seconds since `path`'s mtime; None when the file is missing,
@@ -295,9 +292,96 @@ pub fn output_file_name(project: &ScipProject, repo_root: &Path) -> String {
     }
 }
 
+/// The indexes in `.axil/` that `scip refresh` made for projects which are
+/// not among `projects`, all those detected now: deleted, moved, or without
+/// their marker file.
+///
+/// The single `index.scip` counts only when there is no project at all. In a
+/// polyglot repository it may be the only index of a project whose indexer
+/// is missing.
+pub fn leftover_outputs(
+    projects: &[ScipProject],
+    axil_dir: &Path,
+    repo_root: &Path,
+) -> Vec<PathBuf> {
+    // Also of a single project, whose index went by this name when there were
+    // more.
+    let expected: Vec<PathBuf> = projects
+        .iter()
+        .map(|p| expected_output(p, true, axil_dir, repo_root))
+        .collect();
+    let mut leftovers: Vec<PathBuf> = std::fs::read_dir(absolutize(axil_dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            is_project_output(&name) || (projects.is_empty() && name == "index.scip")
+        })
+        .map(|entry| entry.path())
+        .filter(|path| !expected.contains(path))
+        .collect();
+    leftovers.sort();
+    leftovers
+}
+
+/// Whether [`output_file_name`] could have given this name.
+fn is_project_output(name: &str) -> bool {
+    let Some(name) = name
+        .strip_prefix("index-")
+        .and_then(|name| name.strip_suffix(".scip"))
+    else {
+        return false;
+    };
+    let (language, dir) = match name.split_once('-') {
+        Some((language, dir)) => (language, Some(dir)),
+        None => (name, None),
+    };
+    let hash = dir.map(|dir| dir.rsplit('-').next().unwrap_or(dir));
+    MARKERS.iter().any(|(_, known)| *known == language)
+        && hash.is_none_or(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexes_of_projects_that_are_gone_are_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let axil_dir = root.join(".axil");
+        let project = |language, dir: &str| ScipProject {
+            language,
+            dir: root.join(dir),
+        };
+        let all = [
+            project("rust", ""),
+            project("python", "clients/py"),
+            project("typescript", "web ui"),
+        ];
+        let output = |p: &ScipProject| axil_dir.join(output_file_name(p, root));
+        for p in &all {
+            touch(&output(p));
+        }
+        // Not made by a refresh, or not known to be.
+        for name in [
+            "index.scip",
+            "index-mine.scip",
+            "index-rust-mine.scip",
+            "rust.scip",
+        ] {
+            touch(&axil_dir.join(name));
+        }
+        let left = |projects: &[ScipProject]| leftover_outputs(projects, &axil_dir, root);
+        assert_eq!(left(&all), Vec::<PathBuf>::new());
+        assert_eq!(left(&all[..2]), [output(&all[2])]);
+        assert_eq!(left(&all[..1]), [output(&all[1]), output(&all[2])]);
+        assert_eq!(left(&[]).len(), 4);
+        assert!(left(&[]).contains(&axil_dir.join("index.scip")));
+        assert!(leftover_outputs(&[], &root.join("no"), root).is_empty());
+    }
 
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
