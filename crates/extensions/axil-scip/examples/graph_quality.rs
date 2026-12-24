@@ -4,7 +4,8 @@
 //! to `String`, or to a node that several files' unrelated local variables
 //! share, counts the same as a real call. This reports what the edges point
 //! at, how many entities are really document-local symbols, which nodes are
-//! hubs, and how many bytes each table of the graph file stores.
+//! hubs, how many bytes each table of the graph file stores, and how long it
+//! takes to open the graph and to read from it.
 //!
 //! Usage:
 //!   # a fresh ingest into an empty database: what today's code produces
@@ -27,6 +28,13 @@
 //! A symbol counts as the project's own if a stored edge says where it is
 //! defined. The few that an index lists without a definition count as external.
 //!
+//! An edge names the project its index describes: relative to the repository,
+//! or by its full path if the database is outside of it, as that of `--fresh`
+//! always is. So there an edge takes as many bytes more as that path is long.
+//!
+//! The times are of a file that has just been read as a whole, so it is in the
+//! system's cache as far as it fits there.
+//!
 //! Prints one JSON object on stdout; progress goes to stderr.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -35,12 +43,20 @@ use std::time::Instant;
 
 use axil_core::{companion_path, Axil, Direction, RecordId};
 use axil_graph::AxilBuilderGraphExt;
-use axil_scip::{ingest_scip, proto, EDGE_CALLS, EDGE_DEFINED_IN, TABLE_ENTITIES};
+use axil_scip::{
+    ingest_scip, neighborhood, proto, EDGE_CALLS, EDGE_DEFINED_IN, EDGE_IMPLEMENTS,
+    EDGE_REFERENCES, EDGE_TYPE_OF, TABLE_ENTITIES,
+};
 use prost::Message;
 use redb::{Database, MultimapTableHandle, ReadableDatabase, ReadableTableMetadata, TableHandle};
 use serde_json::{json, Value};
 
 const HUBS: usize = 10;
+
+/// How often everything that is timed is done.
+const ROUNDS: usize = 5;
+/// How many symbols to look up, evenly spread over the stored ones.
+const LOOKUPS: usize = 500;
 
 /// The kind of thing a SCIP symbol names, from its last descriptor.
 ///
@@ -379,6 +395,87 @@ fn generated(edges: usize) -> proto::Index {
     }
 }
 
+/// The lowest and the highest of the times one thing took, in milliseconds.
+fn range(times: &[f64]) -> Value {
+    let round = |ms: f64| (ms * 100.0).round() / 100.0;
+    let low = times.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = times.iter().copied().fold(0.0, f64::max);
+    json!([round(low), round(high)])
+}
+
+/// How long opening the graph and reading from it takes: one symbol's edges,
+/// the two steps around one that `recall-for-entity --depth 2` takes, and every edge,
+/// which an ingest reads to find what has changed.
+fn times(db_path: &Path) -> Value {
+    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1000.0;
+    let mut opens = Vec::new();
+    // Once more than is reported: the first open after entities were stored
+    // for the first time looks at each of them, and no later one does.
+    for _ in 0..=ROUNDS {
+        let start = Instant::now();
+        let db = open(db_path);
+        // The graph is opened by the first question to it.
+        db.graph_index_ref().expect("graph index").edge_count();
+        opens.push(ms(start));
+    }
+    let first = opens.remove(0);
+
+    let db = open(db_path);
+    let gi = db.graph_index_ref().expect("graph index");
+    let symbols = db.list(TABLE_ENTITIES).expect("list entities");
+    let sample: Vec<&RecordId> = symbols
+        .iter()
+        .step_by(symbols.len().div_ceil(LOOKUPS).max(1))
+        .map(|row| &row.id)
+        .collect();
+    let followed = [EDGE_CALLS, EDGE_REFERENCES, EDGE_IMPLEMENTS, EDGE_TYPE_OF];
+    let (mut whole, mut mean, mut median, mut p95) = (vec![], vec![], vec![], vec![]);
+    for _ in 0..ROUNDS {
+        let start = Instant::now();
+        gi.for_each_edge(&mut |edge| {
+            std::hint::black_box(edge);
+        })
+        .expect("read every edge");
+        whole.push(ms(start));
+        if sample.is_empty() {
+            continue;
+        }
+
+        let start = Instant::now();
+        for id in &sample {
+            let edges = gi.edges((*id).clone(), None, Direction::Both);
+            std::hint::black_box(edges.expect("edges"));
+        }
+        mean.push(ms(start) / sample.len() as f64);
+
+        let mut steps: Vec<f64> = sample
+            .iter()
+            .map(|id| {
+                let start = Instant::now();
+                let reached = neighborhood(gi, std::slice::from_ref(*id), &followed, 2);
+                std::hint::black_box(reached.expect("neighborhood"));
+                ms(start)
+            })
+            .collect();
+        steps.sort_by(f64::total_cmp);
+        median.push(steps[steps.len() / 2]);
+        p95.push(steps[steps.len() * 95 / 100]);
+    }
+    let mut out = json!({
+        "rounds": ROUNDS,
+        "symbols_looked_up": sample.len(),
+        "first_open_ms": first.round(),
+        "open_ms": range(&opens),
+        "every_edge_ms": range(&whole),
+    });
+    if !sample.is_empty() {
+        out["edges_of_one_symbol_mean_ms"] = range(&mean);
+        out["two_steps_median_ms"] = range(&median);
+        out["two_steps_p95_ms"] = range(&p95);
+    }
+    out
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage: graph_quality --fresh <index.scip>... | --db <memory.axil> | --generated <edges>"
@@ -433,6 +530,7 @@ fn main() {
     }
     out["storage"] = storage(&db_path);
     eprintln!("reading the graph");
+    out["times"] = times(&db_path);
     out["graph"] = graph(&open(&db_path));
     println!("{}", serde_json::to_string_pretty(&out).expect("json"));
 }
