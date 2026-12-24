@@ -160,6 +160,9 @@ impl Changes {
 fn remove(db: &Axil, rows: &Leftovers, edges: &[RecordId]) -> Result<()> {
     let ids = [&rows.entities[..], &rows.aliases, &rows.files].concat();
     db.delete_internal_batch(&ids)?;
+    db.audit_deletes(TABLE_ENTITIES, &rows.entities);
+    db.audit_deletes(SCIP_ALIAS_TABLE, &rows.aliases);
+    db.audit_deletes(TABLE_IDX_FILES, &rows.files);
     if let Some(graph) = db.graph_index_ref() {
         graph.unrelate_batch(edges)?;
     }

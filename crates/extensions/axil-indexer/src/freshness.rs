@@ -245,7 +245,8 @@ fn scan_file_drift(db: &Axil, project_root: &Path, config: &axil_core::IndexConf
         changed,
         new_files,
         deleted,
-        indexed_count: stored_files.len(),
+        // A row that only a SCIP ingest made is not of an indexed file.
+        indexed_count: stored_hashes.len(),
         disk_count: current_files.len(),
     }
 }

@@ -2332,8 +2332,8 @@ impl Axil {
     /// thousands of rows and [`Axil::delete`] would commit to every engine's
     /// file for each. It does what `delete` does for an internal row, edges
     /// included, except that it does not doubt the beliefs drawn from an
-    /// entity fact. Each row gets an entry in the audit log, as it did when
-    /// [`Axil::audit_inserts`] recorded it.
+    /// entity fact. Like `delete` it leaves internal rows out of the audit
+    /// log; see [`Axil::audit_deletes`].
     ///
     /// An id of a record in any other table is an error, and then nothing is
     /// deleted.
@@ -2364,14 +2364,6 @@ impl Axil {
             }
             if let Some(ref fi) = self.fts_index {
                 fi.on_records_delete(&ids)?;
-            }
-            if self
-                .audit_enabled
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
-                for (id, table) in &rows {
-                    self.write_audit_entry("delete", id, table);
-                }
             }
         }
         timer.finish();
@@ -7327,6 +7319,21 @@ impl Axil {
         // so it has no "SCIP-shaped hole" is exactly this method's job.
         for r in records {
             self.write_audit_entry("insert", &r.id, &r.table);
+        }
+    }
+
+    /// Append one `delete` audit-log entry for each of these rows of `table`:
+    /// what a bulk import removes again of the rows it had
+    /// [`Axil::audit_inserts`] record.
+    pub fn audit_deletes(&self, table: &str, ids: &[RecordId]) {
+        if !self
+            .audit_enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        for id in ids {
+            self.write_audit_entry("delete", id, table);
         }
     }
 

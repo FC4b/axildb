@@ -1322,6 +1322,20 @@ fn a_provisional_name_becomes_the_symbol_once() {
     assert_eq!(repo.everything(), before);
 }
 
+#[test]
+fn what_an_ingest_removes_is_in_the_audit_log() {
+    let repo = Repo::new();
+    repo.ingest(&repo.root(app()));
+    repo.db.set_audit_enabled(true);
+    let mut documents = app();
+    documents.pop();
+    let report = repo.ingest(&repo.root(documents));
+    let removed = |table| repo.db.audit_log(None, None, Some(table), Some("delete"));
+    assert!(report.entities_removed > 0);
+    assert_eq!(removed("_entities").len(), report.entities_removed);
+    assert!(!removed("_scip_aliases").is_empty());
+}
+
 // ── Anything at all ─────────────────────────────────────────────────
 
 struct Rng(u64);

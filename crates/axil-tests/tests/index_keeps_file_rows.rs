@@ -5,6 +5,7 @@ use std::path::Path;
 
 use axil_core::{Axil, Direction, Record, RecordId};
 use axil_graph::AxilBuilderGraphExt;
+use axil_indexer::freshness::check_freshness;
 use axil_indexer::{IndexConfig, ProjectIndexer};
 use serde_json::json;
 
@@ -123,7 +124,23 @@ fn a_file_the_code_graph_knew_first_is_taken_over() {
         // Only what the indexer has seen counts as a file of the project.
         let overview = &project.db.list("_idx_project").unwrap()[0];
         assert_eq!(overview.data["file_count"], 4, "{}", overview.data);
+        let config = IndexConfig::default();
+        let freshness = check_freshness(&project.db, project.dir.path(), &config);
+        assert_eq!((freshness.indexed_files, freshness.disk_files), (4, 4));
     }
+}
+
+/// The log is for what users do, and has room for 10,000 entries.
+#[test]
+fn indexing_again_stays_out_of_the_audit_log() {
+    let project = Project::new();
+    project.db.set_audit_enabled(true);
+    project.index(true);
+    std::fs::remove_file(project.dir.path().join("src/user.rs")).unwrap();
+    project.index(false);
+    project.index(true);
+    assert!(project.rows("src/user.rs").is_empty());
+    assert_eq!(project.db.audit_log(None, None, None, None).len(), 0);
 }
 
 #[test]
