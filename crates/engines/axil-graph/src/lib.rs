@@ -1511,9 +1511,25 @@ impl GraphEngine {
     /// record that brings it to `chunk` edges, so each record's edges go
     /// together.
     fn delete_edges_of(&self, ids: &[RecordId], chunk: usize) -> Result<()> {
-        if matches!(self.store()?, Store::Memory(_)) {
-            for id in ids {
-                self.on_record_delete(id)?;
+        if let Store::Memory(index) = self.store()? {
+            // The write lock is held for all of it, so that no edge for one
+            // of these records can be added between collecting its edges and
+            // removing them. Disk is updated before memory within the lock.
+            let mut idx = index.write();
+            let mut rest = ids.iter().peekable();
+            while rest.peek().is_some() {
+                let mut nodes: Vec<&RecordId> = Vec::new();
+                let mut edges: HashSet<RecordId> = HashSet::new();
+                while edges.len() < chunk {
+                    let Some(id) = rest.next() else { break };
+                    let sets = [idx.outgoing.get(id), idx.incoming.get(id)];
+                    edges.extend(sets.into_iter().flatten().flatten().cloned());
+                    nodes.push(id);
+                }
+                self.remove_edges_from_disk(&edges.into_iter().collect::<Vec<_>>())?;
+                for id in nodes {
+                    idx.remove_edges_for_record(id);
+                }
             }
             return Ok(());
         }
@@ -1840,24 +1856,7 @@ impl Engine for GraphEngine {
                 }
                 Ok(())
             }
-            // Hold the write lock for the entire operation for the same
-            // reason. Disk is updated before memory within the lock.
-            Store::Memory(index) => {
-                let mut idx = index.write();
-                let to_remove = {
-                    let mut ids = HashSet::new();
-                    if let Some(set) = idx.outgoing.get(id) {
-                        ids.extend(set.iter().cloned());
-                    }
-                    if let Some(set) = idx.incoming.get(id) {
-                        ids.extend(set.iter().cloned());
-                    }
-                    ids.into_iter().collect::<Vec<_>>()
-                };
-                self.remove_edges_from_disk(&to_remove)?;
-                idx.remove_edges_for_record(id);
-                Ok(())
-            }
+            Store::Memory(_) => self.delete_edges_of(std::slice::from_ref(id), DELETE_CHUNK),
         }
     }
 

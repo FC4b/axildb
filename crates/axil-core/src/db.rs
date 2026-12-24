@@ -2390,24 +2390,9 @@ impl Axil {
             )));
         }
         let timer = self.metrics.start_timer(OpType::Insert);
-        let mut replaced: Vec<RecordId> = Vec::new();
-        for row in rows {
-            let Some(before) = self.storage.get(&row.id)? else {
-                continue;
-            };
-            if before.table != row.table {
-                return Err(AxilError::InvalidQuery(format!(
-                    "record {} is in '{}', not in '{}'",
-                    row.id, before.table, row.table
-                )));
-            }
-            replaced.push(row.id.clone());
-        }
-        // Before the rows: noted for nothing, a vector is made again.
-        if self.vector_store_detached {
-            self.storage.note_vectors_to_delete(&replaced)?;
-        }
-        self.storage.insert_batch(rows)?;
+        let replaced = self
+            .storage
+            .replace_many(rows, self.vector_store_detached)?;
         if !replaced.is_empty() {
             for plugin in &self.plugins {
                 if let Err(_e) = plugin.on_records_delete(&replaced) {
@@ -5300,26 +5285,34 @@ impl Axil {
         if table.starts_with('_') {
             return;
         }
-        self.write_audit_entry(operation, record_id, table);
+        self.write_audit_entries(operation, [(record_id, table)]);
     }
 
-    /// Append a single audit entry to the log.
+    /// Append an audit entry for each of these records and their tables, all
+    /// in one transaction.
     ///
     /// Unconditional: callers own the `audit_enabled` gate and any
     /// table-prefix filtering. Shared by `audit` (per-record, user
-    /// tables) and `audit_inserts` (bulk imports, internal tables).
-    fn write_audit_entry(&self, operation: &str, record_id: &RecordId, table: &str) {
-        let entry = AuditEntry {
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            operation: operation.to_string(),
-            record_id: record_id.to_string(),
-            table: table.to_string(),
-        };
-        if let Ok(bytes) = serde_json::to_vec(&entry) {
-            let key = self.log_key();
-            let _ = self.storage.append_audit(&key, &bytes);
-            let _ = self.storage.trim_audit(MAX_AUDIT_ENTRIES);
+    /// tables) and by `audit_inserts` and `audit_deletes` (bulk imports,
+    /// internal tables).
+    fn write_audit_entries<'r>(
+        &self,
+        operation: &str,
+        records: impl IntoIterator<Item = (&'r RecordId, &'r str)>,
+    ) {
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for (record_id, table) in records {
+            let entry = AuditEntry {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                operation: operation.to_string(),
+                record_id: record_id.to_string(),
+                table: table.to_string(),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&entry) {
+                entries.push((self.log_key(), bytes));
+            }
         }
+        let _ = self.storage.append_audit_batch(&entries, MAX_AUDIT_ENTRIES);
     }
 
     /// Get the audit log. Entries are returned newest first.
@@ -7317,9 +7310,8 @@ impl Axil {
         // `_`-prefixed rows a bulk import created (`_entities`,
         // `_scip_aliases`) — surfacing bulk imports in `axil audit-log`
         // so it has no "SCIP-shaped hole" is exactly this method's job.
-        for r in records {
-            self.write_audit_entry("insert", &r.id, &r.table);
-        }
+        let records = records.iter().map(|r| (&r.id, r.table.as_str()));
+        self.write_audit_entries("insert", records);
     }
 
     /// Append one `delete` audit-log entry for each of these rows of `table`:
@@ -7332,9 +7324,7 @@ impl Axil {
         {
             return;
         }
-        for id in ids {
-            self.write_audit_entry("delete", id, table);
-        }
+        self.write_audit_entries("delete", ids.iter().map(|id| (id, table)));
     }
 
     /// Atlas publish: every `_entities` row with a

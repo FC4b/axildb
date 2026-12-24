@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::Utc;
@@ -1284,57 +1285,115 @@ impl Storage {
         }
 
         let txn = self.begin_write()?;
-        {
-            let mut tbl = txn.open_table(RECORDS)?;
-            let mut membership = Membership::open(&txn)?;
-            let entities_listed = records.iter().any(|r| r.table == ENTITIES_TABLE);
-            let listed_before = entities_listed
-                .then(|| membership.entity_fingerprint())
-                .transpose()?;
-            let maintain = self.entity_index_write_begin(&txn, listed_before.as_deref())?;
-
-            for record in records {
-                let bytes = self.encode_body(record)?;
-                tbl.insert(record.id.as_str(), bytes.as_slice())?;
-
-                // A batch never removes an id from another table's list, so
-                // an id only ever joins `_entities` here. Syncing per record,
-                // in order, leaves the key of the last body written for a
-                // repeated id — the body `records` ends up holding.
-                let entity_membership = if record.table == ENTITIES_TABLE {
-                    EntityMembership::Join
-                } else {
-                    EntityMembership::Keep
-                };
-                self.sync_entity_key(
-                    &txn,
-                    maintain,
-                    record.id.as_str(),
-                    entity_membership,
-                    Some(&record.data),
-                )?;
-
-                #[cfg(feature = "cdc")]
-                self.append_changelog(
-                    &txn,
-                    "insert",
-                    &record.table,
-                    record.id.as_str(),
-                    None,
-                    self.cdc_capture_values().then(|| record.data.clone()),
-                )?;
-            }
-
-            // Listed in batch order; an id the batch repeats, or that the
-            // table already lists, keeps its first place.
-            membership.join_all(records.iter().map(|r| (r.table.as_str(), r.id.as_str())))?;
-            if maintain && entities_listed {
-                Self::entity_index_write_finish(&txn, &membership.entity_fingerprint()?)?;
-            }
-        }
+        self.write_batch(&txn, records)?;
         txn.commit()?;
 
         Ok(records.iter().map(|r| r.id.clone()).collect())
+    }
+
+    /// The body of [`Storage::insert_batch`].
+    fn write_batch(&self, txn: &WriteTransaction, records: &[Record]) -> Result<()> {
+        let mut tbl = txn.open_table(RECORDS)?;
+        let mut membership = Membership::open(txn)?;
+        let entities_listed = records.iter().any(|r| r.table == ENTITIES_TABLE);
+        let listed_before = entities_listed
+            .then(|| membership.entity_fingerprint())
+            .transpose()?;
+        let maintain = self.entity_index_write_begin(txn, listed_before.as_deref())?;
+
+        for record in records {
+            let bytes = self.encode_body(record)?;
+            tbl.insert(record.id.as_str(), bytes.as_slice())?;
+
+            // A batch never removes an id from another table's list, so
+            // an id only ever joins `_entities` here. Syncing per record,
+            // in order, leaves the key of the last body written for a
+            // repeated id — the body `records` ends up holding.
+            let entity_membership = if record.table == ENTITIES_TABLE {
+                EntityMembership::Join
+            } else {
+                EntityMembership::Keep
+            };
+            self.sync_entity_key(
+                txn,
+                maintain,
+                record.id.as_str(),
+                entity_membership,
+                Some(&record.data),
+            )?;
+
+            #[cfg(feature = "cdc")]
+            self.append_changelog(
+                txn,
+                "insert",
+                &record.table,
+                record.id.as_str(),
+                None,
+                self.cdc_capture_values().then(|| record.data.clone()),
+            )?;
+        }
+
+        // Listed in batch order; an id the batch repeats, or that the
+        // table already lists, keeps its first place.
+        membership.join_all(records.iter().map(|r| (r.table.as_str(), r.id.as_str())))?;
+        if maintain && entities_listed {
+            Self::entity_index_write_finish(txn, &membership.entity_fingerprint()?)?;
+        }
+        Ok(())
+    }
+
+    /// Store records, each in place of the one with its id if there is one,
+    /// in one transaction. Returns the ids that had a record.
+    ///
+    /// An id that has a record in another table, stored or in the batch, is
+    /// an error, and then nothing is stored.
+    ///
+    /// With `note_vectors` it is noted, as for
+    /// [`Storage::delete_noting_vector`], that the vectors of the replaced
+    /// records have to go. Whoever clears the note embeds a record that is
+    /// still there again.
+    pub(crate) fn replace_many(
+        &self,
+        records: &[Record],
+        note_vectors: bool,
+    ) -> Result<Vec<RecordId>> {
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let txn = self.begin_write()?;
+        let mut replaced: Vec<RecordId> = Vec::new();
+        {
+            let stored = txn.open_table(RECORDS)?;
+            let mut table_of: HashMap<&str, String> = HashMap::with_capacity(records.len());
+            for record in records {
+                let id = record.id.as_str();
+                if !table_of.contains_key(id) {
+                    let table = match stored.get(id)? {
+                        Some(guard) => {
+                            replaced.push(record.id.clone());
+                            self.decode_body(id, guard.value())?.table
+                        }
+                        None => record.table.clone(),
+                    };
+                    table_of.insert(id, table);
+                }
+                if table_of[id] != record.table {
+                    return Err(AxilError::InvalidQuery(format!(
+                        "record {id} is in '{}', not in '{}'",
+                        table_of[id], record.table
+                    )));
+                }
+            }
+            if note_vectors && !replaced.is_empty() {
+                let mut notes = txn.open_table(PENDING_VECTOR_DELETES)?;
+                for id in &replaced {
+                    notes.insert(id.as_str(), ())?;
+                }
+            }
+        }
+        self.write_batch(&txn, records)?;
+        txn.commit()?;
+        Ok(replaced)
     }
 
     /// Get a record by ID.
@@ -1469,23 +1528,6 @@ impl Storage {
         Ok(ids)
     }
 
-    /// Note that these ids' vectors have to go, as a delete does, for records
-    /// that are about to be replaced. Whoever clears the note embeds a record
-    /// that is still there again.
-    pub(crate) fn note_vectors_to_delete(&self, ids: &[RecordId]) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let txn = self.begin_write()?;
-        {
-            let mut table = txn.open_table(PENDING_VECTOR_DELETES)?;
-            for id in ids {
-                table.insert(id.as_str(), ())?;
-            }
-        }
-        txn.commit()?;
-        Ok(())
-    }
 
     /// Clear these ids' vector notes, once their vectors are gone.
     pub(crate) fn clear_pending_vector_deletes(&self, ids: &[RecordId]) -> Result<()> {
@@ -2480,9 +2522,39 @@ impl Storage {
         Ok(())
     }
 
+    /// Append audit log entries, oldest first, and remove the oldest ones so
+    /// that at most `max` remain, in one transaction.
+    pub(crate) fn append_audit_batch(
+        &self,
+        entries: &[(String, Vec<u8>)],
+        max: usize,
+    ) -> Result<()> {
+        // The rest would be removed at once.
+        let entries = &entries[entries.len().saturating_sub(max)..];
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let txn = self.begin_write()?;
+        {
+            let mut table = txn.open_table(AUDIT_LOG)?;
+            for (key, entry) in entries {
+                table.insert(key.as_str(), entry.as_slice())?;
+            }
+        }
+        Self::trim_audit_in(&txn, max)?;
+        txn.commit()?;
+        Ok(())
+    }
+
     /// Trim audit log to keep at most `max` entries (removes oldest).
     pub fn trim_audit(&self, max: usize) -> Result<()> {
         let txn = self.begin_write()?;
+        Self::trim_audit_in(&txn, max)?;
+        txn.commit()?;
+        Ok(())
+    }
+
+    fn trim_audit_in(txn: &WriteTransaction, max: usize) -> Result<()> {
         {
             let mut table = txn.open_table(AUDIT_LOG)?;
             let count = table.len()? as usize;
@@ -2505,7 +2577,6 @@ impl Storage {
                 }
             }
         }
-        txn.commit()?;
         Ok(())
     }
 

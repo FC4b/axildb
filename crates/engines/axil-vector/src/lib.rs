@@ -482,21 +482,24 @@ impl Engine for VectorEngine {
         Ok(())
     }
 
+    // Both delete on disk first. If that fails the vector stays in the live
+    // index too, where a search for orphans finds it.
+
     fn on_record_delete(&self, id: &RecordId) -> axil_core::Result<()> {
         let _mutation = self.mutation.lock();
+        delete_vector(&self.vector_db, id)?;
         self.index.write().remove(id);
-        delete_vector(&self.vector_db, id)
+        Ok(())
     }
 
     fn on_records_delete(&self, ids: &[RecordId]) -> axil_core::Result<()> {
         let _mutation = self.mutation.lock();
-        {
-            let mut index = self.index.write();
-            for id in ids {
-                index.remove(id);
-            }
+        delete_held_vectors(&self.vector_db, ids)?;
+        let mut index = self.index.write();
+        for id in ids {
+            index.remove(id);
         }
-        delete_held_vectors(&self.vector_db, ids)
+        Ok(())
     }
 }
 

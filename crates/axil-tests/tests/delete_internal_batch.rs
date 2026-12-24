@@ -175,9 +175,15 @@ fn a_replaced_row_keeps_its_edges_and_nothing_else() {
     other.data = json!({"text": "tiger"});
     let mut moved = Record::new("_other", json!({}));
     moved.id = rows[2].clone();
-    for wrong in [moved, Record::new("notes", json!({}))] {
-        assert!(db.replace_internal_batch(&[other.clone(), wrong]).is_err());
+    let twice = ["_derived", "_other"].map(|table| Record::new(table, json!({})));
+    let [first, mut second] = twice;
+    second.id = first.id.clone();
+    let not_internal = Record::new("notes", json!({}));
+    for wrong in [vec![moved], vec![not_internal], vec![first, second]] {
+        let batch = [vec![other.clone()], wrong].concat();
+        assert!(db.replace_internal_batch(&batch).is_err());
         assert!(stored(&new[0]));
+        assert!(db.list("_other").unwrap().is_empty());
     }
 
     // Without the vectors at hand, they go when the store is next opened.

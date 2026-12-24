@@ -368,6 +368,22 @@ fn audit_log_clear() {
     assert!(db.audit_log(None, None, None, None).is_empty());
 }
 
+#[test]
+fn audit_log_of_a_large_batch_keeps_the_newest() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Axil::open(dir.path().join("test.axil")).build().unwrap();
+    db.set_audit_enabled(true);
+    db.insert("items", json!({})).unwrap();
+    let ids: Vec<RecordId> = (0..10_050).map(|_| RecordId::new()).collect();
+    db.audit_deletes("_derived", &ids[..20]);
+    assert_eq!(db.audit_log(None, None, None, None).len(), 21);
+    db.audit_deletes("_derived", &ids);
+    let log = db.audit_log(Some(usize::MAX), None, None, None);
+    let newest: Vec<String> = log.iter().rev().map(|e| e.record_id.clone()).collect();
+    let expected: Vec<String> = ids[50..].iter().map(RecordId::to_string).collect();
+    assert_eq!(newest, expected);
+}
+
 // ── Misc: human_bytes ─────────────────────────────────────────────────
 
 #[test]
