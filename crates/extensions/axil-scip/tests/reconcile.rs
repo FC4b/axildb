@@ -272,6 +272,15 @@ impl Repo {
             .unwrap();
     }
 
+    /// A name found in the text of a note, and that note.
+    fn provisional(&self, name: &str, id: &str, language: Option<&str>) -> RecordId {
+        let kind = json!({"code_symbol": {"lang_hint": language}});
+        let entity = json!({"name": name, "canonical_id": id, "entity_type": kind});
+        let row = self.db.insert("_entities", entity).unwrap().id;
+        self.link(&self.note(name), "mentions", &row, json!({}));
+        row
+    }
+
     fn entity(&self, symbol: &str) -> Option<Record> {
         let mut rows = self.db.list("_entities").unwrap();
         rows.retain(|r| r.data["canonical_id"] == symbol);
@@ -719,32 +728,44 @@ fn a_kill_at_any_write_loses_no_link() {
     let lib = |version| format!("rust-analyzer cargo lib {version}.0 text/trim().");
     let defines = |version| doc("src/text.rs", vec![def(&lib(version), 1, &[])]);
     let mut interrupted = 0;
-    for writes in 0..7 {
-        for after_writing in [false, true] {
-            let repo = Repo::new();
-            let old = |document| index("rust-analyzer", repo.dir.path(), "old", vec![document]);
-            repo.ingest(&old(defines(1)));
-            // Stays at 1.0, so that 2.0 gets a row of its own.
-            let user = doc("src/main.rs", vec![def(RUN, 1, &[&lib(1)])]);
-            repo.ingest(&repo.root(vec![user]));
-            let row = repo.entity(&lib(1)).unwrap().id;
-            repo.link(&repo.note("a note"), "mentions", &row, json!({"by": "me"}));
-
-            let next = repo.write(&old(defines(2)));
-            repo.graph.fail_after(writes, after_writing);
-            interrupted += usize::from(ingest_scip(&repo.db, &next).is_err());
-            repo.graph.fail_no_more();
-            ingest_scip(&repo.db, &next).unwrap();
-
-            let graph = repo.graph();
-            let mention = ["a note", "mentions", &lib(2)].map(String::from);
-            let context = format!("after {writes} writes, {after_writing}");
-            assert_eq!(graph.links, [mention], "{context}");
-            assert_eq!(graph.edges.len(), 3, "{context}: {:?}", graph.edges);
-            assert_eq!(graph.entities.len(), 3, "{context}");
+    // Also with two names in memories, of which one becomes the symbol and
+    // the other is merged into it.
+    for case in 0..28 {
+        let (writes, after_writing, named) = (case / 4, case & 1 == 1, case & 2 == 2);
+        let repo = Repo::new();
+        let old = |document| index("rust-analyzer", repo.dir.path(), "old", vec![document]);
+        repo.ingest(&old(defines(1)));
+        // Stays at 1.0, so that 2.0 gets a row of its own.
+        let user = doc("src/main.rs", vec![def(RUN, 1, &[&lib(1)])]);
+        repo.ingest(&repo.root(vec![user]));
+        let row = repo.entity(&lib(1)).unwrap().id;
+        repo.link(&repo.note("a note"), "mentions", &row, json!({"by": "me"}));
+        if named {
+            repo.provisional("trim", "provisional:1", Some("rust"));
+            repo.provisional("trim", "provisional:2", Some("rust"));
         }
+
+        let next = repo.write(&old(defines(2)));
+        repo.graph.fail_after(writes, after_writing);
+        interrupted += usize::from(ingest_scip(&repo.db, &next).is_err());
+        repo.graph.fail_no_more();
+        ingest_scip(&repo.db, &next).unwrap();
+
+        let graph = repo.graph();
+        let mention = |note: &str| [note, "mentions", &lib(2)].map(String::from);
+        let context = format!("after {writes} writes, {after_writing}, {named}");
+        let mut mentions = vec![mention("a note")];
+        if named {
+            mentions.extend([mention("trim"), mention("trim")]);
+            let merged = repo.entity("provisional:2").unwrap();
+            assert_eq!(merged.data["_merged_into"], lib(2), "{context}");
+        }
+        assert_eq!(graph.links, mentions, "{context}");
+        assert_eq!(graph.edges.len(), 3, "{context}: {:?}", graph.edges);
+        let rows = 3 + usize::from(named);
+        assert_eq!(graph.entities.len(), rows, "{context}");
     }
-    assert!(interrupted >= 8, "only {interrupted} were interrupted");
+    assert!(interrupted >= 16, "only {interrupted} were interrupted");
 }
 
 #[test]
@@ -1073,13 +1094,23 @@ fn an_unreadable_or_empty_index_removes_nothing() {
 fn an_index_that_does_not_fit_leaves_the_graph_as_it_is() {
     let repo = Repo::new();
     repo.ingest(&repo.root(app()));
-    let before = repo.everything();
+    // What adds nothing always fits.
     let count = repo.edges().len();
-    repo.graph.limit.store(count + 1, Ordering::Relaxed);
+    repo.graph.limit.store(count - 1, Ordering::Relaxed);
+    repo.ingest(&repo.root(app()));
+
     let new = "rust-analyzer cargo app 0.1.0 retry/again().";
     let mut documents = app();
     documents.remove(0);
     documents.push(doc("src/retry.rs", vec![def(new, 1, &[LOGIN])]));
+    // Two names from memories, of a symbol it adds and of one there is.
+    documents[0].symbols[0].display_name = "login".into();
+    documents.last_mut().unwrap().symbols[0].display_name = "again".into();
+    repo.provisional("again", "provisional:1", Some("rust"));
+    repo.provisional("login", "provisional:2", Some("rust"));
+    let before = repo.everything();
+    let count = repo.edges().len();
+    repo.graph.limit.store(count + 2, Ordering::Relaxed);
     let path = repo.write(&repo.root(documents));
     for dry_run in [true, false] {
         let options = IngestOptions {
@@ -1088,16 +1119,18 @@ fn an_index_that_does_not_fit_leaves_the_graph_as_it_is() {
         };
         let error = ingest_scip_opts(&repo.db, &path, options).unwrap_err();
         let error = error.to_string();
-        let says = format!("has {count} edges and takes {}, so the 2", count + 1);
+        // One of them is the link that moves to the row of `login`.
+        let says = format!("has {count} edges and takes {}, so the 3", count + 2);
         assert!(error.contains(&says), "{error}");
         assert_eq!(repo.everything(), before);
     }
 
-    // What adds nothing always fits.
-    repo.graph.limit.store(count - 1, Ordering::Relaxed);
-    repo.ingest(&repo.root(app()));
-    repo.graph.limit.store(count + 2, Ordering::Relaxed);
-    ingest_scip(&repo.db, &path).unwrap();
+    repo.graph.limit.store(count + 3, Ordering::Relaxed);
+    let report = ingest_scip(&repo.db, &path).unwrap();
+    assert_eq!(report.provisional_upgraded, 2);
+    let links = [("again", new), ("login", LOGIN)];
+    let links = links.map(|(note, of)| [note, "mentions", of].map(String::from));
+    assert_eq!(repo.graph().links, links);
 }
 
 #[test]
@@ -1303,22 +1336,68 @@ fn a_provisional_name_becomes_the_symbol_once() {
     let repo = Repo::new();
     let mut documents = app();
     documents[1].symbols[0].display_name = "login".into();
-    for id in ["provisional:1", "provisional:2"] {
-        let kind = json!({"code_symbol": {"lang_hint": "rust"}});
-        let entity = json!({"name": "login", "canonical_id": id, "entity_type": kind});
-        let row = repo.db.insert("_entities", entity).unwrap().id;
-        repo.link(&repo.note(id), "mentions", &row, json!({}));
-    }
-    let report = repo.ingest(&repo.root(documents.clone()));
+    let index = repo.root(documents);
+    let both = ["provisional:1", "provisional:2"];
+    let rows = both.map(|id| repo.provisional("login", id, Some("rust")));
+    // A name someone gave the second one.
+    let alias = |of: &str| json!({"alias": "sign in", "scope": "global", "canonical_id": of});
+    repo.db.insert("_scip_aliases", alias(both[1])).unwrap();
+    let report = repo.ingest(&index);
     assert_eq!(report.provisional_upgraded, 2);
-    let mentioned = repo.graph().links;
-    let on_login = |note: &str| [note, "mentions", LOGIN].map(String::from);
-    assert_eq!(mentioned, ["provisional:1", "provisional:2"].map(on_login));
-    assert!(repo.entity(LOGIN).is_some());
+    let on_login = ["login", "mentions", LOGIN].map(String::from);
+    assert_eq!(repo.graph().links, [on_login.clone(), on_login.clone()]);
+    assert_eq!(repo.entity(LOGIN).unwrap().id, rows[0]);
+    let merged = repo.entity(both[1]).unwrap();
+    assert_eq!(
+        (&merged.id, &merged.data["_merged_into"]),
+        (&rows[1], &json!(LOGIN))
+    );
+    let aliases = repo.db.list("_scip_aliases").unwrap();
+    assert!(aliases.iter().any(|row| row.data == alias(LOGIN)));
 
     let before = repo.everything();
-    let report = repo.ingest(&repo.root(documents));
+    let report = repo.ingest(&index);
     assert_eq!(report.provisional_upgraded, 0);
+    assert_eq!(repo.everything(), before);
+
+    // One that comes later is merged too, by an ingest that only adds, and
+    // with one that has the link already.
+    let later = repo.provisional("login", "provisional:3", Some("rust"));
+    let note = repo.db.list("notes").unwrap().remove(0).id;
+    repo.link(&note, "mentions", &later, json!({}));
+    let partial = IngestOptions {
+        partial: true,
+        ..Default::default()
+    };
+    ingest_scip_opts(&repo.db, &repo.write(&index), partial).unwrap();
+    assert_eq!(repo.graph().links, [0; 3].map(|_| on_login.clone()));
+    assert_eq!(
+        repo.entity("provisional:3").unwrap().data["_merged_into"],
+        LOGIN
+    );
+}
+
+/// The symbol a name is merged into can go in the same ingest.
+#[test]
+fn a_provisional_name_nothing_links_to_goes_with_its_symbol() {
+    let repo = Repo::new();
+    let trim = "rust-analyzer cargo text 1.0.0 trim().";
+    let main = |calls: &[&str]| vec![doc("src/main.rs", vec![def(RUN, 1, calls)])];
+    repo.ingest(&repo.root(main(&[trim])));
+    let row = repo.provisional("trim", "provisional:1", None);
+    let link = repo.edges().into_iter().find(|e| e.to == row).unwrap();
+    repo.graph.inner.unrelate(&link.id).unwrap();
+    // The index still describes it, though nothing uses it any more.
+    let mut index = repo.root(main(&[]));
+    index.external_symbols.push(proto::SymbolInformation {
+        symbol: trim.into(),
+        ..Default::default()
+    });
+    let report = repo.ingest(&index);
+    assert_eq!(report.provisional_upgraded, 1);
+    assert!(repo.entity(trim).is_none());
+    let before = repo.everything();
+    repo.ingest(&index);
     assert_eq!(repo.everything(), before);
 }
 

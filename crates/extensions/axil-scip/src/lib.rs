@@ -41,11 +41,10 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use axil_core::{Axil, AxilError, RecordId, Result};
+use axil_core::{Axil, AxilError, Record, RecordId, Result};
 use serde::Serialize;
-use serde_json::Value;
 
-use nodes::{Nodes, Symbols};
+use nodes::{Nodes, Symbols, Upgrade};
 pub use proto::{decode_index, symbol_role};
 use reconcile::WantedEdges;
 pub use reconcile::{missing_projects, remove_sources, EdgeSource, RemovedSources};
@@ -312,20 +311,23 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
 
     report.symbol_count = symbol_info.len();
 
-    // Pass 0 — upgrade provisional entities BEFORE we start creating new
-    // rows for SCIP symbols. That way the rewritten row is found and no
-    // duplicate is made.
-    let provisional_candidates = load_provisional_entities(db)?;
-    let upgraded = if provisional_candidates.is_empty() {
+    // Pass 0 — find the provisional entities the index has the symbol of,
+    // BEFORE we start creating new rows for SCIP symbols. That way the symbol
+    // gets their row and no duplicate is made.
+    //
+    // All of it goes by one reading of the table: another thread can write to
+    // it in between.
+    let entities = db.list(TABLE_ENTITIES)?;
+    let provisional_candidates = provisional_entities(&entities);
+    let upgrades = if provisional_candidates.is_empty() {
         Vec::new()
     } else {
-        upgrade_provisional_entities(
-            db,
+        plan_upgrades(
+            &entities,
             &provisional_candidates,
             &symbol_info,
             &mut report,
-            opts.dry_run,
-        )?
+        )
     };
 
     let symbols = Symbols {
@@ -338,7 +340,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     // Rows are created lazily during the passes and written, like the edges,
     // at the end: per-record commits would dominate the time an ingest of a
     // large index takes.
-    let mut nodes = Nodes::load(db, symbols, &source, !only_add, upgraded)?;
+    let mut nodes = Nodes::load(db, symbols, &source, !only_add, entities, upgrades)?;
     let mut edges = WantedEdges::default();
 
     // Progress line: SCIP ingest on a 14-crate workspace processes
@@ -530,8 +532,7 @@ struct ProvisionalEntity {
     old_canonical_id: String,
 }
 
-fn load_provisional_entities(db: &Axil) -> Result<Vec<ProvisionalEntity>> {
-    let rows = db.list(TABLE_ENTITIES)?;
+fn provisional_entities(rows: &[Record]) -> Vec<ProvisionalEntity> {
     let mut out = Vec::new();
     for r in rows {
         let Some(cid) = r.data.get("canonical_id").and_then(|v| v.as_str()) else {
@@ -555,13 +556,13 @@ fn load_provisional_entities(db: &Axil) -> Result<Vec<ProvisionalEntity>> {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         out.push(ProvisionalEntity {
-            record_id: r.id,
+            record_id: r.id.clone(),
             display_name: display,
             lang_hint: lang,
             old_canonical_id: cid.to_string(),
         });
     }
-    Ok(out)
+    out
 }
 
 /// Definition location captured from a SCIP Definition occurrence —
@@ -698,18 +699,16 @@ fn range_span(range: &[i32]) -> Option<((i32, i32), (i32, i32), i64)> {
     Some((start, end, width))
 }
 
-/// Rewrite provisional canonical ids into their SCIP-grounded form when
-/// `display_name + lang_hint` match exactly one SCIP symbol. Never
-/// silently merges on ambiguous matches. Returns the symbols the rewritten
-/// rows now stand for; a dry run only works out what they would be.
-fn upgrade_provisional_entities(
-    db: &Axil,
+/// Which provisional entities get their SCIP-grounded canonical id: those
+/// whose `display_name + lang_hint` match exactly one SCIP symbol. Never
+/// silently merges on ambiguous matches. Writes nothing.
+fn plan_upgrades(
+    entities: &[Record],
     candidates: &[ProvisionalEntity],
     symbol_info: &HashMap<String, SymbolMeta>,
     report: &mut IngestReport,
-    dry_run: bool,
-) -> Result<Vec<(String, RecordId)>> {
-    let mut upgraded = Vec::new();
+) -> Vec<Upgrade> {
+    let mut upgrades = Vec::new();
     // Pre-group SCIP symbols by (display_name, language) for fast lookup.
     let mut by_name_lang: HashMap<(String, Option<String>), Vec<&String>> = HashMap::new();
     for (sym_str, meta) in symbol_info {
@@ -727,9 +726,8 @@ fn upgrade_provisional_entities(
     // Build a single set of all canonical ids currently in `_entities` so
     // the per-candidate `has_grounded` check is O(1) instead of an
     // O(N²) repeated table scan.
-    let mut grounded_ids: std::collections::HashSet<String> = db
-        .list(TABLE_ENTITIES)?
-        .into_iter()
+    let mut grounded_ids: std::collections::HashSet<String> = entities
+        .iter()
         .filter_map(|r| {
             r.data
                 .get("canonical_id")
@@ -749,26 +747,15 @@ fn upgrade_provisional_entities(
         }
         let grounded = matches[0].as_str();
         report.provisional_upgraded += 1;
-        upgraded.push((grounded.to_string(), prov.record_id.clone()));
-        // Also when an earlier candidate has just become that symbol.
-        let taken = !grounded_ids.insert(grounded.to_string());
-        if dry_run {
-            continue;
-        }
-        if taken {
-            db.merge_entities(&prov.old_canonical_id, grounded)?;
-        } else if let Some(r) = db.get(&prov.record_id)? {
-            if let Value::Object(mut map) = r.data {
-                map.insert(
-                    "canonical_id".to_string(),
-                    Value::String(grounded.to_string()),
-                );
-                map.insert("source_text".to_string(), Value::String("scip".to_string()));
-                db.update(&prov.record_id, Value::Object(map))?;
-            }
-        }
+        upgrades.push(Upgrade {
+            id: prov.record_id.clone(),
+            provisional: prov.old_canonical_id.clone(),
+            symbol: grounded.to_string(),
+            // Also when an earlier candidate becomes that symbol.
+            is_taken: !grounded_ids.insert(grounded.to_string()),
+        });
     }
-    Ok(upgraded)
+    upgrades
 }
 
 // ── Discovery: `axil doctor` helper ──────────────────────────────────

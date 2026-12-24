@@ -120,6 +120,18 @@ pub(crate) fn is_of_one(alias: &Record, places: &HashSet<&str>) -> bool {
     }
 }
 
+/// A provisional entity, a name found in a memory's text, that turns out to
+/// be a symbol of the index.
+pub(crate) struct Upgrade {
+    pub id: RecordId,
+    /// The `canonical_id` it has so far.
+    pub provisional: String,
+    pub symbol: String,
+    /// Another row stands for the symbol, and is to get what is linked to
+    /// this one.
+    pub is_taken: bool,
+}
+
 pub(crate) struct Nodes<'a> {
     db: &'a Axil,
     symbols: Symbols<'a>,
@@ -142,8 +154,11 @@ pub(crate) struct Nodes<'a> {
     /// Nodes this index asked for.
     used: HashSet<RecordId>,
     /// Rows for a symbol that another row stands for now: the same symbol
-    /// twice, or an earlier version of it. Each with that other row.
+    /// twice, an earlier version of it, or a provisional one. Each with that
+    /// other row.
     pub replaced: HashMap<RecordId, RecordId>,
+    /// The provisional ones among them. They stay, marked with the symbol.
+    merged: Vec<(RecordId, String)>,
     /// The packages the index defines symbols of.
     packages: HashSet<String>,
     /// Entity rows to write, in the order they were made or first changed.
@@ -154,17 +169,19 @@ pub(crate) struct Nodes<'a> {
     outdated_aliases: Vec<RecordId>,
     created: HashSet<RecordId>,
     renamed: HashSet<RecordId>,
+    upgraded: HashSet<RecordId>,
 }
 
 impl<'a> Nodes<'a> {
-    /// Load what is stored. `upgraded` are provisional rows that stand for a
-    /// symbol now; after a real run they are stored so, after a dry one not.
+    /// Load what is stored, with the `upgrades` made to the rows of
+    /// `_entities`.
     pub fn load(
         db: &'a Axil,
         symbols: Symbols<'a>,
         source: &str,
         complete: bool,
-        upgraded: Vec<(String, RecordId)>,
+        mut rows: Vec<Record>,
+        upgrades: Vec<Upgrade>,
     ) -> Result<Self> {
         let mut nodes = Nodes {
             db,
@@ -186,6 +203,7 @@ impl<'a> Nodes<'a> {
             stub_files: HashSet::new(),
             used: HashSet::new(),
             replaced: HashMap::new(),
+            merged: Vec::new(),
             unwritten: Vec::new(),
             is_unwritten: HashSet::new(),
             unwritten_aliases: Vec::new(),
@@ -193,8 +211,21 @@ impl<'a> Nodes<'a> {
             outdated_aliases: Vec::new(),
             created: HashSet::new(),
             renamed: HashSet::new(),
+            upgraded: HashSet::new(),
         };
-        let rows = db.list(TABLE_ENTITIES)?;
+        let becomes: HashMap<&RecordId, &str> = upgrades
+            .iter()
+            .filter(|upgrade| !upgrade.is_taken)
+            .map(|upgrade| (&upgrade.id, upgrade.symbol.as_str()))
+            .collect();
+        for row in &mut rows {
+            if let Some(symbol) = becomes.get(&row.id) {
+                row.data["canonical_id"] = json!(symbol);
+                row.data["source_text"] = json!("scip");
+                nodes.upgraded.insert(row.id.clone());
+                nodes.write_later(&row.id);
+            }
+        }
         // Of two rows for one symbol the later one counts, as it does when an
         // entity is looked up.
         let mut earlier_rows: Vec<(&str, RecordId)> = Vec::new();
@@ -204,7 +235,8 @@ impl<'a> Nodes<'a> {
                 if earlier.is_some() {
                     nodes.repeated.insert(symbol.to_string());
                 }
-                if nodes.symbols.in_project.contains(symbol) {
+                // What only adds leaves both as they are.
+                if complete && nodes.symbols.in_project.contains(symbol) {
                     earlier_rows.extend(earlier.map(|id| (symbol, id)));
                 }
             }
@@ -213,14 +245,30 @@ impl<'a> Nodes<'a> {
             let stands_for_it = nodes.by_symbol[symbol].clone();
             nodes.replaced.insert(id, stands_for_it);
         }
-        for (symbol, id) in upgraded {
-            nodes.by_symbol.entry(symbol).or_insert(id);
-        }
-        for row in db.list(SCIP_ALIAS_TABLE)? {
-            if let Some(symbol) = text(&row, "canonical_id") {
-                let symbol = symbol.to_string();
-                nodes.aliases.entry(symbol).or_default().push(row);
+        for upgrade in upgrades.iter().filter(|upgrade| upgrade.is_taken) {
+            if let Some(stands_for_it) = nodes.by_symbol.get(&upgrade.symbol) {
+                let merged = (upgrade.id.clone(), upgrade.symbol.clone());
+                nodes
+                    .replaced
+                    .insert(merged.0.clone(), stands_for_it.clone());
+                nodes.merged.push(merged);
             }
+        }
+        let symbol_of: HashMap<&str, &str> = upgrades
+            .iter()
+            .map(|upgrade| (upgrade.provisional.as_str(), upgrade.symbol.as_str()))
+            .collect();
+        for mut row in db.list(SCIP_ALIAS_TABLE)? {
+            let Some(mut symbol) = text(&row, "canonical_id").map(str::to_string) else {
+                continue;
+            };
+            if let Some(upgraded) = symbol_of.get(symbol.as_str()) {
+                symbol = upgraded.to_string();
+                row.data["canonical_id"] = json!(symbol);
+                row.updated_at = chrono::Utc::now();
+                nodes.unwritten_aliases.push(row.clone());
+            }
+            nodes.aliases.entry(symbol).or_default().push(row);
         }
         for row in db.list(TABLE_IDX_FILES)? {
             if is_stub(&row) {
@@ -689,9 +737,30 @@ impl<'a> Nodes<'a> {
         let new: Vec<Record> = rows.iter().filter(is_new).cloned().collect();
         self.db.audit_inserts(&new);
         for row in &rows[..entities] {
-            if self.created.contains(&row.id) || self.renamed.contains(&row.id) {
+            let has_new_id = [&self.created, &self.renamed, &self.upgraded]
+                .iter()
+                .any(|ids| ids.contains(&row.id));
+            if has_new_id {
                 self.db.publish_canonical_for_record(row);
             }
+        }
+        Ok(())
+    }
+
+    /// Mark the provisional rows that another row stands for, as
+    /// `Axil::merge_entities` does. Only once nothing is linked to them any
+    /// more: no ingest looks at a marked row again.
+    pub fn mark_merged(&self) -> Result<()> {
+        let now = chrono::Utc::now();
+        let marked = self.merged.iter().map(|(id, symbol)| {
+            let mut row = self.entities[id].clone();
+            row.data["_merged_into"] = json!(symbol);
+            row.updated_at = now;
+            row
+        });
+        let marked: Vec<Record> = marked.collect();
+        if !marked.is_empty() {
+            self.db.storage().insert_batch(&marked)?;
         }
         Ok(())
     }

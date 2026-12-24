@@ -137,6 +137,44 @@ impl Changes {
         }
     }
 
+    /// Move an edge from elsewhere to the rows that stand for its ends now.
+    /// Returns those.
+    fn place(&mut self, edge: EdgeInfo, nodes: &Nodes) -> [RecordId; 2] {
+        let stands_in = |id: &RecordId| nodes.replaced.get(id).unwrap_or(id).clone();
+        let (from, to) = (stands_in(&edge.from), stands_in(&edge.to));
+        if from != edge.from || to != edge.to {
+            self.misplaced.push(edge.id);
+            let moved = (from.clone(), edge.edge_type, to.clone(), edge.properties);
+            self.placed.push(moved);
+        }
+        [from, to]
+    }
+
+    /// The row an edge moves to may have the same edge already. With other
+    /// properties it is another edge: two notes on one link, say.
+    fn leave_out_what_is_there(&mut self, graph: &dyn GraphIndex) -> Result<()> {
+        let mut placed: Vec<NewEdge> = Vec::with_capacity(self.placed.len());
+        let mut seen: HashSet<(RecordId, String, RecordId, String)> = HashSet::new();
+        for edge in self.placed.drain(..) {
+            let (from, edge_type, to, properties) = &edge;
+            let there = graph.edges(from.clone(), Some(edge_type), Direction::Out)?;
+            let there = there
+                .iter()
+                .any(|e| e.to == *to && e.properties == *properties);
+            let key = (
+                from.clone(),
+                edge_type.clone(),
+                to.clone(),
+                properties.to_string(),
+            );
+            if !there && seen.insert(key) {
+                placed.push(edge);
+            }
+        }
+        self.placed = placed;
+        Ok(())
+    }
+
     /// Write it all, in an order that lets the next ingest finish what a kill
     /// interrupts. New comes before old, so that nothing is gone before its
     /// replacement is there. An edge from an index is written before its rows
@@ -153,6 +191,7 @@ impl Changes {
             graph.relate_batch(self.placed)?;
             graph.unrelate_batch(&self.misplaced)?;
         }
+        nodes.mark_merged()?;
         remove(db, &self.rows, &self.outdated)
     }
 }
@@ -171,7 +210,8 @@ fn remove(db: &Axil, rows: &Leftovers, edges: &[RecordId]) -> Result<()> {
 
 /// Compare the stored graph with `wanted`, the edges of an index of `source`.
 ///
-/// With `only_add`, nothing is up for removal.
+/// With `only_add`, nothing is up for removal. Links of memories to a
+/// provisional row still move to the row of its symbol.
 pub(crate) fn compare(
     db: &Axil,
     nodes: &mut Nodes,
@@ -183,16 +223,19 @@ pub(crate) fn compare(
     let mut missing = wanted.0;
     if let Some(graph) = db.graph_index_ref() {
         if only_add {
-            graph.for_each_edge(&mut |edge| {
-                if matches!(Origin::of(&edge), Origin::SomeIndex)
-                    || Origin::of(&edge) == Origin::Index(source)
-                {
+            graph.for_each_edge(&mut |edge| match Origin::of(&edge) {
+                Origin::Elsewhere => {
+                    changes.place(edge, nodes);
+                }
+                Origin::Index(of) if of != source => {}
+                Origin::Index(_) | Origin::SomeIndex => {
                     key_of(&edge).map(|key| missing.remove(&key));
                 }
             })?;
         } else {
             compare_all(db, graph, nodes, &mut missing, source, &mut changes)?;
         }
+        changes.leave_out_what_is_there(graph)?;
     }
     changes.missing = missing
         .into_iter()
@@ -218,14 +261,7 @@ fn compare_all(
     graph.for_each_edge(&mut |edge| {
         let holds = match Origin::of(&edge) {
             Origin::Elsewhere => {
-                let stands_in = |id: &RecordId| nodes.replaced.get(id).unwrap_or(id).clone();
-                let (from, to) = (stands_in(&edge.from), stands_in(&edge.to));
-                if from != edge.from || to != edge.to {
-                    changes.misplaced.push(edge.id);
-                    let moved = (from.clone(), edge.edge_type, to.clone(), edge.properties);
-                    changes.placed.push(moved);
-                }
-                ends.linked.extend([from, to]);
+                ends.linked.extend(changes.place(edge, nodes));
                 return;
             }
             Origin::Index(of) if of != source => true,
@@ -257,28 +293,6 @@ fn compare_all(
         }
     })?;
     ends.settle(db, &mut changes.outdated)?;
-
-    // The row an edge moves to may have the same edge already. With other
-    // properties it is another edge: two notes on one link, say.
-    let mut placed: Vec<NewEdge> = Vec::with_capacity(changes.placed.len());
-    let mut seen: HashSet<(RecordId, String, RecordId, String)> = HashSet::new();
-    for edge in changes.placed.drain(..) {
-        let (from, edge_type, to, properties) = &edge;
-        let there = graph.edges(from.clone(), Some(edge_type), Direction::Out)?;
-        let there = there
-            .iter()
-            .any(|e| e.to == *to && e.properties == *properties);
-        let key = (
-            from.clone(),
-            edge_type.clone(),
-            to.clone(),
-            properties.to_string(),
-        );
-        if !there && seen.insert(key) {
-            placed.push(edge);
-        }
-    }
-    changes.placed = placed;
     changes.rows = nodes.leftovers(&ends.linked, &ends.unlinked, &ends.undefined);
     Ok(())
 }
