@@ -14393,16 +14393,45 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         .collect();
 
                     let threshold = max_age_days.saturating_mul(86_400);
-                    // An index of one project among several is out of date if
-                    // that of a time when it was the only one is newer.
+                    // The index from when there was only one project, or the
+                    // other way round the one the only project had when it was
+                    // one of several.
+                    let of_other_layout = if output_is_custom {
+                        None
+                    } else if polyglot {
+                        Some(axil_dir_abs.join("index.scip"))
+                    } else {
+                        all_projects
+                            .first()
+                            .filter(|only| {
+                                root_override.is_none() && targets.iter().any(|(p, _)| p == *only)
+                            })
+                            .map(|only| {
+                                scip_detect::expected_output(
+                                    only,
+                                    true,
+                                    &axil_dir_abs,
+                                    &repo_root_abs,
+                                )
+                            })
+                    };
+                    // If that one is newer, this one is out of date. The
+                    // single index doesn't say whose it is, so for that one it
+                    // is any other, also of a project that is gone.
+                    let mut others: Vec<PathBuf> = of_other_layout.iter().cloned().collect();
+                    if !polyglot && of_other_layout.is_some() {
+                        others.extend(scip_detect::leftover_outputs(
+                            &all_projects,
+                            &axil_dir_abs,
+                            &repo_root_abs,
+                        ));
+                    }
                     let changed = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
-                    let single = (polyglot && !output_is_custom)
-                        .then(|| changed(&axil_dir_abs.join("index.scip")))
-                        .flatten();
+                    let other_changed = others.iter().filter_map(|path| changed(path)).max();
                     let is_fresh = |out_path: &Path| {
                         scip_detect::age_secs(out_path).is_some_and(|age| age < threshold)
-                            && single.is_none_or(|single| {
-                                changed(out_path).is_some_and(|this| this > single)
+                            && other_changed.is_none_or(|other| {
+                                changed(out_path).is_some_and(|this| this > other)
                             })
                     };
                     // One skip-entry shape shared by the fast path and the
@@ -14977,26 +15006,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // The other way round, the index the one project had when
                     // it was one of several is out of date from now on, and
                     // would pass for fresh as soon as there are several again.
-                    let legacy = if polyglot {
-                        (!explicit).then(|| axil_dir_abs.join("index.scip"))
-                    } else {
-                        all_projects
-                            .first()
-                            .filter(|only| {
-                                root_override.is_none() && targets.iter().any(|(p, _)| p == *only)
-                            })
-                            .map(|only| {
-                                scip_detect::expected_output(
-                                    only,
-                                    true,
-                                    &axil_dir_abs,
-                                    &repo_root_abs,
-                                )
-                            })
-                    };
-                    if let Some(legacy) = legacy.filter(|_| {
-                        !output_is_custom && !dry_run && !produced.is_empty() && all_current
-                    }) {
+                    let legacy = of_other_layout.filter(|_| !(polyglot && explicit));
+                    if let Some(legacy) =
+                        legacy.filter(|_| !dry_run && !produced.is_empty() && all_current)
+                    {
                         if legacy.is_file() && std::fs::remove_file(&legacy).is_ok() {
                             if let Some(obj) = result.as_object_mut() {
                                 obj.insert(

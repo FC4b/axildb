@@ -259,6 +259,30 @@ fn a_project_that_is_gone_is_noticed_when_all_others_are_fresh() {
     assert!(repo.index_files().is_empty());
 }
 
+/// The single index can be of a project that is gone, from before the one that
+/// is left was there.
+#[test]
+fn the_single_index_of_another_project_does_not_pass_for_fresh() {
+    // Whichever of the two was looked at while both were there.
+    for language in ["typescript", "python"] {
+        let repo = Repo::new();
+        let dir = "clients/python";
+        repo.project(dir, "pyproject.toml", "scip-python", "client.py", FETCH);
+        repo.refresh(&[]);
+        assert_eq!(repo.index_files(), ["index.scip"]);
+        repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+        repo.refresh(&["--language", language]);
+        assert_eq!(repo.index_files().len(), 2);
+        std::fs::remove_dir_all(repo.path("clients")).unwrap();
+        let result = repo.refresh(&["--if-stale"]);
+        assert_eq!(result["refreshed"], 1, "{language}: {result}");
+        assert_eq!(repo.symbols(), [pair(SHOW, "web/src/a.ts")]);
+        assert_eq!(repo.index_files(), ["index.scip"]);
+        let result = repo.refresh(&["--if-stale"]);
+        assert_eq!(result["reason"], "fresh", "{result}");
+    }
+}
+
 #[test]
 fn a_language_without_a_marker_keeps_its_index() {
     let repo = Repo::new();
