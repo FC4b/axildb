@@ -10,6 +10,7 @@ pub mod quantize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use parking_lot::{Mutex, RwLock};
 use redb::{
@@ -62,7 +63,7 @@ pub struct VectorEngine {
     /// apart from `index` so searches never wait on a disk commit.
     mutation: Mutex<()>,
     vector_db: Database,
-    embedder: Option<Embedder>,
+    embedder: Option<ModelEmbedder>,
     /// Entries present in the on-disk store but not loadable into the live
     /// index at open (unparsable id, malformed bytes, wrong dimensions,
     /// non-finite or all-zero values). Cleared by a purge.
@@ -304,7 +305,7 @@ impl VectorEngine {
     /// engine.
     pub fn with_embedder(mut self, embedder: Embedder) -> Self {
         if self.check_model(embedder.model()) {
-            self.embedder = Some(embedder);
+            self.embedder = Some(ModelEmbedder(Arc::new(embedder)));
         }
         self
     }
@@ -464,6 +465,7 @@ impl Engine for VectorEngine {
 
         let combined = parts.join(" ");
         let vector = embedder
+            .0
             .embed_document(&combined)
             .map_err(|e| AxilError::plugin(format!("auto-embed failed: {e}")))?;
         self.validate_vector(&record.id, &vector)?;
@@ -659,41 +661,72 @@ impl VectorIndex for VectorEngine {
     }
 }
 
+impl VectorEngine {
+    /// The model, if this engine may embed with it.
+    fn model_embedder(&self) -> axil_core::Result<&ModelEmbedder> {
+        self.ensure_usable()?;
+        self.embedder.as_ref().ok_or_else(|| {
+            AxilError::plugin("no embedder configured — use with_embedder() or with_model()")
+        })
+    }
+}
+
 impl TextEmbedder for VectorEngine {
     fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
-        self.ensure_usable()?;
-        match &self.embedder {
-            Some(e) => e.embed_document(text).map_err(AxilError::plugin),
-            None => Err(AxilError::plugin(
-                "no embedder configured — use with_embedder() or with_model()",
-            )),
-        }
+        self.model_embedder()?.embed(text)
     }
 
     fn embed_query(&self, text: &str) -> axil_core::Result<Vec<f32>> {
-        self.ensure_usable()?;
-        match &self.embedder {
-            Some(e) => e.embed_query(text).map_err(AxilError::plugin),
-            None => Err(AxilError::plugin(
-                "no embedder configured — use with_embedder() or with_model()",
-            )),
-        }
+        self.model_embedder()?.embed_query(text)
     }
 
     fn embed_batch(&self, texts: &[&str]) -> axil_core::Result<Vec<Vec<f32>>> {
-        self.ensure_usable()?;
-        match &self.embedder {
-            #[cfg(feature = "embed")]
-            Some(e) => e.embed_documents_batch(texts).map_err(AxilError::plugin),
-            #[cfg(not(feature = "embed"))]
-            Some(e) => texts
-                .iter()
-                .map(|t| e.embed_document(t).map_err(AxilError::plugin))
-                .collect(),
-            None => Err(AxilError::plugin(
-                "no embedder configured — use with_embedder() or with_model()",
-            )),
-        }
+        self.model_embedder()?.embed_batch(texts)
+    }
+
+    fn model_identity(&self) -> Option<String> {
+        self.model_embedder().ok()?.model_identity()
+    }
+
+    fn detached(&self) -> Option<Arc<dyn TextEmbedder>> {
+        self.model_embedder().ok()?.detached()
+    }
+}
+
+/// An embedding model on its own: what a [`VectorEngine`] embeds with, and
+/// what is left of it for someone who has closed the store.
+#[derive(Clone)]
+struct ModelEmbedder(Arc<Embedder>);
+
+impl TextEmbedder for ModelEmbedder {
+    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+        self.0.embed_document(text).map_err(AxilError::plugin)
+    }
+
+    fn embed_query(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+        self.0.embed_query(text).map_err(AxilError::plugin)
+    }
+
+    #[cfg(feature = "embed")]
+    fn embed_batch(&self, texts: &[&str]) -> axil_core::Result<Vec<Vec<f32>>> {
+        self.0.embed_documents_batch(texts).map_err(AxilError::plugin)
+    }
+
+    /// Beside the model's name, what else decides the vector of a text: a
+    /// custom model's settings can change while its file stays.
+    fn model_identity(&self) -> Option<String> {
+        let model = self.0.model();
+        Some(format!(
+            "{} {:?} {} {:?}",
+            model.store_identity(),
+            model.pooling(),
+            model.max_seq_len(),
+            model.document_prefix(),
+        ))
+    }
+
+    fn detached(&self) -> Option<Arc<dyn TextEmbedder>> {
+        Some(Arc::new(self.clone()))
     }
 }
 

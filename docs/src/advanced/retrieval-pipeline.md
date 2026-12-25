@@ -335,7 +335,11 @@ one per line of its text (a dialog turn or a fact), a short line joined
 with the lines after it until the unit holds 400 bytes, a unit longer than
 1600 bytes cut into overlapping 1600-byte pieces. QTC scores such a record from those stored
 vectors; a shorter one is cut into overlapping windows (default 1200 chars,
-900-char stride = 25% overlap) and embedded at query time. Either way each
+900-char stride = 25% overlap) and embedded when a recall first ranks it that
+high. Those vectors are kept in the core file, so later recalls don't run the
+model over the same text again; they are made anew when the record's text or
+the embedding model changes, and deleted with the record. `axil maintain`
+embeds the newest 10,000 memories ahead of any recall. Either way each
 piece is embedded under a one-line header with the record's table and date
 and the files and entities it lists (`decisions, 2026-03-12; files:
 src/db.rs`), so a piece cut out of a record still says what the record is
@@ -350,6 +354,13 @@ the fetch) instead of one scaled by `top_k`, so a smaller `top_k` returns a
 prefix of a larger one.
 
 `top_k=20` and `alpha=0.7` were tuned on LongMemEval-S.
+
+`RecallConfig.deadline` bounds this step, the one part of recall that can take
+seconds. When the vectors can't all be made in time, recall returns the ranking
+from before the blend, for every candidate: blended and unblended scores are on
+different scales. `axil recall --timeout-ms`, which the prompt hook uses, sets
+it. Keeping the vectors is a write, so a hook's recall, which must not write,
+leaves it out: it relies on what `axil maintain` and other recalls have kept.
 
 QTC fixes the long-document problem: when the answer sits beyond the
 indexed embedding's effective window, ranking index-time chunks as results

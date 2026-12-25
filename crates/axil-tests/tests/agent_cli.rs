@@ -2051,13 +2051,14 @@ fn maintain_if_stale_runs_then_skips_and_never_downsamples() {
     // Seed a record so the DB + its companions exist.
     run_axil_env(db_str, &["store", "decisions", r#"{"summary":"seed"}"#]);
 
-    // Fresh DB: both additive tasks have never run → due.
+    // Fresh DB: the additive tasks have never run → due.
     let (out, _e, code) = run_axil_env(db_str, &["maintain", "--if-stale", "--dry-run"]);
     assert_eq!(code, 0, "maintain dry-run should exit 0");
     let v: Value = serde_json::from_str(&out).expect("maintain emits JSON");
     let ran: Vec<&str> = v["ran"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
     assert!(ran.contains(&"snapshot"), "snapshot should be due on a fresh DB");
     assert!(ran.contains(&"health_report"), "health_report should be due on a fresh DB");
+    assert!(ran.contains(&"recall_vectors"), "recall_vectors should be due on a fresh DB");
     // Regression guard for the data-loss fix: downsample must NEVER auto-run.
     assert!(
         !out.contains("downsample"),
@@ -2068,7 +2069,7 @@ fn maintain_if_stale_runs_then_skips_and_never_downsamples() {
     let (_o, _e, code) = run_axil_env(db_str, &["maintain", "--if-stale"]);
     assert_eq!(code, 0);
 
-    // Immediately after: both tasks are within cadence → skipped.
+    // Immediately after: every task is within its cadence → skipped.
     let (out2, _e, _c) = run_axil_env(db_str, &["maintain", "--if-stale"]);
     let v2: Value = serde_json::from_str(&out2).unwrap();
     let ran2: Vec<&str> = v2["ran"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();

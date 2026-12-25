@@ -476,6 +476,17 @@ pub fn slow_query_log_enabled() -> bool {
     REQ.with(|r| r.borrow().as_ref().is_none_or(|ctx| ctx.slow_query_log))
 }
 
+/// Whether a command that only reads may write what helps later reads. A
+/// hook's lookups may not: they run under the harness's kill timeout. Turning
+/// the slow-query log off is how they say so, in the request to a daemon and
+/// in a one-shot run's environment.
+pub fn reads_may_write() -> bool {
+    match REQ.with(|r| r.borrow().as_ref().map(|ctx| ctx.slow_query_log)) {
+        Some(on) => on,
+        None => std::env::var("AXIL_SLOW_QUERY_LOG").map_or(true, |v| v != "0"),
+    }
+}
+
 /// The directory a path the user gave is relative to: that of whoever asked
 /// for the command, which a process that runs it for them does not share.
 #[cfg_attr(not(any(feature = "indexer", feature = "scip")), allow(dead_code))]

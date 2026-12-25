@@ -316,8 +316,18 @@ struct Freshness {
     /// Work running on the handle ([`Busy`]).
     busy: usize,
     /// The baseline's store contents are what the handle's own work last
-    /// left them as, so they can be compared; see [`FileFp`].
+    /// left them as, so they can be compared; see [`FileFp`]. Not once
+    /// a command that writes has begun, until it is done.
     settled: bool,
+    /// The handle's [`writes`] when it was so. With more of them now, work
+    /// that ended while other work ran on has written: a recall does too, to
+    /// keep vectors or log a slow query.
+    writes: u64,
+}
+
+/// The write transactions `state`'s handle has begun; 0 without a handle.
+fn writes(state: &WarmState) -> u64 {
+    state.handle().map_or(0, |warm| warm.db().writes_begun())
 }
 
 /// A running daemon.
@@ -493,6 +503,7 @@ impl Server {
                 stale: None,
                 busy: 0,
                 settled: false,
+                writes: 0,
             }),
             leases: Mutex::new(Leases::default()),
             graph_reloads: AtomicU32::new(0),
@@ -553,7 +564,7 @@ impl Server {
             let before = FileFp::read(&self.key);
             match WarmState::open(&self.key) {
                 Ok(state) => {
-                    self.set_fresh(before);
+                    self.set_fresh(&state, before);
                     break state;
                 }
                 Err(e) if crate::is_busy_chain(&e) && Instant::now() < deadline => {
@@ -882,7 +893,7 @@ impl Server {
     /// now on. Their identities are taken from before the open, so a file
     /// replaced while it opened is found; the stores' contents from after
     /// it, since the open may write.
-    fn set_fresh(&self, before: FileFp) {
+    fn set_fresh(&self, state: &WarmState, before: FileFp) {
         let mut baseline = before;
         baseline.absorb(&FileFp::read(&self.key));
         let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
@@ -890,6 +901,7 @@ impl Server {
         fresh.checked = Instant::now();
         fresh.stale = None;
         fresh.settled = true;
+        fresh.writes = writes(state);
     }
 
     /// Count work on the handle until the guard is dropped.
@@ -917,6 +929,7 @@ impl Server {
         if fresh.baseline.changed(now, false).is_none() {
             fresh.baseline.absorb(now);
             fresh.settled = true;
+            fresh.writes = self.state.get().map_or(0, writes);
         } else {
             fresh.settled = false;
         }
@@ -1313,7 +1326,7 @@ impl Server {
                     self.stop_blocked(why);
                     return;
                 }
-                self.set_fresh(before);
+                self.set_fresh(state, before);
                 self.fail_graph.store(false, Ordering::Release);
                 log("opened the database again");
                 // On disk before a client can see it, as at the first open,
@@ -1512,7 +1525,15 @@ impl Server {
         }
         let fresh_for = if writes { Duration::ZERO } else { FRESH_FOR };
         match self.check(fresh_for, 1) {
-            None => Ok(()),
+            None => {
+                if writes {
+                    // What the stores hold from here on is its doing. The core
+                    // file's writes are counted, the companions' are not.
+                    let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
+                    fresh.settled = false;
+                }
+                Ok(())
+            }
             Some(Change::Reload(_)) => Err(NotServed::Unavailable),
             Some(Change::Overwritten(why)) => {
                 self.abandon(&why);
@@ -1541,7 +1562,8 @@ impl Server {
         fresh.checked = Instant::now();
         let now = FileFp::read(&self.key);
         let quiet = fresh.busy <= own && cli_io::RECALL_SLOTS.live() == 0;
-        if quiet && !fresh.settled {
+        let own = || self.state.get().map_or(0, writes);
+        if quiet && !(fresh.settled && fresh.writes == own()) {
             self.settle(&mut fresh, &now);
         }
         let change = fresh.baseline.changed(&now, quiet && fresh.settled);
@@ -1668,7 +1690,7 @@ impl Server {
                     self.stop_blocked(why);
                     return;
                 }
-                self.set_fresh(before);
+                self.set_fresh(state, before);
                 self.fail_graph.store(false, Ordering::Release);
                 self.stats.reloaded(why);
                 self.phase.advance(Phase::Reloading, Phase::Ready);
@@ -2783,6 +2805,65 @@ mod tests {
             (info.state.as_str(), info.closed_cleanly),
             ("stopped", Some(false))
         );
+        // As the daemon process does: exit without dropping it.
+        std::mem::forget(server);
+    }
+
+    /// Move a file's modification time on, as writing to it in place does.
+    fn touch_ahead(path: &Path) {
+        let file = OpenOptions::new().write(true).open(path).unwrap();
+        let later = file.metadata().unwrap().modified().unwrap() + Duration::from_secs(5);
+        file.set_modified(later).unwrap();
+    }
+
+    /// What a request wrote is the daemon's own doing, not another process's,
+    /// also when it ends with a write already on its way. The one ending may
+    /// be a read: a recall keeps vectors.
+    #[test]
+    fn what_overlapping_requests_write_is_the_daemons_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = build_fixture(tmp.path());
+        let db = proj.join(".axil/memory.axil");
+        let server = start(&db);
+        quiet(&server);
+
+        let read = server.busy();
+        let next = server.busy();
+        let warm = server.state.get().unwrap().handle().unwrap();
+        warm.db().insert("notes", json!({ "text": "x" })).unwrap();
+        drop((warm, read));
+        assert!(server.gate(None, true).is_ok());
+
+        // That one writes to a companion store alone.
+        let last = server.busy();
+        touch_ahead(&axil_core::companion_path(&db, ".graph"));
+        drop(next);
+        assert!(server.gate(None, true).is_ok());
+        drop(last);
+        assert!(server.check(Duration::ZERO, 0).is_none());
+        assert!(server.stop_reason().is_none());
+        stop(server);
+    }
+
+    /// Requests that overlap and write nothing hide no other process's write.
+    #[test]
+    fn a_foreign_write_is_found_behind_overlapping_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = build_fixture(tmp.path());
+        let db = proj.join(".axil/memory.axil");
+        let server = start(&db);
+        quiet(&server);
+
+        let read = server.busy();
+        let write = server.busy();
+        touch_ahead(&db);
+        drop(read);
+        assert!(server.gate(None, true).is_err());
+        assert!(matches!(
+            server.stop_reason(),
+            Some(StopReason::Overwritten(_))
+        ));
+        drop(write);
         // As the daemon process does: exit without dropping it.
         std::mem::forget(server);
     }

@@ -21,6 +21,7 @@ mod http_server;
 mod contradictions;
 #[cfg(unix)]
 mod daemon;
+mod detach;
 mod features;
 #[cfg(any(feature = "indexer", feature = "scip"))]
 mod file_lookup;
@@ -29,6 +30,8 @@ mod install_wizard;
 #[cfg(feature = "scip")]
 mod scip_detect;
 mod workspace;
+
+use detach::{spawn_detached, Log};
 
 #[cfg(feature = "vector")]
 use axil_vector::AxilBuilderVectorExt;
@@ -1130,16 +1133,21 @@ enum Command {
     #[command(visible_alias = "metrics-snapshot")]
     Snapshot,
 
-    /// Automation: run the additive diagnostics — `snapshot` and
-    /// `health-report --save` — only when their cadence (`[maintenance]`
-    /// in axil.toml) has elapsed. Cheap when fresh; fired by the brain hook
-    /// each session. Never runs destructive downsample/reindex.
+    /// Automation: run the additive tasks — `snapshot`, `health-report
+    /// --save`, and embedding ahead for recall — only when their cadence
+    /// (`[maintenance]` in axil.toml) has elapsed. Cheap when fresh; fired by
+    /// the brain hook each session. Never runs destructive downsample/reindex.
     Maintain {
         /// Only run tasks whose cadence has elapsed, and only when
         /// `[maintenance] auto` is true. Without this flag, every
         /// eligible task runs now regardless of cadence.
         #[arg(long)]
         if_stale: bool,
+        /// This run was started by `--in-background`, whose lock it removes
+        /// when it ends.
+        #[arg(long, hide = true, conflicts_with = "in_background")]
+        holds_lock: bool,
+
         /// Spawn a detached child and return immediately. A lock at
         /// `.axil/maintain.lock` makes concurrent invocations no-op.
         #[arg(long)]
@@ -3785,8 +3793,7 @@ struct LockGuard(PathBuf);
 impl LockGuard {
     /// Drop-only guard — assumes the lock file already exists (the
     /// parent created it via [`LockGuard::try_acquire`]). Used by the
-    /// scip child process for cleanup-on-exit.
-    #[cfg(feature = "scip")]
+    /// scip and maintenance child processes for cleanup-on-exit.
     fn new(path: PathBuf) -> Self {
         LockGuard(path)
     }
@@ -7496,6 +7503,67 @@ fn retry_busy_open(mut open: impl FnMut() -> Result<Axil>) -> Result<Axil> {
 /// write that failed on the first contended open would be lost.
 const WRITE_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Embed the text of memories that recall would otherwise embed while someone
+/// waits for its answer (see [`axil_core::piece_vectors`]): the newest ones,
+/// until time runs out. Older ones than that are embedded when a recall first
+/// ranks them high. Returns whether every one of them had its turn: one that
+/// can't be embedded is counted on stderr and tried again when the task is
+/// next due, not at once.
+///
+/// The model runs with the database closed, and `reopen` opens it again to keep
+/// each batch: hooks and other commands need the writer lock in the meantime.
+/// A process that keeps the database open for others (`kept_open`) can't do
+/// that. It runs this under its own writer lock, and has one model for every
+/// request, so there it takes little time and few records per call.
+fn embed_ahead_for_recall(
+    db: Arc<Axil>,
+    kept_open: bool,
+    reopen: impl Fn() -> Result<Arc<Axil>>,
+) -> Result<bool> {
+    const NEWEST: usize = 10_000;
+    let (budget, batch_size) = if kept_open { (2, 2) } else { (60, 8) };
+    let budget = std::time::Duration::from_secs(budget);
+
+    let missing = db.unembedded_pieces(NEWEST)?;
+    let Some(embedder) = db.detached_embedder().filter(|_| !missing.is_empty()) else {
+        return Ok(true);
+    };
+    drop(db);
+    let start = std::time::Instant::now();
+    let (mut any, mut all, mut failed) = (false, true, 0);
+    for batch in missing.chunks(batch_size) {
+        if start.elapsed() > budget {
+            all = false;
+            break;
+        }
+        let vectors = axil_core::piece_vectors::embed_pieces(embedder.as_ref(), batch);
+        let embedded: Vec<_> = batch
+            .iter()
+            .zip(&vectors)
+            .filter_map(|(pieces, vectors)| Some((pieces, vectors.as_deref()?)))
+            .collect();
+        failed += batch.len() - embedded.len();
+        if !embedded.is_empty() {
+            any = true;
+            // Fewer when another thread wrote at that moment.
+            let handed_in = embedded.len();
+            all &= reopen()?.keep_piece_vectors(embedded)? == handed_in;
+        } else if !any {
+            // Not a text the model can't take, but the model.
+            embedder.embed("axil").context("embedding failed")?;
+        }
+    }
+    if failed > 0 {
+        errln!("axil maintain: {failed} memories could not be embedded for recall");
+    }
+    Ok(all)
+}
+
+/// How much earlier than `recall --timeout-ms` the search itself has to be
+/// done: a tenth of the time given, for the final cut and the output, and for
+/// a last model run that took longer than the one before it.
+const RECALL_DEADLINE_MARGIN: u32 = 10;
+
 /// Open for a write command, waiting out another process's writer lock for up
 /// to [`WRITE_BUSY_WAIT`] with a doubling backoff. Any other error returns
 /// immediately.
@@ -8090,6 +8158,7 @@ fn main() {
 
 /// Real entry point — runs on a large-stack worker thread (see `main`).
 fn real_main() -> i32 {
+    detach::keep_streams_to_ourselves();
     cli_io::install_diagnostic_sink();
     // Every open asks the database's daemon, if one runs, to let go of it.
     #[cfg(unix)]
@@ -9941,6 +10010,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         // ── Maintain (opportunistic, time-gated) ────────────────────
         Command::Maintain {
             if_stale,
+            holds_lock,
             in_background,
             dry_run,
         } => {
@@ -9952,6 +10022,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("."));
             let lock_path = axil_dir.join("maintain.lock");
+            // A lock claimed for this run goes however the run ends; any other
+            // is another run's.
+            let _lock_guard = holds_lock.then(|| LockGuard::new(lock_path.clone()));
 
             // Opportunistic mode honors the [maintenance] auto switch; an
             // explicit `axil maintain` (no --if-stale) always runs.
@@ -9964,10 +10037,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             // Background: re-exec detached so the brain hook never blocks.
-            // `nohup` matches the scip-refresh detachment idiom — a plain
-            // spawn can catch SIGHUP when the parent exits. The lock is
-            // claimed atomically (O_CREAT|O_EXCL) so two concurrent fires
-            // can't both spawn; an mtime gate reclaims a crashed run's lock.
+            // The lock is claimed atomically (O_CREAT|O_EXCL) so two concurrent
+            // fires can't both spawn; an mtime gate reclaims a crashed run's
+            // lock.
             if in_background {
                 const STALE_LOCK_SECS: u64 = 300;
                 if let Ok(md) = std::fs::metadata(&lock_path) {
@@ -9992,11 +10064,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 // Atomically claim the lock BEFORE spawning (shared
                 // `LockGuard::try_acquire`, same as scip-refresh). If a racing
                 // invocation created it between our mtime check and here, bail
-                // the guard a plain `fs::write` would miss. `mem::forget`
-                // keeps the file for the detached child, which removes it on exit.
+                // the guard a plain `fs::write` would miss.
                 let pid = std::process::id().to_string();
-                match LockGuard::try_acquire(lock_path.clone(), &pid) {
-                    Ok(g) => std::mem::forget(g),
+                let lock = match LockGuard::try_acquire(lock_path, &pid) {
+                    Ok(lock) => lock,
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         out.print(&json!({
                             "ok": true, "skipped": true,
@@ -10007,48 +10078,39 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     Err(e) => {
                         return Err(anyhow::Error::new(e).context("failed to claim maintain lock"));
                     }
-                }
+                };
                 let exe =
                     std::env::current_exe().context("failed to resolve current executable")?;
-                let db_abs = db_path.canonicalize().unwrap_or_else(|_| db_path.clone());
-                let mut parts = vec!["nohup".to_string(), shell_quote(&exe.to_string_lossy())];
-                parts.push("--db".to_string());
-                parts.push(shell_quote(&db_abs.display().to_string()));
-                parts.push("maintain".to_string());
+                // Absolute, since the child runs in the database's directory,
+                // which `memory.axil` alone doesn't name.
+                let db_path = std::path::absolute(&db_path)?;
+                let axil_dir = db_path.parent().unwrap_or(&db_path);
+                let mut args = vec![
+                    "--db".to_string(),
+                    db_path.to_string_lossy().into_owned(),
+                    "maintain".to_string(),
+                    "--holds-lock".to_string(),
+                ];
                 if if_stale {
-                    parts.push("--if-stale".to_string());
+                    args.push("--if-stale".to_string());
                 }
                 if dry_run {
-                    parts.push("--dry-run".to_string());
+                    args.push("--dry-run".to_string());
                 }
-                parts.push(format!(
-                    ">/dev/null 2>{}",
-                    shell_quote(&axil_dir.join("maintain.log").to_string_lossy())
-                ));
-                parts.push("</dev/null &".to_string());
-                let shell_cmd = parts.join(" ");
-                match std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(&shell_cmd)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                {
-                    Ok(_) => out.print(&json!({ "ok": true, "spawned": true })),
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&lock_path);
-                        return Err(
-                            anyhow::Error::new(e).context("failed to spawn background maintain")
-                        );
-                    }
-                }
+                let log = axil_dir.join("maintain.log");
+                spawn_detached(&exe, &args, axil_dir, Log::Errors(&log))
+                    .context("failed to spawn background maintain")?;
+                // The lock is the child's now, which removes it on exit.
+                std::mem::forget(lock);
+                out.print(&json!({ "ok": true, "spawned": true }));
                 return Ok(EXIT_OK);
             }
 
-            // Foreground: run each due task. Only SAFE, ADDITIVE tasks run
-            // automatically — `snapshot` (trend metrics) and `health-report
-            // --save`. Downsampling is deliberately excluded: `db.heal`'s
+            // Foreground: run each due task.
+            //
+            // Only SAFE, ADDITIVE tasks run automatically — `snapshot` (trend
+            // metrics), `health-report --save`, and embedding ahead for recall.
+            // Downsampling is deliberately excluded: `db.heal`'s
             // downsample purges (deletes) records past the retention window,
             // so auto-firing it from the hook would silently destroy memory.
             // Keep downsampling explicit via `axil heal`.
@@ -10069,7 +10131,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // row's intrinsic `created_at`, so no timestamp field is stored.
             // Drop any prior row for the same task first, so `_maintenance_runs`
             // holds one row per task and can't grow unbounded over the DB's life.
-            let mark = |task: &str| {
+            let mark = |db: &Axil, task: &str| {
                 for r in runs
                     .iter()
                     .filter(|r| r.data.get("task").and_then(|v| v.as_str()) == Some(task))
@@ -10101,7 +10163,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 } else {
                     match db.snapshot_metrics() {
                         Ok(_) => {
-                            mark("snapshot");
+                            mark(&db, "snapshot");
                             ran.push("snapshot");
                         }
                         Err(e) => errors.push(json!({"task": "snapshot", "error": e.to_string()})),
@@ -10122,7 +10184,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 .insert("_health_reports", serde_json::to_value(&report).unwrap());
                             // Bound the report table (~1 year of weekly reports).
                             trim_latest("_health_reports", 52);
-                            mark("health_report");
+                            mark(&db, "health_report");
                             ran.push("health_report");
                         }
                         Err(e) => {
@@ -10134,8 +10196,45 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 skipped.push("health_report");
             }
 
-            // Clear the background-spawn lock (no-op for a direct foreground run).
-            let _ = std::fs::remove_file(&lock_path);
+            // Embedding ahead for recall — additive. Last, because it lets go of
+            // the database.
+            if due("recall_vectors", &m.recall_vectors_every, 3_600) {
+                if dry_run {
+                    ran.push("recall_vectors");
+                } else {
+                    let reopen = |open: &dyn Fn() -> Result<Axil>| {
+                        cli_io::hot_db(&db_path, &needs, || open_waiting_for_writer(open))
+                    };
+                    // Keeping vectors takes the core file alone.
+                    let core_only = || Axil::open(&db_path).build().map_err(Into::into);
+                    let done = embed_ahead_for_recall(
+                        db,
+                        cli_io::warm_db(&db_path).is_some(),
+                        || reopen(&core_only),
+                    );
+                    let marked = done.and_then(|done| {
+                        // One that ran out of time goes on in the next run.
+                        if done {
+                            let db = reopen(&|| open_with_all_detected(&db_path))?;
+                            mark(&db, "recall_vectors");
+                        }
+                        Ok(())
+                    });
+                    match marked {
+                        Ok(()) => ran.push("recall_vectors"),
+                        Err(e) => {
+                            errors.push(json!({"task": "recall_vectors", "error": e.to_string()}))
+                        }
+                    }
+                }
+            } else {
+                skipped.push("recall_vectors");
+            }
+
+            // In the background nobody reads the report below, but there is a log.
+            for failed in &errors {
+                errln!("axil maintain: {failed}");
+            }
 
             out.print(&json!({
                 "ok": errors.is_empty(),
@@ -10708,22 +10807,27 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 (root, cfg)
             };
 
-            // Compute stale file set for freshness annotations and --fresh-only filtering.
-            let stale_paths: std::collections::HashSet<String> = {
-                #[cfg(feature = "indexer")]
-                {
-                    match (&resolved_root, &resolved_config) {
-                        (Some(root), Some(cfg)) => {
-                            axil_indexer::freshness::stale_file_paths(&db, root, &cfg.index)
-                        }
-                        _ => std::collections::HashSet::new(),
-                    }
-                }
-                #[cfg(not(feature = "indexer"))]
-                {
-                    std::collections::HashSet::new()
-                }
+            // Which files changed since they were indexed; `None` when there is
+            // no project to check. `--fresh-only` filters the candidates by it,
+            // so it needs the whole project's. Otherwise it only marks the
+            // results: checked once those are known, for the files they name,
+            // instead of reading every file of the project.
+            #[cfg(feature = "indexer")]
+            let stale_files = |only: Option<&std::collections::HashSet<String>>| {
+                use axil_indexer::freshness::{stale_among, stale_file_paths};
+                let (root, cfg) = (resolved_root.as_ref()?, resolved_config.as_ref()?);
+                Some(match only {
+                    None => stale_file_paths(&db, root, &cfg.index),
+                    Some(paths) => stale_among(&db, root, &cfg.index, paths),
+                })
             };
+            #[cfg(not(feature = "indexer"))]
+            let stale_files =
+                |_: Option<&std::collections::HashSet<String>>| -> Option<std::collections::HashSet<String>> {
+                    None
+                };
+            let stale_in_project = fresh_only.then(|| stale_files(None)).flatten();
+            let stale_paths = stale_in_project.clone().unwrap_or_default();
 
             // Parse time filters.
             let after_dt = after
@@ -10762,6 +10866,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 Vec::new()
             };
             let cfg = axil_core::RecallConfig {
+                deadline: timeout_ms.map(|ms| {
+                    let given = std::time::Duration::from_millis(ms);
+                    recall_start + (given - given / RECALL_DEADLINE_MARGIN)
+                }),
+                // Kept further down, once the answer is out.
+                keep_vectors: false,
                 weights: axil_core::ScoreWeights::with_vector_recency_split(alpha),
                 scope_filter,
                 min_confidence,
@@ -11117,6 +11227,20 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
             }
 
+            // Of the results that name a file, which are out of date. Only the
+            // full format says so.
+            let checked = if !matches!(recall_format, RecallFormat::Full) {
+                None
+            } else if fresh_only {
+                stale_in_project
+            } else {
+                let named = recall_results
+                    .iter()
+                    .filter_map(|rr| rr.record.data.get("path")?.as_str().map(str::to_string))
+                    .collect();
+                stale_files(Some(&named))
+            };
+
             let values: Vec<Value> = recall_results
                 .iter()
                 .map(|rr| {
@@ -11144,14 +11268,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         v["has_prior_feedback"] =
                             json!(db.feedback_store().has_feedback(&rr.record.id));
                     }
-                    if !stale_paths.is_empty() {
-                        let path = rr
-                            .record
-                            .data
-                            .get("path")
-                            .and_then(|p| p.as_str())
-                            .unwrap_or("");
-                        let is_fresh = !stale_paths.contains(path);
+                    let path = rr.record.data.get("path").and_then(|p| p.as_str());
+                    if let (Some(stale), Some(path)) = (&checked, path) {
+                        let is_fresh = !stale.contains(path);
                         v["fresh"] = json!(is_fresh);
                         if !is_fresh {
                             v["stale_reason"] = json!("file modified since index");
@@ -11261,6 +11380,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     "[axil recall] timeout_ms={} exceeded; returned partial results",
                     timeout_ms.unwrap_or(0)
                 );
+            }
+
+            // With the answer out, keep the vectors it took, so that later
+            // recalls don't make them again.
+            if cli_io::reads_may_write() {
+                let _ = db.keep_new_piece_vectors();
             }
 
             // Auto-refresh: if stale results were returned, trigger incremental re-index.
@@ -14639,64 +14764,22 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             }
                         }
                         let stderr_log = axil_dir.join("scip-refresh.log");
-                        // Spawn through a shell-level `nohup` wrapper.
-                        // Direct std::process::Command::spawn was being
-                        // killed mid-rust-analyzer when the parent
-                        // process exited — even with `process_group(0)`
-                        // the child died ~9KB into rust-analyzer's
-                        // metadata phase. `nohup` is the canonical
-                        // Unix way to disown a child from the parent's
-                        // controlling terminal and SIGHUP propagation,
-                        // and it's POSIX-standard so always available.
-                        // Quoting: paths shell-escaped with single
-                        // quotes and embedded `'` doubled to `'\''`.
-                        fn sh_quote(s: &str) -> String {
-                            let escaped = s.replace('\'', "'\\''");
-                            format!("'{escaped}'")
-                        }
-                        let mut shell_parts: Vec<String> =
-                            vec!["nohup".into(), sh_quote(&exe.to_string_lossy())];
-                        for a in &child_args {
-                            shell_parts.push(sh_quote(a));
-                        }
-                        shell_parts.push(format!(
-                            ">/dev/null 2>{}",
-                            sh_quote(&stderr_log.to_string_lossy())
-                        ));
-                        shell_parts.push("</dev/null &".into());
-                        shell_parts.push("echo $!".into());
-                        let shell_cmd = shell_parts.join(" ");
-                        let mut cmd = std::process::Command::new("sh");
-                        cmd.arg("-c")
-                            .arg(&shell_cmd)
-                            // Use the absolutized root: a relative `--db`
-                            // (e.g. `.axil/memory.axil`) makes `repo_root`
-                            // an empty path, and `current_dir("")` fails the
-                            // spawn with ENOENT.
-                            .current_dir(&repo_root_abs)
-                            .stdin(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::piped());
-                        let mut child = match cmd.spawn() {
-                            Ok(c) => c,
+                        // In the absolutized root: a relative `--db` (e.g.
+                        // `.axil/memory.axil`) makes `repo_root` an empty
+                        // path, which no process can start in.
+                        let pid_for_lock = match spawn_detached(
+                            &exe,
+                            &child_args,
+                            &repo_root_abs,
+                            Log::Errors(&stderr_log),
+                        ) {
+                            Ok(pid) => pid,
                             Err(e) => {
                                 let _ = std::fs::remove_file(&lock_path);
                                 return Err(anyhow::Error::new(e)
                                     .context("failed to spawn background refresh"));
                             }
                         };
-                        // Wait for the shell to background the real
-                        // worker and print its PID, then exit. Should
-                        // be instant — we're not waiting for the
-                        // worker itself.
-                        let mut bg_pid_text = String::new();
-                        if let Some(mut stdout) = child.stdout.take() {
-                            use std::io::Read;
-                            let _ = stdout.read_to_string(&mut bg_pid_text);
-                        }
-                        let _ = child.wait();
-                        let bg_pid: u32 = bg_pid_text.trim().parse().unwrap_or(0);
-                        let pid_for_lock = if bg_pid != 0 { bg_pid } else { child.id() };
                         let _ = std::fs::write(&lock_path, pid_for_lock.to_string());
                         out.print(&json!({
                             "ok": true,
@@ -15362,6 +15445,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // open from this process would find its own lock and fail.
                     let mut cfg = axil_core::RecallConfig::default();
                     cfg.qtc = Some(axil_core::scoring::QtcConfig::default());
+                    cfg.keep_vectors = cli_io::reads_may_write();
                     if let Ok(results) = db.recall(topic_query, 5, Some(cfg)) {
                         // Mixed tables, so the status slot names the table;
                         // rows stay in recall's rank order.
@@ -24224,6 +24308,58 @@ mod where_clause_tests {
                     assert!(err.contains(needle), "{input:?}: {err:?} lacks {needle:?}");
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod embed_ahead_tests {
+    use super::*;
+    use axil_core::TextEmbedder;
+
+    /// Takes no text with "bad" in it, and makes a vector of no use of one
+    /// with "odd".
+    #[derive(Clone)]
+    struct Picky;
+
+    impl TextEmbedder for Picky {
+        fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+            if text.contains("bad") {
+                return Err(axil_core::AxilError::plugin("no"));
+            }
+            let odd = text.contains("odd");
+            Ok(vec![if odd { f32::NAN } else { 1.0 }, 1.0])
+        }
+
+        fn model_identity(&self) -> Option<String> {
+            Some("picky".into())
+        }
+
+        fn detached(&self) -> Option<Arc<dyn TextEmbedder>> {
+            Some(Arc::new(self.clone()))
+        }
+    }
+
+    /// Texts the model can't take are left for the task's next turn. Not
+    /// done, the task would run again at every session start.
+    #[test]
+    fn what_can_not_be_embedded_does_not_keep_the_task_from_being_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.axil");
+        let open = || -> Result<Arc<Axil>> {
+            let db = Axil::open(&path).with_embedder(Box::new(Picky)).build()?;
+            Ok(Arc::new(db))
+        };
+        let db = Axil::open(&path).build().unwrap();
+        for i in 0..20 {
+            let word = ["good", "bad", "good", "odd"][i % 4];
+            db.insert("notes", json!({ "summary": format!("a {word} note, {i}") }))
+                .unwrap();
+        }
+        drop(db);
+        for left in [10, 10] {
+            assert!(embed_ahead_for_recall(open().unwrap(), false, open).unwrap());
+            assert_eq!(open().unwrap().unembedded_pieces(100).unwrap().len(), left);
         }
     }
 }

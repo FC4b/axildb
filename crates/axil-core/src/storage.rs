@@ -410,6 +410,16 @@ const STORAGE_MARKERS: TableDefinition<&str, &str> = TableDefinition::new("_stor
 const PENDING_VECTOR_DELETES: TableDefinition<&str, ()> =
     TableDefinition::new("_pending_vector_deletes");
 
+/// redb table: record id → the vectors of the pieces recall cuts the record's
+/// text into (see [`crate::piece_vectors`]), sealed like a record body when a
+/// cipher is attached.
+///
+/// Derived data: an entry says what it was made from, so one that a write
+/// left behind is recognised and replaced, not trusted. A delete removes the
+/// record's entry in its own transaction. A build from before this table
+/// doesn't, and what it leaves is a few unused kilobytes: ids are not reused.
+const PIECE_VECTORS: TableDefinition<&str, &[u8]> = TableDefinition::new("_piece_vectors");
+
 /// Marker naming the state of the entity key index.
 ///
 /// `ready:<fingerprint>` once the index has been built, where the fingerprint
@@ -737,6 +747,11 @@ pub struct Storage {
     /// [`crate::crypto`] for the wire format and honest scope.
     #[cfg(feature = "encryption")]
     cipher: Option<crate::crypto::Cipher>,
+    /// Whose turn it is to write. redb has one write transaction at a time
+    /// and can only wait for it; this can also be asked for.
+    write_turn: parking_lot::Mutex<()>,
+    /// See [`Storage::writes_begun`].
+    writes_begun: std::sync::atomic::AtomicU64,
     /// Set by [`Storage::set_entity_key_index_enabled`]: this handle neither
     /// uses nor maintains the entity key index.
     entity_key_index_off: std::sync::atomic::AtomicBool,
@@ -750,6 +765,34 @@ pub struct Storage {
     /// This handle's open converted the file's table index from the legacy
     /// layout.
     converted_on_open: bool,
+}
+
+/// A write transaction, and this handle's turn to write: the next write
+/// begins when this one is committed or dropped.
+struct WriteTurn<'s> {
+    // Dropped before the turn is given up.
+    txn: WriteTransaction,
+    _held: parking_lot::MutexGuard<'s, ()>,
+}
+
+impl WriteTurn<'_> {
+    fn commit(self) -> std::result::Result<(), redb::CommitError> {
+        let Self { txn, _held } = self;
+        txn.commit()
+    }
+
+    fn abort(self) -> std::result::Result<(), redb::StorageError> {
+        let Self { txn, _held } = self;
+        txn.abort()
+    }
+}
+
+impl std::ops::Deref for WriteTurn<'_> {
+    type Target = WriteTransaction;
+
+    fn deref(&self) -> &WriteTransaction {
+        &self.txn
+    }
 }
 
 impl Storage {
@@ -869,6 +912,8 @@ impl Storage {
             changelog_cursor: std::sync::Mutex::new(ulid::Generator::new()),
             #[cfg(feature = "encryption")]
             cipher: None,
+            write_turn: parking_lot::Mutex::new(()),
+            writes_begun: std::sync::atomic::AtomicU64::new(0),
             entity_key_index_off: std::sync::atomic::AtomicBool::new(false),
             layout: IndexLayout::Keyed,
             repaired_on_open: repaired.get(),
@@ -915,6 +960,8 @@ impl Storage {
             changelog_cursor: std::sync::Mutex::new(ulid::Generator::new()),
             #[cfg(feature = "encryption")]
             cipher: None,
+            write_turn: parking_lot::Mutex::new(()),
+            writes_begun: std::sync::atomic::AtomicU64::new(0),
             entity_key_index_off: std::sync::atomic::AtomicBool::new(false),
             layout,
             repaired_on_open: false,
@@ -1141,6 +1188,47 @@ impl Storage {
         Record::from_bytes(bytes)
     }
 
+    /// Piece vectors as they are stored: sealed when a cipher is attached,
+    /// since an entry's fingerprint would tell whether a guess at the
+    /// record's text is right.
+    #[cfg(feature = "encryption")]
+    fn seal_piece_vectors<'a>(
+        &self,
+        id: &str,
+        bytes: &'a [u8],
+    ) -> Result<std::borrow::Cow<'a, [u8]>> {
+        match &self.cipher {
+            Some(cipher) => Ok(cipher.encrypt(bytes, id)?.into()),
+            None => Ok(bytes.into()),
+        }
+    }
+
+    /// The other way round. An entry the cipher cannot open (written before
+    /// the database was encrypted, or under another key) counts as none.
+    #[cfg(feature = "encryption")]
+    fn unseal_piece_vectors(&self, id: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+        match &self.cipher {
+            Some(cipher) => Ok(cipher.decrypt(bytes, id).ok()),
+            None => Ok(Some(bytes.to_vec())),
+        }
+    }
+
+    #[cfg(not(feature = "encryption"))]
+    #[inline]
+    fn seal_piece_vectors<'a>(
+        &self,
+        _id: &str,
+        bytes: &'a [u8],
+    ) -> Result<std::borrow::Cow<'a, [u8]>> {
+        Ok(bytes.into())
+    }
+
+    #[cfg(not(feature = "encryption"))]
+    #[inline]
+    fn unseal_piece_vectors(&self, _id: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(Some(bytes.to_vec()))
+    }
+
     /// Serialize a [`ChangeEntry`] for the `_changelog` table, sealing it with
     /// the cipher (AAD-bound to its `change_id`) when encryption is on. CDC
     /// value-capture stores full before/after record bodies, so without this the
@@ -1198,11 +1286,36 @@ impl Storage {
 
     /// Begin a write transaction. Fails with [`AxilError::Busy`] on a read-only
     /// handle — those are opened precisely because a writer is already active.
-    fn begin_write(&self) -> Result<WriteTransaction> {
+    fn begin_write(&self) -> Result<WriteTurn<'_>> {
         match &self.db {
-            StorageDb::Writable(db) => Ok(db.begin_write()?),
+            StorageDb::Writable(db) => self.write_txn(db, self.write_turn.lock()),
             StorageDb::ReadOnly(_) => Err(AxilError::Busy),
         }
+    }
+
+    /// [`Storage::begin_write`] for a write that is not worth waiting for:
+    /// `None` while another thread writes, and on a read-only handle.
+    fn try_begin_write(&self) -> Result<Option<WriteTurn<'_>>> {
+        let (StorageDb::Writable(db), Some(held)) = (&self.db, self.write_turn.try_lock()) else {
+            return Ok(None);
+        };
+        self.write_txn(db, held).map(Some)
+    }
+
+    fn write_txn<'s>(
+        &self,
+        db: &Database,
+        held: parking_lot::MutexGuard<'s, ()>,
+    ) -> Result<WriteTurn<'s>> {
+        self.writes_begun
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let txn = db.begin_write()?;
+        Ok(WriteTurn { txn, _held: held })
+    }
+
+    /// How many write transactions this handle has begun.
+    pub(crate) fn writes_begun(&self) -> u64 {
+        self.writes_begun.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Insert a record. Returns its ID.
@@ -1472,8 +1585,10 @@ impl Storage {
                 return Ok(deleted);
             }
 
+            let mut piece_vectors = txn.open_table(PIECE_VECTORS)?;
             for (id, _) in &deleted {
                 records.remove(id.as_str())?;
+                piece_vectors.remove(id.as_str())?;
             }
             if note_vectors {
                 let mut notes = txn.open_table(PENDING_VECTOR_DELETES)?;
@@ -1543,6 +1658,51 @@ impl Storage {
         }
         txn.commit()?;
         Ok(())
+    }
+
+    /// The piece vectors kept for these records, in the same order; `None`
+    /// for a record without any.
+    pub(crate) fn piece_vectors(&self, ids: &[&RecordId]) -> Result<Vec<Option<Vec<u8>>>> {
+        let txn = self.begin_read()?;
+        let table = match txn.open_table(PIECE_VECTORS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(vec![None; ids.len()]),
+            Err(e) => return Err(e.into()),
+        };
+        ids.iter()
+            .map(|id| match table.get(id.as_str())? {
+                Some(guard) => self.unseal_piece_vectors(id.as_str(), guard.value()),
+                None => Ok(None),
+            })
+            .collect()
+    }
+
+    /// Keep these records' piece vectors, each in place of what was kept for
+    /// the record before. A record that is gone by now gets no entry, since
+    /// nothing would remove it again. Returns how many entries were kept: none
+    /// on a read-only handle or while another thread writes, since they can
+    /// be made again and a reader should not wait to save itself work.
+    pub(crate) fn put_piece_vectors(&self, entries: &[(RecordId, Vec<u8>)]) -> Result<usize> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let mut kept = 0;
+        let Some(txn) = self.try_begin_write()? else {
+            return Ok(0);
+        };
+        {
+            let records = txn.open_table(RECORDS)?;
+            let mut table = txn.open_table(PIECE_VECTORS)?;
+            for (id, bytes) in entries {
+                if records.get(id.as_str())?.is_some() {
+                    let sealed = self.seal_piece_vectors(id.as_str(), bytes)?;
+                    table.insert(id.as_str(), sealed.as_ref())?;
+                    kept += 1;
+                }
+            }
+        }
+        txn.commit()?;
+        Ok(kept)
     }
 
     /// Whether a keyed index lists anything under `table`. One point read,
@@ -2652,6 +2812,26 @@ impl Storage {
     /// Scan all records in a single pass (deserializes values directly).
     /// More efficient than all_record_ids() + get() for each.
     pub fn scan_all_records(&self) -> Result<Vec<Record>> {
+        self.scan_records(|_| true)
+    }
+
+    /// [`Storage::scan_all_records`] without the records that have none of
+    /// `keys` as a key at any depth. Others may be among the result: one that
+    /// only mentions a key in its text, and with a cipher every record.
+    ///
+    /// Decoding is most of a scan's time. A body is JSON in which a key of
+    /// plain ASCII letters stands as it is, so the ones without can be told
+    /// before that.
+    pub(crate) fn scan_records_with_key(&self, keys: &[&str]) -> Result<Vec<Record>> {
+        self.scan_records(|body| match std::str::from_utf8(body) {
+            Ok(body) => keys.iter().any(|key| body.contains(key)),
+            Err(_) => true,
+        })
+    }
+
+    /// The records whose stored body `wanted` lets through. A sealed body
+    /// tells nothing, so with a cipher that is all of them.
+    fn scan_records(&self, wanted: impl Fn(&[u8]) -> bool) -> Result<Vec<Record>> {
         let txn = self.begin_read()?;
         let table = txn.open_table(RECORDS)?;
         let mut records = Vec::new();
@@ -2663,6 +2843,9 @@ impl Storage {
             #[cfg(feature = "encryption")]
             if self.cipher.is_some() {
                 records.push(self.decode_body(key.value(), value.value())?);
+                continue;
+            }
+            if !wanted(value.value()) {
                 continue;
             }
             if let Ok(record) = self.decode_body(key.value(), value.value()) {
@@ -3087,6 +3270,90 @@ mod tests {
 
         storage.clear_pending_vector_deletes(&[noted]).unwrap();
         assert!(storage.pending_vector_deletes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn piece_vectors_go_with_their_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.axil");
+        let storage = Storage::open(&path).unwrap();
+        let [a, b] = ["a", "b"].map(|text| {
+            storage
+                .insert(&Record::new("notes", json!({ "text": text })))
+                .unwrap()
+        });
+        let gone = RecordId::new();
+        assert_eq!(storage.piece_vectors(&[&a, &gone]).unwrap(), [None, None]);
+
+        let entries = [&a, &b, &gone].map(|id| (id.clone(), id.as_str().as_bytes().to_vec()));
+        assert_eq!(storage.put_piece_vectors(&entries).unwrap(), 2);
+        let of = |id: &RecordId| Some(id.as_str().as_bytes().to_vec());
+        assert_eq!(
+            storage.piece_vectors(&[&b, &gone, &a]).unwrap(),
+            [of(&b), None, of(&a)]
+        );
+
+        // Stored again under the same id, as an import does, a deleted record
+        // does not find its old vectors.
+        let record = storage.get(&a).unwrap().unwrap();
+        storage.delete(&a).unwrap();
+        storage.insert(&record).unwrap();
+        assert_eq!(storage.piece_vectors(&[&a, &b]).unwrap(), [None, of(&b)]);
+
+        drop(storage);
+        let read_only = Storage::open_read_only(&path).unwrap();
+        assert_eq!(read_only.piece_vectors(&[&b]).unwrap(), [of(&b)]);
+        assert_eq!(read_only.put_piece_vectors(&entries[1..2]).unwrap(), 0);
+    }
+
+    #[test]
+    fn keeping_piece_vectors_waits_for_no_other_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path().join("test.axil")).unwrap();
+        let id = storage
+            .insert(&Record::new("notes", json!({ "text": "a" })))
+            .unwrap();
+        let entries = [(id.clone(), vec![1, 2, 3])];
+
+        let other = storage.begin_write().unwrap();
+        // On another thread, which would hang here if it waited.
+        let kept = std::thread::scope(|scope| {
+            let (sent, got) = std::sync::mpsc::channel();
+            let (storage, entries) = (&storage, &entries);
+            scope.spawn(move || sent.send(storage.put_piece_vectors(entries).unwrap()));
+            let kept = got.recv_timeout(std::time::Duration::from_secs(20));
+            drop(other);
+            kept
+        });
+        assert_eq!(kept, Ok(0));
+        assert_eq!(storage.piece_vectors(&[&id]).unwrap(), [None]);
+        assert_eq!(storage.put_piece_vectors(&entries).unwrap(), 1);
+        assert_eq!(storage.piece_vectors(&[&id]).unwrap(), [Some(vec![1, 2, 3])]);
+    }
+
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn piece_vectors_are_sealed_like_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.axil");
+        let cipher = |byte: u8| crate::crypto::Cipher::from_key_bytes(&[byte; 32]).unwrap();
+        let plain = b"fingerprint and floats".to_vec();
+        let id = {
+            let storage = Storage::open(&path).unwrap().with_cipher(cipher(1));
+            let id = storage
+                .insert(&Record::new("notes", json!({ "text": "a" })))
+                .unwrap();
+            let entry = (id.clone(), plain.clone());
+            assert_eq!(storage.put_piece_vectors(&[entry]).unwrap(), 1);
+            assert_eq!(storage.piece_vectors(&[&id]).unwrap(), [Some(plain.clone())]);
+            id
+        };
+        // Without the key what is there is not what was put, and under
+        // another key it counts as nothing.
+        let storage = Storage::open(&path).unwrap();
+        assert_ne!(storage.piece_vectors(&[&id]).unwrap(), [Some(plain)]);
+        let storage = storage.with_cipher(cipher(2));
+        assert_eq!(storage.piece_vectors(&[&id]).unwrap(), [None]);
     }
 
     #[test]

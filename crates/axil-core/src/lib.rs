@@ -62,6 +62,7 @@ pub mod llm_http;
 pub mod metrics;
 pub mod open_guard;
 pub mod otel;
+pub mod piece_vectors;
 pub mod plugin;
 pub mod portable;
 pub mod prefetch;

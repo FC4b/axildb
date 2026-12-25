@@ -313,6 +313,14 @@ so it's cheap to fire on every session start:
 |------|----------------------------------|---------|
 | `snapshot` (trend metrics) | `snapshot_every` | `24h` |
 | `health-report --save` | `health_report_every` | `7d` |
+| Embedding ahead for recall | `recall_vectors_every` | `1h` |
+
+The last one embeds the text of your newest 10,000 memories that recall would
+otherwise embed while you wait for its answer
+([query-time chunking](./retrieval-pipeline.md#step-4c--query-time-chunking-qtc)).
+A run stops after about a minute and the next one goes on from there. The
+database is closed while the model runs, so other commands can use it. In the
+daemon, where it stays open, a run stops after about 2 seconds.
 
 The brain hook fires `axil maintain --if-stale --in-background --quiet`
 when a session starts, so the cadence is **automated for

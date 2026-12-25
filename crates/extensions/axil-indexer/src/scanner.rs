@@ -348,6 +348,37 @@ impl DatabaseFiles {
 /// come back in [`Scan::skipped_large`], so a read path that only checks
 /// freshness stays quiet while an index run can warn.
 pub fn scan_files(root: &Path, config: &IndexConfig, db_path: Option<&Path>) -> Scan {
+    scan(root, config, db_path, None)
+}
+
+/// [`scan_files`], for the files named in `wanted` only (paths relative to
+/// `root`, with forward slashes). Lists each of them exactly when the whole
+/// scan would, and reads no directory that leads to none of them.
+pub fn scan_these_files(
+    root: &Path,
+    config: &IndexConfig,
+    db_path: Option<&Path>,
+    wanted: &HashSet<String>,
+) -> Scan {
+    scan(root, config, db_path, Some(wanted))
+}
+
+/// `path` relative to `root`, with forward slashes: Windows' own spelling
+/// (`src\main.rs`) would make the index non-portable across OSes and break
+/// the `/tests/` skip patterns.
+fn relative(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn scan(
+    root: &Path,
+    config: &IndexConfig,
+    db_path: Option<&Path>,
+    wanted: Option<&HashSet<String>>,
+) -> Scan {
     let skip_dirs: HashSet<&str> = SKIP_DIRS.iter().copied().collect();
     let skip_exts: HashSet<&str> = SKIP_EXTENSIONS.iter().copied().collect();
     let max_size = config.max_file_size_kb * 1024;
@@ -371,8 +402,26 @@ pub fn scan_files(root: &Path, config: &IndexConfig, db_path: Option<&Path>) -> 
     // Respect .axilignore files (same syntax as .gitignore)
     walker.add_custom_ignore_filename(".axilignore");
 
-    if let Some(db_files) = db_path.and_then(DatabaseFiles::new) {
-        walker.filter_entry(move |entry| !db_files.contains(entry.path()));
+    let db_files = db_path.and_then(DatabaseFiles::new);
+    // The wanted files and the directories on the way to them. The walk keeps
+    // its filter, so the filter needs its own copy.
+    let leads_to_wanted: Option<HashSet<String>> = wanted.map(|wanted| {
+        wanted
+            .iter()
+            .flat_map(|path| Path::new(path).ancestors())
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect()
+    });
+    if db_files.is_some() || leads_to_wanted.is_some() {
+        let root = root.to_path_buf();
+        walker.filter_entry(move |entry| {
+            leads_to_wanted
+                .as_ref()
+                .is_none_or(|paths| paths.contains(&relative(entry.path(), &root)))
+                && !db_files
+                    .as_ref()
+                    .is_some_and(|files| files.contains(entry.path()))
+        });
     }
 
     let mut files = Vec::new();
@@ -391,16 +440,14 @@ pub fn scan_files(root: &Path, config: &IndexConfig, db_path: Option<&Path>) -> 
             continue;
         }
 
-        // Skip files matching extra ignore patterns.
-        // Normalize to forward slashes: Windows `to_string_lossy` yields
-        // `src\main.rs`, which would make the index non-portable across
-        // OSes and break the `/tests/` skip patterns below.
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = relative(path, root);
+        // On the way to a wanted file, but not one itself: `a.rs` where
+        // `a.rs/b` or, on Windows, `.\\a.rs` was asked for.
+        if wanted.is_some_and(|wanted| !wanted.contains(&rel)) {
+            continue;
+        }
 
+        // Skip files matching extra ignore patterns.
         if extra_ignores.iter().any(|pat| {
             // Simple glob: "*.pb.rs" or "generated/"
             if let Some(suffix) = pat.strip_prefix('*') {
@@ -607,5 +654,70 @@ mod tests {
         let spelled = dir.path().join("data/../data/memory.axil");
         assert_eq!(rels(Some(&spelled)), sources);
         assert!(rels(None).contains(&"data/memory.axil.ts".to_string()));
+    }
+
+    #[test]
+    fn a_scan_for_some_files_finds_what_the_whole_scan_does_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(".axilignore", "left_out.rs\n");
+        write("src/.axilignore", "deep/hidden.rs\n");
+        for rel in [
+            "lib.rs",
+            "left_out.rs",
+            "src/a.rs",
+            "src/deep/b.rs",
+            "src/deep/hidden.rs",
+            "src/big.rs",
+            "generated/c.rs",
+            "data/memory.axil.ts",
+            "picture.png",
+        ] {
+            write(rel, if rel == "src/big.rs" { "xxxx" } else { "x" });
+        }
+        std::fs::write(dir.path().join("src/big.rs"), "x".repeat(3000)).unwrap();
+        let mut config = IndexConfig::default();
+        config.max_file_size_kb = 2;
+        config.ignore = vec!["generated/".into()];
+        let db = dir.path().join("data/memory.axil");
+        let rels = |scan: Scan| -> Vec<String> {
+            scan.files.into_iter().map(|f| f.rel_path).collect()
+        };
+        let whole = rels(scan_files(dir.path(), &config, Some(&db)));
+        assert_eq!(whole, ["lib.rs", "src/a.rs", "src/deep/b.rs"]);
+
+        // One at a time, for every file there and some that are not.
+        for asked in [
+            "lib.rs",
+            "left_out.rs",
+            "src/a.rs",
+            "src/deep/b.rs",
+            "src/deep/hidden.rs",
+            "src/big.rs",
+            "generated/c.rs",
+            "data/memory.axil.ts",
+            "picture.png",
+            "src/gone.rs",
+            "src",
+            "",
+            "../lib.rs",
+            "src\\a.rs",
+            "src/a.rs/child",
+            "./lib.rs",
+        ] {
+            let wanted = HashSet::from([asked.to_string()]);
+            let found = rels(scan_these_files(dir.path(), &config, Some(&db), &wanted));
+            let expected: Vec<String> = whole.iter().filter(|p| *p == asked).cloned().collect();
+            assert_eq!(found, expected, "{asked:?}");
+        }
+        let two = HashSet::from(["src/deep/b.rs".to_string(), "lib.rs".to_string()]);
+        let found = rels(scan_these_files(dir.path(), &config, Some(&db), &two));
+        assert_eq!(found, ["lib.rs", "src/deep/b.rs"]);
+        let none = scan_these_files(dir.path(), &config, None, &HashSet::new());
+        assert!(none.files.is_empty());
     }
 }

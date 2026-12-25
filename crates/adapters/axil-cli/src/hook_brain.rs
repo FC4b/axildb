@@ -62,6 +62,8 @@ use serde_json::{json, Value};
 
 use axil_core::TableIndexState;
 
+use crate::detach::{spawn_detached, Log};
+
 /// The most record ids a session remembers injecting. Past this the older
 /// half is forgotten, so the state file stays small and a long session can
 /// see an old memory again.
@@ -2693,7 +2695,7 @@ pub(crate) fn spawn_drainer(exe: &Path, db: &Path, cwd: &Path) {
     // directory that does not exist.
     let dir = queue_dir(db);
     let _ = std::fs::create_dir_all(&dir);
-    spawn_detached(exe, &args, cwd, &dir.join("drain.log"));
+    let _ = spawn_detached(exe, &args, cwd, Log::Append(&dir.join("drain.log")));
 }
 
 /// How long a drainer waits for a daemon that does not serve its process
@@ -3721,7 +3723,7 @@ fn session_heal(
         "index".into(),
         project_dir.to_string_lossy().into_owned(),
     ];
-    if !spawn_detached(exe, &args, project_dir, &log) {
+    if spawn_detached(exe, &args, project_dir, Log::Append(&log)).is_err() {
         let _ = std::fs::remove_file(&lock);
     }
 }
@@ -4615,63 +4617,6 @@ fn run_capture_stdin(cmd: &mut Command, stdin_bytes: &[u8]) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// Spawn a child that survives this hook's exit, appending its output to
-/// `log`. Unix goes through `nohup` (double-detach — direct spawn was
-/// observed dying with the parent); Windows uses process-creation flags.
-fn spawn_detached(exe: &Path, args: &[String], cwd: &Path, log: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        fn sh_quote(s: &str) -> String {
-            format!("'{}'", s.replace('\'', "'\\''"))
-        }
-        let mut parts: Vec<String> = vec!["nohup".into(), sh_quote(&exe.to_string_lossy())];
-        parts.extend(args.iter().map(|a| sh_quote(a)));
-        parts.push(format!(">> {} 2>&1", sh_quote(&log.to_string_lossy())));
-        parts.push("</dev/null &".into());
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg(parts.join(" "))
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        own_process_group(&mut cmd);
-        cmd.spawn().and_then(|mut c| c.wait()).is_ok()
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        const FLAGS: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
-        let log_file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .ok();
-        let (out_io, err_io) = match log_file {
-            Some(f) => match f.try_clone() {
-                Ok(f2) => (Stdio::from(f), Stdio::from(f2)),
-                Err(_) => (Stdio::null(), Stdio::null()),
-            },
-            None => (Stdio::null(), Stdio::null()),
-        };
-        Command::new(exe)
-            .args(args)
-            .current_dir(cwd)
-            .creation_flags(FLAGS)
-            .stdin(Stdio::null())
-            .stdout(out_io)
-            .stderr(err_io)
-            .spawn()
-            .is_ok()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (exe, args, cwd, log);
-        false
-    }
 }
 
 #[cfg(test)]

@@ -752,7 +752,8 @@ impl Default for MetricsHealingConfig {
 /// table). The brain hook fires `axil maintain --if-stale --in-background`
 /// on session start, so "the next command after the cadence elapses"
 /// triggers the work, non-blocking. Only SAFE, additive tasks auto-run:
-/// `snapshot` and `health-report --save`. Destructive maintenance —
+/// `snapshot`, `health-report --save` and embedding ahead for recall, which
+/// keeps derived vectors beside the records. Destructive maintenance —
 /// downsampling (which purges old records) and `heal --reindex` — is
 /// **never** auto-run; keep it explicit via `axil heal`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -766,6 +767,9 @@ pub struct MaintenanceConfig {
     pub snapshot_every: String,
     /// Run `axil health-report --save` at most this often.
     pub health_report_every: String,
+    /// Look at most this often for memories whose text recall would still
+    /// have to embed at query time, and embed it ahead.
+    pub recall_vectors_every: String,
 }
 
 impl Default for MaintenanceConfig {
@@ -774,6 +778,7 @@ impl Default for MaintenanceConfig {
             auto: true,
             snapshot_every: "24h".to_string(),
             health_report_every: "7d".to_string(),
+            recall_vectors_every: "1h".to_string(),
         }
     }
 }
@@ -826,6 +831,7 @@ pub fn default_config_toml() -> String {
 # auto = true                        # opportunistic `axil maintain --if-stale` trigger (brain hook)
 # snapshot_every = "24h"             # min interval between auto `axil snapshot`
 # health_report_every = "7d"         # min interval between auto `axil health-report --save`
+# recall_vectors_every = "1h"        # min interval between checks for memories to embed ahead for recall
 #                                    # (downsampling is destructive, so it is NOT auto-run — use `axil heal`)
 
 [dev]
