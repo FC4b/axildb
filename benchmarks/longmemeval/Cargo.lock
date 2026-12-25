@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "axil-vector"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "hnsw_rs",
