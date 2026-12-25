@@ -2638,7 +2638,11 @@ fn background_maintenance_runs_in_the_daemon() {
         .filter_map(|r| r["data"]["task"].as_str())
         .collect();
     tasks.sort_unstable();
-    assert_eq!(tasks, ["health_report", "snapshot"], "{runs}");
+    assert_eq!(
+        tasks,
+        ["health_report", "recall_vectors", "snapshot"],
+        "{runs}"
+    );
 }
 
 /// `reembed` has the database leased before it looks at the vector store,

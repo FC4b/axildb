@@ -204,6 +204,17 @@ pub struct RecallConfig {
     pub qtc: Option<QtcConfig>,
     /// Near-duplicate collapse before truncation to `top_k`.
     pub dedup: DedupConfig,
+    /// When the caller needs its answer by. Rescoring (`qtc`) is the one step
+    /// that can take seconds, so recall leaves it out when it can't finish in
+    /// time and returns the ranking it had before. `None`: no limit.
+    pub deadline: Option<std::time::Instant>,
+    /// Whether recall itself keeps the vectors it makes while rescoring, so
+    /// that later recalls don't make them again. Keeping them is a write.
+    /// `false` leaves it to
+    /// [`Axil::keep_new_piece_vectors`](crate::db::Axil::keep_new_piece_vectors),
+    /// for a caller that wants its answer first or whose reads must not
+    /// write. Default `true`.
+    pub keep_vectors: bool,
 }
 
 /// Near-duplicate collapse configuration for recall.
@@ -298,6 +309,8 @@ impl Default for RecallConfig {
             min_importance: None,
             qtc: None,
             dedup: DedupConfig::default(),
+            deadline: None,
+            keep_vectors: true,
         }
     }
 }

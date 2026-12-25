@@ -11,6 +11,7 @@ use crate::diagnostics::{
 use crate::error::{AxilError, Result};
 use crate::extension::Extension;
 use crate::metrics::{AuditEntry, Metrics, OpType, SlowQueryEntry};
+use crate::piece_vectors::UnembeddedPieces;
 use crate::plugin::{
     Direction, EdgeInfo, GraphIndex, Engine, SearchIndex, TextEmbedder, TimeSeriesIndex,
     TraversalStep, VectorIndex,
@@ -740,6 +741,7 @@ impl AxilBuilder {
             audit_enabled: std::sync::atomic::AtomicBool::new(false),
             log_counter: std::sync::atomic::AtomicU64::new(0),
             feedback_store: crate::feedback::FeedbackStore::new(),
+            new_piece_vectors: parking_lot::Mutex::default(),
             canonical_publisher: self.canonical_publisher,
             extensions: std::sync::RwLock::new(self.extensions),
             lifecycle,
@@ -1079,6 +1081,11 @@ pub struct Axil {
     log_counter: std::sync::atomic::AtomicU64,
     /// Relevance feedback store.
     feedback_store: crate::feedback::FeedbackStore,
+    /// Piece vectors that recalls made and nobody has kept yet (see
+    /// [`Axil::keep_new_piece_vectors`]), as [`Storage`] stores them. Recalls
+    /// use them from here too: on a handle that serves only recalls that must
+    /// not write, they would otherwise be made again each time.
+    new_piece_vectors: parking_lot::Mutex<std::collections::HashMap<RecordId, Vec<u8>>>,
     /// Optional Atlas canonical-ID publisher.
     canonical_publisher: Option<Arc<dyn CanonicalPublisher>>,
     /// Registered Tier-2 Extensions. Behind a lock so plugins that need a live
@@ -2449,6 +2456,8 @@ impl Axil {
             None
         };
         let record = self.storage.update(id, data)?;
+        // Made from its old text, they must not take the place of newer ones.
+        self.new_piece_vectors.lock().remove(id);
 
         for plugin in &self.plugins {
             if let Err(_e) = plugin.on_record_update(&record) {
@@ -7125,6 +7134,21 @@ impl Axil {
         self.embedder.as_ref().map(|a| a.as_ref())
     }
 
+    /// How many write transactions this handle has begun on the core file. One
+    /// that watches the file for what others write can tell this handle's own
+    /// writes by it: a recall writes too, to keep vectors or log a slow query.
+    pub fn writes_begun(&self) -> u64 {
+        self.storage.writes_begun()
+    }
+
+    /// The embedder's model, to go on using it once this handle is closed. The
+    /// embedder itself may be the vector engine, which would keep the vector
+    /// store open. `None` without an embedder, or with one that can't be had
+    /// apart ([`TextEmbedder::detached`]).
+    pub fn detached_embedder(&self) -> Option<Arc<dyn TextEmbedder>> {
+        self.embedder.as_ref()?.detached()
+    }
+
     /// Get the storage reference (for advanced queries).
     pub fn storage(&self) -> &Storage {
         &self.storage
@@ -8045,6 +8069,52 @@ fn with_unit_header(header: &str, piece: &str) -> String {
     format!("{header}\n{piece}")
 }
 
+/// The pieces query-time chunking cuts a record's text into, alone and as
+/// they are embedded: headed like the stored units, so both kinds of window
+/// result are scored against the same kind of text. `None` for a record
+/// without text.
+fn cut_into_pieces(
+    record: &Record,
+    model: &str,
+    qtc: &crate::scoring::QtcConfig,
+) -> Option<(Vec<String>, UnembeddedPieces)> {
+    let text = crate::util::searchable_text(&record.data);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let pieces = chunk_by_chars(&text, qtc.chunk_chars, qtc.stride_chars);
+    if pieces.is_empty() {
+        return None;
+    }
+    let header = recall_unit_header(record);
+    let texts: Vec<String> = pieces
+        .iter()
+        .map(|piece| with_unit_header(&header, piece))
+        .collect();
+    let fingerprint = crate::piece_vectors::fingerprint(model, &texts);
+    let cut = UnembeddedPieces {
+        id: record.id.clone(),
+        texts,
+        fingerprint,
+    };
+    Some((pieces, cut))
+}
+
+/// These pieces' vectors as [`Storage::put_piece_vectors`] takes them, without
+/// the ones that can't be used again.
+fn piece_vector_entries<'a>(
+    embedded: impl IntoIterator<Item = (&'a UnembeddedPieces, &'a [Vec<f32>])>,
+) -> Vec<(RecordId, Vec<u8>)> {
+    embedded
+        .into_iter()
+        .filter(|(pieces, vectors)| pieces.texts.len() == vectors.len())
+        .filter_map(|(pieces, vectors)| {
+            let bytes = crate::piece_vectors::encode(&pieces.fingerprint, vectors)?;
+            Some((pieces.id.clone(), bytes))
+        })
+        .collect()
+}
+
 fn recall_chunk_ids(record: &Record) -> Vec<RecordId> {
     record
         .metadata
@@ -8369,9 +8439,14 @@ impl Axil {
     ///
     /// Records long enough to be chunked at insert are scored from their
     /// chunks' stored vectors; shorter ones have their `searchable_text`
-    /// chunked and embedded now. The record's own stored vector is no
-    /// substitute: for code proxies and file summaries it embeds different
+    /// chunked here, and only the chunks no earlier call embedded are embedded
+    /// now (see [`crate::piece_vectors`]). The record's own stored vector is
+    /// no substitute: for code proxies and file summaries it embeds different
     /// text, and using it cost the dogfood eval's hit@1 about 3.5 points.
+    ///
+    /// The blend is all or nothing. Blended and unblended scores are on
+    /// different scales, so when `cfg.deadline` comes before the window is
+    /// done, no score changes.
     ///
     /// Caller is responsible for the subsequent re-sort.
     fn apply_query_time_chunks(
@@ -8414,75 +8489,97 @@ impl Axil {
         });
         window.truncate(qtc.top_k);
 
-        let blend = |result: &mut crate::scoring::RecallResult, best: f32| {
-            result.score = alpha * best + (1.0 - alpha) * result.score;
-            result
-                .explanation
-                .signals
-                .push(("qtc_best_chunk".to_string(), best));
-        };
-
-        // Window results without stored chunk vectors are chunked here and
-        // embedded together in one batched call; a call per result cost up to
-        // `top_k` model runs per recall. `pieces` keeps each chunk's own text
-        // (`chunks` holds it as embedded, headed) for the snippet.
-        let mut pending: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
-        let mut chunks: Vec<String> = Vec::new();
-        let mut pieces: Vec<String> = Vec::new();
-        for i in window {
-            let result = &mut results[i];
-            if let Some((best, unit)) =
-                self.qtc_best_cosine_from_stored_chunks(&result.record, query_vec, q_norm)
-            {
-                blend(result, best);
-                result.explanation.best_chunk = self.recall_unit_text(&unit);
-                continue;
-            }
-            let text = crate::util::searchable_text(&result.record.data);
-            if text.trim().is_empty() {
-                continue;
-            }
-            let record_chunks = chunk_by_chars(&text, qtc.chunk_chars, qtc.stride_chars);
-            if record_chunks.is_empty() {
-                continue;
-            }
-            // Headed like the stored units, so both kinds of window result
-            // are scored against the same kind of text.
-            let header = recall_unit_header(&result.record);
-            let start = chunks.len();
-            chunks.extend(
-                record_chunks
-                    .iter()
-                    .map(|chunk| with_unit_header(&header, chunk)),
-            );
-            pieces.extend(record_chunks);
-            pending.push((i, start..chunks.len()));
+        // Best chunk cosine per window result, and the chunk's text where the
+        // record has more than one. Applied together at the end.
+        let mut rescored: Vec<(usize, f32, Option<String>)> = Vec::new();
+        // Window results without stored chunk vectors: `pieces` keeps each
+        // chunk's own text (`cut` holds it as embedded, headed) for the
+        // snippet.
+        struct Pending {
+            result: usize,
+            pieces: Vec<String>,
+            cut: UnembeddedPieces,
         }
-        if pending.is_empty() {
+        let model = embedder.model_identity();
+        let mut pending: Vec<Pending> = Vec::new();
+        for i in window {
+            let record = &results[i].record;
+            if let Some((best, unit)) =
+                self.qtc_best_cosine_from_stored_chunks(record, query_vec, q_norm)
+            {
+                rescored.push((i, best, self.recall_unit_text(&unit)));
+                continue;
+            }
+            let model = model.as_deref().unwrap_or_default();
+            if let Some((pieces, cut)) = cut_into_pieces(record, model, qtc) {
+                pending.push(Pending {
+                    result: i,
+                    pieces,
+                    cut,
+                });
+            }
+        }
+
+        let mut vectors: Vec<Option<Vec<Vec<f32>>>> = vec![None; pending.len()];
+        if model.is_some() {
+            let of = |cut: &UnembeddedPieces, bytes: &[u8]| {
+                let (pieces, width) = (cut.texts.len(), query_vec.len());
+                crate::piece_vectors::decode(bytes, &cut.fingerprint, pieces, width)
+            };
+            let ids: Vec<&RecordId> = pending.iter().map(|p| &p.cut.id).collect();
+            let kept = self
+                .storage
+                .piece_vectors(&ids)
+                .unwrap_or_else(|_| vec![None; ids.len()]);
+            let new = self.new_piece_vectors.lock();
+            for ((slot, p), kept) in vectors.iter_mut().zip(&pending).zip(kept) {
+                *slot = kept
+                    .and_then(|bytes| of(&p.cut, &bytes))
+                    .or_else(|| of(&p.cut, new.get(&p.cut.id)?));
+            }
+        }
+        let missing: Vec<usize> = (0..pending.len())
+            .filter(|&at| vectors[at].is_none())
+            .collect();
+        let lists: Vec<&[String]> = missing
+            .iter()
+            .map(|&at| pending[at].cut.texts.as_slice())
+            .collect();
+        let (embedded, finished) = crate::piece_vectors::embed_lists(embedder, &lists, cfg.deadline);
+        if model.is_some() {
+            let new = missing
+                .iter()
+                .zip(&embedded)
+                .filter_map(|(&at, vectors)| Some((&pending[at].cut, vectors.as_deref()?)));
+            let entries = piece_vector_entries(new);
+            if !entries.is_empty() {
+                let mut waiting = self.new_piece_vectors.lock();
+                // Bounded, for a caller that never keeps any.
+                if waiting.len() >= 1_000 {
+                    waiting.clear();
+                }
+                waiting.extend(entries);
+            }
+            if cfg.keep_vectors {
+                // Only a saving for later recalls: a failed write leaves this
+                // one's answer as it is.
+                let _ = self.keep_new_piece_vectors();
+            }
+        }
+        if !finished {
+            crate::diagln!(
+                "axil: recall had no time left to rescore its best hits; \
+                 they are ranked without it"
+            );
             return;
         }
+        for (at, new) in missing.into_iter().zip(embedded) {
+            vectors[at] = new;
+        }
 
-        let refs: Vec<&str> = chunks.iter().map(String::as_str).collect();
-        let batched = embedder
-            .embed_batch(&refs)
-            .ok()
-            .filter(|vectors| vectors.len() == refs.len());
-        for (i, range) in pending {
-            let (first, several) = (range.start, range.len() > 1);
-            // One text that fails to embed fails the whole batch. Embed each
-            // result on its own then, so only a result that fails by itself
-            // keeps its unblended score.
-            let own;
-            let vectors = match &batched {
-                Some(all) => &all[range],
-                None => {
-                    let Ok(vectors) = embedder.embed_batch(&refs[range]) else {
-                        continue;
-                    };
-                    own = vectors;
-                    own.as_slice()
-                }
-            };
+        for (p, vectors) in pending.into_iter().zip(vectors) {
+            // Its pieces failed to embed: the result keeps its score.
+            let Some(vectors) = vectors else { continue };
             let (best_at, best) = vectors
                 .iter()
                 .map(|vec| cosine(query_vec, q_norm, vec))
@@ -8494,11 +8591,102 @@ impl Axil {
                         kept
                     }
                 });
-            blend(&mut results[i], best);
-            if several {
-                results[i].explanation.best_chunk = pieces.get(first + best_at).cloned();
+            let snippet = (p.pieces.len() > 1)
+                .then(|| p.pieces.get(best_at).cloned())
+                .flatten();
+            rescored.push((p.result, best, snippet));
+        }
+
+        for (i, best, snippet) in rescored {
+            let result = &mut results[i];
+            result.score = alpha * best + (1.0 - alpha) * result.score;
+            result
+                .explanation
+                .signals
+                .push(("qtc_best_chunk".to_string(), best));
+            result.explanation.best_chunk = snippet;
+        }
+    }
+
+    /// Keep these vectors for the pieces they were embedded from, so that no
+    /// recall embeds them again. Each list has one vector per piece; a list
+    /// that doesn't, or that holds a number that is not finite, is left out,
+    /// and so is a record that was deleted in the meantime. Returns how many
+    /// records' vectors were kept: none on a read-only handle, or while another
+    /// thread writes.
+    pub fn keep_piece_vectors<'a>(
+        &self,
+        embedded: impl IntoIterator<Item = (&'a UnembeddedPieces, &'a [Vec<f32>])>,
+    ) -> Result<usize> {
+        self.storage
+            .put_piece_vectors(&piece_vector_entries(embedded))
+    }
+
+    /// Keep the vectors that recalls with
+    /// [`keep_vectors`](crate::scoring::RecallConfig::keep_vectors) off have
+    /// made on this handle. Writes nothing when there are none, on a read-only
+    /// handle, and while another thread writes; the vectors are dropped then,
+    /// and a later recall makes them again. Returns how many records' vectors
+    /// were kept.
+    pub fn keep_new_piece_vectors(&self) -> Result<usize> {
+        let new = std::mem::take(&mut *self.new_piece_vectors.lock());
+        let entries: Vec<(RecordId, Vec<u8>)> = new.into_iter().collect();
+        self.storage.put_piece_vectors(&entries)
+    }
+
+    /// Which of the newest `limit` memory records recall would still have to
+    /// embed at query time, newest first: the ones with no vectors kept for
+    /// their pieces as [`QtcConfig::default`](crate::scoring::QtcConfig) cuts
+    /// them. Embed them with [`embed_pieces`](crate::piece_vectors::embed_pieces)
+    /// and hand the vectors to [`Axil::keep_piece_vectors`]. The two are apart
+    /// so that a caller can close the database while the model runs.
+    ///
+    /// Empty without an embedder, or with one that has no
+    /// [`model_identity`](crate::plugin::TextEmbedder::model_identity).
+    pub fn unembedded_pieces(&self, limit: usize) -> Result<Vec<UnembeddedPieces>> {
+        let Some(model) = self.embedder.as_ref().and_then(|e| e.model_identity()) else {
+            return Ok(Vec::new());
+        };
+        let mut records: Vec<Record> = Vec::new();
+        for table in self.storage.tables()? {
+            if !table.starts_with('_') {
+                records.extend(self.storage.list_newest(&table, limit)?);
             }
         }
+        records.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        records.truncate(limit);
+
+        let qtc = crate::scoring::QtcConfig::default();
+        let cuts: Vec<UnembeddedPieces> = records
+            .iter()
+            .filter(|record| Self::is_embeddable(record) && !self.has_stored_chunk_vector(record))
+            .filter_map(|record| cut_into_pieces(record, &model, &qtc).map(|(_, cut)| cut))
+            .collect();
+        let ids: Vec<&RecordId> = cuts.iter().map(|cut| &cut.id).collect();
+        let kept = self.storage.piece_vectors(&ids)?;
+        Ok(cuts
+            .into_iter()
+            .zip(kept)
+            .filter(|(cut, kept)| {
+                !kept
+                    .as_ref()
+                    .is_some_and(|bytes| crate::piece_vectors::is_current(bytes, &cut.fingerprint))
+            })
+            .map(|(cut, _)| cut)
+            .collect())
+    }
+
+    /// Whether recall scores the record from chunk vectors stored at insert.
+    fn has_stored_chunk_vector(&self, record: &Record) -> bool {
+        self.vector_index.as_ref().is_some_and(|vi| {
+            recall_chunk_ids(record)
+                .iter()
+                .any(|chunk| matches!(vi.get_vector(chunk), Ok(Some(_))))
+        })
     }
 
     /// The stored text of a recall unit.

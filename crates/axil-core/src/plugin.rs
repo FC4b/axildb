@@ -264,6 +264,20 @@ pub trait TextEmbedder: Send + Sync {
     fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         texts.iter().map(|t| self.embed(t)).collect()
     }
+
+    /// A name no other model shares, for vectors that outlive this embedder:
+    /// two embedders with the same identity give the same vector for the same
+    /// text. Default `None`, for an embedder that can't promise that; nothing
+    /// it computes at query time is then kept for the next recall.
+    fn model_identity(&self) -> Option<String> {
+        None
+    }
+
+    /// The same model without the database: an embedder that keeps no file of
+    /// it open. Default `None`, for one that can't say so.
+    fn detached(&self) -> Option<std::sync::Arc<dyn TextEmbedder>> {
+        None
+    }
 }
 
 /// Lightweight edge descriptor returned by `GraphIndex::edges()`.
