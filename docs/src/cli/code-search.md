@@ -198,7 +198,9 @@ Searches the `decisions`, `errors`, and `context` tables for mentions
 of the file path or filename, plus memories with `code_refs` pointing
 to proxies in this file. With SCIP enabled, the result set also
 includes memories about symbols defined in the file (via the canonical
-entity bridge).
+entity bridge) and about their callers and callees. A symbol that other files
+define too, such as `main`, is left out: what is linked to it may be about any
+of them.
 
 Each memory hit carries `summary` (its main field) and `line`: the
 same bounded one-line rendering the prompt hook's `<context>` block uses,
@@ -229,8 +231,9 @@ axil recall-for-entity recall --scope cargo:axil-core --scope cargo:axildb
 
 The nearest symbols come first, so `--top-k` cuts off the farthest. The walk
 reaches symbols from outside the project, such as `unwrap`, but does not go on
-from there to everything else that calls them. Ask for one of those by name to
-get its callers.
+from there to everything else that calls them. It stops in the same way at a
+symbol that several files define, such as a helper that each test file has for
+itself. Ask for one of those by name to get its callers.
 
 ### Cross-language disambiguation
 

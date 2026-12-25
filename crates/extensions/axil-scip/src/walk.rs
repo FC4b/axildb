@@ -2,7 +2,8 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use axil_core::{Direction, GraphIndex, RecordId, Result};
+use axil_core::code_symbols::{defined_in, DefinedIn};
+use axil_core::{Axil, Direction, RecordId, Result};
 
 use crate::{EDGE_DEFINED_IN, EDGE_IMPORTS};
 
@@ -23,14 +24,21 @@ pub struct Reached {
 /// The walk follows edges of `edge_types` in both directions.
 ///
 /// It comes to symbols from outside the project, but does not go through
-/// them: two functions have nothing in common for both calling `unwrap`. It
-/// does start at one, as then its callers are what was asked for.
+/// them: two functions have nothing in common for both calling `unwrap`. Nor
+/// does it go through a symbol that several files define, see
+/// [`DefinedIn::SeveralFiles`]. It does start at either, as then its callers
+/// are what was asked for.
+///
+/// Without a graph plugin there is nothing to walk, and nothing is reached.
 pub fn neighborhood(
-    graph: &dyn GraphIndex,
+    db: &Axil,
     starts: &[RecordId],
     edge_types: &[&str],
     depth: usize,
 ) -> Result<Vec<Reached>> {
+    let Some(graph) = db.graph_index_ref() else {
+        return Ok(Vec::new());
+    };
     let mut seen: HashSet<RecordId> = HashSet::new();
     let mut reached: Vec<Reached> = Vec::new();
     let mut next: VecDeque<Reached> = VecDeque::new();
@@ -45,7 +53,7 @@ pub fn neighborhood(
         }
     }
     while let Some(node) = next.pop_front() {
-        if node.depth < depth && may_pass(graph, &node)? {
+        if node.depth < depth && may_pass(db, &node)? {
             for edge_type in edge_types {
                 let mut edges = graph.edges(node.id.clone(), Some(edge_type), Direction::Both)?;
                 // An index gives them in any order. Whoever takes only the
@@ -79,12 +87,15 @@ pub fn neighborhood(
 }
 
 /// Whether a walk goes on from here: from where it started, from a file, and
-/// from a symbol of which the graph knows the file.
-fn may_pass(graph: &dyn GraphIndex, node: &Reached) -> Result<bool> {
-    let by_a_file = |via: &str| via == EDGE_DEFINED_IN || via == EDGE_IMPORTS;
-    if node.via.as_deref().is_none_or(by_a_file) {
+/// from a symbol of which the graph knows the one file.
+fn may_pass(db: &Axil, node: &Reached) -> Result<bool> {
+    let Some(via) = node.via.as_deref() else {
         return Ok(true);
-    }
-    let files = graph.neighbors(node.id.clone(), Some(EDGE_DEFINED_IN), Direction::Out)?;
-    Ok(!files.is_empty())
+    };
+    Ok(match defined_in(db, &node.id)? {
+        DefinedIn::OneFile => true,
+        DefinedIn::SeveralFiles => false,
+        // These edges lead to files, and a file is in no other.
+        DefinedIn::Nowhere => via == EDGE_DEFINED_IN || via == EDGE_IMPORTS,
+    })
 }

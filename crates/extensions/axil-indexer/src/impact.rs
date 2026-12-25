@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use axil_core::code_symbols::{defined_in, DefinedIn};
 use axil_core::{Axil, Direction, Record, RecordId};
 
 use crate::indexer::{TABLE_FILES, TABLE_MODULES};
@@ -299,6 +300,9 @@ pub fn reverse_impact(db: &Axil, target_path: &str) -> axil_core::Result<ImpactR
 /// human-readable chain such as:
 /// `"jwt.rs ->imported_by-> middleware.rs ->imported_by-> routes.rs"`.
 ///
+/// No chain leads through a symbol that several files define: two test files
+/// have nothing in common for both having a helper of the same name.
+///
 /// Returns an empty vec if no connection is found.
 pub fn why_connected(db: &Axil, path_a: &str, path_b: &str) -> axil_core::Result<Vec<String>> {
     if !db.has_graph_index() {
@@ -347,6 +351,10 @@ pub fn why_connected(db: &Axil, path_a: &str, path_b: &str) -> axil_core::Result
 
     while let Some(entry) = queue.pop_front() {
         if entry.chain.len() / 2 >= MAX_DEPTH {
+            continue;
+        }
+
+        if defined_in(db, &entry.id)? == DefinedIn::SeveralFiles {
             continue;
         }
 

@@ -653,6 +653,69 @@ fn graph_neighbors_expand_via_scip_edges() {
         .as_deref()
         .unwrap_or("")
         .contains("graph neighbor"));
+
+    // Once a second file defines `recall`, the index doesn't tell any more
+    // which of the two calls it or is called by it.
+    let vector_hit = vec![RecallResult {
+        id: vector_proxy.id.to_string(),
+        source: "proxy".to_string(),
+        path: Some("src/lib.rs".to_string()),
+        symbol: Some("vector_search".to_string()),
+        canonical_id: Some(vector_cid.to_string()),
+        ..Default::default()
+    }];
+    db.relate(&vector_entity.id, "calls", &recall_entity.id, None)
+        .unwrap();
+    let define_in = |path: &str, entities: &[&axil_core::RecordId]| {
+        let file = db.insert("_idx_files", json!({ "path": path })).unwrap();
+        for entity in entities {
+            db.relate(entity, "defined_in", &file.id, None).unwrap();
+        }
+    };
+    let called_by = |hit: &[RecallResult]| -> Vec<Option<String>> {
+        let found = axil_indexer::recall::graph_neighbors_for_proxies(&db, hit, 5).unwrap();
+        let is_call = |n: &RecallResult| n.why.as_deref().unwrap_or("").contains("via calls");
+        found
+            .into_iter()
+            .filter(is_call)
+            .map(|n| n.symbol)
+            .collect()
+    };
+    define_in("src/lib.rs", &[&recall_entity.id, &vector_entity.id]);
+    assert_eq!(called_by(&direct), [Some("vector_search".to_string())]);
+    assert_eq!(called_by(&vector_hit), [Some("recall".to_string())]);
+    define_in("examples/recall.rs", &[&recall_entity.id]);
+    assert!(called_by(&direct).is_empty());
+    assert!(called_by(&vector_hit).is_empty());
+}
+
+#[test]
+fn files_are_not_connected_by_a_name_that_both_define() {
+    use axil_core::Axil;
+    use axil_graph::AxilBuilderGraphExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Axil::open(dir.path().join("graph.axil"))
+        .with_graph_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    let insert = |table: &str, data: Value| db.insert(table, data).unwrap().id;
+    let relate = |from, edge_type: &str, to| db.relate(from, edge_type, to, None).unwrap();
+    let login = insert("_idx_files", json!({ "path": "tests/login.rs" }));
+    let export = insert("_idx_files", json!({ "path": "tests/export.rs" }));
+    let temp_db = insert("_entities", json!({ "name": "temp_db" }));
+    relate(&temp_db, "defined_in", &login);
+    relate(&temp_db, "defined_in", &export);
+    let connected = || axil_indexer::why_connected(&db, "tests/login.rs", "tests/export.rs");
+    assert!(connected().unwrap().is_empty());
+
+    let checks_login = insert("_entities", json!({ "name": "checks_login" }));
+    let rows_of = insert("_entities", json!({ "name": "rows_of" }));
+    relate(&checks_login, "defined_in", &login);
+    relate(&rows_of, "defined_in", &export);
+    relate(&checks_login, "calls", &rows_of);
+    let chain = connected().unwrap();
+    assert!(chain[0].contains("->calls->"), "{chain:?}");
 }
 
 #[test]
