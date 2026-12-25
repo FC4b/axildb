@@ -2834,8 +2834,9 @@ mod tests {
         drop((warm, read));
         assert!(server.gate(None, true).is_ok());
 
-        // That one writes to a companion store alone.
+        // That one writes to a companion store alone, in a build with one.
         let last = server.busy();
+        #[cfg(feature = "graph")]
         touch_ahead(&axil_core::companion_path(&db, ".graph"));
         drop(next);
         assert!(server.gate(None, true).is_ok());

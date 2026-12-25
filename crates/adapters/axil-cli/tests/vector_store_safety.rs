@@ -294,7 +294,8 @@ fn reembed_of_a_missing_database_names_it() {
                 .current_dir(dir.path())
                 .output()
                 .expect("failed to run axil");
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            // JSON, which doubles every backslash of a Windows path.
+            let stderr = String::from_utf8_lossy(&output.stderr).replace(r"\\", r"\");
             assert_ne!(output.status.code(), Some(0), "{args:?} must stop");
             assert!(
                 stderr.contains("no database at") && stderr.contains(&*db.to_string_lossy()),
