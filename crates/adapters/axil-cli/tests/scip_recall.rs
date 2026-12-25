@@ -131,6 +131,11 @@ fn mention(db: &Axil, record: &RecordId, entity: &RecordId) {
 
 /// A file that defines `symbol`, with a body that names each of `uses`.
 fn doc(path: &str, symbol: &str, uses: &[&str]) -> proto::Document {
+    doc_of(path, &[(symbol, uses)])
+}
+
+/// A file with several definitions, one after the other.
+fn doc_of(path: &str, definitions: &[(&str, &[&str])]) -> proto::Document {
     let definition = |symbol: &str, line: i32, end: i32| proto::Occurrence {
         range: vec![line, 4, 10],
         symbol: symbol.into(),
@@ -138,17 +143,20 @@ fn doc(path: &str, symbol: &str, uses: &[&str]) -> proto::Document {
         enclosing_range: vec![line, 0, end, 0],
         ..Default::default()
     };
-    let mut occurrences = vec![definition(symbol, 1, 50)];
-    for (line, used) in (10..).zip(uses) {
-        if used.starts_with("local ") {
-            occurrences.push(definition(used, line, line));
+    let mut occurrences = Vec::new();
+    for (start, (symbol, uses)) in (0..).step_by(100).zip(definitions) {
+        occurrences.push(definition(symbol, start + 1, start + 50));
+        for (line, used) in (start + 10..).zip(*uses) {
+            if used.starts_with("local ") {
+                occurrences.push(definition(used, line, line));
+            }
+            occurrences.push(proto::Occurrence {
+                range: vec![line, 20, 30],
+                symbol: (*used).into(),
+                symbol_roles: symbol_role::READ_ACCESS,
+                ..Default::default()
+            });
         }
-        occurrences.push(proto::Occurrence {
-            range: vec![line, 20, 30],
-            symbol: (*used).into(),
-            symbol_roles: symbol_role::READ_ACCESS,
-            ..Default::default()
-        });
     }
     proto::Document {
         language: "Rust".into(),
@@ -273,6 +281,81 @@ fn what_everything_calls_connects_nothing() {
     assert_eq!(project.recalled(&["recall-for-entity", unwrap]).len(), 3);
 }
 
+/// Every test file and example of a package is a crate of its own, but the
+/// index names all of their symbols after the package. So a helper that two
+/// test files each have for themselves is one symbol.
+#[test]
+fn a_name_that_several_files_define_connects_nothing() {
+    let names = ["temp_db", "checks_login", "checks_export", "open", "seed"];
+    let [temp_db, checks_login, checks_export, open, seed] = names.map(function);
+    let project = Project::with(vec![
+        doc_of(
+            "tests/login.rs",
+            &[(&temp_db, &[&open]), (&checks_login, &[&temp_db, LOGIN])],
+        ),
+        doc_of(
+            "tests/export.rs",
+            &[(&temp_db, &[&seed]), (&checks_export, &[&temp_db, EXPORT])],
+        ),
+        doc("src/open.rs", &open, &[]),
+        doc("src/seed.rs", &seed, &[]),
+        doc("src/auth.rs", LOGIN, &[]),
+        doc("src/report.rs", EXPORT, &[]),
+    ]);
+    project.remember("about a temp_db", &[&temp_db]);
+    project.remember("about checks_login", &[&checks_login]);
+    project.remember("about checks_export", &[&checks_export]);
+    project.remember("about open", &[&open]);
+    project.remember("about seed", &[&seed]);
+    project.remember("about login", &[LOGIN]);
+    project.remember("about export", &[EXPORT]);
+
+    // Which `temp_db` calls `seed`, and which one the memory is about, the
+    // index can't tell.
+    assert_eq!(
+        project.recalled(&["recall-for-file", "tests/login.rs"]),
+        ["about checks_login", "about login"]
+    );
+    assert_eq!(
+        project.recalled(&["recall-for-file", "tests/export.rs"]),
+        ["about checks_export", "about export"]
+    );
+    // Something calls `seed`, but no telling what it has to do with this file.
+    assert_eq!(
+        project.recalled(&["recall-for-file", "src/seed.rs"]),
+        ["about seed"]
+    );
+    // A walk gets to the name, and no further.
+    assert_eq!(
+        project.recalled(&["recall-for-entity", &checks_login, "--depth", "3"]),
+        ["about a temp_db", "about checks_login", "about login"]
+    );
+    // Nor from there to the other files, coming from the one that both are in.
+    let through_files = [
+        "recall-for-entity",
+        &checks_login,
+        "--depth",
+        "4",
+        "--edge-types",
+        "defined_in",
+    ];
+    assert_eq!(
+        project.recalled(&through_files),
+        ["about a temp_db", "about checks_login"]
+    );
+    // Whoever asks for the name gets what there is on all that have it.
+    assert_eq!(
+        project.recalled(&["recall-for-entity", &temp_db, "--depth", "1"]),
+        [
+            "about a temp_db",
+            "about checks_export",
+            "about checks_login",
+            "about open",
+            "about seed",
+        ]
+    );
+}
+
 #[test]
 fn a_file_is_not_mistaken_for_one_with_the_same_name() {
     let [api, user, web] = ["api", "user", "web"].map(function);
@@ -344,9 +427,25 @@ fn a_file_with_two_rows_has_what_either_knows() {
     } else {
         "src/auth.rs"
     };
-    project.add_file_row(json!({ "path": case, "summary": "Checks who it is" }));
+    let row = project.add_file_row(json!({ "path": case, "summary": "Checks who it is" }));
     // As an older version stored it on Windows.
     project.add_file_row(json!({ "path": "tools\\gen.rs", "summary": "Makes the tables" }));
+    // A later ingest that only adds has linked the symbols to these too. They
+    // are not other files.
+    let second = project.add_file_row(json!({ "path": "src\\api.rs" }));
+    {
+        let db = project.open();
+        let entities = db.list("_entities").unwrap();
+        for (symbol, row) in [(LOGIN, &row), (HANDLE, &second)] {
+            let entity = entities.iter().find(|e| e.data["canonical_id"] == symbol);
+            db.relate(&entity.unwrap().id, "defined_in", row, None)
+                .unwrap();
+        }
+    }
+    let through_handle = ["recall-for-entity", CONFIG, "--depth", "2"];
+    let lookups = [&["recall-for-file", "src/api.rs"][..], &through_handle];
+    let found = lookups.map(|lookup| project.recalled(lookup));
+    assert_eq!(found, [["lock after five tries"]; 2]);
 
     for file in [
         "src/auth.rs",

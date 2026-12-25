@@ -4146,6 +4146,9 @@ fn mentions_of(
 /// about their 1-hop neighbors (callers, callees, references,
 /// implementations). Deduped via `seen_ids`.
 ///
+/// A symbol that other files define as well is left out, with its neighbors:
+/// what is linked to `main` may be about the `main` of any of them.
+///
 /// A hook waits for this, and a widely used file has thousands of neighbors.
 /// So it looks at them one after the other, only until it has enough, and at
 /// no more than `MOST_NEIGHBORS`.
@@ -4173,11 +4176,20 @@ fn scip_entity_pass(
         ids.sort();
         ids
     };
+    // Also one that can't be looked up.
+    let may_be_several = |id: &axil_core::RecordId| {
+        use axil_core::code_symbols::{defined_in, DefinedIn};
+        !matches!(
+            defined_in(db, id),
+            Ok(DefinedIn::OneFile | DefinedIn::Nowhere)
+        )
+    };
     let defined: Vec<axil_core::RecordId> = file_rows
         .iter()
         .flat_map(|row| linked(&row.id, axil_scip::EDGE_DEFINED_IN, Direction::In))
         .collect();
-    let around = defined.iter().flat_map(|id| {
+    let one_thing = defined.iter().filter(|id| !may_be_several(id));
+    let around = one_thing.flat_map(|id| {
         let edge_types = [
             axil_scip::EDGE_CALLS,
             axil_scip::EDGE_REFERENCES,
@@ -4198,7 +4210,11 @@ fn scip_entity_pass(
         .filter(|id| seen_entities.insert(id.clone()))
         .take(defined.len() + MOST_NEIGHBORS)
     {
-        for edge in mentions_of(gi, id).unwrap_or_default() {
+        let mentions = mentions_of(gi, id.clone()).unwrap_or_default();
+        if mentions.is_empty() || may_be_several(&id) {
+            continue;
+        }
+        for edge in mentions {
             let rid_str = edge.from.to_string();
             if !seen_ids.insert(rid_str.clone()) {
                 continue;
@@ -16063,7 +16079,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // The nearest first, so that `top_k` cuts off the farthest.
             let collected = axil_scip::neighborhood(
-                gi,
+                &db,
                 std::slice::from_ref(&entity_row.id),
                 &traversal_types,
                 depth,

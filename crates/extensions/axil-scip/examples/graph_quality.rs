@@ -452,7 +452,7 @@ fn times(db_path: &Path) -> Value {
             .iter()
             .map(|id| {
                 let start = Instant::now();
-                let reached = neighborhood(gi, std::slice::from_ref(*id), &followed, 2);
+                let reached = neighborhood(&db, std::slice::from_ref(*id), &followed, 2);
                 std::hint::black_box(reached.expect("neighborhood"));
                 ms(start)
             })

@@ -378,6 +378,15 @@ the symbol the agent just retrieved. The two recall commands take the
 nearest symbols first and do not walk through symbols from outside the
 project: two functions have nothing in common for both calling `unwrap`.
 
+An index can give things in different files the same symbol. rust-analyzer
+names what is in a test file, an example or a build script after the package
+alone, so all of a package's `main` functions are one symbol, and so is a
+helper that several test files each have for themselves. Its edges are those of
+all that go by the name, so no lookup follows them from one file into another.
+A walk stops at a symbol that more than one file defines. `recall-for-file`
+passes over it, `--trace-graph` on `code-search` gives it no callers or
+callees, and `axil why` finds no connection through it.
+
 ## Step 6 — Sort + offset + limit
 
 Final pass applies any explicit `sort_by`, then `skip(offset)` and

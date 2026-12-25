@@ -35,6 +35,7 @@ pub mod boot;
 pub mod brain;
 pub mod branch;
 pub mod code_refs;
+pub mod code_symbols;
 pub mod config;
 pub mod consolidation;
 pub mod contradiction;
