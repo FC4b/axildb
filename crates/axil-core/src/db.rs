@@ -4084,11 +4084,15 @@ impl Axil {
         let now = chrono::Utc::now();
         let mut expired = 0usize;
         let mut superseded = 0usize;
-        // Scan all records directly (single pass) instead of IDs + N gets.
+        // What `is_expired_record` and `is_superseded_record` look for, in
+        // every spelling. Few records have it, and decoding all the others
+        // kept the database from the prompt hook for seconds during `axil
+        // maintain`.
+        const KEYS: [&str; 2] = ["valid_until", "superseded"];
         // Records in `compact = "never"` tables are not "dead" — they will
         // never be purged, so counting them would make doctor/session-heal
         // nag (and trigger auto-heal) about records that are kept by design.
-        if let Ok(records) = self.storage.scan_all_records() {
+        if let Ok(records) = self.storage.scan_records_with_key(&KEYS) {
             for record in &records {
                 if self.lifecycle.policy_for(&record.table).compact
                     == crate::config::CompactMode::Never
@@ -9209,6 +9213,31 @@ mod tests {
 
         let fresh = Record::new("notes", json!({}));
         assert!(!is_expired_record(&fresh, &now));
+    }
+
+    #[test]
+    fn dead_records_are_counted_in_all_schema_spellings_without_reading_the_rest() {
+        let (db, _dir) = temp_db();
+        let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let bodies = [
+            (json!({ "summary": "current" }), None),
+            // Only talks about it.
+            (json!({ "summary": "sets valid_until, superseded" }), None),
+            (json!({ "valid_until": past }), None),
+            (json!({ "_meta": { "valid_until": past } }), None),
+            (json!({}), Some(json!({ "valid_until": past }))),
+            (json!({ "_superseded": true }), None),
+            (json!({ "_meta": { "superseded": true } }), None),
+            (json!({}), Some(json!({ "superseded": true }))),
+        ];
+        for (data, metadata) in bodies {
+            let mut record = Record::new("notes", data);
+            record.metadata = metadata;
+            db.storage.insert(&record).unwrap();
+        }
+        assert_eq!(db.count_dead_records(), (3, 3));
+        let decoded = db.storage.scan_records_with_key(&["valid_until", "superseded"]);
+        assert_eq!(decoded.unwrap().len(), 7);
     }
 
     /// Minimal vector index stub for doctor-problem tests.

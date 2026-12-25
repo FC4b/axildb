@@ -2812,6 +2812,26 @@ impl Storage {
     /// Scan all records in a single pass (deserializes values directly).
     /// More efficient than all_record_ids() + get() for each.
     pub fn scan_all_records(&self) -> Result<Vec<Record>> {
+        self.scan_records(|_| true)
+    }
+
+    /// [`Storage::scan_all_records`] without the records that have none of
+    /// `keys` as a key at any depth. Others may be among the result: one that
+    /// only mentions a key in its text, and with a cipher every record.
+    ///
+    /// Decoding is most of a scan's time. A body is JSON in which a key of
+    /// plain ASCII letters stands as it is, so the ones without can be told
+    /// before that.
+    pub(crate) fn scan_records_with_key(&self, keys: &[&str]) -> Result<Vec<Record>> {
+        self.scan_records(|body| match std::str::from_utf8(body) {
+            Ok(body) => keys.iter().any(|key| body.contains(key)),
+            Err(_) => true,
+        })
+    }
+
+    /// The records whose stored body `wanted` lets through. A sealed body
+    /// tells nothing, so with a cipher that is all of them.
+    fn scan_records(&self, wanted: impl Fn(&[u8]) -> bool) -> Result<Vec<Record>> {
         let txn = self.begin_read()?;
         let table = txn.open_table(RECORDS)?;
         let mut records = Vec::new();
@@ -2823,6 +2843,9 @@ impl Storage {
             #[cfg(feature = "encryption")]
             if self.cipher.is_some() {
                 records.push(self.decode_body(key.value(), value.value())?);
+                continue;
+            }
+            if !wanted(value.value()) {
                 continue;
             }
             if let Ok(record) = self.decode_body(key.value(), value.value()) {
