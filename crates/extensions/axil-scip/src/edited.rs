@@ -66,6 +66,8 @@ struct Declared<'s> {
 struct Scope<'s> {
     indent: usize,
     declared: Declared<'s>,
+    /// How far what is directly in it is indented, by the lines so far.
+    inside: usize,
 }
 
 /// Where an edit is: the lines that change or go away. Or, if there are none,
@@ -107,7 +109,7 @@ pub fn edited_symbols(path: &str, source: &str, edits: &[(String, String)]) -> V
     let mut open: Vec<Scope> = Vec::new();
     // How far an edited comment is indented that may belong to what comes next.
     let mut comment: Option<usize> = None;
-    for (at, line) in source.lines().chain([""]).enumerate() {
+    for (at, line) in source.split('\n').chain([""]).enumerate() {
         for place in places.iter().filter(|place| place.lines == (at..at)) {
             match &place.added {
                 Some(added) if added.is_comment => comment = Some(added.indent),
@@ -135,17 +137,26 @@ pub fn edited_symbols(path: &str, source: &str, edits: &[(String, String)]) -> V
         }
 
         // `) -> Result<()> {` is still the function, and `}` is its end.
-        let goes_on = text.starts_with(['}', ')', ']', '{'])
+        let goes_on = text.starts_with(['}', ')', ']', '>', '{'])
             || text.starts_with("->")
             || text.split(' ').next() == Some("where");
         let still_open = open
             .iter()
             .take_while(|scope| scope.indent < indent + usize::from(goes_on))
             .count();
-        let within = open[..still_open].last().map(|scope| scope.declared.kind);
+        let around = open[..still_open].last_mut().filter(|_| !goes_on);
+        let within = around.and_then(|scope| {
+            scope.inside = scope.inside.min(indent);
+            (scope.inside == indent).then_some(scope.declared.kind)
+        });
         let declared = match goes_on {
             true => None,
             false => declaration(language, text, within),
+        };
+        let scope = |declared| Scope {
+            indent,
+            declared,
+            inside: usize::MAX,
         };
         if let Some(of_comment) = comment.take() {
             let is_about_this = declared.is_some() && (indent..indent + 2).contains(&of_comment);
@@ -153,24 +164,44 @@ pub fn edited_symbols(path: &str, source: &str, edits: &[(String, String)]) -> V
                 found.add(&open, of_comment);
             }
             open.truncate(still_open);
-            open.extend(declared.map(|declared| Scope { indent, declared }));
+            open.extend(declared.map(scope));
             if is_about_this {
                 found.add(&open, usize::MAX);
             }
         } else {
             open.truncate(still_open);
-            open.extend(declared.map(|declared| Scope { indent, declared }));
+            open.extend(declared.map(scope));
         }
         if is_edited {
             found.add(&open, usize::MAX);
         }
-        // Unlike `}) {`, which goes on.
-        if text.trim_end_matches(';') == "}" {
+        if is_end(text) || (declared.is_some() && is_whole(text)) {
             open.retain(|scope| scope.indent < indent);
         }
     }
     found.names.truncate(MOST_SYMBOLS);
     found.names
+}
+
+/// A line of code without the comment after it.
+fn without_comment(text: &str) -> &str {
+    text.split("//").next().unwrap_or(text).trim_end()
+}
+
+/// Whether a line ends what is indented as far as it is. `}) {` goes on.
+fn is_end(text: &str) -> bool {
+    without_comment(text).trim_end_matches(';') == "}"
+}
+
+/// Whether a declaration ends in the line it starts in: `struct Unit;` or
+/// `fn get() { 1 }`.
+fn is_whole(text: &str) -> bool {
+    let text = without_comment(text);
+    let count = |bracket| text.matches(bracket).count();
+    match count('{') {
+        0 => text.ends_with(';'),
+        opened => text.ends_with(['}', ';']) && opened == count('}'),
+    }
 }
 
 #[derive(Default)]
@@ -245,8 +276,8 @@ fn place(language: Language, source: &str, old: &str, new: &str) -> Option<Place
     let is_blank = |line: &&&str| line.trim().is_empty();
     let mut lines = first + before..first + old.len() - after;
     if old[before..old.len() - after].iter().all(|l| is_blank(&l)) {
-        // Filling an empty line is adding something there.
-        lines.end = lines.start;
+        // Filling an empty line is adding something before the next one.
+        lines.start = lines.end;
     }
     let added: Vec<_> = new[before..new.len() - after]
         .iter()
@@ -410,10 +441,11 @@ fn self_type(rest: &str) -> &str {
 /// `load` of `protected async load<T>(path: string) {` or `Map<K, V> load(`.
 fn method_name(text: &str) -> Option<&str> {
     const NO_NAMES: &[&str] = &["if", "for", "while", "switch", "catch", "return", "super"];
-    let (head, _) = text.split_once('(')?;
-    if head.contains(['=', ';', '"', '\'']) {
-        return None;
-    }
+    // Type parameters may go on in the next line.
+    let head = match text.split_once('(') {
+        Some((head, _)) => head,
+        None => text.strip_suffix('<')?,
+    };
     // Type parameters after the name, not those of the type before it.
     let mut head = head.trim_end();
     let mut depth = 0;
@@ -428,6 +460,10 @@ fn method_name(text: &str) -> Option<&str> {
         if depth == 0 {
             head = head.trim_end();
         }
+    }
+    // The value of a field is no method.
+    if head.contains(['=', ';', '"', '\'']) {
+        return None;
     }
     let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
     let name = &head[head.trim_end_matches(is_part).len()..];
@@ -527,6 +563,12 @@ const LIMIT: usize = 3;
         let more = "    /// Opens it.\n    /// Or makes one.\n    #[must_use]";
         let old = "    /// Opens it.\n    #[must_use]";
         assert_eq!(edited("a.rs", RUST, old, more), ["Store::open"]);
+        // Where there was an empty line.
+        let source = "fn one() {\n    a();\n\n    b();\n}\n\nfn two() {\n    b();\n}\n";
+        let fill = |old: &str, new| edited("a.rs", source, old, &old.replacen("\n\n", new, 1));
+        assert_eq!(fill("}\n\nfn two", "\n/// Does two.\n"), ["two"]);
+        assert_eq!(fill("a();\n\n    b();", "\n    c();\n"), ["one"]);
+        assert_eq!(fill("}\n\nfn two", "\nfn three() {}\n"), [""; 0]);
     }
 
     #[test]
@@ -552,6 +594,9 @@ const LIMIT: usize = 3;
         // One after the last line of a function that ends without a bracket.
         let python = "def one():\n    a()\n\ndef two():\n    b()\n";
         let after_a = |new| edited("a.py", python, "    a()\n", new);
+        let last = |new| edited("a.py", python, "    b()\n", new);
+        assert_eq!(last("    b()\n\n    c()\n"), ["two"]);
+        assert_eq!(last("    b()\n\ndef three():\n    c()\n"), [""; 0]);
         assert_eq!(after_a("    a()\n    c()\n"), ["one"]);
         assert_eq!(after_a("    a()\n\ndef three():\n    c()\n"), [""; 0]);
     }
@@ -694,6 +739,22 @@ class Pool {
    * How long to wait.
    */
   timeout = 5000;
+
+  get free() { return 1; } // of all
+
+  /*
+   * How many.
+   */
+  size = 1;
+
+  put() {
+    all();
+  } // put
+
+  /*
+   * How old.
+   */
+  age = 1;
 }
 
 /*
@@ -705,7 +766,30 @@ const LIMIT = 3;
         assert_eq!(typescript("return key;"), ["Pool::take"]);
         assert_eq!(typescript("    key,"), ["Pool::take"]);
         assert_eq!(typescript("   * How long to wait."), ["Pool"]);
+        assert_eq!(typescript("   * How many."), ["Pool"]);
+        assert_eq!(typescript("   * How old."), ["Pool"]);
+        assert_eq!(typescript("return 1;"), ["Pool::free"]);
         assert_eq!(typescript(" * The most there are."), [""; 0]);
+    }
+
+    #[test]
+    fn a_declaration_over_several_lines() {
+        let rust = "pub fn load<\n    T: Clone,\n>(path: &Path) {\n    read(path);\n}\n";
+        assert_eq!(edited("a.rs", rust, "read(path);", "x"), ["load"]);
+        let typescript =
+            "class Pool {\n  async load<\n    T,\n  >(path: string) {\n    read(path);\n  }\n}\n";
+        assert_eq!(
+            edited("a.ts", typescript, "read(path);", "x"),
+            ["Pool::load"]
+        );
+        // No method, however it looks.
+        let java =
+            "class Pool\n        extends Base {\n    static {\n        read(path);\n    }\n\n    \
+            void load() {\n        go();\n    }\n}\n";
+        assert_eq!(edited("a.java", java, "read(path);", "x"), ["Pool"]);
+        assert_eq!(edited("a.java", java, "go();", "x"), ["Pool::load"]);
+        let java = "class Pool\n{\n    void load()\n    {\n        go();\n    }\n}\n";
+        assert_eq!(edited("a.java", java, "go();", "x"), ["Pool::load"]);
     }
 
     #[test]
@@ -720,7 +804,10 @@ const LIMIT = 3;
             "take"
         );
         assert_eq!(name("<T extends Comparable<T>> T take(T key) {"), "take");
+        assert_eq!(name("async take<T = unknown>(key: string) {"), "take");
+        assert_eq!(name("take<K extends 'a' | \"b\">(key: K) {"), "take");
         assert_eq!(method_name("size = max(1);"), None);
+        assert_eq!(method_name("size = max<T>(1);"), None);
         assert_eq!(method_name("a > b(c)"), Some("b"));
         assert_eq!(method_name("> (c)"), None);
         assert_eq!(self_type("Store where"), "Store");

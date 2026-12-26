@@ -290,6 +290,27 @@ fn a_function_that_found_no_room_has_its_turn_later() {
     assert_eq!(p.before_replacing("self.token = new();", ""), "");
 }
 
+/// What the hook has noted as looked up.
+fn looked_up(p: &Project) -> usize {
+    let files = std::fs::read_dir(p.dir.path()).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.contains(".recalled-")).count()
+}
+
+#[test]
+fn a_function_nothing_is_known_about_is_asked_for_once() {
+    let of_file = [
+        "src/auth.rs is old",
+        "src/auth.rs is new",
+        "src/auth.rs is public",
+    ];
+    let p = Project::new(&of_file);
+    let said = p.before_replacing("find(name)", "look_up(name)");
+    assert_eq!(memories(&said).len(), 3, "{said}");
+    // The file and the function, though the file took all the room.
+    assert_eq!(looked_up(&p), 2);
+}
+
 #[test]
 fn a_graph_in_use_is_asked_again() {
     let p = Project::new(&["`check_login` must not block"]);
@@ -300,6 +321,7 @@ fn a_graph_in_use_is_asked_again() {
     assert_eq!(found["matches"], 0, "{found}");
     assert!(found["symbols_skipped"].is_string(), "{found}");
     assert_eq!(p.before_replacing("find(name)", "look_up(name)"), "");
+    assert_eq!(looked_up(&p), 0);
     drop(other);
 
     assert_eq!(p.axil(&lookup)["symbols_skipped"], Value::Null);

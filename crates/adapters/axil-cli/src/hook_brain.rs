@@ -1960,21 +1960,21 @@ impl HookCtx {
                 let parsed = serde_json::from_str::<Value>(out.trim());
                 // Only a lookup that ran marks them done; a failed one
                 // (say, a busy database) is retried on the next edit. So is
-                // one whose rows found no room behind those of another.
-                let rows = parsed.as_ref().ok().and_then(|v| v["results"].as_array());
-                let rows: Vec<Option<&str>> = rows
-                    .into_iter()
-                    .flatten()
-                    .map(|row| row["symbol"].as_str())
-                    .collect();
-                let had_room = |what| rows.len() < MOST_LINES || rows.contains(&what);
-                if had_room(None) && is_new_file {
-                    let _ = std::fs::write(sentinel(&rel), "");
-                }
-                let was_asked = |v: &Value| v.get("symbols_skipped").is_none();
-                if parsed.as_ref().is_ok_and(was_asked) {
-                    for symbol in symbols.iter().filter(|symbol| had_room(Some(symbol))) {
-                        let _ = std::fs::write(of_symbol(symbol), "");
+                // one whose rows found no room: those about functions come
+                // first, and may leave none for another function or the file.
+                let ran = |v: &&Value| v["symbols_skipped"].is_null();
+                let rows = parsed.as_ref().ok().filter(ran);
+                if let Some(rows) = rows.and_then(|v| v["results"].as_array()) {
+                    let about: Vec<&str> =
+                        rows.iter().filter_map(|row| row["symbol"].as_str()).collect();
+                    let had_room = about.len() < MOST_LINES;
+                    if had_room {
+                        let _ = std::fs::write(sentinel(&rel), "");
+                    }
+                    for symbol in &symbols {
+                        if had_room || about.contains(&symbol.as_str()) {
+                            let _ = std::fs::write(of_symbol(symbol), "");
+                        }
                     }
                 }
                 if let Ok(v) = parsed {
