@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "axil-bundle"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-cache",
  "axil-checkpoint",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "axil-cache"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "chrono",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "axil-checkpoint"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "chrono",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "axil-docs"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "serde",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "axil-fts"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "criterion",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "axil-graph"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "chrono",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "axil-mcp"
-version = "2.2.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "axil-bundle",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "axil-memory"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "chrono",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "axil-ql"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "axil-graph",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "axil-runtime"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "axil-core",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "axil-sync"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-atlas-proto",
  "axil-core",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "axil-timeseries"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "chrono",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "axil-workspace"
-version = "2.1.4"
+version = "3.0.0"
 dependencies = [
  "axil-core",
  "chrono",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "axildb"
-version = "2.3.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "axil-bundle",
