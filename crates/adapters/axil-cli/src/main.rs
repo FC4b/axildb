@@ -7624,11 +7624,15 @@ fn open_with_all_detected(path: &Path) -> Result<Axil> {
 /// doesn't exist yet gets the engines `axil init` creates, except those
 /// `axil.toml` turns off: with the core file alone, everything would be stored
 /// and no search would find it. An existing one is opened as it is, and what
-/// it lacks is said.
+/// it lacks is said. With nothing to store yet (`has_text` false) a new one is
+/// made without loading the embedding model, which may have to be downloaded.
 #[cfg(feature = "indexer")]
-fn open_to_fill(path: &Path) -> Result<Axil> {
+fn open_to_fill(path: &Path, has_text: bool) -> Result<Axil> {
     if !path.exists() {
-        create_engine_stores(path)?;
+        let db = create_engine_stores(path)?;
+        if !has_text {
+            return Ok(db);
+        }
     }
     let db = open_with_all_detected(path)?;
     if let Some(gap) = search_gap(&db, path) {
@@ -7640,7 +7644,7 @@ fn open_to_fill(path: &Path) -> Result<Axil> {
 /// Create the core file at `path` with a store for each engine that
 /// `axil.toml` doesn't turn off.
 #[cfg(feature = "indexer")]
-fn create_engine_stores(path: &Path) -> Result<()> {
+fn create_engine_stores(path: &Path) -> Result<Axil> {
     let config = config_beside(path);
     let enabled = |suffix: &str| !config.is_engine_disabled(suffix);
     #[allow(unused_mut)] // a build without engines attaches none
@@ -7669,8 +7673,7 @@ fn create_engine_stores(path: &Path) -> Result<()> {
             .context("failed to create FTS store")?;
     }
     let _ = &enabled;
-    builder.build().context("failed to create database")?;
-    Ok(())
+    builder.build().context("failed to create database")
 }
 
 /// What keeps text in this database from being found, and how to fix it:
@@ -8877,12 +8880,22 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // --stats is a pure dry-run plan: count files/bytes, no DB, no writes.
             if stats {
                 let candidates = ingest::collect(&options);
-                let prior_state = ingest::read_state(&state_path);
+                // Read-only, and no engine: this only counts.
+                let index = match db_path.exists() {
+                    true => {
+                        let db = Axil::open(&db_path)
+                            .read_only(true)
+                            .build()
+                            .context("failed to open database read-only")?;
+                        Some(ingest::Index::load(&db, &table)?)
+                    }
+                    false => None,
+                };
                 let total_bytes: u64 = candidates.files.iter().map(|(_, s)| s).sum();
                 let already_indexed = candidates
                     .files
                     .iter()
-                    .filter(|(p, _)| prior_state.contains_key(&p.display().to_string()))
+                    .filter(|(p, _)| index.as_ref().is_some_and(|i| i.has(p)))
                     .count();
                 out.print(&json!({
                     "dry_run": true,
@@ -8899,7 +8912,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // Open the database once, with every engine, so that inserts embed
             // and extract entities. A watch loop keeps the same handle.
-            let db = open_to_fill(&db_path)?;
+            let mut candidates = ingest::collect(&options);
+            let db = open_to_fill(&db_path, watch || !candidates.files.is_empty())?;
             let mut index = ingest::Index::load(&db, &table)?;
 
             if watch {
@@ -8913,7 +8927,6 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 ));
                 let mut options = options;
                 loop {
-                    let candidates = ingest::collect(&options);
                     let report = ingest::run_pass(&db, &options, &candidates, &mut index, out)?;
                     // `--force` is for the files as they are now, not for every tick.
                     options.force = false;
@@ -8927,9 +8940,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         ));
                     }
                     std::thread::sleep(interval);
+                    candidates = ingest::collect(&options);
                 }
             } else {
-                let candidates = ingest::collect(&options);
                 let report = ingest::run_pass(&db, &options, &candidates, &mut index, out)?;
                 ingest::print_notes(&report, out);
                 out.print(&report);
