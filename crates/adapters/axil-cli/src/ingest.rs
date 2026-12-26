@@ -501,9 +501,10 @@ pub(crate) fn run_pass(
         }
     }
 
-    // Without a file to store, the database may be open without the embedding
-    // model, and then an update would drop the vectors of a record's pieces.
-    if !removed.is_empty() || (index.orphans && total > 0) {
+    // With nothing to store or prune, the database may be open without the
+    // embedding model, and then an update would drop the vectors of a record's
+    // pieces.
+    if !removed.is_empty() || (index.orphans && (total > 0 || options.prune)) {
         show_again(db, options.table, &removed);
         index.orphans = false;
     }
@@ -871,7 +872,7 @@ mod tests {
         assert!(is_hidden(&a) && is_hidden(&note), "b.md is still there");
 
         // The file that hid them changes, or is pruned.
-        f.write("b.md", "Something else now.\n");
+        f.write("b.md", "Something else altogether now.\n");
         f.run("notes", |_| ());
         assert!(!is_hidden(&a) && !is_hidden(&note) && is_hidden(&old_note));
         hide(&a, &chunk_of("b.md"));
@@ -891,6 +892,16 @@ mod tests {
         hide(&note, &RecordId::new());
         f.run("notes", |_| ());
         assert!(!is_hidden(&a) && is_hidden(&note));
+        // Pruning again finishes it too, when no file matches any more.
+        hide(&a, &RecordId::new());
+        let none: &'static HashSet<String> = Box::leak(Box::default());
+        f.run("notes", |o| o.exts = none);
+        assert!(is_hidden(&a), "the model may not be loaded");
+        f.run("notes", |o| {
+            o.exts = none;
+            o.prune = true;
+        });
+        assert!(!is_hidden(&a));
         assert_eq!(chunk_of("a.md"), a);
     }
 
