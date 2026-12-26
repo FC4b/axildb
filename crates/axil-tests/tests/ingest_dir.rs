@@ -205,8 +205,27 @@ fn test_ingest_creates_a_searchable_database() {
     let empty = dir.path().join("empty");
     fs::create_dir(&empty).unwrap();
     let args = ["--db", db.to_str().unwrap(), "ingest", empty.to_str().unwrap()];
-    let (_, stderr, code) = run_axil(&args);
+    // In a home without a model, and no way to fetch one: neither making the
+    // database nor opening it again asks for it.
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(axil_bin())
+            .args(args)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .output()
+            .expect("failed to execute axil binary");
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        (stderr, output.status.code().unwrap_or(-1))
+    };
+    let (stderr, code) = run(&args);
     assert_eq!(code, 0, "stderr: {stderr}");
+    let (again, code) = run(&args);
+    assert_eq!(code, 0, "stderr: {again}");
+    assert!(!again.contains("can't be searched"), "stderr: {again}");
+    assert!(!home.join(".axil/models").exists(), "stderr: {stderr}{again}");
     for store in ["memory.axil.vec", "memory.axil.fts", "memory.axil.graph"] {
         assert!(db.with_file_name(store).exists(), "{store} is missing");
     }

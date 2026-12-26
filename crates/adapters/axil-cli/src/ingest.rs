@@ -99,18 +99,28 @@ struct Stored {
     index: u64,
     count: u64,
     hash: String,
+    /// Which of several copies recall shows, the greatest: one that isn't
+    /// superseded, then the newest. Ids don't tell: two of the same
+    /// millisecond are in random order.
+    rank: (bool, i64, usize),
 }
 
 /// The chunks a table holds, by the path of their file.
 pub(crate) struct Index {
     files: HashMap<String, Vec<Stored>>,
+    /// Whether a chunk is hidden by a record this table doesn't hold, as an
+    /// interrupted run leaves it; see [`show_again`].
+    orphans: bool,
 }
 
 impl Index {
     /// Read what `table` holds from earlier ingests.
     pub(crate) fn load(db: &Axil, table: &str) -> Result<Self> {
         let mut files: HashMap<String, Vec<Stored>> = HashMap::new();
-        for record in db.list(table)? {
+        let mut orphans = false;
+        let records = db.list(table)?;
+        let ids: HashSet<String> = records.iter().map(|r| r.id.to_string()).collect();
+        for (position, record) in records.into_iter().enumerate() {
             let text = |key: &str| record.data.get(key).and_then(Value::as_str);
             let number = |key: &str| record.data.get(key).and_then(Value::as_u64);
             if text("source") != Some(SOURCE) {
@@ -119,53 +129,49 @@ impl Index {
             let Some(path) = text("abs_path") else {
                 continue;
             };
+            orphans |= text("_superseded_by").is_some_and(|by| !ids.contains(by));
             files.entry(path.to_string()).or_default().push(Stored {
                 index: number("chunk_idx").unwrap_or(0),
                 count: number("chunk_count").unwrap_or(0),
                 hash: text("file_hash").unwrap_or_default().to_string(),
+                rank: (
+                    !axil_core::is_superseded_record(&record),
+                    record.created_at.timestamp_micros(),
+                    position,
+                ),
                 id: record.id,
             });
         }
-        Ok(Self { files })
+        Ok(Self { files, orphans })
     }
 
     /// Whether the content with this hash is stored whole for `path`, and
     /// then the ids that are not part of it: a second copy, or the chunks of
-    /// an earlier version. Of several copies the newest is kept, because
-    /// storing it marked the older ones as superseded, which hides them from
-    /// recall.
+    /// an earlier version. Of several copies the one that recall shows is
+    /// kept: storing it marked the older ones as superseded.
     fn spare(&self, path: &str, hash: &str) -> Option<Vec<RecordId>> {
         let stored = self.files.get(path)?;
-        let mut sets: BTreeMap<u64, HashMap<u64, &RecordId>> = BTreeMap::new();
+        // By chunk count, as `--chunk-bytes` may have changed in between.
+        let mut sets: BTreeMap<u64, HashMap<u64, &Stored>> = BTreeMap::new();
         for chunk in stored.iter().filter(|c| c.hash == hash) {
             let slot = sets
                 .entry(chunk.count)
                 .or_default()
                 .entry(chunk.index)
-                .or_insert(&chunk.id);
-            if chunk.id.to_string() > slot.to_string() {
-                *slot = &chunk.id;
+                .or_insert(chunk);
+            if chunk.rank > slot.rank {
+                *slot = chunk;
             }
         }
-        let newest = |set: &HashMap<u64, &RecordId>| {
-            set.values()
-                .map(|id| id.to_string())
-                .max()
-                .unwrap_or_default()
-        };
-        let kept = sets
+        let kept: Vec<&RecordId> = sets
             .iter()
             .filter(|(count, set)| **count > 0 && (0..**count).all(|i| set.contains_key(&i)))
-            .max_by_key(|(_, set)| newest(set))
-            .map(|(_, set)| {
-                set.values()
-                    .map(|id| id.to_string())
-                    .collect::<HashSet<_>>()
-            })?;
+            .max_by_key(|(_, set)| set.values().map(|c| c.rank).max())
+            .map(|(_, set)| set.values().map(|c| &c.id).collect())?;
         Some(
             stored
                 .iter()
-                .filter(|c| !kept.contains(&c.id.to_string()))
+                .filter(|c| !kept.contains(&&c.id))
                 .map(|c| c.id.clone())
                 .collect(),
         )
@@ -181,39 +187,63 @@ impl Index {
         }
     }
 
-    /// Files under `root` that are stored but no longer exist. A file whose
-    /// state can't be told, such as one on a share that doesn't answer,
-    /// counts as there; so does one this run's `--ext` or `--exclude` leaves
-    /// out.
-    fn gone(&self, root: &Path) -> Vec<String> {
+    /// Files under `root` that are stored but no longer exist under that
+    /// name. A file whose state can't be told, such as one on a share that
+    /// doesn't answer, counts as there; so does one this run's `--ext` or
+    /// `--exclude` leaves out. `emptied` are the files that have no text now.
+    fn gone(&self, root: &Path, emptied: &HashSet<String>) -> Vec<String> {
         let mut gone: Vec<String> = self
             .files
             .keys()
             .filter(|p| {
                 let path = Path::new(p);
-                path.starts_with(root) && matches!(path.try_exists(), Ok(false))
+                match path.canonicalize() {
+                    // Where names ignore case, a file renamed from `Note.md`
+                    // to `note.md` is still found by its old name. The old
+                    // chunks are all there is of it until it is stored under
+                    // the new one.
+                    Ok(real) => {
+                        let name = real.display().to_string();
+                        real != path
+                            && real.starts_with(root)
+                            && name.to_lowercase() == p.to_lowercase()
+                            && (self.whole(&name) || emptied.contains(&name))
+                    }
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound && path.starts_with(root),
+                }
             })
             .cloned()
             .collect();
         gone.sort();
         gone
     }
+
+    /// Whether some version of `path` is stored whole.
+    fn whole(&self, path: &str) -> bool {
+        let stored = self.files.get(path).map_or(&[][..], |s| s);
+        stored.iter().any(|c| self.spare(path, &c.hash).is_some())
+    }
+
+    /// Whether any chunk of `path` is stored.
+    pub(crate) fn has(&self, path: &Path) -> bool {
+        self.files.contains_key(&path.display().to_string())
+    }
 }
 
-/// Seconds since the epoch and size, to tell that a file wasn't touched.
+/// Nanoseconds since the epoch and size, to tell that a file wasn't touched.
 fn stamp(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
-    let secs = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some((secs.as_secs(), meta.len()))
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((u64::try_from(since.as_nanos()).ok()?, meta.len()))
 }
 
 /// The hash the state file remembers for a file with this stamp.
 fn remembered(state: &Map<String, Value>, key: &str, stamp: Option<(u64, u64)>) -> Option<String> {
     let entry = state.get(key)?;
-    let (secs, size) = stamp?;
-    // The size too: an edit within the second of the last run keeps the time.
-    let same = entry.get("mtime").and_then(Value::as_u64) == Some(secs)
+    let (modified, size) = stamp?;
+    // The size too: some file systems keep the time only to a second or two.
+    let same = entry.get("mtime").and_then(Value::as_u64) == Some(modified)
         && entry.get("size").and_then(Value::as_u64) == Some(size);
     let hash = entry.get("hash").and_then(Value::as_str)?;
     same.then(|| hash.to_string())
@@ -227,7 +257,9 @@ pub(crate) fn read_state(path: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn delete_all(db: &Axil, ids: &[RecordId]) -> usize {
+/// Delete `ids`, add them to `removed`, and count those that were there.
+fn delete_all(db: &Axil, ids: &[RecordId], removed: &mut HashSet<String>) -> usize {
+    removed.extend(ids.iter().map(|id| id.to_string()));
     ids.iter()
         .filter(|id| db.delete(id).unwrap_or(false))
         .count()
@@ -236,17 +268,16 @@ fn delete_all(db: &Axil, ids: &[RecordId]) -> usize {
 /// What storing one file came to.
 enum Outcome {
     Stored(Vec<Stored>),
-    /// The first error, and how many chunks had it.
-    Failed(String, usize),
+    /// The error, and the ids to take back: an incomplete file would answer
+    /// from the part that got in.
+    Failed(String, Vec<RecordId>),
 }
 
-/// Store the chunks of one file, all of them or none.
+/// Store the chunks of one file, up to the first that fails.
 fn store_file(db: &Axil, options: &Options, path: &Path, chunks: &[String], hash: &str) -> Outcome {
     let rel = path.strip_prefix(options.root).unwrap_or(path);
     let mut stored: Vec<Stored> = Vec::with_capacity(chunks.len());
-    // Ids of chunks whose insert failed but may still be persisted.
-    let mut failed: Vec<RecordId> = Vec::new();
-    let mut first_error: Option<String> = None;
+    let now = chrono::Utc::now();
     for (index, chunk) in chunks.iter().enumerate() {
         let record = axil_core::Record::new(
             options.table,
@@ -264,7 +295,7 @@ fn store_file(db: &Axil, options: &Options, path: &Path, chunks: &[String], hash
         // can leave a half-indexed copy behind under an id the error doesn't
         // carry. Fixing the id up front lets the retry delete that copy
         // instead of stacking a second one beside it, and lets a final
-        // failure hand the id to the rollback below.
+        // failure hand the id back with the others.
         let id = record.id.clone();
         // One retry: a passing problem (e.g. fetching the embedding model)
         // shouldn't fail a whole file.
@@ -278,22 +309,46 @@ fn store_file(db: &Axil, options: &Options, path: &Path, chunks: &[String], hash
                 index: index as u64,
                 count: chunks.len() as u64,
                 hash: hash.to_string(),
+                rank: (true, now.timestamp_micros(), index),
             }),
             Err(e) => {
-                failed.push(id);
-                first_error.get_or_insert_with(|| format!("chunk {index}: {e}"));
+                let error = format!("chunk {} of {}: {e}", index + 1, chunks.len());
+                let ids = stored.into_iter().map(|c| c.id).chain([id]).collect();
+                return Outcome::Failed(error, ids);
             }
         }
     }
-    match first_error {
-        None => Outcome::Stored(stored),
-        Some(error) => {
-            // An incomplete file would answer from the part that got in.
-            let count = failed.len();
-            failed.extend(stored.into_iter().map(|c| c.id));
-            delete_all(db, &failed);
-            Outcome::Failed(error, count)
+    Outcome::Stored(stored)
+}
+
+/// Let recall find the records again that were hidden by one that is gone.
+///
+/// Each insert hides the older records that look nearly the same: the earlier
+/// version of a chunk, but also the same paragraph in another file. Once the
+/// chunk that hid them is taken back, replaced or pruned, neither would
+/// answer, and the next compaction would delete the hidden one for good.
+/// `removed` are the ids this run deleted. Chunks of files are shown again
+/// whoever deleted the record that hid them, which covers a run that was
+/// interrupted; what else the table holds is left alone.
+fn show_again(db: &Axil, table: &str, removed: &HashSet<String>) {
+    for record in db.list(table).unwrap_or_default() {
+        let text = |key: &str| record.data.get(key).and_then(Value::as_str);
+        let Some(hidden_by) = text("_superseded_by") else {
+            continue;
+        };
+        let is_missing =
+            || RecordId::from_string(hidden_by).is_ok_and(|id| matches!(db.get(&id), Ok(None)));
+        if !removed.contains(hidden_by) && !(text("source") == Some(SOURCE) && is_missing()) {
+            continue;
         }
+        let mut data = record.data;
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("_superseded");
+            fields.remove("_superseded_by");
+        }
+        // The record is written before the index hooks run, so a failing one
+        // doesn't keep it hidden.
+        let _ = db.update(&record.id, data);
     }
 }
 
@@ -314,6 +369,8 @@ pub(crate) fn run_pass(
     let (mut ingested, mut skipped, mut failed) = (0usize, 0usize, 0usize);
     let (mut chunks_written, mut spare_removed) = (0usize, 0usize);
     let mut unreadable: Vec<String> = Vec::new();
+    let mut emptied: HashSet<String> = HashSet::new();
+    let mut removed: HashSet<String> = HashSet::new();
 
     for (n, (path, _)) in candidates.files.iter().enumerate() {
         let key = path.display().to_string();
@@ -341,7 +398,7 @@ pub(crate) fn run_pass(
 
         if !options.force {
             if let Some(spare) = index.spare(&key, &hash) {
-                spare_removed += delete_all(db, &spare);
+                spare_removed += delete_all(db, &spare, &mut removed);
                 index.forget(&key, &spare);
                 let ids = index.files.get(&key).map(|s| ids_in_order(s));
                 state.insert(key, state_entry(&hash, now, &ids.unwrap_or_default()));
@@ -367,38 +424,43 @@ pub(crate) fn run_pass(
         };
         let hash = axil_indexer::indexer::hash_content(&content);
 
-        // The new chunks replace every earlier one of this path.
+        // The new chunks replace every earlier one of this path. Those go
+        // last: until the new ones are all stored, the file answers with its
+        // old text, and what an interruption leaves is sorted out by the next
+        // run.
         let prior: Vec<RecordId> = index
             .files
             .get(&key)
             .map(|s| s.iter().map(|c| c.id.clone()).collect())
             .unwrap_or_default();
-        let replaced = delete_all(db, &prior);
-        index.forget(&key, &prior);
-        if content.trim().is_empty() {
-            state.remove(&key);
-            skipped += 1;
-            continue;
-        }
-
-        let chunks = chunk_text(&content, options.chunk_bytes);
-        match store_file(db, options, path, &chunks, &hash) {
-            Outcome::Failed(error, count) => {
+        let chunks = match content.trim() {
+            "" => Vec::new(),
+            _ => chunk_text(&content, options.chunk_bytes),
+        };
+        let stored = match store_file(db, options, path, &chunks, &hash) {
+            Outcome::Stored(stored) => stored,
+            Outcome::Failed(error, ids) => {
+                delete_all(db, &ids, &mut removed);
                 failed += 1;
                 state.remove(&key);
                 out.status(&format!(
-                    "[ingest] {} FAILED ({count}/{} chunks): {error} — will retry on the next run",
+                    "[ingest] {} FAILED at {error} — will retry on the next run",
                     rel.display(),
-                    chunks.len(),
                 ));
                 continue;
             }
-            Outcome::Stored(stored) => {
-                chunks_written += stored.len();
-                state.insert(key.clone(), state_entry(&hash, now, &ids_in_order(&stored)));
-                index.files.insert(key, stored);
-            }
+        };
+        let replaced = delete_all(db, &prior, &mut removed);
+        index.forget(&key, &prior);
+        if stored.is_empty() {
+            state.remove(&key);
+            emptied.insert(key);
+            skipped += 1;
+            continue;
         }
+        chunks_written += stored.len();
+        state.insert(key.clone(), state_entry(&hash, now, &ids_in_order(&stored)));
+        index.files.insert(key, stored);
         ingested += 1;
         if replaced > 0 {
             out.status(&format!(
@@ -419,14 +481,14 @@ pub(crate) fn run_pass(
         }
     }
 
-    let gone = index.gone(options.root);
+    let gone = index.gone(options.root, &emptied);
     let gone_records: usize = gone.iter().map(|p| index.files[p].len()).sum();
     let mut pruned = 0usize;
     if options.prune && !gone.is_empty() {
         if candidates.any_file {
             for path in &gone {
                 let ids: Vec<RecordId> = index.files[path].iter().map(|c| c.id.clone()).collect();
-                pruned += delete_all(db, &ids);
+                pruned += delete_all(db, &ids, &mut removed);
                 index.forget(path, &ids);
                 state.remove(path);
             }
@@ -437,6 +499,14 @@ pub(crate) fn run_pass(
                  is the drive connected?",
             );
         }
+    }
+
+    // With nothing to store or prune, the database may be open without the
+    // embedding model, and then an update would drop the vectors of a record's
+    // pieces.
+    if !removed.is_empty() || (index.orphans && (total > 0 || options.prune)) {
+        show_again(db, options.table, &removed);
+        index.orphans = false;
     }
 
     std::fs::write(options.state_path, serde_json::to_string_pretty(&state)?)?;
@@ -522,7 +592,7 @@ fn ids_in_order(stored: &[Stored]) -> Vec<String> {
 fn state_entry(hash: &str, stamp: Option<(u64, u64)>, ids: &[String]) -> Value {
     json!({
         "hash": hash,
-        "mtime": stamp.map(|(secs, _)| secs),
+        "mtime": stamp.map(|(modified, _)| modified),
         "size": stamp.map(|(_, size)| size),
         "chunks": ids.len(),
         "record_ids": ids,
@@ -606,7 +676,7 @@ mod tests {
     /// shape of a passing auto-embed error, which `Axil::insert` reports only
     /// after the record is already persisted.
     struct FlakyIndex {
-        failures: AtomicUsize,
+        failures: std::sync::Arc<AtomicUsize>,
     }
 
     impl Engine for FlakyIndex {
@@ -655,6 +725,7 @@ mod tests {
         _dir: tempfile::TempDir,
         root: PathBuf,
         state: PathBuf,
+        failures: std::sync::Arc<AtomicUsize>,
         db: Axil,
     }
 
@@ -664,15 +735,17 @@ mod tests {
             let base = dir.path().canonicalize().unwrap();
             let root = base.join("docs");
             std::fs::create_dir(&root).unwrap();
+            let failures = std::sync::Arc::new(AtomicUsize::new(failures));
             let db = Axil::open(base.join("memory.axil"))
                 .with_vector_index(Box::new(FlakyIndex {
-                    failures: AtomicUsize::new(failures),
+                    failures: failures.clone(),
                 }))
                 .build()
                 .unwrap();
             Self {
                 root,
                 state: base.join("ingest.state.json"),
+                failures,
                 db,
                 _dir: dir,
             }
@@ -751,6 +824,164 @@ mod tests {
         assert!(f.ids("notes").is_empty());
         // The next run stores it.
         assert_eq!(f.run("notes", |_| ())["files_ingested"], 1);
+        assert_eq!(f.ids("notes").len(), 1);
+    }
+
+    #[test]
+    fn a_file_that_fails_to_store_keeps_its_old_text() {
+        let f = Fixture::new(0);
+        f.write("a.md", TWO_CHUNKS);
+        f.run("notes", |_| ());
+        let before = f.ids("notes");
+        f.write("a.md", "Another text altogether.\n");
+        f.failures.store(2, Ordering::SeqCst);
+        assert_eq!(f.run("notes", |_| ())["files_failed"], 1);
+        assert_eq!(f.ids("notes"), before);
+        assert_eq!(f.run("notes", |_| ())["files_ingested"], 1);
+        assert_eq!(f.ids("notes").len(), 1);
+    }
+
+    #[test]
+    fn what_a_deleted_chunk_hid_is_shown_again() {
+        let f = Fixture::new(0);
+        let hide = |id: &RecordId, by: &RecordId| {
+            let mut data = f.db.get(id).unwrap().unwrap().data;
+            data["_superseded"] = json!(true);
+            data["_superseded_by"] = json!(by.to_string());
+            f.db.update(id, data).unwrap();
+        };
+        let is_hidden =
+            |id: &RecordId| axil_core::is_superseded_record(&f.db.get(id).unwrap().unwrap());
+        let chunk_of = |name: &str| {
+            let path = json!(f.root.join(name).display().to_string());
+            let mut all = f.db.list("notes").unwrap();
+            all.retain(|r| r.data["abs_path"] == path);
+            all.remove(0).id
+        };
+        let own = |text: &str| f.db.insert("notes", json!({"content": text})).unwrap().id;
+        f.write("a.md", "The same paragraph.\n");
+        f.write("b.md", "The same paragraph!\n");
+        f.run("notes", |_| ());
+        let (a, b) = (chunk_of("a.md"), chunk_of("b.md"));
+        let (note, old_note, kept_note) = (own("a note"), own("an old one"), own("the later one"));
+        // As the inserts would have marked them.
+        hide(&a, &b);
+        hide(&note, &b);
+        hide(&old_note, &kept_note);
+        f.run("notes", |_| ());
+        assert!(is_hidden(&a) && is_hidden(&note), "b.md is still there");
+
+        // The file that hid them changes, or is pruned.
+        f.write("b.md", "Something else altogether now.\n");
+        f.run("notes", |_| ());
+        assert!(!is_hidden(&a) && !is_hidden(&note) && is_hidden(&old_note));
+        hide(&a, &chunk_of("b.md"));
+        std::fs::remove_file(f.root.join("b.md")).unwrap();
+        f.run("notes", |o| o.prune = true);
+        assert!(!is_hidden(&a) && is_hidden(&old_note));
+
+        // An interrupted run left one chunk of a finer cut, which hid the
+        // whole one; and another was interrupted after deleting such a chunk.
+        let mut part = f.db.get(&a).unwrap().unwrap().data;
+        part["chunk_count"] = json!(2);
+        hide(&a, &f.db.insert("notes", part).unwrap().id);
+        assert_eq!(f.run("notes", |_| ())["duplicates_removed"], 1);
+        assert!(!is_hidden(&a));
+        hide(&a, &RecordId::new());
+        // What hid a record that is not from a file is not known here.
+        hide(&note, &RecordId::new());
+        f.run("notes", |_| ());
+        assert!(!is_hidden(&a) && is_hidden(&note));
+        // Pruning again finishes it too, when no file matches any more.
+        hide(&a, &RecordId::new());
+        let none: &'static HashSet<String> = Box::leak(Box::default());
+        f.run("notes", |o| o.exts = none);
+        assert!(is_hidden(&a), "the model may not be loaded");
+        f.run("notes", |o| {
+            o.exts = none;
+            o.prune = true;
+        });
+        assert!(!is_hidden(&a));
+        assert_eq!(chunk_of("a.md"), a);
+    }
+
+    #[test]
+    fn of_two_copies_the_one_recall_shows_stays() {
+        let stored = |shown: bool, at: i64, position: usize| Stored {
+            id: RecordId::new(),
+            index: 0,
+            count: 1,
+            hash: "h".into(),
+            rank: (shown, at, position),
+        };
+        // The one that isn't superseded, then the newer, then the later in
+        // the table; never the one with the greater id.
+        for pair in [
+            [stored(true, 1, 0), stored(false, 1, 1)],
+            [stored(true, 2, 0), stored(true, 1, 1)],
+            [stored(true, 1, 1), stored(true, 1, 0)],
+        ] {
+            let (keep, drop) = (pair[0].id.clone(), pair[1].id.clone());
+            let swapped = |mut pair: [Stored; 2]| {
+                pair.swap(0, 1);
+                pair
+            };
+            let files = HashMap::from([("p".to_string(), Vec::from(swapped(pair)))]);
+            let index = Index {
+                files,
+                orphans: false,
+            };
+            assert_eq!(index.spare("p", "h"), Some(vec![drop]));
+            assert!(index.files["p"].iter().any(|c| c.id == keep));
+        }
+    }
+
+    /// Only where names ignore case, as on Windows, is the old name still
+    /// found. Elsewhere it is simply gone.
+    #[test]
+    fn a_file_renamed_in_case_only_leaves_its_old_name() {
+        let f = Fixture::new(0);
+        f.write("Note.md", TWO_CHUNKS);
+        f.run("notes", |_| ());
+        std::fs::rename(f.root.join("Note.md"), f.root.join("note.md")).unwrap();
+        let report = f.run("notes", |o| o.prune = true);
+        assert_eq!(
+            (&report["files_gone"], &report["gone"]),
+            (&json!(1), &json!(["Note.md"]))
+        );
+        assert_eq!(f.ids("notes").len(), 2);
+    }
+
+    /// The old chunks of such a file stay until it is stored under its new
+    /// name: not while this run leaves it out, nor when storing it fails.
+    #[test]
+    fn a_file_renamed_in_case_only_keeps_its_text_until_stored_again() {
+        let f = Fixture::new(0);
+        f.write("Note.md", TWO_CHUNKS);
+        f.write("b.txt", "Lunch is paid.\n");
+        f.run("notes", |_| ());
+        std::fs::rename(f.root.join("Note.md"), f.root.join("note.md")).unwrap();
+        if !f.root.join("Note.md").exists() {
+            return; // names differ by case here, so it is like any other rename
+        }
+        let before = f.ids("notes");
+        let only_txt: HashSet<String> = ["txt".to_string()].into();
+        let exts: &'static HashSet<String> = Box::leak(Box::new(only_txt));
+        let report = f.run("notes", |o| {
+            o.exts = exts;
+            o.prune = true;
+        });
+        assert_eq!(report["files_gone"], 0, "report: {report}");
+        f.failures.store(2, Ordering::SeqCst);
+        let report = f.run("notes", |o| o.prune = true);
+        assert_eq!(
+            (&report["files_failed"], &report["records_pruned"]),
+            (&json!(1), &json!(0))
+        );
+        assert_eq!(f.ids("notes"), before);
+        // Emptied, it has no text under either name.
+        f.write("note.md", "");
+        assert_eq!(f.run("notes", |o| o.prune = true)["records_pruned"], 2);
         assert_eq!(f.ids("notes").len(), 1);
     }
 
