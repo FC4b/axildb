@@ -2423,7 +2423,7 @@ mod tests {
                 let server = start(&db_path);
                 let run = served(send(&server, args, &cwd(), c.stdin));
                 stop(server);
-                run
+                parity::as_if_closed(c, run)
             },
             |c, args| one_shot_at(args, c.stdin, &cwd(), None),
         );
@@ -2471,7 +2471,7 @@ mod tests {
                         stdout,
                         stderr,
                         ..
-                    } => (stdout, stderr, exit),
+                    } => parity::as_if_closed(c, (stdout, stderr, exit)),
                     other => panic!("{}: not served: {other:?}", c.name),
                 }
             },

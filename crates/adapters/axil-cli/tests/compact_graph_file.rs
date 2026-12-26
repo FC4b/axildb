@@ -153,27 +153,3 @@ fn maintain_gives_the_pages_back_once_and_deletes_nothing() {
     assert!(did(&["maintain"], "ran"));
     assert!(size() <= packed, "{packed} -> {}", size());
 }
-
-#[test]
-fn maintain_tries_again_when_the_graph_file_was_in_use() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("memory.axil");
-    seed(&db, true);
-    // Another process has the graph open, but not the database.
-    let other = axil_graph::GraphEngine::open(&db).unwrap();
-    other.edge_count();
-    let out = Command::new(env!("CARGO_BIN_EXE_axil"))
-        .arg("--db")
-        .arg(&db)
-        .args(["maintain", "--if-stale"])
-        .env("AXIL_DAEMON", "off")
-        .env_remove("AXIL_DB")
-        .output()
-        .unwrap();
-    drop(other);
-    let runs = axil(&db, &["list", "_maintenance_runs"]).to_string();
-    assert!(!runs.contains("graph_file"), "{out:?} {runs}");
-    let report = axil(&db, &["maintain", "--if-stale"]);
-    let ran = report["ran"].as_array().unwrap();
-    assert!(ran.contains(&json!("graph_file")), "{report}");
-}

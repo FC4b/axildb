@@ -85,7 +85,7 @@ struct Added {
 /// one, change in the file: `name`, or `Type::name` for a method. In the order
 /// of the file, for functions in functions the inner one first. A type is only
 /// named if it is changed outside of its functions. Empty if the language isn't
-/// known, or if nothing is replaced that the file has.
+/// known, or if what is replaced isn't in the file, or in more than one place.
 ///
 /// `source` is the file as it is before the edits.
 pub fn edited_symbols(path: &str, source: &str, edits: &[(String, String)]) -> Vec<String> {
@@ -164,6 +164,10 @@ pub fn edited_symbols(path: &str, source: &str, edits: &[(String, String)]) -> V
         if is_edited {
             found.add(&open, usize::MAX);
         }
+        // Unlike `}) {`, which goes on.
+        if text.trim_end_matches(';') == "}" {
+            open.retain(|scope| scope.indent < indent);
+        }
     }
     found.names.truncate(MOST_SYMBOLS);
     found.names
@@ -226,7 +230,12 @@ fn place(language: Language, source: &str, old: &str, new: &str) -> Option<Place
     if old.trim().is_empty() {
         return None;
     }
-    let first = source[..source.find(old)?].matches('\n').count();
+    let at = source.find(old)?;
+    if source.rfind(old) != Some(at) {
+        // It doesn't say which of them.
+        return None;
+    }
+    let first = source[..at].matches('\n').count();
     let old: Vec<&str> = old.split('\n').collect();
     let new: Vec<&str> = new.split('\n').collect();
     let before = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
@@ -392,7 +401,8 @@ fn self_type(rest: &str) -> &str {
         false => rest,
     };
     let rest = rest.split('{').next().unwrap_or(rest);
-    let rest = rest.split(" where ").next().unwrap_or(rest);
+    let rest = rest.split(" where ").next().unwrap_or(rest).trim();
+    let rest = rest.strip_suffix(" where").unwrap_or(rest);
     let rest = rest.rsplit(" for ").next().unwrap_or(rest);
     base_name(rest.trim())
 }
@@ -406,8 +416,18 @@ fn method_name(text: &str) -> Option<&str> {
     }
     // Type parameters after the name, not those of the type before it.
     let mut head = head.trim_end();
-    while head.ends_with('>') {
-        head = head[..head.rfind('<')?].trim_end();
+    let mut depth = 0;
+    while head.ends_with('>') || depth > 0 {
+        let bracket = head.rfind(['<', '>'])?;
+        depth += if head[bracket..].starts_with('>') {
+            1
+        } else {
+            -1
+        };
+        head = &head[..bracket];
+        if depth == 0 {
+            head = head.trim_end();
+        }
     }
     let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
     let name = &head[head.trim_end_matches(is_part).len()..];
@@ -647,6 +667,85 @@ public final class Pool<T> {
         assert_eq!(java("    @Override"), ["Pool::take"]);
         assert_eq!(java("this.size = size;"), ["Pool::Pool"]);
         assert_eq!(java("new HashMap<>()"), ["Pool"]);
+    }
+
+    #[test]
+    fn what_is_in_two_places_is_in_neither() {
+        let source = "fn one() {\n    save();\n}\n\nfn two() {\n    save();\n}\n";
+        assert_eq!(edited("a.rs", source, "save();", "keep();"), [""; 0]);
+        let more = "fn two() {\n    save();";
+        assert_eq!(
+            edited("a.rs", source, more, "fn two() {\n    keep();"),
+            ["two"]
+        );
+    }
+
+    #[test]
+    fn a_function_ends_at_its_bracket() {
+        let source = "\
+class Pool {
+  take({
+    key,
+  }) {
+    return key;
+  }
+
+  /*
+   * How long to wait.
+   */
+  timeout = 5000;
+}
+
+/*
+ * The most there are.
+ */
+const LIMIT = 3;
+";
+        let typescript = |old: &str| edited("src/pool.ts", source, old, "x");
+        assert_eq!(typescript("return key;"), ["Pool::take"]);
+        assert_eq!(typescript("    key,"), ["Pool::take"]);
+        assert_eq!(typescript("   * How long to wait."), ["Pool"]);
+        assert_eq!(typescript(" * The most there are."), [""; 0]);
+    }
+
+    #[test]
+    fn declarations_with_much_around_the_name() {
+        let name = |text| method_name(text).unwrap();
+        assert_eq!(
+            name("take<K extends Map<string, Set<T>>>(key: K) {"),
+            "take"
+        );
+        assert_eq!(
+            name("static Map<String, List<T>> take(String key) {"),
+            "take"
+        );
+        assert_eq!(name("<T extends Comparable<T>> T take(T key) {"), "take");
+        assert_eq!(method_name("size = max(1);"), None);
+        assert_eq!(method_name("a > b(c)"), Some("b"));
+        assert_eq!(method_name("> (c)"), None);
+        assert_eq!(self_type("Store where"), "Store");
+        assert_eq!(self_type("Store {"), "Store");
+        assert_eq!(
+            self_type("<'a, T: Fn(u8) -> u8> From<Map<K, V>> for a::Store<'a, T> where"),
+            "Store"
+        );
+        assert_eq!(self_type("<T: Into<U>,"), "");
+    }
+
+    #[test]
+    fn odd_text_does_no_harm() {
+        let source =
+            "fn é() {\n\tß\n}\n}\n)\n\u{3000}ü\nimpl\nimpl<\npub(\nextern \"\nfunc (\n<>(\n>(\n";
+        for path in ["a.rs", "a.py", "a.ts", "a.go", "a.java", "a.", "."] {
+            for line in source.lines().chain(["", "\n", "\r\n", source]) {
+                for new in ["", "ß", "\n", "\n\n    é\n", source] {
+                    edited(path, source, line, new);
+                    edited(path, &source.replace('\n', "\r\n"), line, new);
+                    edited(path, line, line, new);
+                }
+            }
+        }
+        assert_eq!(edited("a.rs", source, "\tß", "x"), ["é"]);
     }
 
     #[test]

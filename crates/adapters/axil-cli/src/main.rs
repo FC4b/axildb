@@ -4295,11 +4295,12 @@ fn symbol_pass(
         }
         let name = symbol.rsplit("::").next().unwrap_or(symbol);
         for (_, record) in memories_about(db, &only.id)? {
-            let mut hit = file_hit(&record, "symbol");
-            let start = hit["summary"].as_str().unwrap_or_default().chars();
-            let start: String = start.take(EARLY).collect();
+            // What the names of a memory are taken from.
+            let text = axil_core::util::record_text(&record);
+            let start: String = text.chars().take(EARLY).collect();
             let is_about_it = record.table != "commits" && has_word(&start, name);
             if is_about_it && found.iter().all(|(known, _)| *known != record.id) {
+                let mut hit = file_hit(&record, "symbol");
                 hit["symbol"] = json!(symbol);
                 found.push((record.id, hit));
             }
@@ -4309,6 +4310,20 @@ fn symbol_pass(
     found.sort_by(|(a, _), (b, _)| b.cmp(a));
     found.truncate(limit);
     Ok(found.into_iter().map(|(_, hit)| hit).collect())
+}
+
+/// Why the graph can't be asked although there is one: another process has its
+/// file open. A command that only reads goes on without it.
+#[cfg(feature = "scip")]
+fn graph_out_of_reach(db: &axil_core::Axil, path: &Path) -> Option<String> {
+    if db.has_graph_index() || !axil_core::companion_path(path, ".graph").exists() {
+        return None;
+    }
+    let config = path
+        .parent()
+        .and_then(|dir| axil_core::load_config_from(dir).ok());
+    let is_off = config.is_some_and(|config| config.is_engine_disabled("graph"));
+    (!is_off).then(|| "the graph is in use by another process".to_string())
 }
 
 /// Whether `text` has `word` in it, not only as a part of a longer one.
@@ -7559,6 +7574,37 @@ fn compact_graph_file(path: &Path) -> Option<serde_json::Value> {
     }
 }
 
+/// Do the same for `axil maintain`. `false` if another process has the file
+/// open, so that it was not even looked at.
+#[cfg(feature = "graph")]
+fn pack_graph_file(path: &Path) -> Result<bool> {
+    let report = compact_graph_file(path).unwrap_or_default();
+    if let Some(error) = report["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    let is_in_use = report["skipped"].is_string() && report["in_use_bytes"].is_null();
+    Ok(!is_in_use)
+}
+
+#[cfg(all(test, feature = "graph"))]
+mod pack_graph_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_in_use_is_left_for_the_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.axil");
+        // Nothing there is nothing to do.
+        assert!(pack_graph_file(&path).unwrap());
+        let other = axil_graph::GraphEngine::open(&path).unwrap();
+        // It opens the file when it is first asked something.
+        assert_eq!(other.edge_count(), 0);
+        assert!(!pack_graph_file(&path).unwrap());
+        drop(other);
+        assert!(pack_graph_file(&path).unwrap());
+    }
+}
+
 /// Open a database with all detected plugins.
 fn open_with_all_detected(path: &Path) -> Result<Axil> {
     let builder = attach_detected_engines(Axil::open(path))?;
@@ -10376,7 +10422,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 cli_io::hot_db(&db_path, &needs, || open_waiting_for_writer(open))
             };
             #[cfg(feature = "graph")]
-            let has_graph_file = axil_core::companion_path(&db_path, ".graph").exists();
+            let has_graph_file = db.has_graph_index();
 
             // Embedding ahead for recall — additive. It lets go of the database,
             // so what needs it open comes before.
@@ -10420,22 +10466,20 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     skipped.push("graph_file");
                 } else if dry_run {
                     ran.push("graph_file");
-                } else if let Some(report) = compact_graph_file(&db_path) {
-                    let busy = report["skipped"].is_string() && report["in_use_bytes"].is_null();
-                    if let Some(error) = report.get("error") {
-                        errors.push(json!({"task": "graph_file", "error": error}));
-                    } else if busy {
+                } else {
+                    let packed = pack_graph_file(&db_path).and_then(|is_done| {
+                        if is_done {
+                            let db = reopen(&|| open_with_all_detected(&db_path))?;
+                            mark(&db, "graph_file");
+                        }
+                        Ok(is_done)
+                    });
+                    match packed {
+                        Ok(true) => ran.push("graph_file"),
                         // Tried again next time, not when it is due again.
-                        skipped.push("graph_file");
-                    } else {
-                        match reopen(&|| open_with_all_detected(&db_path)) {
-                            Ok(db) => {
-                                mark(&db, "graph_file");
-                                ran.push("graph_file");
-                            }
-                            Err(e) => {
-                                errors.push(json!({"task": "graph_file", "error": e.to_string()}))
-                            }
+                        Ok(false) => skipped.push("graph_file"),
+                        Err(e) => {
+                            errors.push(json!({"task": "graph_file", "error": e.to_string()}))
                         }
                     }
                 }
@@ -14498,7 +14542,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     anyhow::bail!("ingest failed for every file:\n  {}", errs.join("\n  "));
                 }
                 let all_ok = ok_count == reports.len();
-                let left = reports.last().and_then(|r| r["unrecorded_edges"].as_u64());
+                let mut left = reports.iter().rev();
+                let left = left.find_map(|r| r["unrecorded_edges"].as_u64());
                 if let Some(left @ 1..) = left {
                     errln!(
                         "axil ingest-scip: {left} edges from before edges recorded their project \
@@ -16507,18 +16552,33 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // What is about to change, before all that the file is about.
             #[cfg(feature = "scip")]
-            let about_symbols = symbol_pass(&db, &file_rows, &symbols, top_k).unwrap_or_default();
+            let about_symbols = match graph_out_of_reach(&db, &db_path) {
+                Some(why) if !symbols.is_empty() => Err(why),
+                _ => symbol_pass(&db, &file_rows, &symbols, top_k).map_err(|e| e.to_string()),
+            };
             #[cfg(not(feature = "scip"))]
-            let about_symbols: Vec<Value> = {
+            let about_symbols = {
                 let _ = symbols;
-                Vec::new()
+                Ok::<Vec<Value>, String>(Vec::new())
+            };
+            // Not the same as knowing nothing about them: a hook asks again.
+            let (about_symbols, symbols_skipped) = match about_symbols {
+                Ok(found) => (found, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
+            let print = |hits: Vec<Value>| {
+                let mut result = json!({
+                    "file": file,
+                    "matches": hits.len(),
+                    "results": hits,
+                });
+                if let Some(why) = &symbols_skipped {
+                    result["symbols_skipped"] = json!(why);
+                }
+                out.print(&result);
             };
             if only_symbols {
-                out.print(&json!({
-                    "file": file,
-                    "matches": about_symbols.len(),
-                    "results": about_symbols,
-                }));
+                print(about_symbols);
                 return Ok(EXIT_OK);
             }
 
@@ -16704,12 +16764,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             hits.truncate(top_k);
-
-            out.print(&json!({
-                "file": file,
-                "matches": hits.len(),
-                "results": hits,
-            }));
+            print(hits);
             Ok(EXIT_OK)
         }
 

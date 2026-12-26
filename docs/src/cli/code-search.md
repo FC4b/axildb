@@ -199,7 +199,8 @@ axil recall-for-file src/auth.rs --symbol Session::renew --only-symbols
 
 A memory is about a `--symbol` if it names it within its first 200 characters
 and isn't a commit. That needs an ingested SCIP index, as it goes by the same
-links as [`recall-for-entity`](#recall-for-entity).
+links as [`recall-for-entity`](#recall-for-entity). The output has
+`symbols_skipped` with the reason if the graph could not be asked.
 
 The pre-edit hook passes the functions the edit is in, for Rust, Python,
 TypeScript/JavaScript, Go and Java. It reads them off the file itself, so the
@@ -243,7 +244,7 @@ does the same for memories stored since the last ingest. Names are taken from
 the first text field of a record, such as `summary`.
 
 Several symbols can have the name you ask for. The result then has the
-likeliest one as `resolved_id` and the others under `candidates`; use
+likeliest one as `canonical_id` and the others under `candidates`; use
 `Type::name` or a canonical id to pick another. Memories that another one
 replaced or that have expired are left out.
 

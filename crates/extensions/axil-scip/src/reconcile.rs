@@ -302,7 +302,7 @@ fn compare_all(
             ends.drop(edge, &mut changes.outdated);
         }
     })?;
-    ends.settle(db, &mut changes.outdated)?;
+    changes.unrecorded -= ends.settle(db, &mut changes.outdated)?;
     changes.rows = nodes.leftovers(&ends.linked, &ends.unlinked, &ends.undefined);
     Ok(())
 }
@@ -337,10 +337,11 @@ impl Ends {
 
     /// Look up the rows that were not known. An edge from an index that ends
     /// at a row that is gone goes too: it is what an interrupted cleanup
-    /// leaves.
-    fn settle(&mut self, db: &Axil, outdated: &mut Vec<RecordId>) -> Result<()> {
+    /// leaves. Returns how many of those didn't tell their project.
+    fn settle(&mut self, db: &Axil, outdated: &mut Vec<RecordId>) -> Result<usize> {
+        let mut unrecorded = 0;
         if self.unsettled.is_empty() {
-            return Ok(());
+            return Ok(unrecorded);
         }
         // Read once: it can be every edge of a large project.
         let records: HashSet<RecordId> = db.storage().all_record_ids()?.into_iter().collect();
@@ -348,10 +349,11 @@ impl Ends {
             if records.contains(&edge.from) && records.contains(&edge.to) {
                 self.linked.extend([edge.from, edge.to]);
             } else {
+                unrecorded += usize::from(matches!(Origin::of(&edge), Origin::SomeIndex));
                 self.drop(edge, outdated);
             }
         }
-        Ok(())
+        Ok(unrecorded)
     }
 }
 

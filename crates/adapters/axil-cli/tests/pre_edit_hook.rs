@@ -237,3 +237,94 @@ fn a_memory_that_only_mentions_the_function_is_left_out() {
     // Not one of this file's.
     assert_eq!(look("check_logout")["matches"], 0);
 }
+
+/// From inside `Session::renew_token` to inside `check_login`.
+const TWO_FUNCTIONS: &str = "\
+        self.token = new();
+    }
+}
+
+fn check_login(name: &str) -> bool {
+    let user = find(name);";
+
+const RENEWED: &str = "`renew_token` runs once an hour";
+
+const ABOUT_LOGIN: [&str; 3] = [
+    "`check_login` must not block",
+    "`check_login` takes a name, not an id",
+    "`check_login` is tried three times",
+];
+
+fn are_about_login(said: &str) -> bool {
+    let known = memories(said);
+    known.len() == 3 && known.iter().all(|line| line.contains("about check_login"))
+}
+
+#[test]
+fn a_file_that_found_no_room_has_its_turn_later() {
+    let p = Project::new(&[&["src/auth.rs is public"][..], &ABOUT_LOGIN].concat());
+    let said = p.before_replacing("find(name)", "look_up(name)");
+    assert!(are_about_login(&said), "{said}");
+    let said = p.before_replacing("find(name)", "look_up(name)");
+    assert_eq!(memories(&said), ["[decisions] src/auth.rs is public"]);
+    assert_eq!(p.before_replacing("find(name)", "look_up(name)"), "");
+}
+
+#[test]
+fn a_function_that_found_no_room_has_its_turn_later() {
+    let of_file = [
+        "src/auth.rs is old",
+        "src/auth.rs is new",
+        "src/auth.rs is public",
+    ];
+    let p = Project::new(&[&of_file[..], &[RENEWED], &ABOUT_LOGIN].concat());
+    let said = p.before("Write", json!({"content": "// Gone"}));
+    assert!(memories(&said)
+        .iter()
+        .all(|line| line.contains("src/auth.rs")));
+    let said = p.before_replacing(TWO_FUNCTIONS, "");
+    assert!(are_about_login(&said), "{said}");
+    let said = p.before_replacing("self.token = new();", "");
+    let renewed = format!("[decisions about Session::renew_token] {RENEWED}");
+    assert_eq!(memories(&said), [renewed]);
+    assert_eq!(p.before_replacing("self.token = new();", ""), "");
+}
+
+#[test]
+fn a_graph_in_use_is_asked_again() {
+    let p = Project::new(&["`check_login` must not block"]);
+    let lookup = ["recall-for-file", "src/auth.rs", "--symbol", "check_login"];
+    let other = axil_graph::GraphEngine::open(p.db()).unwrap();
+    assert!(other.edge_count() > 0);
+    let found = p.axil(&lookup);
+    assert_eq!(found["matches"], 0, "{found}");
+    assert!(found["symbols_skipped"].is_string(), "{found}");
+    assert_eq!(p.before_replacing("find(name)", "look_up(name)"), "");
+    drop(other);
+
+    assert_eq!(p.axil(&lookup)["symbols_skipped"], Value::Null);
+    let said = p.before_replacing("find(name)", "look_up(name)");
+    let about_it = "[decisions about check_login] `check_login` must not block";
+    assert_eq!(memories(&said), [about_it]);
+}
+
+#[test]
+fn a_memory_need_not_have_a_summary() {
+    let p = Project::new(&[]);
+    p.axil(&[
+        "store",
+        "rules",
+        r#"{"rule": "Never call `check_login` in a transaction"}"#,
+    ]);
+    p.axil(&["store", "notes", r#"{"content": "`check_login` is slow"}"#]);
+    p.axil(&["maintain", "--if-stale"]);
+    let lookup = [
+        "recall-for-file",
+        "src/auth.rs",
+        "--only-symbols",
+        "--symbol",
+        "check_login",
+    ];
+    let found = p.axil(&lookup);
+    assert_eq!(found["matches"], 2, "{found}");
+}

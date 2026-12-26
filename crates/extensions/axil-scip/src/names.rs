@@ -212,7 +212,8 @@ impl<'r> Symbol<'r> {
 }
 
 fn is_test_file(path: &str) -> bool {
-    let mut parts = path.rsplit('/');
+    // Older versions stored paths as Windows has them.
+    let mut parts = path.rsplit(['/', '\\']);
     let file = parts.next().unwrap_or(path);
     let stem = file.split('.').next().unwrap_or(file);
     let is_test_dir = |dir| matches!(dir, "tests" | "test" | "__tests__" | "benches" | "examples");
@@ -313,7 +314,11 @@ impl<'r> SymbolNames<'r> {
             files: HashMap::new(),
         };
         for symbol in entities.iter().filter_map(Symbol::of) {
-            let file = symbol.file.rsplit('/').next().unwrap_or(symbol.file);
+            let file = symbol
+                .file
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(symbol.file);
             let stem = file.split('.').next().unwrap_or(file);
             symbols.files.entry(stem).or_default().insert(symbol.file);
             let named = symbols.by_name.entry(symbol.last().name).or_default();

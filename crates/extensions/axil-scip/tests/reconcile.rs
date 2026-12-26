@@ -1020,6 +1020,26 @@ fn an_older_edge_of_another_project_keeps_its_version() {
     assert!(repo.entity(&LOGIN.replace("0.1.0", "0.2.0")).is_some());
 }
 
+/// They are what a refresh of all projects is needed for. Those that this very
+/// ingest removes are not.
+#[test]
+fn only_edges_that_stay_count_as_unrecorded() {
+    let repo = Repo::new();
+    let start = "scip-python python tool 1.0 main/start().";
+    let main = vec![doc("main.py", vec![def(start, 1, &[LOGIN])])];
+    repo.ingest(&repo.root(app()));
+    repo.ingest(&index("scip-python", repo.dir.path(), "py", main));
+    repo.forget_sources();
+    // Its file and what it calls.
+    assert_eq!(repo.ingest(&repo.root(app())).unrecorded_edges, 2);
+
+    let made = json!({"confidence": "direct", "scip_grounded": true});
+    let start = repo.entity(start).unwrap().id;
+    repo.link(&start, "calls", &RecordId::new(), made);
+    let report = repo.ingest(&repo.root(app()));
+    assert_eq!((report.unrecorded_edges, report.edges_removed), (2, 1));
+}
+
 #[test]
 fn a_package_that_is_gone_is_removed_after_every_project_was_ingested() {
     let repo = Repo::new();

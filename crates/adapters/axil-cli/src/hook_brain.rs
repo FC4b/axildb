@@ -1939,20 +1939,17 @@ impl HookCtx {
 
         // Sentinels: recall-for-file once per file and per function in it per
         // session. Many edits of one function shouldn't pay 50-200ms each.
-        let sentinel = self.sfile(&format!("recalled-{}", fnv1a(&rel)));
-        let is_new_file = !sentinel.exists();
-        let mut sentinels = vec![sentinel];
+        const MOST_LINES: usize = 3;
+        let top_k = MOST_LINES.to_string();
+        let sentinel = |what: &str| self.sfile(&format!("recalled-{}", fnv1a(what)));
+        let of_symbol = |symbol: &str| sentinel(&format!("{rel}\n{symbol}"));
+        let is_new_file = !sentinel(&rel).exists();
         let mut symbols = self.edited_symbols(file_path, replaced);
-        symbols.retain(|symbol| {
-            let sentinel = self.sfile(&format!("recalled-{}", fnv1a(&format!("{rel}\n{symbol}"))));
-            let is_new = !sentinel.exists();
-            sentinels.push(sentinel);
-            is_new
-        });
+        symbols.retain(|symbol| !of_symbol(symbol).exists());
         let mut ctx = String::new();
         let mut pending_ids: Vec<String> = Vec::new();
         if is_new_file || !symbols.is_empty() {
-            let mut args = vec!["recall-for-file", &rel, "--top-k", "3"];
+            let mut args = vec!["recall-for-file", &rel, "--top-k", &top_k];
             for symbol in &symbols {
                 args.extend(["--symbol", symbol]);
             }
@@ -1960,12 +1957,27 @@ impl HookCtx {
                 args.push("--only-symbols");
             }
             if let Some(out) = self.axil_db_out(&args) {
+                let parsed = serde_json::from_str::<Value>(out.trim());
                 // Only a lookup that ran marks them done; a failed one
-                // (say, a busy database) is retried on the next edit.
-                for sentinel in &sentinels {
-                    let _ = std::fs::write(sentinel, "");
+                // (say, a busy database) is retried on the next edit. So is
+                // one whose rows found no room behind those of another.
+                let rows = parsed.as_ref().ok().and_then(|v| v["results"].as_array());
+                let rows: Vec<Option<&str>> = rows
+                    .into_iter()
+                    .flatten()
+                    .map(|row| row["symbol"].as_str())
+                    .collect();
+                let had_room = |what| rows.len() < MOST_LINES || rows.contains(&what);
+                if had_room(None) && is_new_file {
+                    let _ = std::fs::write(sentinel(&rel), "");
                 }
-                if let Ok(v) = serde_json::from_str::<Value>(out.trim()) {
+                let was_asked = |v: &Value| v.get("symbols_skipped").is_none();
+                if parsed.as_ref().is_ok_and(was_asked) {
+                    for symbol in symbols.iter().filter(|symbol| had_room(Some(symbol))) {
+                        let _ = std::fs::write(of_symbol(symbol), "");
+                    }
+                }
+                if let Ok(v) = parsed {
                     let matches = v.get("matches").and_then(Value::as_i64).unwrap_or(0);
                     if matches > 0 {
                         let seen = self.injected_ids();
@@ -5263,7 +5275,8 @@ mod tests {
                 pair("c();\né", "é();\né"),
             ]
         );
-        let new_file = "*** Begin Patch\n*** Add File: a.rs\n+a();\n*** Update File: b.rs\n@@\n-c\n";
+        let new_file =
+            "*** Begin Patch\n*** Add File: a.rs\n+a();\n*** Update File: b.rs\n@@\n-c\n";
         assert_eq!(replaced_by_patch(new_file), []);
     }
 
