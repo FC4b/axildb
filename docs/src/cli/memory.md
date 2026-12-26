@@ -119,7 +119,8 @@ either record is deleted.
 
 Flags come from a build with the `decide` feature and `[decide] review = true`
 in `axil.toml` (see [Memory Hygiene](../advanced/memory-hygiene.md#possible-contradictions-opt-in)).
-Listing, accepting and dismissing work in every build. While a flag is open,
+The model that judges runs on arm64 only; `run` and `model --download` say so
+elsewhere. Listing, accepting and dismissing work in every build. While a flag is open,
 `axil boot` shows one line under `## Review` with the count.
 
 ## boot

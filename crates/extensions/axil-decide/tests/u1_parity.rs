@@ -76,6 +76,15 @@ fn u1_scores_match_python_onnxruntime() {
     );
     assert_eq!(fixture["threshold"].as_f64(), Some(calibration.threshold));
 
+    if calibration.check_processor().is_err() {
+        // Other scores are expected here, so it must not run at all.
+        let err = PairClassifier::load(&U1, Path::new("."), calibration)
+            .err()
+            .expect("U1 loads on a processor it was not measured on");
+        println!("refused, as it should be: {err}");
+        return;
+    }
+
     let judge =
         PairClassifier::load(&U1, &ready(&U1, "AXIL_DECIDE_MODEL_DIR"), calibration).unwrap();
     let texts = u1_texts();
@@ -155,6 +164,8 @@ fn padded_batches_match_single_pairs() {
     let single_pair = Calibration {
         model: FP32.name.into(),
         onnx_sha256: FP32.onnx.sha256.into(),
+        // Compared with itself only, so any processor will do.
+        architecture: std::env::consts::ARCH.into(),
         temperature: 1.0,
         ..Calibration::u1()
     };

@@ -90,6 +90,14 @@ pub(crate) fn handle(
                 .context("failed to read possible contradictions")?;
             let rows: Vec<Value> = open.iter().map(flag_json).collect();
             out.print_array(&rows);
+            // No flags would otherwise look like no contradictions.
+            #[cfg(feature = "decide")]
+            if let (true, Err(e)) = (
+                DecideConfig::load(&db_path, out).review,
+                axil_decide::Calibration::u1().check_processor(),
+            ) {
+                out.status(&format!("warning: new records are not judged: {e}"));
+            }
             if !rows.is_empty() {
                 out.status(
                     "Suggestions from a local model; nothing was changed. Read both records, then: \
@@ -304,6 +312,10 @@ impl DecideConfig {
 #[cfg(feature = "decide")]
 fn load_judge() -> axil_core::Result<Box<dyn axil_core::PairJudge>> {
     use axil_decide::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
+    // First of all, so that nobody downloads a model that can't run here.
+    Calibration::u1()
+        .check_processor()
+        .map_err(|e| axil_core::AxilError::plugin(e.to_string()))?;
     let dir = U1
         .default_dir()
         .ok_or_else(|| axil_core::AxilError::plugin("no home directory for the judge's model"))?;
@@ -321,11 +333,15 @@ fn load_judge() -> axil_core::Result<Box<dyn axil_core::PairJudge>> {
 /// `axil contradictions model [--download]`.
 #[cfg(feature = "decide")]
 fn model(download: bool, out: &Output) -> Result<i32> {
-    use axil_decide::NLI_DEBERTA_V3_XSMALL_QINT8 as U1;
+    use axil_decide::{Calibration, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
     let dir = U1
         .default_dir()
         .context("no home directory for the judge's model")?;
+    let runs_here = Calibration::u1().check_processor();
     if download {
+        if let Err(e) = &runs_here {
+            anyhow::bail!("not downloaded: {e}");
+        }
         out.status(&format!("fetching {} into {} ...", U1.name, dir.display()));
         U1.download(&dir).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
@@ -335,8 +351,11 @@ fn model(download: bool, out: &Output) -> Result<i32> {
         "dir": dir.display().to_string(),
         "bytes": U1.files().iter().map(|f| f.size).sum::<u64>(),
         "verified": verified,
+        "runs_here": runs_here.is_ok(),
     }));
-    if !verified {
+    if let Err(e) = runs_here {
+        out.status(&format!("no use on this machine: {e}"));
+    } else if !verified {
         out.status("not downloaded (or a file fails its pinned sha256): run `axil contradictions model --download`");
     }
     Ok(EXIT_OK)
