@@ -72,7 +72,14 @@ fn does_the_work(home: &Path, db: &Path) {
     assert!(!lock.exists(), "the lock was left behind: {log}");
     assert!(!log.contains("error"), "{log}");
     let runs = axil(db, &["list", "_maintenance_runs"]);
-    for task in ["snapshot", "health_report", "recall_vectors"] {
+    let safe_ones = [
+        "snapshot",
+        "health_report",
+        "recall_vectors",
+        "name_links",
+        "graph_file",
+    ];
+    for task in safe_ones {
         assert!(runs.contains(&format!("\"{task}\"")), "{task}: {runs}");
     }
 }

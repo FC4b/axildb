@@ -2640,7 +2640,7 @@ fn background_maintenance_runs_in_the_daemon() {
     tasks.sort_unstable();
     assert_eq!(
         tasks,
-        ["health_report", "recall_vectors", "snapshot"],
+        ["health_report", "name_links", "recall_vectors", "snapshot"],
         "{runs}"
     );
 }

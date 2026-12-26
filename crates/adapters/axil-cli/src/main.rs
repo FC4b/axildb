@@ -1133,8 +1133,9 @@ enum Command {
     #[command(visible_alias = "metrics-snapshot")]
     Snapshot,
 
-    /// Automation: run the additive tasks — `snapshot`, `health-report
-    /// --save`, and embedding ahead for recall — only when their cadence
+    /// Automation: run the safe tasks — `snapshot`, `health-report --save`,
+    /// embedding ahead for recall, linking memories to the code they name, and
+    /// compacting a mostly empty graph file — only when their cadence
     /// (`[maintenance]` in axil.toml) has elapsed. Cheap when fresh; fired by
     /// the brain hook each session. Never runs destructive downsample/reindex.
     Maintain {
@@ -10108,8 +10109,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // Foreground: run each due task.
             //
-            // Only SAFE, ADDITIVE tasks run automatically — `snapshot` (trend
-            // metrics), `health-report --save`, and embedding ahead for recall.
+            // Only SAFE tasks run automatically: `snapshot` (trend metrics),
+            // `health-report --save`, embedding ahead for recall, linking names
+            // to the code graph, and packing the graph file. None of them
+            // deletes what somebody stored.
             // Downsampling is deliberately excluded: `db.heal`'s
             // downsample purges (deletes) records past the retention window,
             // so auto-firing it from the hook would silently destroy memory.
@@ -10196,15 +10199,41 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 skipped.push("health_report");
             }
 
-            // Embedding ahead for recall — additive. Last, because it lets go of
-            // the database.
+            // The names in memories that came after the last ingest. An
+            // ordinary command doesn't wait for this.
+            #[cfg(feature = "scip")]
+            if db.has_graph_index() {
+                if due("name_links", &m.name_links_every, 86_400) {
+                    if dry_run {
+                        ran.push("name_links");
+                    } else {
+                        match axil_scip::link_names(&db) {
+                            Ok(_) => {
+                                mark(&db, "name_links");
+                                ran.push("name_links");
+                            }
+                            Err(e) => {
+                                errors.push(json!({"task": "name_links", "error": e.to_string()}))
+                            }
+                        }
+                    }
+                } else {
+                    skipped.push("name_links");
+                }
+            }
+
+            let reopen = |open: &dyn Fn() -> Result<Axil>| {
+                cli_io::hot_db(&db_path, &needs, || open_waiting_for_writer(open))
+            };
+            #[cfg(feature = "graph")]
+            let has_graph_file = axil_core::companion_path(&db_path, ".graph").exists();
+
+            // Embedding ahead for recall — additive. It lets go of the database,
+            // so what needs it open comes before.
             if due("recall_vectors", &m.recall_vectors_every, 3_600) {
                 if dry_run {
                     ran.push("recall_vectors");
                 } else {
-                    let reopen = |open: &dyn Fn() -> Result<Axil>| {
-                        cli_io::hot_db(&db_path, &needs, || open_waiting_for_writer(open))
-                    };
                     // Keeping vectors takes the core file alone.
                     let core_only = || Axil::open(&db_path).build().map_err(Into::into);
                     let done = embed_ahead_for_recall(
@@ -10228,7 +10257,38 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     }
                 }
             } else {
+                drop(db);
                 skipped.push("recall_vectors");
+            }
+
+            // The graph file can only be packed while nobody has it open, and a
+            // process that keeps the database open for others does.
+            #[cfg(feature = "graph")]
+            if has_graph_file {
+                let is_kept_open = cli_io::warm_db(&db_path).is_some();
+                if is_kept_open || !due("graph_file", &m.graph_file_every, 86_400) {
+                    skipped.push("graph_file");
+                } else if dry_run {
+                    ran.push("graph_file");
+                } else if let Some(report) = compact_graph_file(&db_path) {
+                    let busy = report["skipped"].is_string() && report["in_use_bytes"].is_null();
+                    if let Some(error) = report.get("error") {
+                        errors.push(json!({"task": "graph_file", "error": error}));
+                    } else if busy {
+                        // Tried again next time, not when it is due again.
+                        skipped.push("graph_file");
+                    } else {
+                        match reopen(&|| open_with_all_detected(&db_path)) {
+                            Ok(db) => {
+                                mark(&db, "graph_file");
+                                ran.push("graph_file");
+                            }
+                            Err(e) => {
+                                errors.push(json!({"task": "graph_file", "error": e.to_string()}))
+                            }
+                        }
+                    }
+                }
             }
 
             // In the background nobody reads the report below, but there is a log.

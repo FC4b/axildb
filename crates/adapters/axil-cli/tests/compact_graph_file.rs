@@ -1,6 +1,7 @@
-//! `axil compact` compacts the `.graph` file after purging records. The open
-//! database holds the file's only writable handle, so the command has to
-//! close it first; these tests drive the built binary to check it does.
+//! `axil compact` compacts the `.graph` file after purging records, and
+//! `axil maintain` without purging any. The open database holds the file's
+//! only writable handle, so the command has to close it first; these tests
+//! drive the built binary to check it does.
 
 #![cfg(feature = "graph")]
 
@@ -13,20 +14,25 @@ use axil_graph::AxilBuilderGraphExt;
 use serde_json::{json, Value};
 
 fn compact(db: &Path) -> Value {
+    axil(db, &["compact"])
+}
+
+fn axil(db: &Path, args: &[&str]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_axil"))
         .arg("--db")
         .arg(db)
-        .arg("compact")
+        .args(args)
+        .env("AXIL_DAEMON", "off")
         .env_remove("AXIL_DB")
         .current_dir(db.parent().unwrap())
         .output()
         .expect("failed to run axil");
     assert!(
         output.status.success(),
-        "compact failed: {}",
+        "{args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).expect("compact prints JSON")
+    serde_json::from_slice(&output.stdout).expect("it prints JSON")
 }
 
 fn open(db: &Path) -> Axil {
@@ -114,4 +120,60 @@ fn compact_leaves_a_mostly_full_graph_file_alone() {
     assert_eq!(graph["compacted"], false, "{report}");
     assert!(graph["skipped"].is_string(), "{report}");
     assert_eq!(kept_targets(&db, &a), vec![b]);
+}
+
+#[test]
+fn maintain_gives_the_pages_back_once_and_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("memory.axil");
+    let (a, b) = seed(&db, true);
+    // `compact` would remove this one.
+    let expired = json!({ "summary": "old news", "valid_until": "2020-01-01T00:00:00Z" });
+    let expired = open(&db).insert("notes", expired).unwrap().id;
+    let graph = db.with_extension("axil.graph");
+    let size = || std::fs::metadata(&graph).unwrap().len();
+    let full = size();
+
+    let did = |args: &[&str], what: &str| {
+        let report = axil(&db, args);
+        assert_eq!(report["ok"], true, "{report}");
+        let tasks = report[what].as_array().unwrap().clone();
+        tasks.contains(&json!("graph_file"))
+    };
+    assert!(did(&["maintain", "--dry-run"], "ran"));
+    assert_eq!(size(), full);
+    assert!(did(&["maintain", "--if-stale"], "ran"));
+    let packed = size();
+    assert!(packed < full, "{full} -> {packed}");
+    assert_eq!(kept_targets(&db, &a), vec![b]);
+    assert!(open(&db).storage().get(&expired).unwrap().is_some());
+
+    // Not due again, and when it is run anyway there is nothing to give back.
+    assert!(did(&["maintain", "--if-stale"], "skipped"));
+    assert!(did(&["maintain"], "ran"));
+    assert!(size() <= packed, "{packed} -> {}", size());
+}
+
+#[test]
+fn maintain_tries_again_when_the_graph_file_was_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("memory.axil");
+    seed(&db, true);
+    // Another process has the graph open, but not the database.
+    let other = axil_graph::GraphEngine::open(&db).unwrap();
+    other.edge_count();
+    let out = Command::new(env!("CARGO_BIN_EXE_axil"))
+        .arg("--db")
+        .arg(&db)
+        .args(["maintain", "--if-stale"])
+        .env("AXIL_DAEMON", "off")
+        .env_remove("AXIL_DB")
+        .output()
+        .unwrap();
+    drop(other);
+    let runs = axil(&db, &["list", "_maintenance_runs"]).to_string();
+    assert!(!runs.contains("graph_file"), "{out:?} {runs}");
+    let report = axil(&db, &["maintain", "--if-stale"]);
+    let ran = report["ran"].as_array().unwrap();
+    assert!(ran.contains(&json!("graph_file")), "{report}");
 }
