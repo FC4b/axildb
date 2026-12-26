@@ -3,7 +3,7 @@ name: longmemeval
 # Wires the LongMemEval recall-quality gate (scripts/longmemeval-gate.sh) into
 # CI. This is the ONE gate that guards end-to-end retrieval quality against a
 # committed baseline (benchmarks/longmemeval/baseline.jsonl — the recall-qtc
-# 500-question run, avg_recall 0.93547, i.e. the 93.5 % Recall-QTC figure) — the
+# 500-question run, avg_recall 0.96270, i.e. the 96.3 % Recall-QTC figure) — the
 # per-PR needle gate only exercises FTS over a contested corpus of planted
 # needles (~30 adversarial cases), so an RRF/scoring change that degrades real
 # recall could otherwise merge green.
