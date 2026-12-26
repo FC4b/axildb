@@ -112,24 +112,24 @@ repository = "https://github.com/FC4b/axildb"
 # release-plz rewrites the version pins below as crates drift, so a released
 # crate's dependents pick up the new requirement automatically.
 axil-core = { path = "crates/axil-core", version = "3.0.0" }
-axil-bundle = { path = "crates/axil-bundle", version = "2.1.4" }
+axil-bundle = { path = "crates/axil-bundle", version = "3.0.0" }
 axil-vector = { path = "crates/engines/axil-vector", version = "3.0.0" }
-axil-graph = { path = "crates/engines/axil-graph", version = "2.1.4" }
-axil-fts = { path = "crates/engines/axil-fts", version = "2.1.4" }
-axil-timeseries = { path = "crates/engines/axil-timeseries", version = "2.1.4" }
-axil-memory = { path = "crates/extensions/axil-memory", version = "2.2.0" }
+axil-graph = { path = "crates/engines/axil-graph", version = "3.0.0" }
+axil-fts = { path = "crates/engines/axil-fts", version = "3.0.0" }
+axil-timeseries = { path = "crates/engines/axil-timeseries", version = "3.0.0" }
+axil-memory = { path = "crates/extensions/axil-memory", version = "3.0.0" }
 axil-indexer = { path = "crates/extensions/axil-indexer", version = "3.0.0" }
 axil-scip = { path = "crates/extensions/axil-scip", version = "3.0.0" }
-axil-docs = { path = "crates/extensions/axil-docs", version = "2.1.4" }
-axil-checkpoint = { path = "crates/extensions/axil-checkpoint", version = "2.1.4" }
+axil-docs = { path = "crates/extensions/axil-docs", version = "3.0.0" }
+axil-checkpoint = { path = "crates/extensions/axil-checkpoint", version = "3.0.0" }
 axil-decide = { path = "crates/extensions/axil-decide", version = "0.1.0" }
-axil-cache = { path = "crates/extensions/axil-cache", version = "2.1.4" }
-axil-workspace = { path = "crates/extensions/axil-workspace", version = "2.1.4" }
-axil-sync = { path = "crates/extensions/axil-sync", version = "2.1.4" }
+axil-cache = { path = "crates/extensions/axil-cache", version = "3.0.0" }
+axil-workspace = { path = "crates/extensions/axil-workspace", version = "3.0.0" }
+axil-sync = { path = "crates/extensions/axil-sync", version = "3.0.0" }
 axil-atlas-proto = { path = "crates/proto/axil-atlas-proto", version = "2.1.1" }
-axil-runtime = { path = "crates/adapters/axil-runtime", version = "2.1.4" }
-axil-mcp = { path = "crates/adapters/axil-mcp", version = "2.2.1" }
-axil-ql = { path = "crates/adapters/axil-ql", version = "2.3.0" }
+axil-runtime = { path = "crates/adapters/axil-runtime", version = "3.0.0" }
+axil-mcp = { path = "crates/adapters/axil-mcp", version = "3.0.0" }
+axil-ql = { path = "crates/adapters/axil-ql", version = "3.0.0" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
