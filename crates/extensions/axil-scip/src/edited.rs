@@ -175,7 +175,8 @@ pub fn edited_symbols(path: &str, source: &str, edits: &[(String, String)]) -> V
         if is_edited {
             found.add(&open, usize::MAX);
         }
-        if is_end(text) || (declared.is_some() && is_whole(text)) {
+        let ends = goes_on && without_comment(text).ends_with(';');
+        if ends || is_end(text) || (declared.is_some() && is_whole(text)) {
             open.retain(|scope| scope.indent < indent);
         }
     }
@@ -298,12 +299,16 @@ fn place(language: Language, source: &str, old: &str, new: &str) -> Option<Place
 /// to what is declared after it, and says nothing about where it is.
 fn is_comment(language: Language, text: &str) -> bool {
     let starts = |with: &[&str]| with.iter().any(|with| text.starts_with(with));
+    // One that goes on in the next line is code: it ends what is before it.
+    let is_closed = || text.matches('(').count() == text.matches(')').count();
     match language {
         Language::Rust => starts(&["//"]) || (starts(&["#[", "#!["]) && text.ends_with(']')),
-        Language::Python => starts(&["#", "@"]),
+        Language::Python => starts(&["#"]) || (starts(&["@"]) && is_closed()),
         Language::Go => starts(&["//", "/*", "*"]),
         Language::TypeScript | Language::Java => {
-            starts(&["//", "/*", "*"]) || (starts(&["@"]) && !text.ends_with('{'))
+            // `@Override public void run() {` has all in one line.
+            let has_code = || without_comment(text).ends_with(['{', '}', ';']);
+            starts(&["//", "/*", "*"]) || (starts(&["@"]) && is_closed() && !has_code())
         }
     }
 }
@@ -405,6 +410,8 @@ fn declaration(language: Language, text: &str, within: Option<Kind>) -> Option<D
             Kind::Function,
             first_word(rest.strip_prefix('!')?.trim_start()).0,
         ),
+        // A function without a name, as a value.
+        (Language::Go, "func") if text.starts_with("func(") => return None,
         _ if !word.is_empty() && word == words.function => {
             if language == Language::Go && rest.starts_with('(') {
                 let (receiver, name) = rest[1..].split_once(')')?;
@@ -418,7 +425,7 @@ fn declaration(language: Language, text: &str, within: Option<Kind>) -> Option<D
         }
         _ if words.types.contains(&word) => (Kind::Type, first_word(rest).0),
         (Language::TypeScript | Language::Java, _) if within == Some(Kind::Type) => {
-            (Kind::Function, method_name(text)?)
+            (Kind::Function, method_name(language, text)?)
         }
         _ => return None,
     };
@@ -439,12 +446,14 @@ fn self_type(rest: &str) -> &str {
 }
 
 /// `load` of `protected async load<T>(path: string) {` or `Map<K, V> load(`.
-fn method_name(text: &str) -> Option<&str> {
+fn method_name(language: Language, text: &str) -> Option<&str> {
     const NO_NAMES: &[&str] = &["if", "for", "while", "switch", "catch", "return", "super"];
-    // Type parameters may go on in the next line.
     let head = match text.split_once('(') {
         Some((head, _)) => head,
-        None => text.strip_suffix('<')?,
+        // Type parameters that go on in the next line. In Java they come
+        // before the name.
+        None if language == Language::TypeScript => text.strip_suffix('<')?,
+        None => return None,
     };
     // Type parameters after the name, not those of the type before it.
     let mut head = head.trim_end();
@@ -461,13 +470,13 @@ fn method_name(text: &str) -> Option<&str> {
             head = head.trim_end();
         }
     }
-    // The value of a field is no method.
-    if head.contains(['=', ';', '"', '\'']) {
+    // The value or the type of a field is no method.
+    if head.contains(['=', ';', '"', '\'', ':']) {
         return None;
     }
     let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-    let name = &head[head.trim_end_matches(is_part).len()..];
-    (!name.is_empty() && !NO_NAMES.contains(&name)).then_some(name)
+    let (before, name) = head.split_at(head.trim_end_matches(is_part).len());
+    (!name.is_empty() && !before.ends_with('@') && !NO_NAMES.contains(&name)).then_some(name)
 }
 
 #[cfg(test)]
@@ -794,7 +803,7 @@ const LIMIT = 3;
 
     #[test]
     fn declarations_with_much_around_the_name() {
-        let name = |text| method_name(text).unwrap();
+        let name = |text| method_name(Language::TypeScript, text).unwrap();
         assert_eq!(
             name("take<K extends Map<string, Set<T>>>(key: K) {"),
             "take"
@@ -806,10 +815,10 @@ const LIMIT = 3;
         assert_eq!(name("<T extends Comparable<T>> T take(T key) {"), "take");
         assert_eq!(name("async take<T = unknown>(key: string) {"), "take");
         assert_eq!(name("take<K extends 'a' | \"b\">(key: K) {"), "take");
-        assert_eq!(method_name("size = max(1);"), None);
-        assert_eq!(method_name("size = max<T>(1);"), None);
-        assert_eq!(method_name("a > b(c)"), Some("b"));
-        assert_eq!(method_name("> (c)"), None);
+        assert_eq!(method_name(Language::Java, "size = max(1);"), None);
+        assert_eq!(method_name(Language::Java, "size = max<T>(1);"), None);
+        assert_eq!(method_name(Language::Java, "a > b(c)"), Some("b"));
+        assert_eq!(method_name(Language::Java, "> (c)"), None);
         assert_eq!(self_type("Store where"), "Store");
         assert_eq!(self_type("Store {"), "Store");
         assert_eq!(
@@ -817,6 +826,46 @@ const LIMIT = 3;
             "Store"
         );
         assert_eq!(self_type("<T: Into<U>,"), "");
+    }
+
+    #[test]
+    fn what_looks_like_something_else() {
+        let python = "def save():\n    write()\n\n\n@app.route(\n    \"/items\",\n)\n\
+            def items():\n    return []\n";
+        assert_eq!(edited("a.py", python, "\"/items\"", "x"), [""; 0]);
+        assert_eq!(edited("a.py", python, "return []", "x"), ["items"]);
+
+        let go = "func Check(name string) Token {\n\treturn with(\n\t\tfunc(s *Session) Token {\n\
+            \t\t\treturn find(name)\n\t\t},\n\t)\n}\n";
+        assert_eq!(edited("a.go", go, "return find(name)", "x"), ["Check"]);
+
+        let typescript =
+            "export interface Store {\n  load(\n    path: string,\n  ): Promise<Item[]>;\n\n\
+            \x20 /**\n   * The most.\n   */\n  most: Map<\n    string,\n    number\n  >;\n}\n";
+        let edit = |old| edited("a.ts", typescript, old, "x");
+        assert_eq!(edit("path: string"), ["Store::load"]);
+        assert_eq!(edit("   * The most."), ["Store"]);
+        assert_eq!(edit("    number"), ["Store"]);
+
+        let java = r#"
+public class Pool<T> {
+    @Nullable private String token;
+    @Deprecated public void close() { stop(); }
+    @SuppressWarnings(
+        "unchecked"
+    )
+    public Pool<
+        T
+    > copy(int size) {
+        return new Pool<>(size);
+    }
+}
+"#;
+        let edit = |old| edited("Pool.java", java, old, "x");
+        assert_eq!(edit("String token"), ["Pool"]);
+        assert_eq!(edit("stop();"), ["Pool::close"]);
+        assert_eq!(edit("\"unchecked\""), ["Pool"]);
+        assert_eq!(edit("return new Pool<>(size);"), ["Pool"]);
     }
 
     #[test]

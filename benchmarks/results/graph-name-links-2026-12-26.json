@@ -253,5 +253,29 @@
         "function_only": 87
       }
     }
+  },
+  "function_around_a_line": {
+    "note": "One line of a file changed at random, up to 12 per file: the innermost function (or type, outside of functions) that `axil_scip::edited_symbols` names, against a parser: Python's `ast`, `syn` 2, and TypeScript 5.5. The files are Python's standard library, the crates in the local cargo registry and this repository, and npm packages. Comments, lines in Rust macros and in methods of object literals are left out. `one_too_many` in Rust is mostly functions in `extern` blocks, which the comparison doesn't count. Go and Java were not compared.",
+    "python": {
+      "lines": 4493,
+      "right": 4462,
+      "wrong": 19,
+      "missing": 11,
+      "one_too_many": 1
+    },
+    "rust": {
+      "lines": 4445,
+      "right": 4331,
+      "wrong": 16,
+      "missing": 13,
+      "one_too_many": 85
+    },
+    "typescript_and_javascript": {
+      "lines": 4967,
+      "right": 4914,
+      "wrong": 12,
+      "missing": 40,
+      "one_too_many": 1
+    }
   }
 }
