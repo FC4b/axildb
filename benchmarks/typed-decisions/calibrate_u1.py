@@ -466,6 +466,7 @@ def main():
         "onnx_sha256": MODEL["onnx_sha256"],
         "tokenizer_sha256": MODEL["tokenizer_sha256"],
         "max_len": MODEL["max_len"],
+        "architecture": {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine()),
         "onnxruntime": ort.__version__,
         "optimization_level": "ORT_ENABLE_ALL",
         "one_pair_per_call": True,

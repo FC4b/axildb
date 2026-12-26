@@ -1,0 +1,51 @@
+{
+  "benchmark": "typed-decisions-u1-x86",
+  "what": "The U1 judge (nli-deberta-v3-xsmall-qint8) on an x86-64 CPU without VNNI, against the committed scores from macOS arm64 (crates/extensions/axil-decide/tests/fixtures/u1_parity.json, 147 test pairs).",
+  "date": "2026-12-26",
+  "machine": "AMD Ryzen 7 5800X (AVX2, no VNNI), Ubuntu 24.04 in WSL 2, 16 logical CPUs, in use by other programs",
+  "runtime": "axil-decide at d6d3ba9, ort 2.0.0-rc.10 (onnxruntime 1.22.0), CPU, Level3, one pair per call",
+  "how": "tests/u1_parity.rs with its assertions replaced by counts; the precision switch set with SessionBuilder::with_config_entry.",
+  "reference": {
+    "flagged": 12,
+    "pairs": 147
+  },
+  "as_shipped": {
+    "flagged": 0,
+    "verdicts_changed": 12,
+    "top_class_differs": 123,
+    "pairs_with_a_logit_beyond_1e-4": 147,
+    "logit_difference": {
+      "median": 4.33,
+      "p95": 6.1,
+      "max": 7.61
+    },
+    "probability_difference": {
+      "median": 0.109,
+      "p95": 0.3,
+      "max": 0.401
+    },
+    "ms_per_pair": 26.8
+  },
+  "with_session.x64quantprecision=1": {
+    "flagged": 13,
+    "verdicts_changed": 1,
+    "top_class_differs": 2,
+    "pairs_with_a_logit_beyond_1e-4": 138,
+    "logit_difference": {
+      "median": 0.0735,
+      "p95": 0.422,
+      "max": 0.999
+    },
+    "probability_difference": {
+      "median": 0.00328,
+      "p95": 0.0268,
+      "max": 0.0591
+    },
+    "ms_per_pair": 58.5
+  },
+  "notes": [
+    "onnxruntime documents an overflow in U8S8 matrix multiplication on x86-64 without VNNI; session.x64quantprecision=1 uses U8U8 instead. That it removes most of the difference fits this cause.",
+    "What is left is not float rounding: an x86-64 calibration needs its own fit and its own check on CPUs with VNNI, which were not measured.",
+    "One run each. The times are of a machine in use; read them as a rough ratio."
+  ]
+}

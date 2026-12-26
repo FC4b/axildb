@@ -23,10 +23,10 @@ const U1_JSON: &str = include_str!("../calibration/u1-nli-deberta-v3-xsmall-qint
 ///
 /// A calibration only fits the scores it was fitted on, and those depend on
 /// more than the model's name: the graph and tokenizer files, the truncation
-/// length, the onnxruntime version, the graph optimisation level and whether
-/// pairs were batched all move them. It records each of these, and
-/// [`crate::PairClassifier::load`] refuses a model or runtime that differs in
-/// any (see [`Calibration::check_fit`]).
+/// length, the processor architecture, the onnxruntime version, the graph
+/// optimisation level and whether pairs were batched all move them. It records
+/// each of these, and [`crate::PairClassifier::load`] refuses a model,
+/// processor or runtime that differs in any (see [`Calibration::check_fit`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Calibration {
     /// Short name of this calibration, recorded as provenance on what its
@@ -50,6 +50,11 @@ pub struct Calibration {
     pub tokenizer_sha256: String,
     /// Truncation length they were tokenized with.
     pub max_len: usize,
+    /// Processor architecture that produced them, as
+    /// [`std::env::consts::ARCH`] names it, e.g. `aarch64`. The int8 U1 model
+    /// gives other scores on `x86_64`, and on a CPU without VNNI it flags
+    /// nothing (`benchmarks/results/typed-decisions-u1-x86-2026-12-26.json`).
+    pub architecture: String,
     /// onnxruntime version that produced them, e.g. `1.22.0`. The loaded
     /// runtime must be exactly this version.
     pub onnxruntime: String,
@@ -102,14 +107,33 @@ impl Calibration {
         Ok(())
     }
 
+    /// Check that this calibration was fitted on scores from a processor like
+    /// this one, so that a caller can say so before it downloads a model that
+    /// [`crate::PairClassifier::load`] would refuse to run.
+    pub fn check_processor(&self) -> Result<()> {
+        self.check_architecture(std::env::consts::ARCH)
+    }
+
+    fn check_architecture(&self, architecture: &str) -> Result<()> {
+        if self.architecture == architecture {
+            return Ok(());
+        }
+        Err(DecideError::Calibration(format!(
+            "{} was only measured on {} processors and its scores can differ on others, so it \
+             doesn't run on {architecture}",
+            self.model, self.architecture
+        )))
+    }
+
     /// Check that this calibration was fitted on scores `model` produces
-    /// under the loaded onnxruntime, version `runtime` (e.g. `1.22.0`), at
+    /// on processors of `architecture` (see [`std::env::consts::ARCH`]) under
+    /// the loaded onnxruntime, version `runtime` (e.g. `1.22.0`), at
     /// `optimization_level`; returns the index of its label in the model's
     /// logits.
     ///
     /// Refuses a different model, revision, graph or tokenizer file,
-    /// truncation length or optimisation level; any onnxruntime other than
-    /// the exact version the scores were measured on, patch releases
+    /// truncation length, architecture or optimisation level; any onnxruntime
+    /// other than the exact version the scores were measured on, patch releases
     /// included (the int8 U1 model's verdicts change between 1.22 and 1.30,
     /// and only 1.22.0 was measured; another version needs its own
     /// calibration run); and a
@@ -118,6 +142,7 @@ impl Calibration {
     pub fn check_fit(
         &self,
         model: &PairModel,
+        architecture: &str,
         runtime: &str,
         optimization_level: &str,
     ) -> Result<usize> {
@@ -147,6 +172,7 @@ impl Calibration {
         if self.max_len != model.max_len {
             return differs("max_len", &self.max_len, &model.max_len);
         }
+        self.check_architecture(architecture)?;
         if self.onnxruntime.trim() != runtime.trim() {
             return differs("onnxruntime", &self.onnxruntime, &runtime);
         }
@@ -234,6 +260,7 @@ mod tests {
             onnx_sha256: "g".into(),
             tokenizer_sha256: "t".into(),
             max_len: 512,
+            architecture: "aarch64".into(),
             onnxruntime: "1.22.0".into(),
             optimization_level: "ORT_ENABLE_ALL".into(),
             one_pair_per_call: true,
@@ -306,6 +333,7 @@ mod tests {
         let index = Calibration::u1()
             .check_fit(
                 &crate::NLI_DEBERTA_V3_XSMALL_QINT8,
+                "aarch64",
                 &runtime,
                 crate::classifier::OPTIMIZATION_LEVEL,
             )
@@ -316,9 +344,9 @@ mod tests {
     #[test]
     fn check_fit_refuses_every_mismatch() {
         let u1 = crate::NLI_DEBERTA_V3_XSMALL_QINT8;
-        let all = "ORT_ENABLE_ALL";
+        let (arm, all) = ("aarch64", "ORT_ENABLE_ALL");
         let ok = Calibration::u1();
-        assert!(ok.check_fit(&u1, "1.22.0", all).is_ok());
+        assert!(ok.check_fit(&u1, arm, "1.22.0", all).is_ok());
 
         // Same name and revision, different files or settings.
         let other_graph = PairModel {
@@ -337,44 +365,57 @@ mod tests {
         };
         let shorter = PairModel { max_len: 256, ..u1 };
         for model in [other_graph, other_tokenizer, shorter] {
-            let err = ok.check_fit(&model, "1.22.0", all).unwrap_err();
+            let err = ok.check_fit(&model, arm, "1.22.0", all).unwrap_err();
             assert!(matches!(err, DecideError::Calibration(_)), "{err}");
+        }
+        // Only arm64 was measured.
+        for architecture in ["x86_64", "x86", "arm", "riscv64", ""] {
+            let err = ok
+                .check_fit(&u1, architecture, "1.22.0", all)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("aarch64") && err.contains(architecture),
+                "{architecture}: {err}"
+            );
         }
         // Only 1.22.0 was measured: a patch release, or a newer runtime that
         // still serves API 22, is not it.
         for runtime in [
             "1.22.1", "1.22", "1.23.0", "1.30.0", "1.21.4", "2.22.0", "unknown", "",
         ] {
-            let err = ok.check_fit(&u1, runtime, all).unwrap_err();
+            let err = ok.check_fit(&u1, arm, runtime, all).unwrap_err();
             assert!(err.to_string().contains("onnxruntime"), "{runtime}: {err}");
         }
-        assert!(ok.check_fit(&u1, "1.22.0", "ORT_ENABLE_BASIC").is_err());
+        assert!(ok
+            .check_fit(&u1, arm, "1.22.0", "ORT_ENABLE_BASIC")
+            .is_err());
 
         let batched = Calibration {
             one_pair_per_call: false,
             ..Calibration::u1()
         };
         assert!(
-            batched.check_fit(&u1, "1.22.0", all).is_err(),
+            batched.check_fit(&u1, arm, "1.22.0", all).is_err(),
             "batched fit"
         );
         let invariant = PairModel {
             batch_invariant: true,
             ..u1
         };
-        assert!(batched.check_fit(&invariant, "1.22.0", all).is_ok());
+        assert!(batched.check_fit(&invariant, arm, "1.22.0", all).is_ok());
 
         let unknown_label = Calibration {
             label: "relevant".into(),
             ..Calibration::u1()
         };
-        assert!(unknown_label.check_fit(&u1, "1.22.0", all).is_err());
+        assert!(unknown_label.check_fit(&u1, arm, "1.22.0", all).is_err());
     }
 
     #[test]
     fn rejects_bad_values() {
         let base = r#""model":"m","revision":"r","label":"contradiction","onnx_sha256":"g",
-            "tokenizer_sha256":"t","max_len":512,"onnxruntime":"1.22.0",
+            "tokenizer_sha256":"t","max_len":512,"architecture":"aarch64","onnxruntime":"1.22.0",
             "optimization_level":"ORT_ENABLE_ALL","one_pair_per_call":true"#;
         for bad in [
             format!(r#"{{{base},"temperature":0,"threshold":0.5}}"#),

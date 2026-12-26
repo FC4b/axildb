@@ -119,7 +119,7 @@ whole file is not valid TOML, every table named in a
 
 ### Possible-contradiction review (optional)
 
-Read only by a build with the `decide` feature (see
+Read only by a build with the `decide` feature, and only used on arm64 (see
 [Memory Hygiene](../advanced/memory-hygiene.md#possible-contradictions-opt-in)).
 
 | Key | Type | Default | Description |
