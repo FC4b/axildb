@@ -26,6 +26,8 @@ mod features;
 #[cfg(any(feature = "indexer", feature = "scip"))]
 mod file_lookup;
 mod hook_brain;
+#[cfg(feature = "indexer")]
+mod ingest;
 mod install_wizard;
 #[cfg(feature = "scip")]
 mod scip_detect;
@@ -722,17 +724,17 @@ enum Command {
         op: ScheduleOp,
     },
 
-    /// Bulk-ingest markdown/text notes from a filesystem directory into memory (12.2).
+    /// Bulk-ingest markdown/text notes from a filesystem directory into memory.
     ///
     /// Walks `<DIR>`, chunks each matching file, and stores chunks as records.
     /// Embeddings, entity extraction, and importance scoring run automatically
-    /// per the brain pipeline. Unchanged files are skipped via content-hash.
-    /// State is checkpointed to `.axil/ingest.state.json` so interrupted runs
-    /// resume cleanly with `--resume`.
+    /// per the brain pipeline. Run it again after files change: it stores new
+    /// and changed files, skips the others, and says which stored files are
+    /// gone from the folder (`--prune` removes them). A database it creates
+    /// can be searched by meaning and by word right away.
     ///
-    /// With `--watch`, the same incremental ingest re-runs every `--interval`
-    /// seconds; because unchanged files are skipped via content-hash, each tick
-    /// only ingests new/changed files. Runs until interrupted (Ctrl-C).
+    /// With `--watch`, the same ingest re-runs every `--interval` seconds,
+    /// until interrupted (Ctrl-C).
     #[cfg(feature = "indexer")]
     Ingest {
         /// Directory to scan.
@@ -754,16 +756,23 @@ enum Command {
         /// Only print what would happen; do not write.
         #[arg(long)]
         stats: bool,
-        /// Resume an interrupted run from `.axil/ingest.state.json`.
+        /// Has no effect any more: unchanged files are always skipped, and an
+        /// interrupted run goes on where it stopped.
         #[arg(long)]
         resume: bool,
+        /// Store every file again, also an unchanged one: for a new
+        /// `--chunk-bytes`, for example.
+        #[arg(long)]
+        force: bool,
+        /// Remove the stored chunks of files that are gone from `<DIR>`.
+        /// Without it they stay, and the report counts them.
+        #[arg(long)]
+        prune: bool,
         /// Max chunk size in bytes (default: 2000).
         #[arg(long, default_value = "2000")]
         chunk_bytes: usize,
         /// Re-run the incremental ingest on an interval (Ctrl-C to stop).
-        /// Each tick re-scans `<DIR>` and ingests only new/changed files
-        /// (unchanged files are skipped via content-hash). Mutually implies
-        /// `--resume` so prior state is reused across ticks.
+        /// Each tick re-scans `<DIR>` and ingests only new/changed files.
         #[arg(long)]
         watch: bool,
         /// Seconds between watch ticks (default: 2). Only used with `--watch`.
@@ -7611,6 +7620,85 @@ fn open_with_all_detected(path: &Path) -> Result<Axil> {
     builder.build().context("failed to open database")
 }
 
+/// Open a database for a command that fills it with text to search. One that
+/// doesn't exist yet gets the engines `axil init` creates, except those
+/// `axil.toml` turns off: with the core file alone, everything would be stored
+/// and no search would find it. An existing one is opened as it is, and what
+/// it lacks is said.
+#[cfg(feature = "indexer")]
+fn open_to_fill(path: &Path) -> Result<Axil> {
+    if !path.exists() {
+        create_engine_stores(path)?;
+    }
+    let db = open_with_all_detected(path)?;
+    if let Some(gap) = search_gap(&db, path) {
+        errln!("axil: warning: {gap}");
+    }
+    Ok(db)
+}
+
+/// Create the core file at `path` with a store for each engine that
+/// `axil.toml` doesn't turn off.
+#[cfg(feature = "indexer")]
+fn create_engine_stores(path: &Path) -> Result<()> {
+    let config = config_beside(path);
+    let enabled = |suffix: &str| !config.is_engine_disabled(suffix);
+    #[allow(unused_mut)] // a build without engines attaches none
+    let mut builder = Axil::open(path);
+    #[cfg(feature = "vector")]
+    if enabled("vec") {
+        builder = with_default_store(builder, init_vector_dims(path, None))
+            .context("failed to create vector store")?;
+    }
+    #[cfg(feature = "graph")]
+    if enabled("graph") {
+        builder = builder
+            .with_graph_engine()
+            .context("failed to create graph store")?;
+    }
+    #[cfg(feature = "timeseries")]
+    if enabled("ts") {
+        builder = builder
+            .with_timeseries_engine()
+            .context("failed to create timeseries store")?;
+    }
+    #[cfg(feature = "fts")]
+    if enabled("fts") {
+        builder = builder
+            .with_fts_engine()
+            .context("failed to create FTS store")?;
+    }
+    let _ = &enabled;
+    builder.build().context("failed to create database")?;
+    Ok(())
+}
+
+/// What keeps text in this database from being found, and how to fix it:
+/// `None` when it can be searched by meaning and by word, or as far as
+/// `axil.toml` allows. An engine that failed to open has said so itself.
+fn search_gap(db: &Axil, path: &Path) -> Option<String> {
+    if !db.degraded_engines().is_empty() {
+        return None;
+    }
+    let config = config_beside(path);
+    let mut missing: Vec<&str> = Vec::new();
+    if cfg!(feature = "embed") && !db.has_vector_index() && !config.is_engine_disabled("vec") {
+        missing.push("by meaning");
+    }
+    if cfg!(feature = "fts") && !db.has_fts_index() && !config.is_engine_disabled("fts") {
+        missing.push("by word");
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    let db_arg = path.display();
+    Some(format!(
+        "this database can't be searched {}, because it was made without `axil init`. Fix: \
+         `axil init --db \"{db_arg}\"`, then `axil heal --reindex --db \"{db_arg}\"`",
+        missing.join(" or ")
+    ))
+}
+
 /// Open a database with all detected plugins for a command that only
 /// inspects it (diagnostics, dry runs). Deletes noted while the vector store
 /// was detached are left for a later open rather than applied by this one,
@@ -8729,7 +8817,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
         },
 
-        // ── Ingest: bulk filesystem ingest (12.2) ──────────────────────
+        // ── Ingest: bulk filesystem ingest ─────────────────────────────
         #[cfg(feature = "indexer")]
         Command::Ingest {
             dir,
@@ -8738,7 +8826,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             exclude,
             table,
             stats,
-            resume,
+            resume: _,
+            force,
+            prune,
             chunk_bytes,
             watch,
             interval,
@@ -8766,109 +8856,82 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 .filter(|s| !s.is_empty())
                 .collect();
 
-            // Ingest state lives next to the DB so resume/skip survives across runs and ticks.
+            // Beside the database, so that every later run finds it.
             let state_path = db_path
                 .parent()
                 .map(|p| p.join("ingest.state.json"))
                 .unwrap_or_else(|| PathBuf::from("ingest.state.json"));
 
+            let options = ingest::Options {
+                root: &root_canonical,
+                recursive,
+                exts: &exts,
+                exclude: &exclude_patterns,
+                table: &table,
+                chunk_bytes,
+                state_path: &state_path,
+                force,
+                prune,
+            };
+
             // --stats is a pure dry-run plan: count files/bytes, no DB, no writes.
             if stats {
-                let candidates = ingest_collect_candidates(
-                    &root_canonical,
-                    recursive,
-                    &exts,
-                    &exclude_patterns,
-                );
-                let prior_state: serde_json::Map<String, Value> = if state_path.exists() {
-                    serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap_or_default())
-                        .unwrap_or_default()
-                } else {
-                    serde_json::Map::new()
-                };
-                let total_bytes: u64 = candidates.iter().map(|(_, s)| s).sum();
+                let candidates = ingest::collect(&options);
+                let prior_state = ingest::read_state(&state_path);
+                let total_bytes: u64 = candidates.files.iter().map(|(_, s)| s).sum();
                 let already_indexed = candidates
+                    .files
                     .iter()
-                    .filter(|(p, _)| prior_state.get(&p.display().to_string()).is_some())
+                    .filter(|(p, _)| prior_state.contains_key(&p.display().to_string()))
                     .count();
                 out.print(&json!({
                     "dry_run": true,
                     "root": root_canonical.display().to_string(),
-                    "total_files": candidates.len(),
+                    "total_files": candidates.files.len(),
                     "total_bytes": total_bytes,
                     "already_indexed": already_indexed,
+                    "files_other_kinds": candidates.unread,
                     "extensions": exts.iter().cloned().collect::<Vec<_>>(),
                     "excludes": exclude_patterns,
                 }));
                 return Ok(EXIT_OK);
             }
 
-            // Open DB once, with all detected plugins so auto-embed/auto-entity run on insert.
-            // In watch mode the same handle is reused across every tick.
-            let db = open_with_all_detected(&db_path)?;
+            // Open the database once, with every engine, so that inserts embed
+            // and extract entities. A watch loop keeps the same handle.
+            let db = open_to_fill(&db_path)?;
+            let mut index = ingest::Index::load(&db, &table)?;
 
             if watch {
                 // Interval-poll watch (same style as `stats --watch`): no extra
-                // crate dependency. Each tick re-scans the tree and runs the
-                // incremental ingest; content-hash skipping means a tick only
-                // touches new/changed files. State is always reused across ticks
-                // (an explicit --resume is therefore redundant but harmless).
+                // crate dependency.
                 let interval = std::time::Duration::from_secs(interval.max(1));
                 out.status(&format!(
                     "[watch] ingesting {} every {}s — Ctrl+C to stop",
                     root_canonical.display(),
                     interval.as_secs()
                 ));
+                let mut options = options;
                 loop {
-                    let candidates = ingest_collect_candidates(
-                        &root_canonical,
-                        recursive,
-                        &exts,
-                        &exclude_patterns,
-                    );
-                    let report = run_ingest_pass(
-                        &db,
-                        &root_canonical,
-                        &candidates,
-                        &state_path,
-                        &table,
-                        chunk_bytes,
-                        true, // always reuse prior state across ticks
-                        out,
-                    )?;
-                    let ingested = report
-                        .get("files_ingested")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
+                    let candidates = ingest::collect(&options);
+                    let report = ingest::run_pass(&db, &options, &candidates, &mut index, out)?;
+                    // `--force` is for the files as they are now, not for every tick.
+                    options.force = false;
                     // Stay quiet when nothing changed; one concise line otherwise.
-                    if ingested > 0 {
-                        let chunks = report
-                            .get("chunks_written")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
+                    let count = |key: &str| report[key].as_u64().unwrap_or(0);
+                    if count("files_ingested") > 0 {
                         out.status(&format!(
-                            "[watch] tick: {ingested} new/changed file(s) ingested ({chunks} chunks)"
+                            "[watch] tick: {} new/changed file(s) ingested ({} chunks)",
+                            count("files_ingested"),
+                            count("chunks_written")
                         ));
                     }
                     std::thread::sleep(interval);
                 }
             } else {
-                let candidates = ingest_collect_candidates(
-                    &root_canonical,
-                    recursive,
-                    &exts,
-                    &exclude_patterns,
-                );
-                let report = run_ingest_pass(
-                    &db,
-                    &root_canonical,
-                    &candidates,
-                    &state_path,
-                    &table,
-                    chunk_bytes,
-                    resume,
-                    out,
-                )?;
+                let candidates = ingest::collect(&options);
+                let report = ingest::run_pass(&db, &options, &candidates, &mut index, out)?;
+                ingest::print_notes(&report, out);
                 out.print(&report);
                 Ok(EXIT_OK)
             }
@@ -10538,6 +10601,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 ensure_default_space_dims(&db_path, v.len())?;
             }
 
+            let is_new = !db_path.exists();
             let db = cli_io::hot_db(&db_path, &needs, || {
                 // Open path: `--embed` needs the embedder; otherwise the raw-vector
                 // policy is shared across feature ladders by `open_for_store` (a
@@ -10565,6 +10629,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     Ok(db)
                 }
             })?;
+            // Said once, by the store that makes the database.
+            if is_new && !out.quiet {
+                if let Some(gap) = search_gap(&db, &db_path) {
+                    errln!("axil: created {}. Warning: {gap}", db_path.display());
+                }
+            }
 
             let mut data = read_json_input(&json_data)?;
 
@@ -11591,6 +11661,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // its reads, as `AXIL_SLOW_QUERY_LOG=0` does for a whole process.
             if cli_io::slow_query_log_enabled() {
                 db.record_slow_query(&format!("recall {query}"), recall_ms, values.len());
+            }
+
+            // An empty answer reads as "nothing is stored". Say so when the
+            // reason is that the database can't be searched.
+            if values.is_empty() && !out.quiet {
+                if let Some(gap) = search_gap(&db, &db_path) {
+                    errln!("axil: warning: {gap}");
+                }
             }
 
             // Apply format and budget
@@ -20931,499 +21009,6 @@ Type=oneshot
 ExecStart=/bin/sh -lc '{command}'
 "#
     )
-}
-
-/// Collect the candidate files under `root_canonical` that match the
-/// extension set and survive the exclude patterns. Shared by the dry-run
-/// (`--stats`) plan and the real ingest pass so both see the same set.
-#[cfg(feature = "indexer")]
-fn ingest_collect_candidates(
-    root_canonical: &Path,
-    recursive: bool,
-    exts: &std::collections::HashSet<String>,
-    exclude_patterns: &[String],
-) -> Vec<(PathBuf, u64)> {
-    let is_excluded = |path: &Path| -> bool {
-        let s = path.to_string_lossy();
-        exclude_patterns.iter().any(|p| s.contains(p))
-    };
-    let walker = walkdir::WalkDir::new(root_canonical)
-        .max_depth(if recursive { 32 } else { 1 })
-        .into_iter()
-        .filter_entry(|e| !is_excluded(e.path()));
-
-    let mut candidates: Vec<(PathBuf, u64)> = Vec::new();
-    for entry in walker {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let path = entry.into_path();
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        if !exts.contains(&ext) {
-            continue;
-        }
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        candidates.push((path, size));
-    }
-    candidates
-}
-
-/// Run one incremental ingest pass and return the summary report.
-///
-/// This is the body shared by the one-shot `axil ingest` path and each tick
-/// of `--watch`. Unchanged files are skipped via mtime then content-hash, so a
-/// watch tick only re-ingests files that actually changed. State is reloaded
-/// from `.axil/ingest.state.json` on every call, so each tick (and `--resume`)
-/// builds on the prior run; checkpointing it back to disk is what makes the
-/// next tick cheap.
-#[cfg(feature = "indexer")]
-#[allow(clippy::too_many_arguments)]
-fn run_ingest_pass(
-    db: &Axil,
-    root_canonical: &Path,
-    candidates: &[(PathBuf, u64)],
-    state_path: &Path,
-    table: &str,
-    chunk_bytes: usize,
-    resume: bool,
-    out: &Output,
-) -> Result<Value> {
-    // Reload prior state every pass: this is what lets a watch tick (or
-    // `--resume`) trust earlier hashes instead of re-ingesting everything.
-    let mut state: serde_json::Map<String, Value> = if (resume) && state_path.exists() {
-        serde_json::from_str(&std::fs::read_to_string(state_path).unwrap_or_default())
-            .unwrap_or_default()
-    } else {
-        serde_json::Map::new()
-    };
-
-    let total = candidates.len();
-    let started = std::time::Instant::now();
-    let mut files_ingested: usize = 0;
-    let mut files_skipped: usize = 0;
-    let mut files_failed: usize = 0;
-    let mut chunks_written: usize = 0;
-
-    for (idx, (path, _size)) in candidates.iter().enumerate() {
-        let key = path.display().to_string();
-        let prev_entry = state.get(&key);
-
-        // Fast skip: mtime unchanged → trust the prior hash and don't even read the file.
-        // Saves one syscall + full file read per unchanged file (10k-file runs feel it).
-        let meta_now = std::fs::metadata(path).ok().and_then(|m| {
-            let secs = m
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_secs();
-            Some((secs, m.len()))
-        });
-        if let (Some(prev), Some((now_secs, now_size))) = (
-            prev_entry
-                .and_then(|v| v.get("mtime"))
-                .and_then(|v| v.as_u64()),
-            meta_now,
-        ) {
-            if prev == now_secs {
-                // Same-second edits are real: mtime alone can't distinguish
-                // "unchanged" from "edited within the same second as the last
-                // ingest". Before trusting the fast skip, compare the file
-                // size captured in the same metadata call — an edit that
-                // changed length falls through to the hash check instead of
-                // being skipped until the next touch.
-                let prev_size = prev_entry
-                    .and_then(|v| v.get("size"))
-                    .and_then(|v| v.as_u64());
-                if prev_size == Some(now_size) {
-                    files_skipped += 1;
-                    if (idx + 1) % 50 == 0 {
-                        out.status(&format!(
-                            "[ingest] {}/{} scanned ({} skipped)",
-                            idx + 1,
-                            total,
-                            files_skipped
-                        ));
-                    }
-                    continue;
-                }
-            }
-        }
-
-        let content = match std::fs::read_to_string(path) {
-            Ok(c) => c,
-            Err(_) => {
-                files_skipped += 1;
-                continue;
-            }
-        };
-        if content.trim().is_empty() {
-            files_skipped += 1;
-            continue;
-        }
-
-        // Shared with the indexer so one hash function catches all change-detection paths.
-        let hash = axil_indexer::indexer::hash_content(&content);
-        if let Some(prev_hash) = prev_entry
-            .and_then(|v| v.get("hash"))
-            .and_then(|v| v.as_str())
-        {
-            if prev_hash == hash {
-                files_skipped += 1;
-                if (idx + 1) % 50 == 0 {
-                    out.status(&format!(
-                        "[ingest] {}/{} scanned ({} skipped)",
-                        idx + 1,
-                        total,
-                        files_skipped
-                    ));
-                }
-                continue;
-            }
-        }
-
-        // Purge any chunk records from a prior ingest of this exact path so the new
-        // chunk set fully replaces the old one — otherwise edits accumulate duplicates.
-        // We trust state first (O(1) id lookup), then fall back to a filtered list().
-        let mut chunks_replaced: usize = 0;
-        let prior_ids: Vec<String> = prev_entry
-            .and_then(|v| v.get("record_ids"))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !prior_ids.is_empty() {
-            for id_str in &prior_ids {
-                if let Ok(rid) = axil_core::RecordId::from_string(id_str.as_str()) {
-                    if db.delete(&rid).unwrap_or(false) {
-                        chunks_replaced += 1;
-                    }
-                }
-            }
-        } else if prev_entry.is_some() {
-            // Older ingest state without record_ids — scan the table once as a fallback.
-            let abs = path.display().to_string();
-            for r in db.list(table).unwrap_or_default() {
-                if r.data.get("abs_path").and_then(|v| v.as_str()) == Some(abs.as_str()) {
-                    if db.delete(&r.id).unwrap_or(false) {
-                        chunks_replaced += 1;
-                    }
-                }
-            }
-        }
-
-        // Chunk the file and insert fresh records, tracking their IDs for the next ingest.
-        let chunks = chunk_text(&content, chunk_bytes);
-        let rel = path.strip_prefix(root_canonical).unwrap_or(path);
-        let mut new_ids: Vec<String> = Vec::with_capacity(chunks.len());
-        // Ids of chunks whose insert failed but may still be persisted.
-        let mut failed_ids: Vec<RecordId> = Vec::new();
-        let mut chunk_errors: Vec<String> = Vec::new();
-        for (chunk_idx, chunk) in chunks.iter().enumerate() {
-            let data = json!({
-                "path": rel.display().to_string(),
-                "abs_path": path.display().to_string(),
-                "chunk_idx": chunk_idx,
-                "chunk_count": chunks.len(),
-                "content": chunk,
-                "file_hash": hash,
-                "source": "ingest",
-            });
-            // `insert` persists the record before its index hooks run, so an
-            // Err can leave a half-indexed copy behind under an id the error
-            // doesn't carry. Fixing the id up front lets the retry delete that
-            // copy instead of stacking a duplicate chunk beside it, and lets a
-            // final failure hand the id to the rollback below.
-            let record = axil_core::Record::new(table, data);
-            let id = record.id.clone();
-            // One retry: transient backend hiccups (e.g. an auto-embed model
-            // fetch) shouldn't fail a whole file.
-            let inserted = db.insert_preserving(record.clone()).or_else(|first_err| {
-                let _ = db.delete(&id);
-                db.insert_preserving(record).map_err(|_| first_err)
-            });
-            match inserted {
-                Ok(rec) => {
-                    new_ids.push(rec.id.to_string());
-                    chunks_written += 1;
-                }
-                Err(first_err) => {
-                    failed_ids.push(id);
-                    chunk_errors.push(format!("chunk {chunk_idx}: {first_err}"));
-                }
-            }
-        }
-        if !chunk_errors.is_empty() {
-            // Never checkpoint an incomplete replacement: roll back the partial
-            // chunk set and leave the prior state entry untouched, so the old
-            // hash still matches on the next pass and re-ingests (repairing).
-            for id_str in &new_ids {
-                if let Ok(rid) = axil_core::RecordId::from_string(id_str.as_str()) {
-                    let _ = db.delete(&rid);
-                }
-            }
-            for rid in &failed_ids {
-                let _ = db.delete(rid);
-            }
-            chunks_written -= new_ids.len();
-            files_failed += 1;
-            out.status(&format!(
-                "[ingest] {} FAILED ({}/{} chunks): {} — will retry on the next pass",
-                rel.display(),
-                new_ids.len(),
-                chunks.len(),
-                chunk_errors[0]
-            ));
-            continue;
-        }
-        files_ingested += 1;
-        if chunks_replaced > 0 {
-            out.status(&format!(
-                "[ingest] {} superseded {} prior chunk(s)",
-                rel.display(),
-                chunks_replaced
-            ));
-        }
-        state.insert(
-            key,
-            json!({
-                "hash": hash,
-                "mtime": meta_now.map(|(s, _)| s),
-                "size": meta_now.map(|(_, s)| s),
-                "chunks": chunks.len(),
-                "record_ids": new_ids,
-                "ingested_at": chrono::Utc::now().to_rfc3339(),
-            }),
-        );
-
-        // Checkpoint state every 20 files so a crash loses little work.
-        if files_ingested % 20 == 0 {
-            let _ = std::fs::write(state_path, serde_json::to_string(&state)?);
-        }
-
-        if (idx + 1) % 10 == 0 || idx + 1 == total {
-            let elapsed = started.elapsed().as_secs_f64().max(0.001);
-            let rate = (idx + 1) as f64 / elapsed;
-            out.status(&format!(
-                "[ingest] {}/{} files | {} chunks | {:.1} files/s",
-                idx + 1,
-                total,
-                chunks_written,
-                rate
-            ));
-        }
-    }
-
-    // Final checkpoint.
-    std::fs::write(state_path, serde_json::to_string_pretty(&state)?)?;
-
-    Ok(json!({
-        "root": root_canonical.display().to_string(),
-        "files_total": total,
-        "files_ingested": files_ingested,
-        "files_skipped": files_skipped,
-        "files_failed": files_failed,
-        "chunks_written": chunks_written,
-        "elapsed_sec": started.elapsed().as_secs_f64(),
-        "state_file": state_path.display().to_string(),
-        "table": table,
-    }))
-}
-
-#[cfg(all(test, feature = "indexer"))]
-mod ingest_retry_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use axil_core::plugin::{Capability, Engine, VectorIndex};
-    use axil_core::Record;
-
-    /// A vector index whose insert hook fails its first `failures` calls: the
-    /// shape of a transient auto-embed error, which `Axil::insert` reports
-    /// only after the record is already persisted.
-    struct FlakyIndex {
-        failures: AtomicUsize,
-    }
-
-    impl Engine for FlakyIndex {
-        fn name(&self) -> &str {
-            "flaky"
-        }
-
-        fn capabilities(&self) -> Vec<Capability> {
-            vec![Capability::VectorSearch]
-        }
-
-        fn on_record_insert(&self, _record: &Record) -> axil_core::Result<()> {
-            let left = self.failures.load(Ordering::SeqCst);
-            if left > 0 {
-                self.failures.store(left - 1, Ordering::SeqCst);
-                return Err(axil_core::AxilError::plugin("injected index failure"));
-            }
-            Ok(())
-        }
-
-        fn on_record_delete(&self, _id: &RecordId) -> axil_core::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl VectorIndex for FlakyIndex {
-        fn add(&self, _id: RecordId, _vector: &[f32]) -> axil_core::Result<()> {
-            Ok(())
-        }
-
-        fn search(&self, _query: &[f32], _top_k: usize) -> axil_core::Result<Vec<(RecordId, f32)>> {
-            Ok(Vec::new())
-        }
-
-        fn count(&self) -> usize {
-            0
-        }
-
-        fn dimensions(&self) -> usize {
-            3
-        }
-    }
-
-    /// Ingest one single-chunk file through a DB whose index hook fails
-    /// `failures` times. Returns the pass report, the records left in the
-    /// ingest table, and the checkpointed state.
-    fn ingest_with_failures(failures: usize) -> (Value, Vec<Record>, Value) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let file = root.join("note.md");
-        std::fs::write(
-            &file,
-            "One short paragraph, so the file is a single chunk.\n",
-        )
-        .unwrap();
-        let size = std::fs::metadata(&file).unwrap().len();
-        let state_path = root.join("ingest.state.json");
-        let db = Axil::open(root.join("memory.axil"))
-            .with_vector_index(Box::new(FlakyIndex {
-                failures: AtomicUsize::new(failures),
-            }))
-            .build()
-            .unwrap();
-        let out = Output {
-            format: OutputFormat::Json,
-            quiet: true,
-            jsonl: false,
-        };
-
-        let report = run_ingest_pass(
-            &db,
-            &root,
-            &[(file, size)],
-            &state_path,
-            "notes",
-            4096,
-            false,
-            &out,
-        )
-        .unwrap();
-        let records = db.list("notes").unwrap();
-        let state = serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
-        (report, records, state)
-    }
-
-    #[test]
-    fn retried_chunk_insert_leaves_no_duplicate() {
-        let (report, records, state) = ingest_with_failures(1);
-        assert_eq!(report["files_ingested"], 1, "report: {report}");
-        assert_eq!(
-            records.len(),
-            1,
-            "the failed first attempt must not leave a second copy of the chunk"
-        );
-        let entry = state.as_object().unwrap().values().next().unwrap();
-        assert_eq!(entry["record_ids"], json!([records[0].id.to_string()]));
-    }
-
-    #[test]
-    fn failed_chunk_insert_rolls_back_every_persisted_copy() {
-        let (report, records, _) = ingest_with_failures(2);
-        assert_eq!(report["files_failed"], 1, "report: {report}");
-        assert!(
-            records.is_empty(),
-            "rollback must remove what both attempts persisted, found {} record(s)",
-            records.len()
-        );
-    }
-}
-
-/// Split text into chunks of at most `max_bytes`, splitting on paragraph boundaries (12.2).
-/// Falls back to hard-wrap when a single paragraph exceeds the cap.
-fn chunk_text(text: &str, max_bytes: usize) -> Vec<String> {
-    // Guard against `max_bytes == 0` which would make the hard-wrap loop
-    // never advance, and clamp tiny values so a single codepoint longer
-    // than `max_bytes` can still emit. `min_chunk_bytes = 4` is enough
-    // for the widest valid UTF-8 codepoint.
-    let max_bytes = max_bytes.max(4);
-    if text.len() <= max_bytes {
-        return vec![text.trim().to_string()];
-    }
-    let paragraphs: Vec<&str> = text
-        .split("\n\n")
-        .filter(|p| !p.trim().is_empty())
-        .collect();
-    let mut chunks: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for para in paragraphs {
-        if para.len() > max_bytes {
-            // Flush current, then hard-wrap this long paragraph.
-            if !current.is_empty() {
-                chunks.push(current.trim().to_string());
-                current = String::new();
-            }
-            let bytes = para.as_bytes();
-            let mut start = 0;
-            while start < bytes.len() {
-                let mut end = (start + max_bytes).min(bytes.len());
-                // Back off to a UTF-8 boundary so we don't slice mid-codepoint.
-                while end > start && !para.is_char_boundary(end) {
-                    end -= 1;
-                }
-                // If backing off collapsed the window to zero (first
-                // codepoint at `start` is longer than `max_bytes`), walk
-                // forward past that codepoint so the loop always makes
-                // progress.
-                if end == start {
-                    end = (start + 1).min(bytes.len());
-                    while end < bytes.len() && !para.is_char_boundary(end) {
-                        end += 1;
-                    }
-                }
-                chunks.push(para[start..end].trim().to_string());
-                start = end;
-            }
-            continue;
-        }
-        if current.len() + para.len() + 2 > max_bytes && !current.is_empty() {
-            chunks.push(current.trim().to_string());
-            current = String::new();
-        }
-        if !current.is_empty() {
-            current.push_str("\n\n");
-        }
-        current.push_str(para);
-    }
-    if !current.trim().is_empty() {
-        chunks.push(current.trim().to_string());
-    }
-    chunks.into_iter().filter(|c| !c.is_empty()).collect()
 }
 
 /// Format recall results as an XML `<context>` block for UserPromptSubmit hook injection (12.1).
