@@ -7451,7 +7451,19 @@ fn init_default_cipher() -> Result<()> {
     }
 }
 
-fn attach_detected_engines(mut builder: axil_core::AxilBuilder) -> Result<axil_core::AxilBuilder> {
+fn attach_detected_engines(builder: axil_core::AxilBuilder) -> Result<axil_core::AxilBuilder> {
+    attach_engines(builder, true)
+}
+
+/// Attach every engine that has a store on disk. Without `load_model` the
+/// vector store is attached but nothing can be embedded into it, for a command
+/// that has no text to embed: the model may have to be downloaded.
+fn attach_engines(
+    mut builder: axil_core::AxilBuilder,
+    load_model: bool,
+) -> Result<axil_core::AxilBuilder> {
+    #[cfg(not(feature = "embed"))]
+    let _ = load_model;
     let path = builder.path().to_path_buf();
     // Config (from the db dir) governs both which Engines attach
     // (`[engines] disabled = ["vec","graph","ts","fts"]`) and which Extensions
@@ -7473,22 +7485,25 @@ fn attach_detected_engines(mut builder: axil_core::AxilBuilder) -> Result<axil_c
             // turns recall keyword-only with nothing in the output to say so.
             match axil_vector::probe_vector_store(&path) {
                 Ok(axil_vector::VectorStoreProbe::Missing) => {}
-                Ok(axil_vector::VectorStoreProbe::Ready { repaired, .. }) => {
+                Ok(axil_vector::VectorStoreProbe::Ready {
+                    repaired,
+                    dimensions,
+                }) => {
                     if repaired {
                         note_vector_store_repaired(&path);
                     }
                     // Attach vector index + embedder together so auto-embed on insert works.
                     #[cfg(feature = "embed")]
-                    {
+                    if load_model {
                         builder = builder
                             .with_embedder_model(resolve_embedding_model(&path))
                             .context("failed to open vector store with embedder")?;
+                    } else {
+                        builder = with_default_store(builder, dimensions)?;
                     }
                     #[cfg(not(feature = "embed"))]
                     {
-                        builder = builder
-                            .with_vector_auto()
-                            .context("failed to open vector store")?;
+                        builder = with_default_store(builder, dimensions)?;
                     }
                 }
                 // Another process holds the store. Returning `Busy` lets the
@@ -7624,19 +7639,18 @@ fn open_with_all_detected(path: &Path) -> Result<Axil> {
 /// doesn't exist yet gets the engines `axil init` creates, except those
 /// `axil.toml` turns off: with the core file alone, everything would be stored
 /// and no search would find it. An existing one is opened as it is, and what
-/// it lacks is said. With nothing to store yet (`has_text` false) a new one is
-/// made without loading the embedding model, which may have to be downloaded.
+/// it lacks is said. `load_model` is whether there is text to embed; see
+/// [`attach_engines`].
 #[cfg(feature = "indexer")]
-fn open_to_fill(path: &Path, has_text: bool) -> Result<Axil> {
+fn open_to_fill(path: &Path, load_model: bool, out: &Output) -> Result<Axil> {
     if !path.exists() {
-        let db = create_engine_stores(path)?;
-        if !has_text {
-            return Ok(db);
-        }
+        drop(create_engine_stores(path)?);
     }
-    let db = open_with_all_detected(path)?;
+    let db = attach_engines(Axil::open(path), load_model)?
+        .build()
+        .context("failed to open database")?;
     if let Some(gap) = search_gap(&db, path) {
-        errln!("axil: warning: {gap}");
+        out.status(&format!("axil: warning: {gap}"));
     }
     Ok(db)
 }
@@ -8913,7 +8927,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Open the database once, with every engine, so that inserts embed
             // and extract entities. A watch loop keeps the same handle.
             let mut candidates = ingest::collect(&options);
-            let db = open_to_fill(&db_path, watch || !candidates.files.is_empty())?;
+            // Pruning may show chunks again that the pruned ones hid, which
+            // embeds them anew.
+            let has_text =
+                watch || !candidates.files.is_empty() || (options.prune && db_path.exists());
+            let db = open_to_fill(&db_path, has_text, out)?;
             let mut index = ingest::Index::load(&db, &table)?;
 
             if watch {
