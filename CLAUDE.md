@@ -357,7 +357,7 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 > `cargo run --release --manifest-path benchmarks/<name>/Cargo.toml`.
 > What CI runs (`.github/workflows/`):
 > - **Every PR (`ci.yml`):** the `sqlite-compare` speedup floor
->   (`scripts/sqlite-compare-gate.sh`, ≥3× at n=10,000) and the needle-recall
+>   (`scripts/sqlite-compare-gate.sh`, ≥3× at n=25,000) and the needle-recall
 >   gate (`scripts/needle-recall-gate.sh`, FTS-only), beside the build, test,
 >   embed-smoke and semver jobs.
 > - **Nightly (`nightly-bench.yml`):** `scripts/bench-check.sh` (Criterion
