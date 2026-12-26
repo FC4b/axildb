@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/FC4b/axildb/compare/axil-runtime-v2.1.4...axil-runtime-v3.0.0) - 2026-12-26
+
+### Added
+
+- every crate that needs axil-core 3 goes to 3.0.0
+- *(vector,core)* embed queries and stored text on their own sides
+
+### Fixed
+
+- *(core,runtime,scip)* every library print goes through the sink; lint it
+- *(runtime)* a plugin registered into a database holds it weakly
+
 ## [2.1.4](https://github.com/FC4b/axildb/compare/axil-runtime-v2.1.3...axil-runtime-v2.1.4) - 2026-09-24
 
 ### Other

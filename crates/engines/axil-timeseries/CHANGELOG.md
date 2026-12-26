@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/FC4b/axildb/compare/axil-timeseries-v2.1.4...axil-timeseries-v3.0.0) - 2026-12-26
+
+### Added
+
+- every crate that needs axil-core 3 goes to 3.0.0
+- *(core)* delete and replace many internal rows at once
+- *(core)* route engine warnings through a settable diagnostic sink
+
+### Fixed
+
+- *(timeseries)* report a store held by another writer as Busy
+
+### Other
+
+- *(open)* load the embedder and the graph on first use; skip open-time commits
+
 ## [2.1.4](https://github.com/FC4b/axildb/compare/axil-timeseries-v2.1.3...axil-timeseries-v2.1.4) - 2026-09-24
 
 ### Other
