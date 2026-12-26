@@ -1020,6 +1020,26 @@ fn an_older_edge_of_another_project_keeps_its_version() {
     assert!(repo.entity(&LOGIN.replace("0.1.0", "0.2.0")).is_some());
 }
 
+/// They are what a refresh of all projects is needed for. Those that this very
+/// ingest removes are not.
+#[test]
+fn only_edges_that_stay_count_as_unrecorded() {
+    let repo = Repo::new();
+    let start = "scip-python python tool 1.0 main/start().";
+    let main = vec![doc("main.py", vec![def(start, 1, &[LOGIN])])];
+    repo.ingest(&repo.root(app()));
+    repo.ingest(&index("scip-python", repo.dir.path(), "py", main));
+    repo.forget_sources();
+    // Its file and what it calls.
+    assert_eq!(repo.ingest(&repo.root(app())).unrecorded_edges, 2);
+
+    let made = json!({"confidence": "direct", "scip_grounded": true});
+    let start = repo.entity(start).unwrap().id;
+    repo.link(&start, "calls", &RecordId::new(), made);
+    let report = repo.ingest(&repo.root(app()));
+    assert_eq!((report.unrecorded_edges, report.edges_removed), (2, 1));
+}
+
 #[test]
 fn a_package_that_is_gone_is_removed_after_every_project_was_ingested() {
     let repo = Repo::new();
@@ -1471,28 +1491,27 @@ fn a_provisional_name_becomes_the_symbol_once() {
     );
 }
 
-/// The symbol a name is merged into can go in the same ingest.
+/// Of a library an index only has what the project uses of it, so its symbols
+/// come and go. A name that became one would go with it.
 #[test]
-fn a_provisional_name_nothing_links_to_goes_with_its_symbol() {
+fn a_provisional_name_does_not_become_a_symbol_of_a_library() {
     let repo = Repo::new();
     let trim = "rust-analyzer cargo text 1.0.0 trim().";
     let main = |calls: &[&str]| vec![doc("src/main.rs", vec![def(RUN, 1, calls)])];
-    repo.ingest(&repo.root(main(&[trim])));
     let row = repo.provisional("trim", "provisional:1", None);
-    let link = repo.edges().into_iter().find(|e| e.to == row).unwrap();
-    repo.graph.inner.unrelate(&link.id).unwrap();
-    // The index still describes it, though nothing uses it any more.
-    let mut index = repo.root(main(&[]));
+    let mut index = repo.root(main(&[trim]));
     index.external_symbols.push(proto::SymbolInformation {
         symbol: trim.into(),
         ..Default::default()
     });
-    let report = repo.ingest(&index);
-    assert_eq!(report.provisional_upgraded, 1);
+    assert_eq!(repo.ingest(&index).provisional_upgraded, 0);
+    assert_ne!(repo.entity(trim).unwrap().id, row);
+
+    repo.ingest(&repo.root(main(&[])));
     assert!(repo.entity(trim).is_none());
-    let before = repo.everything();
-    repo.ingest(&index);
-    assert_eq!(repo.everything(), before);
+    let kept = repo.entity("provisional:1").unwrap();
+    assert!(kept.data.get("_merged_into").is_none());
+    assert_eq!(repo.graph().links, [["trim", "mentions", "provisional:1"]]);
 }
 
 #[test]

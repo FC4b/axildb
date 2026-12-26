@@ -1928,6 +1928,20 @@ pub(crate) mod tests {
         /// What a command printed on stdout and stderr, and its exit code.
         pub(crate) type Run = (Vec<u8>, Vec<u8>, i32);
 
+        /// What a process that keeps the database open says, with the one
+        /// thing it has to leave out as if it had done it: `maintain` can only
+        /// pack the graph file while that is closed. One-shot, it does so last.
+        pub(crate) fn as_if_closed(c: &Case, mut run: Run) -> Run {
+            if cfg!(feature = "graph") && c.name.starts_with("maintain") {
+                let said = String::from_utf8(run.0).unwrap();
+                let left_out = r#"],"skipped":["graph_file"]"#;
+                assert!(said.contains(left_out), "{}: {said}", c.name);
+                let as_if_done = said.replace(left_out, r#","graph_file"],"skipped":[]"#);
+                run.0 = as_if_done.into_bytes();
+            }
+            run
+        }
+
         /// Run each case through `captured` and as a one-shot child, each
         /// on a fresh copy of `fixture` at `proj`, and fail on any
         /// difference. Returns the one-shot results by case name.
@@ -2108,7 +2122,7 @@ pub(crate) mod tests {
                         c.name
                     );
                 }
-                run
+                as_if_closed(c, run)
             });
         }
 

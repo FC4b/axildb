@@ -147,6 +147,10 @@ enum ToolAction {
         path: String,
         /// New content/patch snippet, when the dialect exposes it.
         snippet: Option<String>,
+        /// The text that goes away and the one that takes its place, for each
+        /// piece the edit replaces. Empty for a whole file, and when the
+        /// dialect doesn't say.
+        replaced: Vec<(String, String)>,
     },
     FileRead {
         path: String,
@@ -440,9 +444,12 @@ fn claude_tool_action(input: &Value, tool_name: &str) -> ToolAction {
             } else {
                 "content"
             };
+            let snippet = nested_str(input, &["tool_input", snippet_field]);
+            let old = nested_str(input, &["tool_input", "old_string"]);
             ToolAction::FileEdit {
                 path,
-                snippet: nested_str(input, &["tool_input", snippet_field]),
+                replaced: replaced(old, snippet.as_ref()),
+                snippet,
             }
         }
         "Read" => {
@@ -552,6 +559,7 @@ fn codex_tool_action(input: &Value, tool_name: &str) -> ToolAction {
             match first_patch_path(&patch) {
                 Some(path) => ToolAction::FileEdit {
                     path,
+                    replaced: replaced_by_patch(&patch),
                     snippet: Some(patch),
                 },
                 None => ToolAction::Other,
@@ -640,10 +648,14 @@ fn copilot_tool_action(input: &Value, tool_name: &str) -> ToolAction {
         },
         "edit" | "create" | "str_replace_editor" | "apply_patch" => {
             match arg(&["path", "file_path", "filePath"]) {
-                Some(path) => ToolAction::FileEdit {
-                    path,
-                    snippet: arg(&["new_str", "content", "new_string"]),
-                },
+                Some(path) => {
+                    let snippet = arg(&["new_str", "content", "new_string"]);
+                    ToolAction::FileEdit {
+                        path,
+                        replaced: replaced(arg(&["old_str", "old_string"]), snippet.as_ref()),
+                        snippet,
+                    }
+                }
                 None => ToolAction::Other,
             }
         }
@@ -708,11 +720,16 @@ fn droid_tool_action(input: &Value, tool_name: &str) -> ToolAction {
             match nested_str(input, &["tool_input", "file_path"])
                 .or_else(|| nested_str(input, &["tool_input", "path"]))
             {
-                Some(path) => ToolAction::FileEdit {
-                    path,
-                    snippet: nested_str(input, &["tool_input", "new_string"])
-                        .or_else(|| nested_str(input, &["tool_input", "content"])),
-                },
+                Some(path) => {
+                    let snippet = nested_str(input, &["tool_input", "new_string"])
+                        .or_else(|| nested_str(input, &["tool_input", "content"]));
+                    let old = nested_str(input, &["tool_input", "old_string"]);
+                    ToolAction::FileEdit {
+                        path,
+                        replaced: replaced(old, snippet.as_ref()),
+                        snippet,
+                    }
+                }
                 None => ToolAction::Other,
             }
         }
@@ -771,11 +788,16 @@ fn gemini_tool_action(input: &Value, tool_name: &str) -> ToolAction {
             match nested_str(input, &["tool_input", "file_path"])
                 .or_else(|| nested_str(input, &["tool_input", "path"]))
             {
-                Some(path) => ToolAction::FileEdit {
-                    path,
-                    snippet: nested_str(input, &["tool_input", "content"])
-                        .or_else(|| nested_str(input, &["tool_input", "new_string"])),
-                },
+                Some(path) => {
+                    let snippet = nested_str(input, &["tool_input", "content"])
+                        .or_else(|| nested_str(input, &["tool_input", "new_string"]));
+                    let old = nested_str(input, &["tool_input", "old_string"]);
+                    ToolAction::FileEdit {
+                        path,
+                        replaced: replaced(old, snippet.as_ref()),
+                        snippet,
+                    }
+                }
                 None => ToolAction::Other,
             }
         }
@@ -868,10 +890,19 @@ fn antigravity_tool_action(input: &Value) -> ToolAction {
         // PascalCase spellings and degrade to Other.
         "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
             match arg(&["TargetFile", "AbsolutePath", "FilePath", "Path", "File"]) {
-                Some(path) => ToolAction::FileEdit {
-                    path,
-                    snippet: arg(&["CodeContent", "Content", "ReplacementContent", "TargetContent"]),
-                },
+                Some(path) => {
+                    let new = arg(&["ReplacementContent"]);
+                    ToolAction::FileEdit {
+                        path,
+                        replaced: replaced(arg(&["TargetContent"]), new.as_ref()),
+                        snippet: arg(&[
+                            "CodeContent",
+                            "Content",
+                            "ReplacementContent",
+                            "TargetContent",
+                        ]),
+                    }
+                }
                 None => ToolAction::Other,
             }
         }
@@ -920,6 +951,54 @@ fn first_patch_path(patch: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The one piece an edit replaces, if it says what was there before.
+fn replaced(old: Option<String>, new: Option<&String>) -> Vec<(String, String)> {
+    let new = new.cloned().unwrap_or_default();
+    old.map(|old| (old, new)).into_iter().collect()
+}
+
+/// What an apply_patch body replaces in the first file it names, hunk by hunk.
+/// Empty if it adds or deletes that file.
+fn replaced_by_patch(patch: &str) -> Vec<(String, String)> {
+    let mut hunks: Vec<(Vec<&str>, Vec<&str>)> = Vec::new();
+    let mut is_in_file = false;
+    for line in patch.lines() {
+        if line.starts_with("*** End of File") || line.starts_with("*** Move to: ") {
+            continue;
+        }
+        if line.starts_with("*** ") {
+            if is_in_file || line.starts_with("*** Add") || line.starts_with("*** Delete") {
+                break;
+            }
+            is_in_file = line.starts_with("*** Update File: ");
+            continue;
+        }
+        if !is_in_file {
+            continue;
+        }
+        if line.starts_with("@@") || hunks.is_empty() {
+            hunks.push(Default::default());
+        }
+        let Some((old, new)) = hunks.last_mut().filter(|_| !line.starts_with("@@")) else {
+            continue;
+        };
+        if let Some(text) = line.strip_prefix('-') {
+            old.push(text);
+        } else if let Some(text) = line.strip_prefix('+') {
+            new.push(text);
+        } else {
+            // An empty line may come without the space that marks context.
+            let text = line.strip_prefix(' ').unwrap_or(line);
+            old.push(text);
+            new.push(text);
+        }
+    }
+    hunks
+        .into_iter()
+        .map(|(old, new)| (old.join("\n"), new.join("\n")))
+        .collect()
 }
 
 // ── The brain ────────────────────────────────────────────────────────
@@ -1728,13 +1807,15 @@ impl HookCtx {
         // session-close pipeline for this dialect. Other dialects log at
         // PostToolUse, once the edit has actually happened.
         if self.dialect == Dialect::Antigravity {
-            if let Some(ToolAction::FileEdit { path, snippet }) = &self.event.tool {
+            if let Some(ToolAction::FileEdit { path, snippet, .. }) = &self.event.tool {
                 let _ = self.post_edit_log(path, snippet.as_deref());
             }
         }
 
         match &self.event.tool {
-            Some(ToolAction::FileEdit { path, .. }) => self.pre_edit_context(path),
+            Some(ToolAction::FileEdit { path, replaced, .. }) => {
+                self.pre_edit_context(path, replaced)
+            }
             Some(ToolAction::Shell { command, .. }) => self.pre_shell_search_gate(command),
             _ => Ok(()),
         }
@@ -1829,26 +1910,74 @@ impl HookCtx {
         Ok(())
     }
 
-    /// Surface past memories about a file BEFORE the agent edits it, plus
-    /// the 5-edit "have you stored anything?" nudge — combined into one
-    /// hookSpecificOutput so they don't fight for stdout.
-    fn pre_edit_context(&self, file_path: &str) -> Result<()> {
+    /// The functions and types an edit is in, by the text of the file. The edit
+    /// comes after this hook, so it still says what is going to be replaced.
+    #[cfg(feature = "scip")]
+    fn edited_symbols(&self, file_path: &str, replaced: &[(String, String)]) -> Vec<String> {
+        if replaced.is_empty() {
+            return Vec::new();
+        }
+        // An absolute path stays what it is.
+        let source = std::fs::read_to_string(self.project_dir.join(file_path));
+        axil_scip::edited_symbols(file_path, &source.unwrap_or_default(), replaced)
+    }
+
+    #[cfg(not(feature = "scip"))]
+    fn edited_symbols(&self, _file_path: &str, _replaced: &[(String, String)]) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Surface past memories BEFORE the agent edits a file, about the functions
+    /// it is going to change and about the file, plus the 5-edit "have you
+    /// stored anything?" nudge — combined into one hookSpecificOutput so they
+    /// don't fight for stdout.
+    fn pre_edit_context(&self, file_path: &str, replaced: &[(String, String)]) -> Result<()> {
         if is_skipped_path(file_path) || self.db.is_none() {
             return Ok(());
         }
         let rel = self.rel_path(file_path);
 
-        // Per-file sentinel: recall-for-file once per file per session.
-        // Multi-edit refactors of one file shouldn't pay 50-200ms per edit.
-        let sentinel = self.sfile(&format!("recalled-{}", fnv1a(&rel)));
+        // Sentinels: recall-for-file once per file and per function in it per
+        // session. Many edits of one function shouldn't pay 50-200ms each.
+        const MOST_LINES: usize = 3;
+        let top_k = MOST_LINES.to_string();
+        let sentinel = |what: &str| self.sfile(&format!("recalled-{}", fnv1a(what)));
+        let of_symbol = |symbol: &str| sentinel(&format!("{rel}\n{symbol}"));
+        let is_new_file = !sentinel(&rel).exists();
+        let mut symbols = self.edited_symbols(file_path, replaced);
+        symbols.retain(|symbol| !of_symbol(symbol).exists());
         let mut ctx = String::new();
         let mut pending_ids: Vec<String> = Vec::new();
-        if !sentinel.exists() {
-            if let Some(out) = self.axil_db_out(&["recall-for-file", &rel, "--top-k", "3"]) {
-                // Only a lookup that ran marks the file done; a failed one
-                // (say, a busy database) is retried on the next edit.
-                let _ = std::fs::write(&sentinel, "");
-                if let Ok(v) = serde_json::from_str::<Value>(out.trim()) {
+        if is_new_file || !symbols.is_empty() {
+            let mut args = vec!["recall-for-file", &rel, "--top-k", &top_k];
+            for symbol in &symbols {
+                args.extend(["--symbol", symbol]);
+            }
+            if !is_new_file {
+                args.push("--only-symbols");
+            }
+            if let Some(out) = self.axil_db_out(&args) {
+                let parsed = serde_json::from_str::<Value>(out.trim());
+                // Only a lookup that ran marks them done; a failed one
+                // (say, a busy database) is retried on the next edit. So is
+                // one whose rows found no room: those about functions come
+                // first, and may leave none for another function or the file.
+                let ran = |v: &&Value| v["symbols_skipped"].is_null();
+                let rows = parsed.as_ref().ok().filter(ran);
+                if let Some(rows) = rows.and_then(|v| v["results"].as_array()) {
+                    let about: Vec<&str> =
+                        rows.iter().filter_map(|row| row["symbol"].as_str()).collect();
+                    let had_room = about.len() < MOST_LINES;
+                    if had_room {
+                        let _ = std::fs::write(sentinel(&rel), "");
+                    }
+                    for symbol in &symbols {
+                        if had_room || about.contains(&symbol.as_str()) {
+                            let _ = std::fs::write(of_symbol(symbol), "");
+                        }
+                    }
+                }
+                if let Ok(v) = parsed {
                     let matches = v.get("matches").and_then(Value::as_i64).unwrap_or(0);
                     if matches > 0 {
                         let seen = self.injected_ids();
@@ -1871,8 +2000,12 @@ impl HookCtx {
                             })
                             .unwrap_or_default();
                         if !summaries.is_empty() {
+                            let what = match is_new_file {
+                                true => rel.clone(),
+                                false => format!("what you are changing in {rel}"),
+                            };
                             ctx = format!(
-                                "📎 AXIL — past memories about {rel} (read these before editing):\n{}",
+                                "📎 AXIL — past memories about {what} (read these before editing):\n{}",
                                 summaries.join("\n")
                             );
                             pending_ids = fresh;
@@ -1984,7 +2117,7 @@ impl HookCtx {
             Some(ToolAction::FileRead { path, offset, limit }) => {
                 self.post_read_fallback_capture(path, *offset, *limit)
             }
-            Some(ToolAction::FileEdit { path, snippet }) => {
+            Some(ToolAction::FileEdit { path, snippet, .. }) => {
                 self.post_edit_log(path, snippet.as_deref())
             }
             Some(ToolAction::Shell {
@@ -4386,8 +4519,8 @@ fn unseen_code_hits(json: &str, seen: &HashSet<String>) -> Option<(String, Vec<S
 /// uses (an error's fix and cause, a decision's reason); other rows fall back
 /// to their `summary`, collapsed to one line and cut to the same bound. Rows
 /// with neither, such as the related-files and impact entries, are left out
-/// rather than shown blank. A row that is a record ends with its id
-/// (`(id=…)`), for `axil get`.
+/// rather than shown blank. A row about a function says which. A row that is a
+/// record ends with its id (`(id=…)`), for `axil get`.
 fn file_memory_line(row: &Value) -> Option<String> {
     let text = ["line", "summary"]
         .iter()
@@ -4398,13 +4531,18 @@ fn file_memory_line(row: &Value) -> Option<String> {
         .iter()
         .find_map(|k| row.get(*k).and_then(Value::as_str))
         .unwrap_or("");
+    let symbol = row
+        .get("symbol")
+        .and_then(Value::as_str)
+        .map(|symbol| format!(" about {symbol}"))
+        .unwrap_or_default();
     let id = row
         .get("id")
         .and_then(Value::as_str)
         .map(|id| format!(" (id={id})"))
         .unwrap_or_default();
     Some(format!(
-        "  • [{label}] {}{id}",
+        "  • [{label}{symbol}] {}{id}",
         crate::truncate_str(&text, crate::CONTEXT_LINE_MAX_BYTES)
     ))
 }
@@ -5104,6 +5242,44 @@ mod tests {
         assert_eq!(unseen_code_hits(&json, &seen(&[ID_A, ID_B])), None);
     }
 
+    /// Each dialect says in its own words what an edit replaces.
+    #[test]
+    fn an_edit_says_what_it_replaces() {
+        let of = |tool: ToolAction| match tool {
+            ToolAction::FileEdit { replaced, .. } => replaced,
+            other => panic!("expected FileEdit, got {other:?}"),
+        };
+        let one = vec![("a();".to_string(), "b();".to_string())];
+        let snake = json!({"tool_input":
+            {"file_path": "a.rs", "old_string": "a();", "new_string": "b();"}});
+        assert_eq!(of(claude_tool_action(&snake, "Edit")), one);
+        assert_eq!(of(droid_tool_action(&snake, "Edit")), one);
+        assert_eq!(of(gemini_tool_action(&snake, "edit")), one);
+        let copilot = json!({"tool_input": {"path": "a.rs", "old_str": "a();", "new_str": "b();"}});
+        assert_eq!(of(copilot_tool_action(&copilot, "edit")), one);
+        let antigravity = json!({"toolCall": {"name": "replace_file_content", "args":
+            {"TargetFile": "a.rs", "TargetContent": "a();", "ReplacementContent": "b();"}}});
+        assert_eq!(of(antigravity_tool_action(&antigravity)), one);
+        let whole = json!({"tool_input": {"file_path": "a.rs", "content": "b();"}});
+        assert_eq!(of(claude_tool_action(&whole, "Write")), []);
+
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n*** Move to: b.rs\n@@ fn one\n \
+            fn one() {\n-    a();\n+    b();\n\n }\n@@\n-c();\n+é();\né\n*** End of File\n\
+            *** Update File: other.rs\n@@\n-d();\n*** End Patch\n";
+        let codex = json!({"tool_input": {"command": patch}});
+        let pair = |old: &str, new: &str| (old.to_string(), new.to_string());
+        assert_eq!(
+            of(codex_tool_action(&codex, "apply_patch")),
+            [
+                pair("fn one() {\n    a();\n\n}", "fn one() {\n    b();\n\n}"),
+                pair("c();\né", "é();\né"),
+            ]
+        );
+        let new_file =
+            "*** Begin Patch\n*** Add File: a.rs\n+a();\n*** Update File: b.rs\n@@\n-c\n";
+        assert_eq!(replaced_by_patch(new_file), []);
+    }
+
     #[test]
     fn pre_edit_memory_lines_carry_their_record_id() {
         let row = json!({"table": "decisions", "id": ID_A, "line": "pool size is 32"});
@@ -5749,7 +5925,8 @@ mod tests {
             ev.tool,
             Some(ToolAction::FileEdit {
                 path: "/repo/src/a.rs".into(),
-                snippet: Some("x".into())
+                snippet: Some("x".into()),
+                replaced: Vec::new(),
             })
         );
 

@@ -374,7 +374,11 @@ When the query carries a `traverse(...)` step, results are expanded
 through the graph index (`*.axil.graph`) via fan-out traversal. Edge
 types include the SCIP set (`defined_in`, `references`, `calls`,
 `implements`, `type_of`, `imports`) plus memory-domain edges (`mentions`,
-`supersedes`, `documents`, `session_checkpoint_for`).
+`supersedes`, `documents`, `session_checkpoint_for`). Between the two sets
+stand the `names` edges: from a name that memories mention to the symbol it
+means. They are derived from the other two at every ingest, and only
+`recall-for-entity` and `recall-for-file` follow them. `axil recall` ranks as
+if they were not there.
 
 `calls` leads to functions, methods and macros, including a dependency's.
 `references` leads to the types, fields and constants of the project itself.

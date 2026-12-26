@@ -72,7 +72,14 @@ fn does_the_work(home: &Path, db: &Path) {
     assert!(!lock.exists(), "the lock was left behind: {log}");
     assert!(!log.contains("error"), "{log}");
     let runs = axil(db, &["list", "_maintenance_runs"]);
-    for task in ["snapshot", "health_report", "recall_vectors"] {
+    let safe_ones = [
+        ("snapshot", true),
+        ("health_report", true),
+        ("recall_vectors", true),
+        ("name_links", cfg!(feature = "scip")),
+        ("graph_file", cfg!(feature = "graph")),
+    ];
+    for (task, _) in safe_ones.iter().filter(|(_, is_built_in)| *is_built_in) {
         assert!(runs.contains(&format!("\"{task}\"")), "{task}: {runs}");
     }
 }

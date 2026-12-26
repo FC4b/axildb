@@ -2638,11 +2638,9 @@ fn background_maintenance_runs_in_the_daemon() {
         .filter_map(|r| r["data"]["task"].as_str())
         .collect();
     tasks.sort_unstable();
-    assert_eq!(
-        tasks,
-        ["health_report", "recall_vectors", "snapshot"],
-        "{runs}"
-    );
+    let mut expected = vec!["health_report", "name_links", "recall_vectors", "snapshot"];
+    expected.retain(|task| *task != "name_links" || cfg!(feature = "scip"));
+    assert_eq!(tasks, expected, "{runs}");
 }
 
 /// `reembed` has the database leased before it looks at the vector store,

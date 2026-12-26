@@ -1013,7 +1013,8 @@ mod tests {
                 &cases,
                 |c, args| {
                     let state = WarmState::open(&db_path).unwrap();
-                    served(request(args, &cwd(), env, c.stdin), &state)
+                    let run = served(request(args, &cwd(), env, c.stdin), &state);
+                    parity::as_if_closed(c, run)
                 },
                 |c, args| one_shot_at(args, c.stdin, &cwd(), env),
             );

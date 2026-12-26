@@ -898,10 +898,11 @@ enum Command {
     #[command(subcommand)]
     Cache(CacheCommand),
 
-    /// Resolve a display name to a canonical id via scoped aliases.
-    /// Distinct from `entity-resolve` (which does fuzzy/strategy
-    /// disambiguation against natural-language aliases) — this walks
-    /// `_scip_aliases` narrowest-first.
+    /// Resolve the name of a symbol (`name` or `Type::name`) to its canonical
+    /// id, with the other symbols it could mean under `candidates`. Distinct
+    /// from `entity-resolve`, which does fuzzy/strategy disambiguation
+    /// against natural-language aliases. With `--scope` it only takes a name
+    /// known in one of the scopes, narrowest first.
     #[cfg(feature = "scip")]
     #[command(name = "entity-resolve-scoped")]
     EntityResolveScoped {
@@ -1133,8 +1134,9 @@ enum Command {
     #[command(visible_alias = "metrics-snapshot")]
     Snapshot,
 
-    /// Automation: run the additive tasks — `snapshot`, `health-report
-    /// --save`, and embedding ahead for recall — only when their cadence
+    /// Automation: run the safe tasks — `snapshot`, `health-report --save`,
+    /// embedding ahead for recall, linking memories to the code they name, and
+    /// compacting a mostly empty graph file — only when their cadence
     /// (`[maintenance]` in axil.toml) has elapsed. Cheap when fresh; fired by
     /// the brain hook each session. Never runs destructive downsample/reindex.
     Maintain {
@@ -2571,14 +2573,14 @@ enum Command {
 
     /// Recall memories relevant to a code entity — walks the SCIP graph.
     ///
-    /// Accepts either a display name (resolved via `_entity_aliases`) or a
-    /// raw SCIP canonical id. Surfaces memories attached to the entity +
-    /// its 1-hop neighbors on `calls`, `references`, `implements` and
-    /// `type_of`.
+    /// Accepts a name (`login`, `Session::login`) or a raw SCIP canonical id.
+    /// Surfaces memories that name the symbol or are attached to it + its
+    /// 1-hop neighbors on `calls`, `references`, `implements` and `type_of`.
+    /// When several symbols have the name, the others are under `candidates`.
     #[cfg(feature = "scip")]
     #[command(name = "recall-for-entity")]
     RecallForEntity {
-        /// Entity display name or SCIP canonical id.
+        /// Name of a symbol (`name` or `Type::name`) or its SCIP canonical id.
         entity: String,
         /// Maximum hop depth (default 1).
         #[arg(long, default_value = "1")]
@@ -2610,6 +2612,14 @@ enum Command {
         /// Maximum number of results.
         #[arg(long, default_value = "5")]
         top_k: usize,
+        /// A function or type of the file that is going to change, `name` or
+        /// `Type::name` (repeatable). What is remembered about it comes
+        /// first. Needs an ingested SCIP index.
+        #[arg(long = "symbol")]
+        symbols: Vec<String>,
+        /// Look for memories about the symbols alone, not about the file.
+        #[arg(long, requires = "symbols")]
+        only_symbols: bool,
     },
 
     // ── Agent Brain ──────────────────────────────────────────
@@ -4065,14 +4075,7 @@ fn follow_bridges_for_entity(
             }
             continue;
         };
-        let Some(gi) = remote_db.graph_index_ref() else {
-            continue;
-        };
-        let Ok(mentions) = gi.edges(
-            remote_entity.id.clone(),
-            Some(axil_core::util::edge_types::MENTIONS),
-            axil_core::Direction::In,
-        ) else {
+        let Ok(memories) = memories_about(&remote_db, &remote_entity.id) else {
             continue;
         };
 
@@ -4086,15 +4089,9 @@ fn follow_bridges_for_entity(
         };
 
         let mut surfaced = 0usize;
-        for edge in mentions {
+        for (_, record) in memories {
             if hits.len() >= top_k {
                 break;
-            }
-            let Ok(Some(record)) = remote_db.get(&edge.from) else {
-                continue;
-            };
-            if record.table.starts_with('_') {
-                continue;
             }
             let read_consent: axil_workspace::consent::ReadConsent =
                 serde_json::from_value(record.read_consent_raw()).unwrap_or_default();
@@ -4133,19 +4130,210 @@ fn follow_bridges_for_entity(
     Ok((hits, trace))
 }
 
-/// The `mentions` edges to an entity, in the same order every time.
+/// What a name on the command line stands for.
 #[cfg(feature = "scip")]
-fn mentions_of(
-    gi: &dyn axil_core::GraphIndex,
-    entity: axil_core::RecordId,
-) -> axil_core::Result<Vec<axil_core::EdgeInfo>> {
-    let mut mentions = gi.edges(
-        entity,
-        Some(axil_core::util::edge_types::MENTIONS),
-        axil_core::Direction::In,
-    )?;
-    mentions.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(mentions)
+struct ResolvedEntity {
+    canonical_id: String,
+    /// Other symbols that could just as well be meant.
+    candidates: Vec<axil_scip::Match>,
+}
+
+/// The scopes to look a name up in, `global` being the last resort.
+#[cfg(feature = "scip")]
+fn scopes_to_walk(scopes: &[String]) -> Vec<&str> {
+    let mut walked: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    if !walked.contains(&"global") {
+        walked.push("global");
+    }
+    walked
+}
+
+/// Find the entity a name stands for: a symbol of the code, `name` or
+/// `Type::name`, or else a word that memories use. With `scopes` only a name
+/// that is known in one of them, and otherwise the first that has it.
+#[cfg(feature = "scip")]
+fn resolve_entity(
+    db: &axil_core::Axil,
+    entities: &[axil_core::Record],
+    name: &str,
+    scopes: &[String],
+) -> Result<ResolvedEntity> {
+    const MOST_CANDIDATES: usize = 10;
+
+    // A SCIP symbol has spaces between its parts.
+    let is_canonical = name.contains(' ') || name.starts_with("provisional:");
+    if is_canonical {
+        return Ok(ResolvedEntity {
+            canonical_id: name.to_string(),
+            candidates: Vec::new(),
+        });
+    }
+    if scopes.is_empty() {
+        let found = axil_scip::SymbolNames::new(entities).matching(db, name);
+        let mut found = found.into_iter().filter(|m| m.is_as_likely);
+        if let Some(best) = found.next() {
+            return Ok(ResolvedEntity {
+                canonical_id: best.canonical_id,
+                candidates: found.take(MOST_CANDIDATES).collect(),
+            });
+        }
+    }
+    // Also knows the symbols of libraries.
+    let resolved = db.resolve_entity_alias(name, &scopes_to_walk(scopes))?;
+    Ok(ResolvedEntity {
+        canonical_id: resolved.unwrap_or_else(|| axil_core::entity::natural_canonical_id(name)),
+        candidates: Vec::new(),
+    })
+}
+
+/// The memories that mention an entity, or a name that stands for it, each
+/// once, with the edge that says so. In the same order every time: what was
+/// decided, learned or went wrong, and after that the commits.
+///
+/// Without those that another one replaced or that have expired, and without
+/// the notes the hook makes of a file that was read after a search found
+/// nothing. They quote the search, and know nothing about the code.
+#[cfg(feature = "scip")]
+fn memories_about(
+    db: &axil_core::Axil,
+    entity: &axil_core::RecordId,
+) -> axil_core::Result<Vec<(axil_core::EdgeInfo, axil_core::Record)>> {
+    use axil_core::Direction;
+
+    let Some(gi) = db.graph_index_ref() else {
+        return Ok(Vec::new());
+    };
+    let mentions = axil_core::util::edge_types::MENTIONS;
+    let mut edges = gi.edges(entity.clone(), Some(mentions), Direction::In)?;
+    for name in gi.neighbors(entity.clone(), Some(axil_scip::EDGE_NAMES), Direction::In)? {
+        edges.extend(gi.edges(name, Some(mentions), Direction::In)?);
+    }
+    edges.sort_by(|a, b| a.id.cmp(&b.id));
+    let now = chrono::Utc::now();
+    let mut seen = std::collections::HashSet::new();
+    let mut memories = Vec::new();
+    for edge in edges {
+        if !seen.insert(edge.from.clone()) {
+            continue;
+        }
+        let Some(record) = db.get(&edge.from)? else {
+            continue;
+        };
+        let origin = record.data.get("_origin").and_then(Value::as_str);
+        let is_left_out = record.table.starts_with('_')
+            || origin == Some("fallback_capture")
+            || axil_core::is_superseded_record(&record)
+            || axil_core::is_expired_record(&record, &now);
+        if !is_left_out {
+            memories.push((edge, record));
+        }
+    }
+    memories.sort_by_key(|(_, record)| record.table == "commits");
+    Ok(memories)
+}
+
+/// A memory as a result of `recall-for-file`, found this way.
+fn file_hit(record: &axil_core::Record, how: &str) -> Value {
+    json!({
+        "table": record.table,
+        "id": record.id.to_string(),
+        "summary": record.data.get("summary")
+            .or_else(|| record.data.get("error"))
+            .or_else(|| record.data.get("fact"))
+            .cloned()
+            .unwrap_or_else(|| truncate_value(&record.data, 150)),
+        "line": context_line(&record.table, Some(&record.data)),
+        "importance": axil_core::importance::get_importance(&record.data),
+        "match": how,
+    })
+}
+
+/// What is remembered about `symbols`, functions and types that the file with
+/// these `_idx_files` rows defines and that are going to change. The newest
+/// first, up to `limit`.
+///
+/// Not every memory that names a function has something to say about it: a long
+/// status note names many. One that is about it names it early. On this
+/// repository, 33 of 40 memories that do so within `EARLY` were worth reading
+/// before a change, and 22 of 40 of all that name it anywhere
+/// (benchmarks/results/graph-name-links-2026-12-26.json).
+///
+/// A hook waits for this, so it only reads the rows of this file.
+#[cfg(feature = "scip")]
+fn symbol_pass(
+    db: &axil_core::Axil,
+    file_rows: &[&axil_core::Record],
+    symbols: &[String],
+    limit: usize,
+) -> axil_core::Result<Vec<Value>> {
+    use axil_core::code_symbols::{defined_in, DefinedIn};
+
+    /// In characters.
+    const EARLY: usize = 200;
+
+    let Some(gi) = db.graph_index_ref().filter(|_| !symbols.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut defined = Vec::new();
+    for file in file_rows {
+        let edge_type = Some(axil_scip::EDGE_DEFINED_IN);
+        for id in gi.neighbors(file.id.clone(), edge_type, axil_core::Direction::In)? {
+            defined.extend(db.get(&id)?);
+        }
+    }
+    let names = axil_scip::SymbolNames::new(&defined);
+    let mut found = Vec::new();
+    for symbol in symbols {
+        let mut meant = names.matching(db, symbol);
+        meant.retain(|m| m.is_as_likely);
+        // Nothing tells which of several it is.
+        let [only] = &meant[..] else {
+            continue;
+        };
+        if defined_in(db, &only.id)? != DefinedIn::OneFile {
+            continue;
+        }
+        let name = symbol.rsplit("::").next().unwrap_or(symbol);
+        for (_, record) in memories_about(db, &only.id)? {
+            // What the names of a memory are taken from.
+            let text = axil_core::util::record_text(&record);
+            let start: String = text.chars().take(EARLY).collect();
+            let is_about_it = record.table != "commits" && has_word(&start, name);
+            if is_about_it && found.iter().all(|(known, _)| *known != record.id) {
+                let mut hit = file_hit(&record, "symbol");
+                hit["symbol"] = json!(symbol);
+                found.push((record.id, hit));
+            }
+        }
+    }
+    // Ids start with the time they were made.
+    found.sort_by(|(a, _), (b, _)| b.cmp(a));
+    found.truncate(limit);
+    Ok(found.into_iter().map(|(_, hit)| hit).collect())
+}
+
+/// Why the graph can't be asked although there is one: another process has its
+/// file open. A command that only reads goes on without it.
+#[cfg(feature = "scip")]
+fn graph_out_of_reach(db: &axil_core::Axil, path: &Path) -> Option<String> {
+    if db.has_graph_index() || !axil_core::companion_path(path, ".graph").exists() {
+        return None;
+    }
+    let config = path
+        .parent()
+        .and_then(|dir| axil_core::load_config_from(dir).ok());
+    let is_off = config.is_some_and(|config| config.is_engine_disabled("graph"));
+    (!is_off).then(|| "the graph is in use by another process".to_string())
+}
+
+/// Whether `text` has `word` in it, not only as a part of a longer one.
+#[cfg(feature = "scip")]
+fn has_word(text: &str, word: &str) -> bool {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    !word.is_empty()
+        && text.match_indices(word).any(|(at, _)| {
+            !text[..at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part)
+        })
 }
 
 /// Pass 4 of `recall-for-file`: surface up to `limit` memories about the
@@ -4209,49 +4397,27 @@ fn scip_entity_pass(
             .flat_map(move |edge_type| linked(id, edge_type, Direction::Both))
     });
 
-    // For each entity, follow `mentions` inbound edges to the memory
-    // records that mention it, filtered to user tables.
+    // For each entity, the memories that mention it.
     let mut seen_entities = std::collections::HashSet::new();
     let entities = defined.iter().cloned().chain(around);
     for id in entities
         .filter(|id| seen_entities.insert(id.clone()))
         .take(defined.len() + MOST_NEIGHBORS)
     {
-        let mentions = mentions_of(gi, id.clone()).unwrap_or_default();
-        if mentions.is_empty() || may_be_several(&id) {
+        let memories = memories_about(db, &id).unwrap_or_default();
+        if memories.is_empty() || may_be_several(&id) {
             continue;
         }
-        for edge in mentions {
-            let rid_str = edge.from.to_string();
+        for (edge, record) in memories {
+            let rid_str = record.id.to_string();
             if !seen_ids.insert(rid_str.clone()) {
                 continue;
             }
-            let Ok(Some(record)) = db.get(&edge.from) else {
-                continue;
-            };
-            if record.table.starts_with('_') {
-                continue;
-            }
-            let confidence = edge
-                .properties
-                .get("confidence")
-                .and_then(|v| v.as_str())
-                .unwrap_or("direct")
-                .to_string();
-            out.push(json!({
-                "table": record.table,
-                "id": rid_str,
-                "summary": record.data.get("summary")
-                    .or_else(|| record.data.get("error"))
-                    .or_else(|| record.data.get("fact"))
-                    .cloned()
-                    .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                "line": context_line(&record.table, Some(&record.data)),
-                "importance": axil_core::importance::get_importance(&record.data),
-                "match": "entity_graph",
-                "source": "entity_graph",
-                "confidence": confidence,
-            }));
+            let confidence = edge.properties.get("confidence");
+            let mut hit = file_hit(&record, "entity_graph");
+            hit["source"] = json!("entity_graph");
+            hit["confidence"] = json!(confidence.and_then(Value::as_str).unwrap_or("direct"));
+            out.push(hit);
             if out.len() >= limit {
                 return out;
             }
@@ -7408,6 +7574,37 @@ fn compact_graph_file(path: &Path) -> Option<serde_json::Value> {
     }
 }
 
+/// Do the same for `axil maintain`. `false` if another process has the file
+/// open, so that it was not even looked at.
+#[cfg(feature = "graph")]
+fn pack_graph_file(path: &Path) -> Result<bool> {
+    let report = compact_graph_file(path).unwrap_or_default();
+    if let Some(error) = report["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    let is_in_use = report["skipped"].is_string() && report["in_use_bytes"].is_null();
+    Ok(!is_in_use)
+}
+
+#[cfg(all(test, feature = "graph"))]
+mod pack_graph_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_in_use_is_left_for_the_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.axil");
+        // Nothing there is nothing to do.
+        assert!(pack_graph_file(&path).unwrap());
+        let other = axil_graph::GraphEngine::open(&path).unwrap();
+        // It opens the file when it is first asked something.
+        assert_eq!(other.edge_count(), 0);
+        assert!(!pack_graph_file(&path).unwrap());
+        drop(other);
+        assert!(pack_graph_file(&path).unwrap());
+    }
+}
+
 /// Open a database with all detected plugins.
 fn open_with_all_detected(path: &Path) -> Result<Axil> {
     let builder = attach_detected_engines(Axil::open(path))?;
@@ -10108,8 +10305,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // Foreground: run each due task.
             //
-            // Only SAFE, ADDITIVE tasks run automatically — `snapshot` (trend
-            // metrics), `health-report --save`, and embedding ahead for recall.
+            // Only SAFE tasks run automatically: `snapshot` (trend metrics),
+            // `health-report --save`, embedding ahead for recall, linking names
+            // to the code graph, and packing the graph file. None of them
+            // deletes what somebody stored.
             // Downsampling is deliberately excluded: `db.heal`'s
             // downsample purges (deletes) records past the retention window,
             // so auto-firing it from the hook would silently destroy memory.
@@ -10196,15 +10395,41 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 skipped.push("health_report");
             }
 
-            // Embedding ahead for recall — additive. Last, because it lets go of
-            // the database.
+            // The names in memories that came after the last ingest. An
+            // ordinary command doesn't wait for this.
+            #[cfg(feature = "scip")]
+            if db.has_graph_index() {
+                if due("name_links", &m.name_links_every, 86_400) {
+                    if dry_run {
+                        ran.push("name_links");
+                    } else {
+                        match axil_scip::link_names(&db) {
+                            Ok(_) => {
+                                mark(&db, "name_links");
+                                ran.push("name_links");
+                            }
+                            Err(e) => {
+                                errors.push(json!({"task": "name_links", "error": e.to_string()}))
+                            }
+                        }
+                    }
+                } else {
+                    skipped.push("name_links");
+                }
+            }
+
+            let reopen = |open: &dyn Fn() -> Result<Axil>| {
+                cli_io::hot_db(&db_path, &needs, || open_waiting_for_writer(open))
+            };
+            #[cfg(feature = "graph")]
+            let has_graph_file = db.has_graph_index();
+
+            // Embedding ahead for recall — additive. It lets go of the database,
+            // so what needs it open comes before.
             if due("recall_vectors", &m.recall_vectors_every, 3_600) {
                 if dry_run {
                     ran.push("recall_vectors");
                 } else {
-                    let reopen = |open: &dyn Fn() -> Result<Axil>| {
-                        cli_io::hot_db(&db_path, &needs, || open_waiting_for_writer(open))
-                    };
                     // Keeping vectors takes the core file alone.
                     let core_only = || Axil::open(&db_path).build().map_err(Into::into);
                     let done = embed_ahead_for_recall(
@@ -10228,7 +10453,36 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     }
                 }
             } else {
+                drop(db);
                 skipped.push("recall_vectors");
+            }
+
+            // The graph file can only be packed while nobody has it open, and a
+            // process that keeps the database open for others does.
+            #[cfg(feature = "graph")]
+            if has_graph_file {
+                let is_kept_open = cli_io::warm_db(&db_path).is_some();
+                if is_kept_open || !due("graph_file", &m.graph_file_every, 86_400) {
+                    skipped.push("graph_file");
+                } else if dry_run {
+                    ran.push("graph_file");
+                } else {
+                    let packed = pack_graph_file(&db_path).and_then(|is_done| {
+                        if is_done {
+                            let db = reopen(&|| open_with_all_detected(&db_path))?;
+                            mark(&db, "graph_file");
+                        }
+                        Ok(is_done)
+                    });
+                    match packed {
+                        Ok(true) => ran.push("graph_file"),
+                        // Tried again next time, not when it is due again.
+                        Ok(false) => skipped.push("graph_file"),
+                        Err(e) => {
+                            errors.push(json!({"task": "graph_file", "error": e.to_string()}))
+                        }
+                    }
+                }
             }
 
             // In the background nobody reads the report below, but there is a log.
@@ -14288,6 +14542,15 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     anyhow::bail!("ingest failed for every file:\n  {}", errs.join("\n  "));
                 }
                 let all_ok = ok_count == reports.len();
+                let mut left = reports.iter().rev();
+                let left = left.find_map(|r| r["unrecorded_edges"].as_u64());
+                if let Some(left @ 1..) = left {
+                    errln!(
+                        "axil ingest-scip: {left} edges from before edges recorded their project \
+                         are still in the graph, with the symbols they are at. `axil scip refresh` \
+                         removes them"
+                    );
+                }
                 let mut out_value = if reports.len() == 1 {
                     reports.pop().expect("len checked")
                 } else {
@@ -15139,21 +15402,18 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::EntityResolveScoped { name, scopes } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-            // Always append "global" as the last-resort scope if not given.
-            let mut walked: Vec<&str> = refs.clone();
-            if !walked.iter().any(|s| *s == "global") {
-                walked.push("global");
-            }
-            let resolved = db.resolve_entity_alias(&name, &walked)?;
-            let canonical =
-                resolved.unwrap_or_else(|| axil_core::entity::natural_canonical_id(&name));
-            out.print(&json!({
+            let entities = db.list("_entities")?;
+            let resolved = resolve_entity(&db, &entities, &name, &scopes)?;
+            let mut result = json!({
                 "ok": true,
                 "name": name,
-                "canonical_id": canonical,
-                "scopes_walked": walked,
-            }));
+                "canonical_id": resolved.canonical_id,
+                "scopes_walked": scopes_to_walk(&scopes),
+            });
+            if !resolved.candidates.is_empty() {
+                result["candidates"] = json!(resolved.candidates);
+            }
+            out.print(&result);
             Ok(EXIT_OK)
         }
 
@@ -16110,28 +16370,34 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
 
-            // Resolve the entity input. If it already looks like a SCIP
-            // symbol (contains spaces — SCIP symbols have them by design)
-            // or a `provisional:` id, treat as canonical. Otherwise resolve
-            // via the alias table.
-            let looks_canonical = entity.contains(' ') || entity.starts_with("provisional:");
-            let canonical_id = if looks_canonical {
-                entity.clone()
-            } else {
-                let mut walked: Vec<&str> = scopes.iter().map(String::as_str).collect();
-                if !walked.iter().any(|s| *s == "global") {
-                    walked.push("global");
-                }
-                db.resolve_entity_alias(&entity, &walked)?
-                    .unwrap_or_else(|| axil_core::entity::natural_canonical_id(&entity))
-            };
-
-            // Locate the `_entities` row.
             let entities = db.list("_entities")?;
-            let entity_row = entities.into_iter().find(|r| {
-                r.data.get("canonical_id").and_then(|v| v.as_str()) == Some(canonical_id.as_str())
-            });
-            let Some(entity_row) = entity_row else {
+            let ResolvedEntity {
+                canonical_id,
+                candidates,
+            } = resolve_entity(&db, &entities, &entity, &scopes)?;
+
+            // Its `_entities` row, and those of memories that write the name
+            // just as it was asked for. Where several symbols have it, they
+            // are linked to none of them.
+            let text = |row: &axil_core::Record, field: &str| {
+                let value = row.data.get(field).and_then(Value::as_str);
+                value.map(str::to_string)
+            };
+            let entity_row = entities
+                .iter()
+                .find(|row| text(row, "canonical_id").as_ref() == Some(&canonical_id));
+            let is_asked_for = |row: &&axil_core::Record| {
+                text(row, "source_text").as_ref() == Some(&entity)
+                    || (text(row, "name").as_ref() == Some(&entity)
+                        && text(row, "source_text").as_deref() != Some("scip"))
+            };
+            let names = entities.iter().filter(is_asked_for);
+            let starts: Vec<axil_core::RecordId> = entity_row
+                .into_iter()
+                .chain(names)
+                .map(|row| row.id.clone())
+                .collect();
+            if starts.is_empty() {
                 out.print(&json!({
                     "ok": true,
                     "entity": entity,
@@ -16153,21 +16419,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 ],
             };
 
-            let Some(gi) = db.graph_index_ref() else {
+            if !db.has_graph_index() {
                 out.print(&json!({
                     "ok": false,
                     "error": "graph index not available — enable the `graph` feature",
                 }));
                 return Ok(EXIT_OK);
-            };
+            }
 
             // The nearest first, so that `top_k` cuts off the farthest.
-            let collected = axil_scip::neighborhood(
-                &db,
-                std::slice::from_ref(&entity_row.id),
-                &traversal_types,
-                depth,
-            )?;
+            let collected = axil_scip::neighborhood(&db, &starts, &traversal_types, depth)?;
             let mut trace: Vec<Value> = Vec::new();
             for node in collected.iter().filter(|_| trace_graph) {
                 trace.push(json!({
@@ -16179,20 +16440,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }));
             }
 
-            // For every collected entity, follow `mentions` inbound to
-            // real memory records.
+            // For every collected entity, the memories that mention it.
             let mut hits: Vec<Value> = Vec::new();
             let mut seen_records = std::collections::HashSet::new();
             for node in &collected {
-                for edge in mentions_of(gi, node.id.clone())? {
-                    let rid_str = edge.from.to_string();
+                for (_, record) in memories_about(&db, &node.id)? {
+                    let rid_str = record.id.to_string();
                     if !seen_records.insert(rid_str.clone()) {
-                        continue;
-                    }
-                    let Some(record) = db.get(&edge.from)? else {
-                        continue;
-                    };
-                    if record.table.starts_with('_') {
                         continue;
                     }
                     hits.push(json!({
@@ -16257,6 +16511,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 "entities_walked": collected.len(),
                 "edge_types": traversal_types,
             });
+            if !candidates.is_empty() {
+                result["candidates"] = json!(candidates);
+            }
             if trace_graph {
                 if let Some(obj) = result.as_object_mut() {
                     obj.insert("trace".to_string(), Value::Array(trace));
@@ -16270,7 +16527,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         }
 
         // ── Recall for file ────────────────────────────────────────
-        Command::RecallForFile { file, top_k } => {
+        Command::RecallForFile {
+            file,
+            top_k,
+            symbols,
+            only_symbols,
+        } => {
             let db_path = require_db(&db_opt)?;
             // A hook runs this before every edit: ride out a short writer, and
             // fall back to a read-only open rather than fail.
@@ -16283,33 +16545,66 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 .unwrap_or(&file)
                 .to_lowercase();
 
-            let mut seen_ids = std::collections::HashSet::new();
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = db.list("_idx_files").unwrap_or_default();
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = file_lookup::indexed_file(&file_rows, &db_path, &file);
+
+            // What is about to change, before all that the file is about.
+            #[cfg(feature = "scip")]
+            let about_symbols = match graph_out_of_reach(&db, &db_path) {
+                Some(why) if !symbols.is_empty() => Err(why),
+                _ => symbol_pass(&db, &file_rows, &symbols, top_k).map_err(|e| e.to_string()),
+            };
+            #[cfg(not(feature = "scip"))]
+            let about_symbols = {
+                let _ = symbols;
+                Ok::<Vec<Value>, String>(Vec::new())
+            };
+            // Not the same as knowing nothing about them: a hook asks again.
+            let (about_symbols, symbols_skipped) = match about_symbols {
+                Ok(found) => (found, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
+            let print = |hits: Vec<Value>| {
+                let mut result = json!({
+                    "file": file,
+                    "matches": hits.len(),
+                    "results": hits,
+                });
+                if let Some(why) = &symbols_skipped {
+                    result["symbols_skipped"] = json!(why);
+                }
+                out.print(&result);
+            };
+            if only_symbols {
+                print(about_symbols);
+                return Ok(EXIT_OK);
+            }
+
+            let mut seen_ids: std::collections::HashSet<String> = about_symbols
+                .iter()
+                .filter_map(|hit| hit["id"].as_str().map(String::from))
+                .collect();
             let mut hits: Vec<Value> = Vec::new();
 
             // Pass 1: exact text matches (fast, precise)
             for table in &["decisions", "errors", "context"] {
                 for record in db.list(table).unwrap_or_default() {
                     let text = axil_core::util::value_text(&record.data).to_lowercase();
-                    if text.contains(&file_lower) || text.contains(&short_name) {
-                        seen_ids.insert(record.id.to_string());
-                        hits.push(json!({
-                            "table": record.table,
-                            "id": record.id.to_string(),
-                            "summary": record.data.get("summary")
-                                .or_else(|| record.data.get("error"))
-                                .or_else(|| record.data.get("fact"))
-                                .cloned()
-                                .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                            "line": context_line(&record.table, Some(&record.data)),
-                            "importance": axil_core::importance::get_importance(&record.data),
-                            "match": "exact",
-                        }));
+                    if (text.contains(&file_lower) || text.contains(&short_name))
+                        && seen_ids.insert(record.id.to_string())
+                    {
+                        hits.push(file_hit(&record, "exact"));
                     }
                 }
             }
 
             // Pass 2: vector similarity (semantic, finds related memories)
-            if hits.len() < top_k && db.has_vector_index() && db.has_embedder() {
+            if about_symbols.len() + hits.len() < top_k
+                && db.has_vector_index()
+                && db.has_embedder()
+            {
                 let query = format!(
                     "file {} {}",
                     short_name,
@@ -16327,20 +16622,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         if *score < 0.3 {
                             continue;
                         }
-                        seen_ids.insert(id_str.clone());
-                        hits.push(json!({
-                            "table": record.table,
-                            "id": id_str,
-                            "summary": record.data.get("summary")
-                                .or_else(|| record.data.get("error"))
-                                .or_else(|| record.data.get("fact"))
-                                .cloned()
-                                .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                            "line": context_line(&record.table, Some(&record.data)),
-                            "importance": axil_core::importance::get_importance(&record.data),
-                            "match": "semantic",
-                            "similarity": round4(*score),
-                        }));
+                        seen_ids.insert(id_str);
+                        let mut hit = file_hit(record, "semantic");
+                        hit["similarity"] = json!(round4(*score));
+                        hits.push(hit);
                     }
                 }
             }
@@ -16358,10 +16643,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
             });
-            #[cfg(any(feature = "indexer", feature = "scip"))]
-            let file_rows = db.list("_idx_files").unwrap_or_default();
-            #[cfg(any(feature = "indexer", feature = "scip"))]
-            let file_rows = file_lookup::indexed_file(&file_rows, &db_path, &file);
+            hits.splice(0..0, about_symbols);
 
             // Pass 3: related files from index graph (imports, same module)
             #[cfg(feature = "indexer")]
@@ -16482,12 +16764,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             hits.truncate(top_k);
-
-            out.print(&json!({
-                "file": file,
-                "matches": hits.len(),
-                "results": hits,
-            }));
+            print(hits);
             Ok(EXIT_OK)
         }
 
