@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axil_core::Axil;
 use axil_fts::{AxilBuilderFtsExt, FtsEngine};
@@ -43,8 +43,19 @@ impl Project {
 
     /// Take the writer lock and nothing else, as a process that is closing
     /// the database, or one that holds only the index, would.
+    ///
+    /// A program that another test is starting has a copy of the lock this one
+    /// has just let go of, until it runs, so a busy lock is asked for again.
     fn hold_writer(&self) -> FtsEngine {
-        FtsEngine::open(&self.db()).unwrap()
+        let give_up = Instant::now() + Duration::from_secs(5);
+        loop {
+            match FtsEngine::open(&self.db()) {
+                Err(e) if e.is_busy() && Instant::now() < give_up => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                opened => return opened.unwrap(),
+            }
+        }
     }
 
     fn command(&self, args: &[&str]) -> Command {
