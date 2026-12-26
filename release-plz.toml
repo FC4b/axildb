@@ -41,3 +41,10 @@ name = "axil-ql"
 # which only grows additively. Mirrors the axil-ql exclusion in ci.yml's
 # semver gate.
 semver_check = false
+
+[[package]]
+name = "axil-runtime"
+# Check the default features only, as ci.yml's semver gate does. Otherwise
+# `wasm-host` is on too, which doesn't build from crates.io: the published crate
+# has no `wit/` folder. That stopped the release PR for every crate.
+semver_check_features = [["default"]]
