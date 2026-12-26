@@ -521,3 +521,160 @@ fn a_path_through_a_link_is_the_file_it_leads_to() {
     assert_eq!(of("link/../x.rs"), ["the one in sub"]);
     assert_eq!(of("sub/../x.rs"), ["the one in the root"]);
 }
+
+/// What an agent stores only has the name of a function in its text.
+#[test]
+fn a_memory_is_found_by_the_code_it_names() {
+    const CHECK: &str = "rust-analyzer cargo app 0.1.0 auth/check_login().";
+    let documents = || {
+        vec![
+            doc("src/api.rs", HANDLE, &[CHECK]),
+            doc("src/auth.rs", CHECK, &[]),
+        ]
+    };
+    let project = Project::with(documents());
+    let store = |table: &str, data: Value| {
+        project.axil(&["store", table, &data.to_string()]);
+    };
+    store("commits", json!({"summary": "Split `check_login` in two"}));
+    store(
+        "decisions",
+        json!({"summary": "`check_login` never blocks"}),
+    );
+    store("context", json!({"summary": "The login page is slow"}));
+    // The hook's own note on a search that found nothing.
+    store(
+        "context",
+        json!({"summary": "Fallback capture for query: check_login", "_origin": "fallback_capture"}),
+    );
+    // No longer true, one way or the other.
+    store(
+        "decisions",
+        json!({"summary": "`check_login` blocks", "_superseded": true}),
+    );
+    store(
+        "context",
+        json!({"summary": "`check_login` is off", "valid_until": "2020-01-01T00:00:00Z"}),
+    );
+    let known = ["`check_login` never blocks", "Split `check_login` in two"];
+    let by_name = ["recall-for-entity", "check_login"];
+
+    // Asked for by the very name, without another ingest.
+    assert_eq!(project.recalled_in_order(&by_name), known);
+    // From its file, or its caller, there is no way before that.
+    let of_file = ["recall-for-file", "src/auth.rs"];
+    assert!(project.recalled(&of_file).is_empty());
+
+    let index = proto::Index {
+        documents: documents(),
+        ..Default::default()
+    };
+    let scip = project.dir.path().join("index.scip");
+    std::fs::write(&scip, index.encode_to_vec()).unwrap();
+    let report = project.axil(&["ingest-scip", scip.to_str().unwrap()]);
+    assert_eq!(report["names_linked"], 1);
+    assert_eq!(project.recalled_in_order(&by_name), known);
+    assert_eq!(project.recalled_in_order(&of_file), known);
+    assert_eq!(
+        project.recalled_in_order(&["recall-for-entity", HANDLE]),
+        known
+    );
+
+    // One that comes after the ingest waits for the next upkeep, not for the
+    // next index.
+    store("errors", json!({"error": "`auth::check_login` hung"}));
+    let has_it = || {
+        project
+            .recalled(&of_file)
+            .contains(&"`auth::check_login` hung".to_string())
+    };
+    assert!(!has_it());
+    let done = project.axil(&["maintain", "--if-stale"]);
+    let ran = done["ran"].as_array().unwrap();
+    assert!(ran.contains(&json!("name_links")), "{done}");
+    assert!(has_it());
+}
+
+#[test]
+fn a_name_that_several_symbols_have_comes_with_the_others() {
+    let symbol = |name: &str| format!("rust-analyzer cargo app 0.1.0 {name}");
+    let [store, cache, field] = [
+        "db/impl#[Store]insert().",
+        "mem/impl#[Cache]insert().",
+        "cli/Command#insert.",
+    ]
+    .map(symbol);
+    let mut cli = doc("src/cli.rs", &field, &[]);
+    cli.symbols.push(proto::SymbolInformation {
+        symbol: field.clone(),
+        display_name: "insert".into(),
+        ..Default::default()
+    });
+    let project = Project::with(vec![
+        cli,
+        doc("src/mem.rs", &cache, &[]),
+        doc("src/db.rs", &store, &[]),
+        doc("src/api.rs", HANDLE, &[&store]),
+    ]);
+    project.remember("rows go in one by one", &[&store]);
+    project.remember("the cache evicts first", &[&cache]);
+
+    // The method that is called, not the first that was stored.
+    let found = project.axil(&["recall-for-entity", "insert"]);
+    assert_eq!(found["canonical_id"], store);
+    assert_eq!(summaries(&found), ["rows go in one by one"]);
+    let others = json!([{ "canonical_id": cache, "file": "src/mem.rs" }]);
+    assert_eq!(found["candidates"], others);
+
+    let found = project.axil(&["recall-for-entity", "Cache::insert"]);
+    assert_eq!(found["canonical_id"], cache);
+    assert_eq!(summaries(&found), ["the cache evicts first"]);
+    assert!(found.get("candidates").is_none());
+
+    let resolved = project.axil(&["entity-resolve-scoped", "insert"]);
+    assert_eq!(resolved["canonical_id"], store);
+    assert_eq!(resolved["candidates"], others);
+    // A scope says which.
+    let scoped = [
+        "entity-resolve-scoped",
+        "insert",
+        "--scope",
+        "file:src/cli.rs",
+    ];
+    assert_eq!(project.axil(&scoped)["canonical_id"], field);
+}
+
+/// Only a refresh knows that every project was ingested, so only it removes
+/// what older versions left without saying of which project it is.
+#[test]
+fn an_ingest_says_that_leftovers_need_a_refresh() {
+    let project = Project::new();
+    let scip = project.dir.path().join("index.scip");
+    let warning = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_axil"))
+            .current_dir(project.dir.path())
+            .env("AXIL_DAEMON", "off")
+            .arg("--db")
+            .arg(project.db())
+            .args(["ingest-scip", scip.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(!warning().contains("scip refresh"));
+
+    let db = project.open();
+    let old = ["a", "b"].map(|name| {
+        let symbol = format!("rust-analyzer cargo gone 0.1.0 {name}().");
+        let row = json!({ "canonical_id": symbol, "name": name, "source_text": "scip" });
+        db.insert("_entities", row).unwrap().id
+    });
+    let of_an_older_version = json!({ "confidence": "heuristic", "scip_grounded": true });
+    db.relate(&old[0], "calls", &old[1], Some(of_an_older_version))
+        .unwrap();
+    drop(db);
+    let warning = warning();
+    assert!(warning.contains("1 edges"), "{warning}");
+    assert!(warning.contains("`axil scip refresh`"), "{warning}");
+}

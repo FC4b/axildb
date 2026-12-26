@@ -217,7 +217,23 @@ about its callers, callees, and impls.
 axil recall-for-entity login --top-k 10
 axil recall-for-entity WriteBuffer --trace-graph --depth 2
 axil recall-for-entity recall --scope cargo:axil-core --scope cargo:axildb
+axil recall-for-entity AxilBuilder::build
 ```
+
+A memory is about a symbol when it names it: `` `check_login` `` or
+`Session::check_login` in its text is enough, `--code-ref` is not needed. Every
+ingest of an index links the names in memories to the functions, types and
+macros they mean, but only where a single one fits. A name that several
+symbols have, or that is an everyday word like `` `run` ``, is linked to none of
+them. The links say how they came about (`"matched_by_name": true`) and are
+made anew each time, so they follow a function that moves. `axil maintain`
+does the same for memories stored since the last ingest. Names are taken from
+the first text field of a record, such as `summary`.
+
+Several symbols can have the name you ask for. The result then has the
+likeliest one as `resolved_id` and the others under `candidates`; use
+`Type::name` or a canonical id to pick another. Memories that another one
+replaced or that have expired are left out.
 
 ### Flags
 
