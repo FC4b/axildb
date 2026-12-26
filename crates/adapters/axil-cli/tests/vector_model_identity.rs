@@ -52,8 +52,10 @@ fn stdout_json(output: &Output) -> Value {
         .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {stdout}"))
 }
 
+/// What `axil` said on stderr. An error is JSON there, which doubles every
+/// backslash of a Windows path.
 fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    String::from_utf8_lossy(&output.stderr).replace(r"\\", r"\")
 }
 
 fn configure_model(dir: &Path, model: &str) {
