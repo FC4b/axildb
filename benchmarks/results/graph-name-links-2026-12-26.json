@@ -223,5 +223,35 @@
       "useful": 13,
       "read": 30
     }
+  },
+  "before_an_edit": {
+    "note": "The edits on the branch in the 60 days before, replayed: which functions `axil_scip::edited_symbols` finds in each, and what `axil recall-for-file <file> --top-k 3 --symbol <function> --only-symbols` returns for them on the `after` database. Counts a memory only if it is older than the edit.",
+    "file_edits": 156,
+    "with_a_memory_about_an_edited_function": 11,
+    "share": 0.071,
+    "different_functions": 356,
+    "memories_shown": 11,
+    "worth_reading_before_the_edit": 10,
+    "milliseconds": {
+      "note": "First quartile of 16 runs, a process each. `floor` is `axil get` of an id that doesn't exist. The machine was in use, so differences of 30 ms mean nothing.",
+      "main.rs (22,000 lines)": {
+        "floor": 76,
+        "file": 96,
+        "file_and_function": 186,
+        "function_only": 115
+      },
+      "db.rs": {
+        "floor": 81,
+        "file": 91,
+        "file_and_function": 107,
+        "function_only": 91
+      },
+      "hook_brain.rs": {
+        "floor": 68,
+        "file": 71,
+        "file_and_function": 122,
+        "function_only": 87
+      }
+    }
   }
 }

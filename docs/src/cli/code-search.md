@@ -186,6 +186,7 @@ agent opens or edits a file.
 
 ```bash
 axil recall-for-file crates/axil-core/src/scoring.rs --top-k 5
+axil recall-for-file src/auth.rs --symbol Session::renew --only-symbols
 ```
 
 ### Flags
@@ -193,6 +194,17 @@ axil recall-for-file crates/axil-core/src/scoring.rs --top-k 5
 | Flag | Default | Effect |
 |------|---------|--------|
 | `--top-k <N>` | `5` | Max results to return |
+| `--symbol <NAME>` | (repeatable) | A function or type of the file that is going to change, `name` or `Type::name`. Memories about it come first, the newest before the others, with `"match": "symbol"` |
+| `--only-symbols` | off | Only those, nothing about the file as a whole |
+
+A memory is about a `--symbol` if it names it within its first 200 characters
+and isn't a commit. That needs an ingested SCIP index, as it goes by the same
+links as [`recall-for-entity`](#recall-for-entity).
+
+The pre-edit hook passes the functions the edit is in, for Rust, Python,
+TypeScript/JavaScript, Go and Java. It reads them off the file itself, so the
+index may be older than the last edits. It asks once per file and session, and
+once more for each further function: at most 3 lines each time.
 
 Searches the `decisions`, `errors`, and `context` tables for mentions
 of the file path or filename, plus memories with `code_refs` pointing

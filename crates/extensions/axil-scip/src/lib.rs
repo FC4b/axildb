@@ -30,6 +30,7 @@
 //! that covers only part of its project, and [`remove_sources`] for projects
 //! that no longer exist.
 
+mod edited;
 mod names;
 mod nodes;
 pub mod proto;
@@ -45,6 +46,7 @@ use std::time::SystemTime;
 use axil_core::{Axil, AxilError, Record, RecordId, Result};
 use serde::Serialize;
 
+pub use edited::edited_symbols;
 pub use names::{link_names, Match, NameLinks, SymbolNames, EDGE_NAMES};
 use nodes::{Nodes, Symbols, Upgrade};
 pub use proto::{decode_index, symbol_role};

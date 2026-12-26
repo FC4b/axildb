@@ -104,7 +104,7 @@ fn descriptors(mut text: &str) -> Vec<Descriptor<'_>> {
 }
 
 /// `QueryBuilder` of `QueryBuilder<'a>`, `&mut foo::Bar` as `Bar`.
-fn base_name(name: &str) -> &str {
+pub(crate) fn base_name(name: &str) -> &str {
     let name = name.split('<').next().unwrap_or(name);
     let name = name.rsplit("::").next().unwrap_or(name);
     name.rsplit([' ', '&']).next().unwrap_or(name)

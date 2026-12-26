@@ -309,7 +309,10 @@ fn what_somebody_asks_about_comes_with_the_likeliest_first() {
     let repo = Repo::new(&[
         (
             "src/cli.rs",
-            &["cli/Command#insert.", "cli/run().->db/impl#[Store]insert()."],
+            &[
+                "cli/Command#insert.",
+                "cli/run().->db/impl#[Store]insert().",
+            ],
         ),
         (
             "src/db.rs",

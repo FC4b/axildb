@@ -2612,6 +2612,14 @@ enum Command {
         /// Maximum number of results.
         #[arg(long, default_value = "5")]
         top_k: usize,
+        /// A function or type of the file that is going to change, `name` or
+        /// `Type::name` (repeatable). What is remembered about it comes
+        /// first. Needs an ingested SCIP index.
+        #[arg(long = "symbol")]
+        symbols: Vec<String>,
+        /// Look for memories about the symbols alone, not about the file.
+        #[arg(long, requires = "symbols")]
+        only_symbols: bool,
     },
 
     // ── Agent Brain ──────────────────────────────────────────
@@ -4224,6 +4232,95 @@ fn memories_about(
     Ok(memories)
 }
 
+/// A memory as a result of `recall-for-file`, found this way.
+fn file_hit(record: &axil_core::Record, how: &str) -> Value {
+    json!({
+        "table": record.table,
+        "id": record.id.to_string(),
+        "summary": record.data.get("summary")
+            .or_else(|| record.data.get("error"))
+            .or_else(|| record.data.get("fact"))
+            .cloned()
+            .unwrap_or_else(|| truncate_value(&record.data, 150)),
+        "line": context_line(&record.table, Some(&record.data)),
+        "importance": axil_core::importance::get_importance(&record.data),
+        "match": how,
+    })
+}
+
+/// What is remembered about `symbols`, functions and types that the file with
+/// these `_idx_files` rows defines and that are going to change. The newest
+/// first, up to `limit`.
+///
+/// Not every memory that names a function has something to say about it: a long
+/// status note names many. One that is about it names it early. On this
+/// repository, 33 of 40 memories that do so within `EARLY` were worth reading
+/// before a change, and 22 of 40 of all that name it anywhere
+/// (benchmarks/results/graph-name-links-2026-12-26.json).
+///
+/// A hook waits for this, so it only reads the rows of this file.
+#[cfg(feature = "scip")]
+fn symbol_pass(
+    db: &axil_core::Axil,
+    file_rows: &[&axil_core::Record],
+    symbols: &[String],
+    limit: usize,
+) -> axil_core::Result<Vec<Value>> {
+    use axil_core::code_symbols::{defined_in, DefinedIn};
+
+    /// In characters.
+    const EARLY: usize = 200;
+
+    let Some(gi) = db.graph_index_ref().filter(|_| !symbols.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut defined = Vec::new();
+    for file in file_rows {
+        let edge_type = Some(axil_scip::EDGE_DEFINED_IN);
+        for id in gi.neighbors(file.id.clone(), edge_type, axil_core::Direction::In)? {
+            defined.extend(db.get(&id)?);
+        }
+    }
+    let names = axil_scip::SymbolNames::new(&defined);
+    let mut found = Vec::new();
+    for symbol in symbols {
+        let mut meant = names.matching(db, symbol);
+        meant.retain(|m| m.is_as_likely);
+        // Nothing tells which of several it is.
+        let [only] = &meant[..] else {
+            continue;
+        };
+        if defined_in(db, &only.id)? != DefinedIn::OneFile {
+            continue;
+        }
+        let name = symbol.rsplit("::").next().unwrap_or(symbol);
+        for (_, record) in memories_about(db, &only.id)? {
+            let mut hit = file_hit(&record, "symbol");
+            let start = hit["summary"].as_str().unwrap_or_default().chars();
+            let start: String = start.take(EARLY).collect();
+            let is_about_it = record.table != "commits" && has_word(&start, name);
+            if is_about_it && found.iter().all(|(known, _)| *known != record.id) {
+                hit["symbol"] = json!(symbol);
+                found.push((record.id, hit));
+            }
+        }
+    }
+    // Ids start with the time they were made.
+    found.sort_by(|(a, _), (b, _)| b.cmp(a));
+    found.truncate(limit);
+    Ok(found.into_iter().map(|(_, hit)| hit).collect())
+}
+
+/// Whether `text` has `word` in it, not only as a part of a longer one.
+#[cfg(feature = "scip")]
+fn has_word(text: &str, word: &str) -> bool {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    !word.is_empty()
+        && text.match_indices(word).any(|(at, _)| {
+            !text[..at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part)
+        })
+}
+
 /// Pass 4 of `recall-for-file`: surface up to `limit` memories about the
 /// entities defined in the file with these `_idx_files` rows, and after those
 /// about their 1-hop neighbors (callers, callees, references,
@@ -4301,26 +4398,11 @@ fn scip_entity_pass(
             if !seen_ids.insert(rid_str.clone()) {
                 continue;
             }
-            let confidence = edge
-                .properties
-                .get("confidence")
-                .and_then(|v| v.as_str())
-                .unwrap_or("direct")
-                .to_string();
-            out.push(json!({
-                "table": record.table,
-                "id": rid_str,
-                "summary": record.data.get("summary")
-                    .or_else(|| record.data.get("error"))
-                    .or_else(|| record.data.get("fact"))
-                    .cloned()
-                    .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                "line": context_line(&record.table, Some(&record.data)),
-                "importance": axil_core::importance::get_importance(&record.data),
-                "match": "entity_graph",
-                "source": "entity_graph",
-                "confidence": confidence,
-            }));
+            let confidence = edge.properties.get("confidence");
+            let mut hit = file_hit(&record, "entity_graph");
+            hit["source"] = json!("entity_graph");
+            hit["confidence"] = json!(confidence.and_then(Value::as_str).unwrap_or("direct"));
+            out.push(hit);
             if out.len() >= limit {
                 return out;
             }
@@ -16400,7 +16482,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         }
 
         // ── Recall for file ────────────────────────────────────────
-        Command::RecallForFile { file, top_k } => {
+        Command::RecallForFile {
+            file,
+            top_k,
+            symbols,
+            only_symbols,
+        } => {
             let db_path = require_db(&db_opt)?;
             // A hook runs this before every edit: ride out a short writer, and
             // fall back to a read-only open rather than fail.
@@ -16413,33 +16500,51 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 .unwrap_or(&file)
                 .to_lowercase();
 
-            let mut seen_ids = std::collections::HashSet::new();
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = db.list("_idx_files").unwrap_or_default();
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = file_lookup::indexed_file(&file_rows, &db_path, &file);
+
+            // What is about to change, before all that the file is about.
+            #[cfg(feature = "scip")]
+            let about_symbols = symbol_pass(&db, &file_rows, &symbols, top_k).unwrap_or_default();
+            #[cfg(not(feature = "scip"))]
+            let about_symbols: Vec<Value> = {
+                let _ = symbols;
+                Vec::new()
+            };
+            if only_symbols {
+                out.print(&json!({
+                    "file": file,
+                    "matches": about_symbols.len(),
+                    "results": about_symbols,
+                }));
+                return Ok(EXIT_OK);
+            }
+
+            let mut seen_ids: std::collections::HashSet<String> = about_symbols
+                .iter()
+                .filter_map(|hit| hit["id"].as_str().map(String::from))
+                .collect();
             let mut hits: Vec<Value> = Vec::new();
 
             // Pass 1: exact text matches (fast, precise)
             for table in &["decisions", "errors", "context"] {
                 for record in db.list(table).unwrap_or_default() {
                     let text = axil_core::util::value_text(&record.data).to_lowercase();
-                    if text.contains(&file_lower) || text.contains(&short_name) {
-                        seen_ids.insert(record.id.to_string());
-                        hits.push(json!({
-                            "table": record.table,
-                            "id": record.id.to_string(),
-                            "summary": record.data.get("summary")
-                                .or_else(|| record.data.get("error"))
-                                .or_else(|| record.data.get("fact"))
-                                .cloned()
-                                .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                            "line": context_line(&record.table, Some(&record.data)),
-                            "importance": axil_core::importance::get_importance(&record.data),
-                            "match": "exact",
-                        }));
+                    if (text.contains(&file_lower) || text.contains(&short_name))
+                        && seen_ids.insert(record.id.to_string())
+                    {
+                        hits.push(file_hit(&record, "exact"));
                     }
                 }
             }
 
             // Pass 2: vector similarity (semantic, finds related memories)
-            if hits.len() < top_k && db.has_vector_index() && db.has_embedder() {
+            if about_symbols.len() + hits.len() < top_k
+                && db.has_vector_index()
+                && db.has_embedder()
+            {
                 let query = format!(
                     "file {} {}",
                     short_name,
@@ -16457,20 +16562,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         if *score < 0.3 {
                             continue;
                         }
-                        seen_ids.insert(id_str.clone());
-                        hits.push(json!({
-                            "table": record.table,
-                            "id": id_str,
-                            "summary": record.data.get("summary")
-                                .or_else(|| record.data.get("error"))
-                                .or_else(|| record.data.get("fact"))
-                                .cloned()
-                                .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                            "line": context_line(&record.table, Some(&record.data)),
-                            "importance": axil_core::importance::get_importance(&record.data),
-                            "match": "semantic",
-                            "similarity": round4(*score),
-                        }));
+                        seen_ids.insert(id_str);
+                        let mut hit = file_hit(record, "semantic");
+                        hit["similarity"] = json!(round4(*score));
+                        hits.push(hit);
                     }
                 }
             }
@@ -16488,10 +16583,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
             });
-            #[cfg(any(feature = "indexer", feature = "scip"))]
-            let file_rows = db.list("_idx_files").unwrap_or_default();
-            #[cfg(any(feature = "indexer", feature = "scip"))]
-            let file_rows = file_lookup::indexed_file(&file_rows, &db_path, &file);
+            hits.splice(0..0, about_symbols);
 
             // Pass 3: related files from index graph (imports, same module)
             #[cfg(feature = "indexer")]
