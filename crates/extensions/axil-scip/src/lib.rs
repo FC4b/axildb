@@ -30,6 +30,7 @@
 //! that covers only part of its project, and [`remove_sources`] for projects
 //! that no longer exist.
 
+mod names;
 mod nodes;
 pub mod proto;
 mod reconcile;
@@ -44,6 +45,7 @@ use std::time::SystemTime;
 use axil_core::{Axil, AxilError, Record, RecordId, Result};
 use serde::Serialize;
 
+pub use names::{link_names, Match, NameLinks, SymbolNames, EDGE_NAMES};
 use nodes::{Nodes, Symbols, Upgrade};
 pub use proto::{decode_index, symbol_role};
 use reconcile::WantedEdges;
@@ -152,6 +154,13 @@ pub struct IngestReport {
     /// Provisional entities left alone because SCIP didn't provide
     /// enough scope to disambiguate them.
     pub provisional_ambiguous: usize,
+    /// Names in memories that are linked to a symbol of the graph now, of any
+    /// project; see [`link_names`]. 0 for a dry run.
+    pub names_linked: usize,
+    /// Edges that versions before this one stored without their project, and
+    /// that aren't of this one. They stay until
+    /// [`remove_sources`] is told that all projects have been ingested.
+    pub unrecorded_edges: usize,
 }
 
 impl IngestReport {
@@ -329,6 +338,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
             &entities,
             &provisional_candidates,
             &symbol_info,
+            &in_project,
             &mut report,
         )
     };
@@ -499,6 +509,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     report.edges_added = changes.edges_added();
     report.edges_removed = changes.edges_removed();
     report.entities_removed = changes.entities_removed();
+    report.unrecorded_edges = changes.unrecorded_edges();
     changes.check_room(db)?;
     if !opts.dry_run {
         if progress_enabled {
@@ -511,6 +522,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
             );
         }
         changes.apply(db, &mut nodes)?;
+        report.names_linked = link_names(db)?.linked;
     }
 
     Ok(report)
@@ -703,18 +715,26 @@ fn range_span(range: &[i32]) -> Option<((i32, i32), (i32, i32), i64)> {
 }
 
 /// Which provisional entities get their SCIP-grounded canonical id: those
-/// whose `display_name + lang_hint` match exactly one SCIP symbol. Never
-/// silently merges on ambiguous matches. Writes nothing.
+/// whose `display_name + lang_hint` match exactly one function, type or macro
+/// the project defines. Never silently merges on ambiguous matches: this is
+/// for good, unlike what [`link_names`] does. Writes nothing.
+///
+/// A field or a symbol of a library is no match. The words before a name are
+/// all that marks it as a declaration, and "no trait change" has them too.
 fn plan_upgrades(
     entities: &[Record],
     candidates: &[ProvisionalEntity],
     symbol_info: &HashMap<String, SymbolMeta>,
+    in_project: &HashSet<&str>,
     report: &mut IngestReport,
 ) -> Vec<Upgrade> {
     let mut upgrades = Vec::new();
     // Pre-group SCIP symbols by (display_name, language) for fast lookup.
     let mut by_name_lang: HashMap<(String, Option<String>), Vec<&String>> = HashMap::new();
     for (sym_str, meta) in symbol_info {
+        if !in_project.contains(sym_str.as_str()) || !names::can_be_declared_as(sym_str) {
+            continue;
+        }
         let disp = if meta.display_name.is_empty() {
             display_name_from_symbol(sym_str)
         } else {

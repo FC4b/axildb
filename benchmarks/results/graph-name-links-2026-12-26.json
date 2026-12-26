@@ -1,0 +1,227 @@
+{
+  "what": "How many memories of this repository's database are linked to the code they name, before and after names in memories are linked to the symbols they mean.",
+  "date": "2026-12-26",
+  "machine": "Windows 11 Pro, 16 logical CPUs",
+  "command": "axil export --include-system --out export.jsonl; python scripts/graph-links-measure.py export.jsonl",
+  "before": {
+    "links": {
+      "memories": 552,
+      "names_linked_to_a_symbol": 0,
+      "memories_linked_to_a_symbol": 14,
+      "links_from_memories": 15,
+      "of_these_without_a_name_between": 15,
+      "memories_by_table": {
+        "commits": 9,
+        "decisions": 3,
+        "context": 1,
+        "errors": 1
+      }
+    },
+    "checked_names": {
+      "names": 113,
+      "missed": 88,
+      "rightly_not_linked": 25,
+      "precision": null,
+      "wrong_names": [],
+      "missed_names": [
+        "Adapter::run",
+        "AggMetric",
+        "Axil",
+        "Axil::code_graph_hint",
+        "Axil::has_embedding",
+        "Axil::insert_preserving",
+        "Axil::reembed_missing",
+        "AxilBuilder",
+        "AxilBuilderVectorExt",
+        "AxilConfig",
+        "BootContext",
+        "CanonicalPublisher",
+        "CliSubcommand",
+        "CliSurface",
+        "DEFAULT_TOKEN_ESTIMATOR",
+        "DropEngineReport",
+        "EdgeInfo",
+        "Engine",
+        "GraphIndex",
+        "IngestOptions",
+        "IngestReport",
+        "LockGuard",
+        "MaintenanceThread",
+        "McpAdapter",
+        "McpServer::from_arc",
+        "NotFound",
+        "Query::Agg",
+        "RefreshOpts",
+        "ScoreExplanation",
+        "Storage::insert",
+        "VectorEngine",
+        "VectorIndex::add_batch",
+        "VectorSpaceFactory",
+        "add_vector",
+        "add_vector_in",
+        "auto_context_budget",
+        "axil_bundle::builtin_mcp_surfaces",
+        "axil_core::Extension",
+        "axil_core::dispatch_cli",
+        "axil_core::util::edge_types",
+        "axil_ql::run",
+        "batch_sync_recall_chunks",
+        "binary_on_path",
+        "branch_create",
+        "branch_merge",
+        "build_ref_from_proxy",
+        "builtin_extensions_all",
+        "check_store_model_for",
+        "code_graph_hint",
+        "converted_table_index_on_open",
+        "core::brain::MemoryType",
+        "defined_in",
+        "dispatch_mcp",
+        "embed_text",
+        "extract_text_fields",
+        "for_each_edge",
+        "fuse_signals",
+        "get_vector_in",
+        "graph_neighbors_for_proxies",
+        "half_life_for",
+        "hook_brain",
+        "live_state",
+        "on_record_delete",
+        "open_space_at",
+        "read_only",
+        "read_stored_dimensions",
+        "recall::auto_context_budget",
+        "reembed_missing",
+        "remember_decision",
+        "replace_internal_batch",
+        "rerank_via_llm",
+        "resolve_against_existing",
+        "search_text",
+        "set_config_string_array",
+        "set_config_value",
+        "set_expiry",
+        "supersede_similarity_threshold",
+        "tombstones",
+        "top_n_by_importance_scoped",
+        "traverse_ids_bitemporal",
+        "vector_compatible",
+        "vector_rebuild_threshold",
+        "vector_space_db_path",
+        "vectors_compacted",
+        "widen_threshold",
+        "with_graph_engine",
+        "with_reranker",
+        "would_index"
+      ]
+    },
+    "edited_functions": {
+      "days": 120,
+      "file_edits": 656,
+      "with_an_earlier_memory": 2,
+      "share": 0.003,
+      "of_these_with_one_that_does_not_name_the_file": 0,
+      "different_hits": 1
+    },
+    "edited_files": {
+      "files": 40,
+      "with_such_a_memory": 0,
+      "such_memories": 0,
+      "most": {
+        "crates/adapters/axil-cli/src/main.rs": 0,
+        "crates/axil-core/src/db.rs": 0,
+        "crates/adapters/axil-cli/tests/daemon.rs": 0,
+        "crates/adapters/axil-cli/src/daemon/server.rs": 0
+      }
+    }
+  },
+  "after": {
+    "links": {
+      "memories": 552,
+      "names_linked_to_a_symbol": 371,
+      "memories_linked_to_a_symbol": 188,
+      "links_from_memories": 551,
+      "of_these_without_a_name_between": 15,
+      "memories_by_table": {
+        "commits": 96,
+        "context": 43,
+        "decisions": 34,
+        "errors": 15
+      }
+    },
+    "checked_names": {
+      "names": 113,
+      "right": 71,
+      "missed": 17,
+      "rightly_not_linked": 22,
+      "wrong": 3,
+      "precision": 0.959,
+      "wrong_names": [
+        "current_dir",
+        "find_by_name",
+        "run_command"
+      ],
+      "missed_names": [
+        "Axil",
+        "DEFAULT_TOKEN_ESTIMATOR",
+        "Engine",
+        "NotFound",
+        "VectorSpaceFactory",
+        "add_vector",
+        "axil_core::util::edge_types",
+        "branch_create",
+        "hook_brain",
+        "live_state",
+        "search_text",
+        "supersede_similarity_threshold",
+        "tombstones",
+        "vector_compatible",
+        "vector_rebuild_threshold",
+        "vectors_compacted",
+        "widen_threshold"
+      ]
+    },
+    "edited_functions": {
+      "days": 120,
+      "file_edits": 656,
+      "with_an_earlier_memory": 74,
+      "share": 0.113,
+      "of_these_with_one_that_does_not_name_the_file": 37,
+      "different_hits": 51
+    },
+    "edited_files": {
+      "files": 40,
+      "with_such_a_memory": 9,
+      "such_memories": 30,
+      "most": {
+        "crates/axil-core/src/db.rs": 7,
+        "crates/adapters/axil-cli/src/main.rs": 6,
+        "crates/axil-core/src/plugin.rs": 5,
+        "crates/axil-core/src/scoring.rs": 5
+      }
+    }
+  },
+  "notes": [
+    "Both are of the repository's own database: `before` as it was, `after` on a copy, after ingesting the same SCIP indexes with the version that links names. The database isn't in the repository: what memories say is private.",
+    "`checked_names` compares with tests/fixtures/graph-links/names.jsonl. One reader (an AI agent) wrote down what each name means. The list was also used while the rule was made, so its precision is not that of names never looked at.",
+    "`edited_functions` covers the edits on the branch in the 120 days before. It counts an edit when an earlier memory names a function in it; it doesn't say that the memory would have helped.",
+    "`read_by_hand`: the 200 characters were chosen on the first 40 pairs of function and memory, and then judged on 40 others that name the function that early."
+  ],
+  "read_by_hand": {
+    "note": "One reader (an AI agent) judged whether a memory would have been worth reading before the edit. `useful` of `read`.",
+    "about_the_edited_function": {
+      "all_that_name_it": {
+        "useful": 22,
+        "read": 40
+      },
+      "that_name_it_in_the_first_200_characters": {
+        "useful": 33,
+        "read": 40,
+        "share_of_file_edits_with_one": 0.07
+      }
+    },
+    "about_anything_in_the_edited_file": {
+      "useful": 13,
+      "read": 30
+    }
+  }
+}

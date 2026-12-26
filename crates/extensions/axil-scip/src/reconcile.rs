@@ -17,6 +17,7 @@ use axil_core::{Axil, AxilError, Direction, EdgeInfo, GraphIndex, Record, Record
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::names::{is_name_link, link_names};
 use crate::nodes::{is_of_one, is_stub, leave_only, scip_symbol, symbol_parts};
 use crate::nodes::{Leftovers, Nodes};
 use crate::source::{dir_under_base, language_of_symbol, project_base};
@@ -99,6 +100,8 @@ pub(crate) struct Changes {
     misplaced: Vec<RecordId>,
     placed: Vec<NewEdge>,
     rows: Leftovers,
+    /// How many edges stay that don't tell their project.
+    unrecorded: usize,
 }
 
 impl Changes {
@@ -112,6 +115,10 @@ impl Changes {
 
     pub fn entities_removed(&self) -> usize {
         self.rows.entities.len()
+    }
+
+    pub fn unrecorded_edges(&self) -> usize {
+        self.unrecorded
     }
 
     /// Fail if the graph doesn't take that many more edges, before anything is
@@ -224,6 +231,7 @@ pub(crate) fn compare(
     if let Some(graph) = db.graph_index_ref() {
         if only_add {
             graph.for_each_edge(&mut |edge| match Origin::of(&edge) {
+                Origin::Elsewhere if is_name_link(&edge) => {}
                 Origin::Elsewhere => {
                     changes.place(edge, nodes);
                 }
@@ -260,6 +268,9 @@ fn compare_all(
     let mut ends = Ends::default();
     graph.for_each_edge(&mut |edge| {
         let holds = match Origin::of(&edge) {
+            // Made anew after this. Until then it keeps no row, and goes
+            // with those it is at.
+            Origin::Elsewhere if is_name_link(&edge) => return,
             Origin::Elsewhere => {
                 ends.linked.extend(changes.place(edge, nodes));
                 return;
@@ -279,7 +290,11 @@ fn compare_all(
             }),
             // Where it starts tells whose it is. One of this project that is
             // still right is written again, with its source.
-            Origin::SomeIndex => nodes.is_of_another_project(&edge),
+            Origin::SomeIndex => {
+                let is_anothers = nodes.is_of_another_project(&edge);
+                changes.unrecorded += usize::from(is_anothers);
+                is_anothers
+            }
         };
         if holds {
             ends.keep(edge, |id| nodes.is_known(id));
@@ -491,6 +506,9 @@ pub fn remove_sources(
     // Those that one defines, and the files it does in.
     let mut defined: HashMap<RecordId, Vec<RecordId>> = HashMap::new();
     graph.for_each_edge(&mut |edge| {
+        if is_name_link(&edge) {
+            return;
+        }
         let (is_gone, name) = match Origin::of(&edge) {
             Origin::Elsewhere => (false, ""),
             Origin::SomeIndex => {
@@ -607,6 +625,10 @@ pub fn remove_sources(
     if !dry_run {
         db.storage().insert_batch(&displaced)?;
         remove(db, &rows, &outdated)?;
+        if report.edges_removed + report.entities_removed > 0 {
+            // A name that two symbols had may be left with one.
+            link_names(db)?;
+        }
     }
     Ok(report)
 }
