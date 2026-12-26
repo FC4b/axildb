@@ -124,6 +124,13 @@ review = true
 The keys and their defaults are in
 [Configuration](../getting-started/configuration.md#possible-contradiction-review-optional).
 
+**Which machines.** Only ones with an arm64 processor, such as a Mac with
+Apple silicon: that is where the model was measured. On x86-64 it gives other
+scores. On a Ryzen 7 5800X none of the 12 pairs it should flag were flagged
+(`benchmarks/results/typed-decisions-u1-x86-2026-12-26.json`), so there Axil
+refuses to download or run it, and `axil contradictions` says that new records
+are not judged. Reading and closing flags works everywhere.
+
 **Where it runs.** Loading the model is too slow and too heavy for a
 foreground command. On a quiet M1 Pro a fresh process took 0.74–1.27 s to
 load it (median 0.80 s) and peaked near 430 MB of memory footprint; once

@@ -149,8 +149,14 @@ jobs:
           fi
 
   decide-parity:
-    name: axil-decide model parity (Linux x86, blocking)
-    runs-on: ubuntu-latest
+    name: axil-decide model parity (${{ matrix.os }}, blocking)
+    strategy:
+      fail-fast: false
+      matrix:
+        # arm64, where U1 runs and its scores must match, and x86-64, where
+        # it must refuse to run.
+        os: [ubuntu-24.04-arm, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     env:
       AXIL_DECIDE_MODEL_DIR: ${{ github.workspace }}/.decide-models/qint8
       AXIL_DECIDE_FP32_DIR: ${{ github.workspace }}/.decide-models/fp32
@@ -177,11 +183,12 @@ jobs:
           restore-keys: ${{ steps.pins.outputs.key }}-
       # Each test first calls PairModel::download, which verifies the cached
       # files against their pinned sha256 and fetches from the pinned revision
-      # any that are missing or corrupt (87 MB int8, 284 MB fp32). U1 is then
-      # compared with the committed Python onnxruntime 1.22 scores, which were
-      # produced on macOS arm64: token counts, argmax and verdicts must match
-      # exactly, probabilities within 1e-4. A failure here on Linux x86 means
-      # the calibration does not carry across platforms as is.
+      # any that are missing or corrupt (87 MB int8, 284 MB fp32). On arm64, U1
+      # is then compared with the committed Python onnxruntime 1.22 scores,
+      # which were produced on macOS: token counts, argmax and verdicts must
+      # match exactly, probabilities within 1e-4. On x86-64 its scores differ
+      # (benchmarks/results/typed-decisions-u1-x86-2026-12-26.json), so there
+      # the test is that it doesn't load.
       - name: U1 parity with the committed Python onnxruntime scores
         run: cargo test --release -p axil-decide --test u1_parity -- --ignored --nocapture --test-threads 1
       # Save what the tests verified, under a key naming the files, so a cache

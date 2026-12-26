@@ -84,8 +84,9 @@ impl PairClassifier {
     /// [`PairModel::download`] puts them there, and repairs any that fail
     /// their hash, so calling it first is the usual recipe.
     ///
-    /// Fails if `calibration` has unusable values or does not fit this model
-    /// and the onnxruntime actually loaded ([`Calibration::check_fit`]), and
+    /// Fails if `calibration` has unusable values or does not fit this model,
+    /// this processor and the onnxruntime actually loaded
+    /// ([`Calibration::check_fit`]), and
     /// if any file in `dir` is missing or does not match its pinned size and
     /// sha256. Hashing the files is part of every load.
     pub fn load_with(
@@ -94,6 +95,8 @@ impl PairClassifier {
         calibration: Calibration,
         options: LoadOptions,
     ) -> Result<Self> {
+        // Before the runtime: that one can be replaced, the processor can't.
+        calibration.check_processor()?;
         let runtime = loaded_runtime_version()?;
         Self::load_on_runtime(model, dir, calibration, options, &runtime)
     }
@@ -107,7 +110,8 @@ impl PairClassifier {
         runtime: &str,
     ) -> Result<Self> {
         calibration.validate()?;
-        let label_index = calibration.check_fit(model, runtime, OPTIMIZATION_LEVEL)?;
+        let label_index =
+            calibration.check_fit(model, std::env::consts::ARCH, runtime, OPTIMIZATION_LEVEL)?;
         model.verify(dir).map_err(|e| {
             DecideError::Model(format!(
                 "{e} (PairModel::download fetches missing files and repairs bad ones)"
@@ -345,6 +349,44 @@ fn pad_rows(rows: &[&tokenizers::Encoding]) -> (usize, Vec<i64>, Vec<i64>, Vec<i
 mod tests {
     use super::*;
 
+    /// The U1 calibration as if it was measured on this processor, for what
+    /// a load checks after that.
+    fn u1_measured_here() -> Calibration {
+        Calibration {
+            architecture: std::env::consts::ARCH.into(),
+            ..Calibration::u1()
+        }
+    }
+
+    #[test]
+    fn load_refuses_a_processor_the_calibration_was_not_measured_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = Calibration {
+            architecture: "elsewhere".into(),
+            ..Calibration::u1()
+        };
+        let err = PairClassifier::load(
+            &crate::NLI_DEBERTA_V3_XSMALL_QINT8,
+            dir.path(),
+            elsewhere.clone(),
+        )
+        .err()
+        .expect("other processor");
+        assert!(
+            matches!(err, DecideError::Calibration(_))
+                && err.to_string().contains("elsewhere")
+                && err.to_string().contains(std::env::consts::ARCH),
+            "{err}"
+        );
+        assert!(elsewhere.check_processor().is_err());
+        assert!(u1_measured_here().check_processor().is_ok());
+        // The one U1 was fitted on.
+        assert_eq!(
+            Calibration::u1().check_processor().is_ok(),
+            cfg!(target_arch = "aarch64")
+        );
+    }
+
     fn encoding(ids: &[u32], types: &[u32]) -> tokenizers::Encoding {
         tokenizers::Encoding::new(
             ids.to_vec(),
@@ -404,7 +446,7 @@ mod tests {
             let err = PairClassifier::load_on_runtime(
                 &model,
                 dir.path(),
-                Calibration::u1(),
+                u1_measured_here(),
                 LoadOptions::default(),
                 runtime,
             )
@@ -466,14 +508,14 @@ mod tests {
     fn load_refuses_a_calibration_for_another_model() {
         let dir = tempfile::tempdir().unwrap();
         let model = crate::NLI_DEBERTA_V3_XSMALL_QINT8;
-        let mut other = Calibration::u1();
+        let mut other = u1_measured_here();
         other.revision = "main".into();
         let err = PairClassifier::load(&model, dir.path(), other)
             .err()
             .expect("revision mismatch");
         assert!(matches!(err, DecideError::Calibration(_)), "{err}");
 
-        let mut unknown = Calibration::u1();
+        let mut unknown = u1_measured_here();
         unknown.label = "relevant".into();
         let err = PairClassifier::load(&model, dir.path(), unknown)
             .err()
@@ -489,7 +531,7 @@ mod tests {
             },
             ..model
         };
-        let err = PairClassifier::load(&regraphed, dir.path(), Calibration::u1())
+        let err = PairClassifier::load(&regraphed, dir.path(), u1_measured_here())
             .err()
             .expect("graph mismatch");
         assert!(matches!(err, DecideError::Calibration(_)), "{err}");
@@ -514,7 +556,7 @@ mod tests {
             let calibration = Calibration {
                 temperature,
                 threshold,
-                ..Calibration::u1()
+                ..u1_measured_here()
             };
             let err = PairClassifier::load(&model, dir.path(), calibration)
                 .err()
@@ -536,7 +578,7 @@ mod tests {
             f.set_len(file.size).unwrap();
         }
         assert!(model.is_available(dir.path()));
-        let err = PairClassifier::load(&model, dir.path(), Calibration::u1())
+        let err = PairClassifier::load(&model, dir.path(), u1_measured_here())
             .err()
             .expect("hash mismatch");
         assert!(
@@ -551,7 +593,7 @@ mod tests {
         let err = PairClassifier::load(
             &crate::NLI_DEBERTA_V3_XSMALL_QINT8,
             dir.path(),
-            Calibration::u1(),
+            u1_measured_here(),
         )
         .err()
         .expect("empty dir");

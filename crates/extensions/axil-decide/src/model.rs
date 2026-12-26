@@ -64,7 +64,9 @@ pub struct PairModel {
 /// `cross-encoder/nli-deberta-v3-xsmall`, dynamic int8 (87 MB, Apache-2.0).
 ///
 /// The `model_qint8_arm64.onnx` file is byte-identical to the repo's
-/// `avx512` and `avx512_vnni` variants (same sha256): one file for every CPU.
+/// `avx512` and `avx512_vnni` variants (same sha256): one file for every CPU,
+/// but not the same scores on every one (see
+/// [`crate::Calibration::architecture`]).
 pub const NLI_DEBERTA_V3_XSMALL_QINT8: PairModel = PairModel {
     name: "nli-deberta-v3-xsmall-qint8",
     repo: "cross-encoder/nli-deberta-v3-xsmall",

@@ -22,6 +22,9 @@
 //! review, never grounds to retire a record: `Axil::review_new_records` turns
 //! its flags into `possibly_contradicts` edges that change neither record.
 //!
+//! It runs on arm64 only, where it was fitted. The int8 model gives other
+//! scores on x86-64, where loading it fails ([`Calibration::check_processor`]).
+//!
 //! ```no_run
 //! use axil_decide::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
 //!
