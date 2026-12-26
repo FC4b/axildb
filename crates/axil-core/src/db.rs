@@ -11,6 +11,7 @@ use crate::diagnostics::{
 use crate::error::{AxilError, Result};
 use crate::extension::Extension;
 use crate::metrics::{AuditEntry, Metrics, OpType, SlowQueryEntry};
+use crate::piece_vectors::UnembeddedPieces;
 use crate::plugin::{
     Direction, EdgeInfo, GraphIndex, Engine, SearchIndex, TextEmbedder, TimeSeriesIndex,
     TraversalStep, VectorIndex,
@@ -24,8 +25,23 @@ use crate::storage::Storage;
 /// shapes and must not be merged.
 pub const SCIP_ALIAS_TABLE: &str = "_scip_aliases";
 const RECALL_CHUNKS_TABLE: &str = "_recall_chunks";
-const RECALL_CHUNK_MAX_BYTES: usize = 1600;
-const RECALL_CHUNK_OVERLAP_BYTES: usize = 400;
+/// Candidates recall draws before scoring: vector search and FTS each fetch
+/// twice this many hits. Fixed rather than scaled by `top_k`, so every
+/// `top_k` up to this size ranks the same pool and returns a prefix of the
+/// same list. 80 is the pool a top-10 recall used to get; on the dogfood eval
+/// a pool of 40 cost top-10 recall a question.
+const RECALL_CANDIDATE_POOL: usize = 80;
+
+/// Candidates closest to the query by vector that graph proximity measures
+/// links to (see `compute_graph_proximity`).
+const GRAPH_SEEDS: usize = 10;
+
+/// Table-name prefix of the code index: proxies, file / module / project
+/// summaries and the code-ref reverse index. Its writers embed rows into the
+/// default vector index for code-search, which shares that index with memory
+/// recall; recall's vector stage passes over them (see
+/// [`Axil::recall_vector_hits`]).
+const CODE_INDEX_TABLE_PREFIX: &str = "_idx_";
 
 /// Marker row written once after `migrate_entity_canonical_id` finishes.
 /// Presence of the marker lets `Axil::open()` skip the full-table scan
@@ -45,6 +61,70 @@ pub fn companion_path(base: &Path, suffix: &str) -> PathBuf {
     let mut p = base.as_os_str().to_owned();
     p.push(suffix);
     PathBuf::from(p)
+}
+
+/// Suffixes of the other files Axil derives from a database path: the FTS
+/// rebuild's swap directories, the mmap vector file, the branch lock,
+/// snapshots, the prefetch cache, the vector store a re-embed builds and the
+/// lock it holds, and the vector store backup earlier re-embeds left.
+const DERIVED_SUFFIXES: &[&str] = &[
+    ".fts.old",
+    ".fts.new",
+    ".mmap",
+    ".branch-lock",
+    ".snapshots",
+    ".prefetch-cache",
+    ".vec-rebuild",
+    ".reembed-lock",
+    ".reembed-bak",
+];
+
+/// Whether `name` is a file or directory Axil keeps beside the database whose
+/// core file is named `db_name`: the core file, its engine companions, the
+/// other files derived from its path, named vector spaces
+/// (`<db>.vec.<space>`), and branches (`<db>.branch.<name>`, staged as
+/// `<db>.branch.<name>.staging-<pid>-<nonce>` while being created) with all
+/// of theirs. A file that merely starts with the name, like
+/// `memory.axil.helpers.ts`, is not.
+pub fn is_database_file_name(db_name: &str, name: &str) -> bool {
+    if name == db_name {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix(db_name) else {
+        return false;
+    };
+    let mut suffixes = COMPANION_SUFFIXES
+        .iter()
+        .map(|(suffix, _)| *suffix)
+        .chain(DERIVED_SUFFIXES.iter().copied());
+    if suffixes.any(|suffix| suffix == rest) {
+        return true;
+    }
+    if let Some(space) = rest.strip_prefix(".vec.") {
+        return is_valid_space_name(space);
+    }
+    if let Some(branch) = rest.strip_prefix(".branch.") {
+        let branch_name = branch.split('.').next().unwrap_or_default();
+        if crate::branch::validate_branch_name(branch_name).is_err() {
+            return false;
+        }
+        let base = format!("{db_name}.branch.{branch_name}");
+        let staging = name
+            .strip_prefix(&base)
+            .and_then(|rest| rest.strip_prefix(".staging-"))
+            .and_then(|rest| rest.split('.').next())
+            .filter(|token| {
+                !token.is_empty()
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            });
+        return is_database_file_name(&base, name)
+            || staging.is_some_and(|token| {
+                is_database_file_name(&format!("{base}.staging-{token}"), name)
+            });
+    }
+    false
 }
 
 /// Map an Engine role or bare companion suffix to its canonical `(role, suffix)`.
@@ -138,6 +218,34 @@ pub struct HealReport {
     pub daily_summaries_purged: usize,
 }
 
+/// What [`Axil::embed_vector_owners`] embedded, by kind of row.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct OwnerReembedReport {
+    /// Memory records: every one insert embeds, whether it had a vector or
+    /// not.
+    pub memory: usize,
+    /// Rows of the internal tables whose writers embed them (code index,
+    /// dependency docs, recall chunks, checkpoints) that had a vector.
+    pub internal: usize,
+    /// Other rows that had a vector, embedded from their searchable text.
+    pub other: usize,
+    /// Rows that had a vector but carry no text to embed (a vector the caller
+    /// supplied): they are left without one.
+    pub dropped: usize,
+    /// Rows whose embedding failed.
+    pub failed: usize,
+    /// The first embedding failure, when there was one.
+    pub first_error: Option<String>,
+}
+
+impl OwnerReembedReport {
+    /// Rows that got a vector.
+    pub fn embedded(&self) -> usize {
+        self.memory + self.internal + self.other
+    }
+}
+
 /// Builder for configuring and opening an Axil database.
 pub struct AxilBuilder {
     path: PathBuf,
@@ -168,6 +276,15 @@ pub struct AxilBuilder {
     /// Open the core store read-only (no single-writer lock), serving committed
     /// records while another process holds the writable handle.
     read_only: bool,
+    /// Engines the adapter found on disk but could not attach.
+    degraded_engines: Vec<crate::diagnostics::DegradedEngine>,
+    /// Known names for entity extraction. `None` = built on first use (see
+    /// [`Axil::entity_gazetteer`]).
+    entity_gazetteer: Option<crate::gazetteer::Gazetteer>,
+    /// Leave notes of deletes made while the vector store was detached for a
+    /// later open instead of applying them at build; see
+    /// [`AxilBuilder::defer_vector_delete_notes`].
+    defer_vector_delete_notes: bool,
     /// Optional encryption-at-rest cipher for core record bodies, applied to the
     /// `Storage` handle at [`AxilBuilder::build`] time. `None` means cleartext
     /// bodies — the default. Available only under the off-by-default
@@ -242,6 +359,18 @@ pub trait VectorSpaceFactory: Send + Sync {
     fn remove_from_space(&self, main_path: &Path, space: &str, id: &RecordId) -> Result<()> {
         self.open_space(main_path, space, None)?.on_record_delete(id)
     }
+
+    /// [`VectorSpaceFactory::remove_from_space`] for many ids, opening the
+    /// space once.
+    fn remove_many_from_space(
+        &self,
+        main_path: &Path,
+        space: &str,
+        ids: &[RecordId],
+    ) -> Result<()> {
+        self.open_space(main_path, space, None)?
+            .on_records_delete(ids)
+    }
 }
 
 /// True if `name` is a valid vector-space name (`[a-z0-9_-]{1,32}`).
@@ -275,7 +404,15 @@ impl AxilBuilder {
     }
 
     /// Register a vector index plugin for vector search.
+    ///
+    /// An index that refuses the embedding model given to it
+    /// ([`VectorIndex::refusal`]) is not attached; the refusal is recorded as
+    /// a degraded engine ([`Axil::degraded_engines`]) instead.
     pub fn with_vector_index(mut self, index: Box<dyn VectorIndex>) -> Self {
+        if let Some(refusal) = index.refusal() {
+            self.degraded_engines.push(refusal);
+            return self;
+        }
         self.vector_index = Some(Arc::from(index));
         self
     }
@@ -302,10 +439,16 @@ impl AxilBuilder {
     /// Register a plugin that provides both vector indexing and text embedding.
     ///
     /// Convenience for plugins like `VectorEngine` that implement both traits.
+    /// A plugin that refuses the embedding model given to it is recorded as a
+    /// degraded engine instead, as in [`AxilBuilder::with_vector_index`].
     pub fn with_vector_and_embedder<T>(mut self, plugin: T) -> Self
     where
         T: VectorIndex + TextEmbedder + 'static,
     {
+        if let Some(refusal) = plugin.refusal() {
+            self.degraded_engines.push(refusal);
+            return self;
+        }
         let arc = Arc::new(plugin);
         self.vector_index = Some(arc.clone());
         self.embedder = Some(arc);
@@ -360,6 +503,14 @@ impl AxilBuilder {
     /// honor the same policy without extra wiring.
     pub fn with_lifecycle(mut self, lifecycle: crate::config::LifecycleConfig) -> Self {
         self.lifecycle = Some(lifecycle);
+        self
+    }
+
+    /// Use `gazetteer` for the known names entity extraction finds on insert
+    /// ([`Axil::auto_link`]), instead of building one from the project on
+    /// first use (see [`Axil::entity_gazetteer`]).
+    pub fn with_entity_gazetteer(mut self, gazetteer: crate::gazetteer::Gazetteer) -> Self {
+        self.entity_gazetteer = Some(gazetteer);
         self
     }
 
@@ -453,6 +604,25 @@ impl AxilBuilder {
         self
     }
 
+    /// Leave notes of deletes made while the vector store was detached (see
+    /// [`Axil::delete`]) for a later open, instead of applying them when this
+    /// handle is built. Applying them writes to the vector store, so opens
+    /// that must not change the database (diagnostics, dry runs) set this.
+    pub fn defer_vector_delete_notes(mut self, defer: bool) -> Self {
+        self.defer_vector_delete_notes = defer;
+        self
+    }
+
+    /// Record that an Engine's companion file exists but could not be attached.
+    ///
+    /// Adapters call this instead of silently skipping the Engine, so the
+    /// built handle can report it: [`Axil::degraded_engines`], `doctor`, and
+    /// `detect_problems` all surface it.
+    pub fn with_degraded_engine(mut self, engine: crate::diagnostics::DegradedEngine) -> Self {
+        self.degraded_engines.push(engine);
+        self
+    }
+
     /// Attach an encryption-at-rest cipher to the core record store.
     ///
     /// When set, every core record body is sealed with XChaCha20-Poly1305 before
@@ -484,6 +654,7 @@ impl AxilBuilder {
     /// Open the database and return the handle.
     pub fn build(self) -> Result<Axil> {
         let needs_fts_reindex = self.needs_fts_reindex;
+        let defer_vector_delete_notes = self.defer_vector_delete_notes;
         let storage = if self.read_only {
             Storage::open_read_only(&self.path)?
         } else {
@@ -538,9 +709,19 @@ impl AxilBuilder {
         let supersede_threshold = self
             .supersede_threshold
             .unwrap_or(file_config.healing.supersede_similarity_threshold as f32);
-        let slow_query_threshold_ms = file_config.debug.slow_query_threshold_ms as f64;
+        // `AXIL_SLOW_QUERY_LOG=0` turns the log off for this process. Agent
+        // hooks set it on their lookups: logging a slow read is a write, and
+        // a hook's reads must never write under the harness's kill timeout.
+        let slow_query_threshold_ms =
+            if std::env::var("AXIL_SLOW_QUERY_LOG").is_ok_and(|v| v == "0") {
+                f64::INFINITY
+            } else {
+                file_config.debug.slow_query_threshold_ms as f64
+            };
         #[cfg(feature = "event-log")]
         let event_log_enabled = file_config.healing.event_log;
+        let vector_store_detached =
+            self.vector_index.is_none() && companion_path(&self.path, ".vec").exists();
         let db = Axil {
             path: self.path,
             storage,
@@ -560,11 +741,18 @@ impl AxilBuilder {
             audit_enabled: std::sync::atomic::AtomicBool::new(false),
             log_counter: std::sync::atomic::AtomicU64::new(0),
             feedback_store: crate::feedback::FeedbackStore::new(),
+            new_piece_vectors: parking_lot::Mutex::default(),
             canonical_publisher: self.canonical_publisher,
             extensions: std::sync::RwLock::new(self.extensions),
             lifecycle,
             lifecycle_warnings,
+            degraded_engines: self.degraded_engines,
+            vector_store_detached,
             supersede_threshold,
+            entity_gazetteer: self
+                .entity_gazetteer
+                .map(std::sync::OnceLock::from)
+                .unwrap_or_default(),
             #[cfg(feature = "event-log")]
             event_log_enabled: std::sync::atomic::AtomicBool::new(event_log_enabled),
             #[cfg(feature = "event-log")]
@@ -586,6 +774,19 @@ impl AxilBuilder {
                 .and_then(|_| db.mark_entity_migration_done());
         }
 
+        // Vectors of records deleted while the store was detached. Reading the
+        // (normally absent) note table is the whole cost of an open with
+        // nothing pending. A read-only handle leaves them to the writer, and
+        // an inspection open to a later one.
+        if db.vector_index.is_some() && !db.storage.is_read_only() && !defer_vector_delete_notes {
+            if let Err(e) = db.apply_pending_vector_deletes() {
+                crate::diagln!(
+                    "axil: warning: removing the vectors of records deleted while the \
+                     vector store was unavailable failed: {e}. The next open retries."
+                );
+            }
+        }
+
         // Auto-reindex FTS if schema migration rebuilt the index. Never on a
         // read-only handle (it can't write the index, and the writer owns it).
         if needs_fts_reindex && !db.storage.is_read_only() {
@@ -604,7 +805,7 @@ impl AxilBuilder {
                     }
                 }
                 if reindex_errors > 0 {
-                    eprintln!(
+                    crate::diagln!(
                         "axil: FTS schema migration reindexed {reindex_count} records, {reindex_errors} errors. Run `axil heal --reindex` to retry."
                     );
                 }
@@ -635,7 +836,7 @@ fn warn_config_once(warnings: &[String]) {
     };
     for warning in warnings {
         if seen.insert(warning.clone()) {
-            eprintln!("axil: warning: {warning}");
+            crate::diagln!("axil: warning: {warning}");
         }
     }
 }
@@ -646,6 +847,202 @@ fn warn_config_once(warnings: &[String]) {
 fn prefix_overlaps(a: &str, b: &str) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
+
+/// Share of embeddable records missing a vector above which `doctor` and
+/// `detect_problems` report an error rather than a warning.
+const EMBEDDING_GAP_ERROR_RATIO: f64 = 0.10;
+
+/// How the writer of an internal table builds the text it embeds for a row.
+#[derive(Debug, Clone, Copy)]
+enum EmbeddedText {
+    /// One field's text.
+    Field(&'static str),
+    /// `"{label}: {body}"`, from two fields.
+    Labeled {
+        label: &'static str,
+        body: &'static str,
+    },
+}
+
+/// An internal table whose writer embeds its rows into the default vector
+/// index (see [`EMBEDDED_TABLES`]).
+#[derive(Debug)]
+struct EmbeddedTable {
+    table: &'static str,
+    text: EmbeddedText,
+    /// Whether `doctor` counts the table's rows that have no vector and
+    /// `axil heal --embed-internal` gives them one. Every table's rows are
+    /// re-embedded by a rebuild under another model either way.
+    reconciled: bool,
+}
+
+/// Internal tables whose writers embed their rows into the default vector
+/// index, and the text each embeds: the one source of that text. Writers
+/// embed through [`Axil::embed_row`], which reads it from here, and so do
+/// a rebuild under another model ([`Axil::embed_vector_owners`]) and
+/// reconciliation, so a row is never re-embedded from other text than its
+/// writer's.
+///
+/// `_` tables skip the insert-time auto-embed, so their writers embed rows
+/// themselves and ignore a failure. A row written while the vector store was
+/// unavailable therefore never gets a vector, unless reconciliation knows
+/// which text its writer embeds. The writers: the indexer (proxies, file /
+/// module / project summaries), dep-docs ingest, recall chunking in this
+/// file, checkpoints, the answer cache, and the memory types (episodes,
+/// sessions, entity facts, procedures, preferences).
+const EMBEDDED_TABLES: &[EmbeddedTable] = &[
+    EmbeddedTable {
+        table: "_idx_code_proxies",
+        text: EmbeddedText::Field("proxy_text"),
+        reconciled: true,
+    },
+    EmbeddedTable {
+        table: "_idx_files",
+        text: EmbeddedText::Field("summary"),
+        reconciled: true,
+    },
+    EmbeddedTable {
+        table: "_idx_modules",
+        text: EmbeddedText::Field("summary"),
+        reconciled: true,
+    },
+    EmbeddedTable {
+        table: "_idx_project",
+        text: EmbeddedText::Field("summary"),
+        reconciled: true,
+    },
+    EmbeddedTable {
+        table: "_dep_docs",
+        text: EmbeddedText::Field("content"),
+        reconciled: true,
+    },
+    EmbeddedTable {
+        table: RECALL_CHUNKS_TABLE,
+        text: EmbeddedText::Field("content"),
+        reconciled: true,
+    },
+    EmbeddedTable {
+        table: "_checkpoint_records",
+        text: EmbeddedText::Field("summary"),
+        reconciled: true,
+    },
+    // The cache matches a question against the questions it has answered,
+    // so it embeds the question alone, never the answer.
+    EmbeddedTable {
+        table: "_cache_entries",
+        text: EmbeddedText::Field("question"),
+        reconciled: false,
+    },
+    EmbeddedTable {
+        table: "_episodes",
+        text: EmbeddedText::Field("summary"),
+        reconciled: false,
+    },
+    EmbeddedTable {
+        table: "_sessions",
+        text: EmbeddedText::Field("summary"),
+        reconciled: false,
+    },
+    // Entity facts; the rows entity extraction writes have no fact.
+    EmbeddedTable {
+        table: "_entities",
+        text: EmbeddedText::Labeled {
+            label: "entity",
+            body: "fact",
+        },
+        reconciled: false,
+    },
+    EmbeddedTable {
+        table: "_procedures",
+        text: EmbeddedText::Labeled {
+            label: "pattern_name",
+            body: "description",
+        },
+        reconciled: false,
+    },
+    EmbeddedTable {
+        table: "_preferences",
+        text: EmbeddedText::Labeled {
+            label: "key",
+            body: "value",
+        },
+        reconciled: false,
+    },
+];
+
+/// What restoring the vectors of reconciled [`EMBEDDED_TABLES`] rows changes,
+/// said wherever `doctor` and `detect_problems` report rows without one, so
+/// nobody backfills them blindly. The dogfood figure is
+/// `benchmarks/results/dogfood-recall-2026-10-14-recall-skips-code-vectors-after.json`
+/// against `…-after-embedded.json`.
+const INTERNAL_EMBED_EFFECT: &str = "embedding them changes rankings: code-search ranks \
+     code-index rows by their vectors, and dep-doc, recall-chunk and checkpoint vectors \
+     compete with memories in recall. Memory recall passes over code-index vectors: on the \
+     dogfood eval (snap-prefix, 2026-10-14) restoring 2,962 of them left it unchanged";
+
+/// Rows of [`EMBEDDED_TABLES`] tables that [`Axil::reembed_missing_internal`]
+/// and [`Axil::embed_vector_owners`] embed and commit together.
+const REEMBED_BATCH: usize = 32;
+
+/// Rows missing from the default vector index, from one scan
+/// ([`Axil::embedding_gap`]). Memory records and the embedded internal tables
+/// are counted apart: they fail for different reasons and a share of one says
+/// nothing about the other.
+#[derive(Debug, Default)]
+struct EmbeddingGap {
+    /// Memory records (the insert gate, [`Axil::is_embeddable`]) without a
+    /// vector.
+    missing: usize,
+    /// Memory records the insert gate embeds.
+    embeddable: usize,
+    /// `(table, missing, rows)` for each reconciled [`EMBEDDED_TABLES`] table
+    /// with at least one row without a vector.
+    internal: Vec<(&'static str, usize, usize)>,
+}
+
+impl EmbeddingGap {
+    fn is_empty(&self) -> bool {
+        self.missing == 0 && self.internal.is_empty()
+    }
+
+    /// How bad the gap is. Memory records follow
+    /// [`Axil::embedding_gap_severity`]. Internal rows alone are a warning:
+    /// they stay findable by keyword, and restoring them moves recall
+    /// rankings (see [`Axil::reembed_missing_internal`]), so it is a call to
+    /// make, not an error to clear.
+    fn severity(&self) -> Severity {
+        if self.missing > 0 {
+            Axil::embedding_gap_severity(self.missing, self.embeddable)
+        } else {
+            Severity::Warning
+        }
+    }
+
+    /// The `heal` that closes this gap.
+    fn fix(&self) -> &'static str {
+        match (self.missing > 0, !self.internal.is_empty()) {
+            (true, true) => "axil heal --reindex --embed-internal",
+            (false, true) => "axil heal --embed-internal",
+            _ => "axil heal --reindex",
+        }
+    }
+
+    /// `"3 of 40 _idx_code_proxies row(s), 1 of 9 _dep_docs row(s)"`, or
+    /// `None` when every internal row has its vector.
+    fn internal_summary(&self) -> Option<String> {
+        (!self.internal.is_empty()).then(|| {
+            self.internal
+                .iter()
+                .map(|(table, missing, rows)| format!("{missing} of {rows} {table} row(s)"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+    }
+}
+
+/// Share of the default vector index belonging to no record above which
+/// `doctor` and `detect_problems` report an error rather than a warning.
+const ORPHANED_VECTOR_ERROR_RATIO: f64 = 0.10;
 
 /// Maximum audit log entries before auto-rotation.
 const MAX_AUDIT_ENTRIES: usize = 10_000;
@@ -684,6 +1081,11 @@ pub struct Axil {
     log_counter: std::sync::atomic::AtomicU64,
     /// Relevance feedback store.
     feedback_store: crate::feedback::FeedbackStore,
+    /// Piece vectors that recalls made and nobody has kept yet (see
+    /// [`Axil::keep_new_piece_vectors`]), as [`Storage`] stores them. Recalls
+    /// use them from here too: on a handle that serves only recalls that must
+    /// not write, they would otherwise be made again each time.
+    new_piece_vectors: parking_lot::Mutex<std::collections::HashMap<RecordId, Vec<u8>>>,
     /// Optional Atlas canonical-ID publisher.
     canonical_publisher: Option<Arc<dyn CanonicalPublisher>>,
     /// Registered Tier-2 Extensions. Behind a lock so plugins that need a live
@@ -696,9 +1098,18 @@ pub struct Axil {
     /// Problems found in the `[lifecycle]` section this handle loaded (empty
     /// for an explicit [`AxilBuilder::with_lifecycle`]). Surfaced by `doctor`.
     lifecycle_warnings: Vec<String>,
+    /// Engines found on disk that the adapter could not attach.
+    degraded_engines: Vec<crate::diagnostics::DegradedEngine>,
+    /// The default vector store (`<db>.vec`) exists but no vector index is
+    /// attached: it failed to open, `[engines] disabled` lists it, or the
+    /// caller opened without it. A delete cannot reach that store, so it
+    /// notes the id for the next handle that attaches it.
+    vector_store_detached: bool,
     /// Auto-supersede similarity threshold, resolved at build time from
     /// `healing.supersede_similarity_threshold` (default 0.92).
     supersede_threshold: f32,
+    /// Known names for entity extraction, built on first use.
+    entity_gazetteer: std::sync::OnceLock<crate::gazetteer::Gazetteer>,
     /// Runtime gate for the durable semantic event log. Off by default even when
     /// the `event-log` feature is compiled in — it is a write-amplifier, so the
     /// caller opts in: `[healing] event_log = true` in the nearest `axil.toml`
@@ -713,7 +1124,11 @@ pub struct Axil {
 
 impl Axil {
     /// Start building a database at the given path.
+    ///
+    /// The installed open guard runs first (see [`crate::open_guard`]), before
+    /// anything touches the database's files.
     pub fn open(path: impl AsRef<Path>) -> AxilBuilder {
+        crate::open_guard(path.as_ref());
         AxilBuilder {
             path: path.as_ref().to_path_buf(),
             plugins: Vec::new(),
@@ -731,6 +1146,9 @@ impl Axil {
             supersede_threshold: None,
             needs_fts_reindex: false,
             read_only: false,
+            degraded_engines: Vec::new(),
+            entity_gazetteer: None,
+            defer_vector_delete_notes: false,
             #[cfg(feature = "encryption")]
             cipher: None,
         }
@@ -876,7 +1294,10 @@ impl Axil {
                         match self.auto_supersede_with_vector(&record, &vec) {
                             Ok(n) => superseded_count = n,
                             Err(e) => {
-                                eprintln!("warning: auto-supersede failed for {}: {e}", record.id)
+                                crate::diagln!(
+                                    "warning: auto-supersede failed for {}: {e}",
+                                    record.id
+                                )
                             }
                         }
                     }
@@ -891,7 +1312,7 @@ impl Axil {
         // Auto-link: if graph is available, extract entities and create edges.
         if !table.starts_with('_') && self.has_graph_index() {
             if let Err(e) = self.auto_link(&record.id, None) {
-                eprintln!("warning: auto-link failed for {}: {e}", record.id);
+                crate::diagln!("warning: auto-link failed for {}: {e}", record.id);
             }
         }
 
@@ -901,7 +1322,7 @@ impl Axil {
         if let Err(e) =
             crate::code_refs::sync_for_record(self, &record, crate::code_refs::SyncMode::Insert)
         {
-            eprintln!(
+            crate::diagln!(
                 "warning: code_refs index sync failed for {}: {e}",
                 record.id
             );
@@ -916,7 +1337,7 @@ impl Axil {
     ///
     /// Mirrors the auto-embed gate in [`Axil::insert_record`] **exactly**
     /// (non-internal table, `searchable_text` non-empty, length > 5). The
-    /// reverse-orphan reconciliation in [`Axil::count_missing_embeddings`] /
+    /// reverse-orphan reconciliation in [`Axil::embedding_gap`] /
     /// [`Axil::reembed_missing`] depends on this matching the insert gate, or it
     /// false-positives on records that were never meant to be embedded. Kept next
     /// to the insert path so any drift is immediately visible.
@@ -943,24 +1364,129 @@ impl Axil {
         !record.table.starts_with('_')
     }
 
-    /// Count records that should have a vector embedding but don't.
+    /// The [`EMBEDDED_TABLES`] entry for a row of an internal table whose
+    /// writer embeds it and the text it embeds, as `(table, text)`: `None`
+    /// for any other table, or when the row lacks that text (the writer
+    /// embedded nothing).
+    fn writer_text(record: &Record) -> Option<(&'static EmbeddedTable, String)> {
+        let entry = EMBEDDED_TABLES.iter().find(|e| e.table == record.table)?;
+        let field = |name: &str| record.data.get(name).and_then(Value::as_str);
+        let text = match entry.text {
+            EmbeddedText::Field(name) => field(name)?.to_string(),
+            EmbeddedText::Labeled { label, body } => {
+                let (label, body) = (field(label)?, field(body)?);
+                if body.is_empty() {
+                    return None;
+                }
+                format!("{label}: {body}")
+            }
+        };
+        (!text.is_empty()).then_some((entry, text))
+    }
+
+    /// [`Axil::writer_text`] for the tables reconciliation covers (an entry
+    /// with `reconciled`), as `(table, text)`.
+    fn embedded_internal_text(record: &Record) -> Option<(&'static str, String)> {
+        Self::writer_text(record)
+            .filter(|(entry, _)| entry.reconciled)
+            .map(|(entry, text)| (entry.table, text))
+    }
+
+    /// The text `record` is embedded from: a memory record's searchable text
+    /// (what insert embeds), or for a row of an internal table whose writer
+    /// embeds it, the text that writer embeds ([`EMBEDDED_TABLES`]). `None`
+    /// for a record nothing embeds.
+    pub fn embedding_text(record: &Record) -> Option<String> {
+        if Self::is_embeddable(record) {
+            return Some(crate::util::searchable_text(&record.data));
+        }
+        Self::writer_text(record).map(|(_, text)| text)
+    }
+
+    /// Embed `record` into the default vector index from the text it is
+    /// embedded from ([`Axil::embedding_text`]). Writers of internal tables
+    /// embed their rows through this, so a rebuild under another model,
+    /// which reads the same text, cannot embed a row from other text than its
+    /// writer did. Returns `false`, embedding nothing, for a record nothing
+    /// embeds; errors as [`Axil::embed_text`] does.
+    pub fn embed_row(&self, record: &Record) -> Result<bool> {
+        let Some(text) = Self::embedding_text(record) else {
+            return Ok(false);
+        };
+        self.embed_text(&record.id, &text)?;
+        Ok(true)
+    }
+
+    /// Rows that should have a vector embedding but don't.
     ///
     /// Takes an already-scanned record slice so the caller can share one full
-    /// scan across reconciliation checks. Returns 0 unless both a vector index
-    /// and an embedder are configured — a user who only ever calls `add_vector`
+    /// scan across reconciliation checks. Empty unless both a vector index and
+    /// an embedder are configured — a user who only ever calls `add_vector`
     /// manually (no embedder) must not be flagged as missing embeddings.
-    fn count_missing_embeddings(&self, records: &[Record]) -> usize {
+    fn embedding_gap(&self, records: &[Record]) -> EmbeddingGap {
+        let mut gap = EmbeddingGap::default();
         if !self.has_vector_index() || self.embedder.is_none() {
-            return 0;
+            return gap;
         }
         let Some(ref vi) = self.vector_index else {
-            return 0;
+            return gap;
         };
         let indexed: std::collections::HashSet<RecordId> =
             vi.all_ids().unwrap_or_default().into_iter().collect();
-        records
+        let mut internal: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
+        for record in records {
+            let missing = usize::from(!indexed.contains(&record.id));
+            if Self::is_embeddable(record) {
+                gap.missing += missing;
+                gap.embeddable += 1;
+            } else if let Some((table, _)) = Self::embedded_internal_text(record) {
+                let (table_missing, rows) = internal.entry(table).or_default();
+                *table_missing += missing;
+                *rows += 1;
+            }
+        }
+        gap.internal = internal
+            .into_iter()
+            .filter(|(_, (missing, _))| *missing > 0)
+            .map(|(table, (missing, rows))| (table, missing, rows))
+            .collect();
+        gap
+    }
+
+    /// How bad an embedding gap is. A torn insert here and there is a warning;
+    /// past [`EMBEDDING_GAP_ERROR_RATIO`] of memory records, recall is failing
+    /// to find a real share of what the agent stored, which is an error.
+    fn embedding_gap_severity(missing: usize, embeddable: usize) -> Severity {
+        if missing as f64 > embeddable as f64 * EMBEDDING_GAP_ERROR_RATIO {
+            Severity::Error
+        } else {
+            Severity::Warning
+        }
+    }
+
+    /// How bad a share of orphaned vectors is. Recall fetches a fixed pool of
+    /// nearest vectors and drops the orphans only after the fetch, so every
+    /// orphan in the pool costs a live record its slot; past
+    /// [`ORPHANED_VECTOR_ERROR_RATIO`] of the index that is a real share of
+    /// the pool, which is an error.
+    fn orphaned_vectors_severity(orphaned: usize, vectors: usize) -> Severity {
+        if orphaned as f64 > vectors as f64 * ORPHANED_VECTOR_ERROR_RATIO {
+            Severity::Error
+        } else {
+            Severity::Warning
+        }
+    }
+
+    /// Count vectors in the default index whose record no longer exists.
+    fn count_orphaned_vectors(&self, records: &[Record]) -> usize {
+        let Some(ref vi) = self.vector_index else {
+            return 0;
+        };
+        let live: std::collections::HashSet<&RecordId> = records.iter().map(|r| &r.id).collect();
+        vi.all_ids()
+            .unwrap_or_default()
             .iter()
-            .filter(|r| Self::is_embeddable(r) && !indexed.contains(&r.id))
+            .filter(|id| !live.contains(id))
             .count()
     }
 
@@ -989,7 +1515,8 @@ impl Axil {
     /// embed/index failures. A torn insert can therefore leave a stored memory
     /// permanently invisible to recall. `reembed_missing` reconciles the live
     /// records against the vector and FTS indexes and regenerates the missing
-    /// entries.
+    /// entries. Internal tables are left alone; see
+    /// [`Axil::reembed_missing_internal`].
     ///
     /// Returns `(embeddings_restored, fts_docs_restored)`. Best-effort per
     /// record — a single failure does not abort the sweep. A no-op (returns
@@ -1041,6 +1568,202 @@ impl Axil {
         }
 
         Ok((embeddings_restored, fts_restored))
+    }
+
+    /// Embed the rows of internal tables whose writers embed them (code
+    /// proxies, file / module / project summaries, dep docs, recall chunks,
+    /// checkpoints; the reconciled [`EMBEDDED_TABLES`]) that have no vector,
+    /// with the text their writer embeds. Returns `(embedded, failed)`: rows
+    /// that got a vector, and rows that still have none because embedding
+    /// them failed.
+    ///
+    /// Those writers ignore a failed embed, so rows written while the vector
+    /// store was unavailable have none. Restoring them is not automatic:
+    /// [`Axil::reembed_missing`], `heal_all`, the end-of-session heal and the
+    /// indexer all leave them alone, because restoring them changes rankings
+    /// (see [`INTERNAL_EMBED_EFFECT`]). Callers opt in
+    /// (`axil heal --embed-internal`).
+    ///
+    /// Rows are embedded in micro-batches with one `.vec` commit each, as
+    /// their writers' bulk paths do. A batch that fails is retried row by
+    /// row, so only the rows that cannot be embedded count as failed.
+    /// A no-op without a vector index and an embedder.
+    pub fn reembed_missing_internal(&self) -> Result<(usize, usize)> {
+        if !self.has_vector_index() || self.embedder.is_none() {
+            return Ok((0, 0));
+        }
+        let Some(ref vi) = self.vector_index else {
+            return Ok((0, 0));
+        };
+        let records = self.storage.scan_all_records()?;
+        let indexed: std::collections::HashSet<RecordId> =
+            vi.all_ids().unwrap_or_default().into_iter().collect();
+        let missing: Vec<(&RecordId, String)> = records
+            .iter()
+            .filter(|r| !indexed.contains(&r.id))
+            .filter_map(|r| Self::embedded_internal_text(r).map(|(_, text)| (&r.id, text)))
+            .collect();
+        let (mut embedded, mut failed) = (0usize, 0usize);
+        for batch in missing.chunks(REEMBED_BATCH) {
+            let entries: Vec<(&RecordId, &str)> = batch
+                .iter()
+                .map(|(id, text)| (*id, text.as_str()))
+                .collect();
+            if self.embed_fields_batch(&entries).is_ok() {
+                embedded += batch.len();
+                continue;
+            }
+            for (id, text) in batch {
+                if self.embed_text(id, text).is_ok() {
+                    embedded += 1;
+                } else {
+                    failed += 1;
+                }
+            }
+        }
+        if embedded + failed > 0 {
+            self.audit_heal_action(
+                "reembed_missing_internal",
+                &format!(
+                    "embedded {embedded} internal-table rows that had no vector, {failed} failed"
+                ),
+            );
+        }
+        Ok((embedded, failed))
+    }
+
+    /// Embed every row that owns a vector into the default vector index with
+    /// the attached embedder, as rebuilding the store under another embedding
+    /// model needs: every memory record insert embeds (one stored while the
+    /// store was unusable included), and every other row in
+    /// `previous_owners`, the rows that had a vector in the store being
+    /// replaced.
+    ///
+    /// Each row is embedded from the text its writer embeds: a memory
+    /// record's searchable text, the text the writer of an internal table in
+    /// [`EMBEDDED_TABLES`] embeds, and the searchable text of any other row.
+    /// A row with a vector but no text (a vector its caller supplied) is left
+    /// without one and counted as dropped. Internal rows that had no vector
+    /// stay without one: giving them one moves rankings (see
+    /// [`Axil::reembed_missing_internal`]), and a rebuild should not.
+    ///
+    /// Rows are embedded in micro-batches with one `.vec` commit each; a batch
+    /// that fails is retried row by row, so only the rows that cannot be
+    /// embedded count as failed. `progress` gets `(done, total)` after each
+    /// batch. Errors when no vector index or embedder is attached.
+    pub fn embed_vector_owners(
+        &self,
+        previous_owners: &std::collections::HashSet<RecordId>,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<OwnerReembedReport> {
+        #[derive(Clone, Copy)]
+        enum Kind {
+            Memory,
+            Internal,
+            Other,
+        }
+        self.require_vector_index()?;
+        self.require_embedder()?;
+        let records = self.storage.scan_all_records()?;
+        let mut report = OwnerReembedReport::default();
+        let mut work: Vec<(&RecordId, String, Kind)> = Vec::new();
+        for record in &records {
+            if Self::is_embeddable(record) {
+                let text = crate::util::searchable_text(&record.data);
+                work.push((&record.id, text, Kind::Memory));
+            } else if !previous_owners.contains(&record.id) {
+                continue;
+            } else if let Some((_, text)) = Self::writer_text(record) {
+                work.push((&record.id, text, Kind::Internal));
+            } else {
+                let text = crate::util::searchable_text(&record.data);
+                if text.is_empty() {
+                    report.dropped += 1;
+                } else {
+                    work.push((&record.id, text, Kind::Other));
+                }
+            }
+        }
+
+        let total = work.len();
+        let mut done = 0usize;
+        for batch in work.chunks(REEMBED_BATCH) {
+            let entries: Vec<(&RecordId, &str)> = batch
+                .iter()
+                .map(|(id, text, _)| (*id, text.as_str()))
+                .collect();
+            let embedded: Vec<Kind> = if self.embed_fields_batch(&entries).is_ok() {
+                batch.iter().map(|(_, _, kind)| *kind).collect()
+            } else {
+                let mut embedded = Vec::new();
+                for (id, text, kind) in batch {
+                    match self.embed_text(id, text) {
+                        Ok(()) => embedded.push(*kind),
+                        Err(e) => {
+                            report.failed += 1;
+                            report.first_error.get_or_insert_with(|| e.to_string());
+                        }
+                    }
+                }
+                embedded
+            };
+            for kind in embedded {
+                match kind {
+                    Kind::Memory => report.memory += 1,
+                    Kind::Internal => report.internal += 1,
+                    Kind::Other => report.other += 1,
+                }
+            }
+            done += batch.len();
+            progress(done, total);
+        }
+
+        if total > 0 {
+            self.audit_heal_action(
+                "embed_vector_owners",
+                &format!(
+                    "embedded {} memory records, {} internal-table rows and {} other rows; \
+                     {} failed, {} dropped for want of text",
+                    report.memory, report.internal, report.other, report.failed, report.dropped
+                ),
+            );
+        }
+        Ok(report)
+    }
+
+    /// Split every record's text into recall units again, with the current
+    /// [`crate::util::recall_units`], replacing the units (and their
+    /// vectors and FTS documents) written when it was stored. Returns how
+    /// many records were re-split.
+    ///
+    /// Insert splits a record once, so a database written before the
+    /// splitter changed keeps the old units until this runs. Records with no
+    /// units before or after are left untouched. A no-op without a vector
+    /// or FTS index.
+    pub fn rebuild_recall_units(&self) -> Result<usize> {
+        if !self.has_vector_index() && !self.has_fts_index() {
+            return Ok(0);
+        }
+        let records: Vec<Record> = self
+            .storage
+            .scan_all_records()?
+            .into_iter()
+            .filter(|r| !r.table.starts_with('_'))
+            .filter(|r| {
+                !recall_chunk_ids(r).is_empty()
+                    || crate::util::recall_units(&crate::util::searchable_text(&r.data)).len() > 1
+            })
+            .collect();
+        for batch in records.chunks(REEMBED_BATCH) {
+            self.batch_sync_recall_chunks(batch)?;
+        }
+        if !records.is_empty() {
+            self.audit_heal_action(
+                "rebuild_recall_units",
+                &format!("re-split {} records into recall units", records.len()),
+            );
+        }
+        Ok(records.len())
     }
 
     /// Insert a new record into the given table.
@@ -1352,7 +2075,7 @@ impl Axil {
             if has_graph {
                 for record in &records {
                     if let Err(e) = self.auto_link(&record.id, None) {
-                        eprintln!("warning: auto-link failed for {}: {e}", record.id);
+                        crate::diagln!("warning: auto-link failed for {}: {e}", record.id);
                     }
                 }
             }
@@ -1448,6 +2171,10 @@ impl Axil {
     ///
     /// Engine hooks run after the storage write commits. See `insert` for
     /// the rationale on swallowing plugin errors.
+    ///
+    /// When the default vector store exists on disk but this handle has no
+    /// vector index attached, the delete commits a note of the id with it,
+    /// and the next handle that attaches the store removes the vector.
     pub fn delete(&self, id: &RecordId) -> Result<bool> {
         let _span = crate::otel::span("axil.delete", &[]);
         let timer = self.metrics.start_timer(OpType::Delete);
@@ -1459,7 +2186,9 @@ impl Axil {
             .map(|r| r.table.clone())
             .unwrap_or_default();
 
-        let deleted = self.storage.delete(id)?;
+        let deleted = self
+            .storage
+            .delete_noting_vector(id, self.vector_store_detached)?;
 
         if deleted {
             if table_name != RECALL_CHUNKS_TABLE {
@@ -1477,44 +2206,7 @@ impl Axil {
                 vi.on_record_delete(id)?;
             }
 
-            // Fan the delete out to named vector spaces as well — a vector
-            // added via `add_vector_in` must not outlive its record as an
-            // orphan that can shadow live results in that space. Best-effort:
-            // the record is already gone from storage at this point.
-            if let Some(ref factory) = self.vector_space_factory {
-                match factory.space_names(&self.path) {
-                    Ok(spaces) => {
-                        // A space this handle already has open deletes through
-                        // its live index; any other is cleaned in its durable
-                        // store without being loaded. The cache read lock is
-                        // held throughout so no concurrent open can take the
-                        // file between the check and the direct delete.
-                        match self.vector_space_cache.read() {
-                            Ok(cache) => {
-                                for space in spaces {
-                                    let result = match cache.get(&space) {
-                                        Some(vi) => vi.on_record_delete(id),
-                                        None => factory.remove_from_space(&self.path, &space, id),
-                                    };
-                                    if let Err(e) = result {
-                                        eprintln!(
-                                            "warning: vector space '{space}' cleanup failed \
-                                             for {id}: {e}"
-                                        );
-                                    }
-                                }
-                            }
-                            Err(_) => eprintln!(
-                                "warning: named-space delete cleanup skipped: \
-                                 vector space cache lock poisoned"
-                            ),
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("warning: named-space delete cleanup skipped: {e}");
-                    }
-                }
-            }
+            self.delete_from_vector_spaces(std::slice::from_ref(id));
 
             // Cascade-delete graph edges referencing this record.
             if let Some(ref gi) = self.graph_index {
@@ -1534,7 +2226,7 @@ impl Axil {
             // related-memory recall doesn't surface a tombstone.
             if !table_name.starts_with('_') {
                 if let Err(e) = crate::code_refs::drop_for_record(self, id) {
-                    eprintln!("warning: code_refs index cleanup failed for {id}: {e}");
+                    crate::diagln!("warning: code_refs index cleanup failed for {id}: {e}");
                 }
             }
 
@@ -1598,6 +2290,148 @@ impl Axil {
         Ok(deleted)
     }
 
+    /// Fan a delete out to the named vector spaces: a vector added via
+    /// `add_vector_in` must not outlive its record as an orphan that can
+    /// shadow live results in that space. Best-effort: the records are
+    /// already gone from storage at this point.
+    fn delete_from_vector_spaces(&self, ids: &[RecordId]) {
+        let Some(ref factory) = self.vector_space_factory else {
+            return;
+        };
+        let spaces = match factory.space_names(&self.path) {
+            Ok(spaces) => spaces,
+            Err(e) => {
+                crate::diagln!("warning: named-space delete cleanup skipped: {e}");
+                return;
+            }
+        };
+        // A space this handle already has open deletes through its live
+        // index; any other is cleaned in its durable store without being
+        // loaded. The cache read lock is held throughout so no concurrent
+        // open can take the file between the check and the direct delete.
+        let Ok(cache) = self.vector_space_cache.read() else {
+            crate::diagln!(
+                "warning: named-space delete cleanup skipped: vector space cache lock poisoned"
+            );
+            return;
+        };
+        for space in spaces {
+            let result = match (cache.get(&space), ids) {
+                (Some(vi), _) => vi.on_records_delete(ids),
+                (None, [id]) => factory.remove_from_space(&self.path, &space, id),
+                (None, _) => factory.remove_many_from_space(&self.path, &space, ids),
+            };
+            if let Err(e) = result {
+                let which = match ids {
+                    [id] => id.to_string(),
+                    _ => format!("{} records", ids.len()),
+                };
+                crate::diagln!("warning: vector space '{space}' cleanup failed for {which}: {e}");
+            }
+        }
+    }
+
+    /// Delete many rows of internal (`_`-prefixed) tables at once: one
+    /// storage transaction, and one call to each engine. Ids without a record
+    /// are skipped. Returns how many rows were deleted.
+    ///
+    /// For the upkeep of derived data, where a cleanup can remove tens of
+    /// thousands of rows and [`Axil::delete`] would commit to every engine's
+    /// file for each. It does what `delete` does for an internal row, edges
+    /// included, except that it does not doubt the beliefs drawn from an
+    /// entity fact. Like `delete` it leaves internal rows out of the audit
+    /// log; see [`Axil::audit_deletes`].
+    ///
+    /// An id of a record in any other table is an error, and then nothing is
+    /// deleted.
+    pub fn delete_internal_batch(&self, ids: &[RecordId]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let timer = self.metrics.start_timer(OpType::Delete);
+        let rows = self
+            .storage
+            .delete_many(ids, self.vector_store_detached, true)?;
+        if !rows.is_empty() {
+            let ids: Vec<RecordId> = rows.iter().map(|(id, _)| id.clone()).collect();
+            for plugin in &self.plugins {
+                if let Err(_e) = plugin.on_records_delete(&ids) {
+                    // Storage already committed — same rationale as insert.
+                }
+            }
+            if let Some(ref vi) = self.vector_index {
+                vi.on_records_delete(&ids)?;
+            }
+            self.delete_from_vector_spaces(&ids);
+            if let Some(ref gi) = self.graph_index {
+                gi.on_records_delete(&ids)?;
+            }
+            if let Some(ref tsi) = self.timeseries_index {
+                tsi.on_records_delete(&ids)?;
+            }
+            if let Some(ref fi) = self.fts_index {
+                fi.on_records_delete(&ids)?;
+            }
+        }
+        timer.finish();
+        Ok(rows.len())
+    }
+
+    /// Store rows of internal (`_`-prefixed) tables, each in place of the one
+    /// with the same id if there is one: one storage transaction, and one call
+    /// to each engine.
+    ///
+    /// For derived data that is made anew but should keep what others attached
+    /// to it. It leaves everything as deleting the old row and inserting the
+    /// new one would, but for the edges, which a delete takes with it. So the
+    /// engines forget the old text and vector, and as after an insert the
+    /// caller indexes and embeds the new. ([`Axil::update`] would add all text
+    /// of an internal row to the full-text index.)
+    ///
+    /// A row of any other table is an error, and then nothing is stored.
+    pub fn replace_internal_batch(&self, rows: &[Record]) -> Result<()> {
+        if let Some(row) = rows.iter().find(|row| !row.table.starts_with('_')) {
+            return Err(AxilError::InvalidQuery(format!(
+                "record {} is in '{}', which is not an internal table",
+                row.id, row.table
+            )));
+        }
+        let timer = self.metrics.start_timer(OpType::Insert);
+        let replaced = self
+            .storage
+            .replace_many(rows, self.vector_store_detached)?;
+        if !replaced.is_empty() {
+            for plugin in &self.plugins {
+                if let Err(_e) = plugin.on_records_delete(&replaced) {
+                    // Storage already committed — same rationale as insert.
+                }
+            }
+            // The rows are stored, so an engine that is busy is no reason to
+            // fail: the old text stays findable until the next time.
+            let forget = |engine: &dyn Engine| {
+                if let Err(e) = engine.on_records_delete(&replaced) {
+                    crate::diagln!(
+                        "warning: {} still holds what {} replaced records were: {e}",
+                        engine.name(),
+                        replaced.len()
+                    );
+                }
+            };
+            if let Some(ref vi) = self.vector_index {
+                forget(vi.as_ref());
+            }
+            self.delete_from_vector_spaces(&replaced);
+            if let Some(ref tsi) = self.timeseries_index {
+                forget(tsi.as_ref());
+            }
+            if let Some(ref fi) = self.fts_index {
+                forget(fi.as_ref());
+            }
+        }
+        timer.finish();
+        Ok(())
+    }
+
     /// Update a record's data.
     ///
     /// Engine hooks run after the storage write commits. See `insert` for
@@ -1622,6 +2456,8 @@ impl Axil {
             None
         };
         let record = self.storage.update(id, data)?;
+        // Made from its old text, they must not take the place of newer ones.
+        self.new_piece_vectors.lock().remove(id);
 
         for plugin in &self.plugins {
             if let Err(_e) = plugin.on_record_update(&record) {
@@ -1656,7 +2492,7 @@ impl Axil {
         if let Err(e) =
             crate::code_refs::sync_for_record(self, &record, crate::code_refs::SyncMode::Update)
         {
-            eprintln!(
+            crate::diagln!(
                 "warning: code_refs index sync failed for {}: {e}",
                 record.id
             );
@@ -1724,14 +2560,25 @@ impl Axil {
         self.vector_index
             .as_ref()
             .map(|arc| arc.as_ref())
-            .ok_or_else(|| AxilError::plugin("no vector index configured"))
+            .ok_or_else(|| self.vectors_unavailable("no vector index configured"))
     }
 
     fn require_embedder(&self) -> Result<&dyn TextEmbedder> {
         self.embedder
             .as_ref()
             .map(|arc| arc.as_ref())
-            .ok_or_else(|| AxilError::plugin("no embedder configured — use with_embedder()"))
+            .ok_or_else(|| self.vectors_unavailable("no embedder configured — use with_embedder()"))
+    }
+
+    /// The error for an operation that needs the default vector index or the
+    /// embedder when the handle has none: why the adapter left the vector
+    /// engine off, with its fix, when it recorded that (a store holding
+    /// another embedding model's vectors, an unreadable one), else `missing`.
+    fn vectors_unavailable(&self, missing: &str) -> AxilError {
+        match self.degraded_engines.iter().find(|d| d.engine == "vector") {
+            Some(d) => AxilError::plugin(format!("{}. Fix: {}", d.summary(), d.fix)),
+            None => AxilError::plugin(missing.to_string()),
+        }
     }
 
     /// Embed a record field and store the resulting vector.
@@ -1829,21 +2676,36 @@ impl Axil {
         Ok(())
     }
 
-    /// Embed arbitrary text into a vector using the configured embedder.
-    ///
-    /// Unlike [`Axil::embed_text`] (which embeds *and stores* a record's field
-    /// in the vector index), this returns the raw embedding for `text` without
-    /// touching any record — used by host callers that need an embedding on its
-    /// own (e.g. a WASM plugin's `embed-text` import). Errors if no embedder is
-    /// configured.
+    /// Embed a search query, with the embedding model's query prompt if it
+    /// has one. Use it for a vector to search stored records with; for text
+    /// compared with stored text as a peer, use [`Axil::embed_passage`].
+    /// Errors if no embedder is configured.
     pub fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        self.require_embedder()?.embed_query(text)
+    }
+
+    /// Embed text the way stored records are embedded, without touching any
+    /// record (unlike [`Axil::embed_text`], which also stores the vector).
+    /// Use it for a vector that will be stored, or to compare a text with
+    /// stored ones as equals (duplicates, a cached question). Errors if no
+    /// embedder is configured.
+    pub fn embed_passage(&self, text: &str) -> Result<Vec<f32>> {
         self.require_embedder()?.embed(text)
     }
 
-    /// Semantic search: embed text and find similar records.
+    /// Semantic search: embed text as a query and find similar records.
     pub fn similar_to(&self, text: &str, top_k: usize) -> Result<Vec<(Record, f32)>> {
         let embedder = self.require_embedder()?;
-        let vector = embedder.embed(text)?;
+        let vector = embedder.embed_query(text)?;
+        self.similar_to_vector(&vector, top_k)
+    }
+
+    /// Find the stored records closest to a passage: text compared with
+    /// stored text as an equal, as duplicate and supersession checks do. Its
+    /// scores are on the scale their thresholds were set on, which a query's
+    /// ([`Axil::similar_to`]) are not when the model prompts queries.
+    pub fn similar_to_passage(&self, text: &str, top_k: usize) -> Result<Vec<(Record, f32)>> {
+        let vector = self.embed_passage(text)?;
         self.similar_to_vector(&vector, top_k)
     }
 
@@ -1874,6 +2736,16 @@ impl Axil {
             return Err(AxilError::NotFound(format!("record {id}")));
         }
         self.require_vector_index()?.add(id.clone(), vector)
+    }
+
+    /// Add many pre-computed vectors in one call, which the vector index
+    /// commits together where it can ([`VectorIndex::add_batch`]).
+    ///
+    /// Unlike [`Axil::add_vector`], it does not look each record up first: it
+    /// is for carrying vectors over from another store for records the caller
+    /// has just read, as a rebuild of the vector store does.
+    pub fn add_vectors(&self, items: &[(RecordId, &[f32])]) -> Result<()> {
+        self.require_vector_index()?.add_batch(items)
     }
 
     /// Check whether a vector index is configured.
@@ -2775,6 +3647,33 @@ impl Axil {
         self.llm_call_guarded(|p| p.extract_json(prompt, schema_hint))
     }
 
+    /// The known names entity extraction uses on insert: the built-in
+    /// tools, languages, services and models, plus, when the database sits
+    /// in a project's `.axil/` directory, the crates, packages and direct
+    /// dependencies that project's manifests declare, plus the names of the
+    /// database's `_deps` rows. Built on first use and kept for the life of
+    /// the handle, so a dependency added later is known to the next handle.
+    pub fn entity_gazetteer(&self) -> &crate::gazetteer::Gazetteer {
+        self.entity_gazetteer.get_or_init(|| {
+            let mut gazetteer = crate::gazetteer::Gazetteer::builtin();
+            if let Some(dir) = project_dir_of(&self.path) {
+                gazetteer.load_project_dir(&dir);
+            }
+            let deps = self
+                .storage
+                .list(DEPS_TABLE, usize::MAX, 0)
+                .unwrap_or_default();
+            for row in &deps {
+                let name = row.data.get("name").and_then(|v| v.as_str());
+                let removed = row.data.get("status").and_then(|v| v.as_str()) == Some("removed");
+                if let (Some(name), false) = (name, removed) {
+                    gazetteer.add_dependency(name);
+                }
+            }
+            gazetteer
+        })
+    }
+
     /// Extract entities using LLM if available, falling back to regex-based extraction.
     ///
     /// LLM extraction produces richer results (person names, concepts) while
@@ -2782,7 +3681,7 @@ impl Axil {
     /// When both are available, results are merged (LLM wins on conflicts).
     pub fn extract_entities_enhanced(&self, text: &str) -> Vec<crate::entity::Entity> {
         // Always get algorithmic entities as baseline.
-        let mut entities = crate::entity::extract_entities(text);
+        let mut entities = crate::entity::extract_entities_with(text, self.entity_gazetteer());
 
         // Try LLM enhancement.
         if self.has_llm() {
@@ -3037,57 +3936,131 @@ impl Axil {
         })
     }
 
+    /// The ids of the edges in `graph` with a record at one end that is gone.
+    fn orphaned_edges(&self, graph: &dyn GraphIndex) -> Result<Vec<RecordId>> {
+        let edges = graph.all_edge_ids()?;
+        if edges.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Most records are at the end of many edges, so this reads which there
+        // are once, instead of a record or two for each edge.
+        let records: std::collections::HashSet<RecordId> =
+            self.storage.all_record_ids()?.into_iter().collect();
+        Ok(edges
+            .into_iter()
+            .filter(|(_, from, to)| !records.contains(from) || !records.contains(to))
+            .map(|(id, _, _)| id)
+            .collect())
+    }
+
     /// Count orphaned edges (edges pointing to deleted records).
     fn count_orphaned_edges(&self) -> usize {
-        if let Some(ref gi) = self.graph_index {
-            gi.all_edge_ids()
-                .ok()
-                .map(|edges| {
-                    edges
-                        .iter()
-                        .filter(|(_, from, to)| {
-                            self.storage.get(from).ok().flatten().is_none()
-                                || self.storage.get(to).ok().flatten().is_none()
-                        })
-                        .count()
-                })
-                .unwrap_or(0)
-        } else {
-            0
-        }
+        let graph = self.graph_index.as_deref();
+        let orphans = graph.and_then(|graph| self.orphaned_edges(graph).ok());
+        orphans.map_or(0, |edges| edges.len())
     }
 
     /// Remove orphaned edges. Returns count removed.
     pub fn clean_orphaned_edges(&self) -> usize {
-        let mut cleaned = 0;
-        if let Some(ref gi) = self.graph_index {
-            if let Ok(edges) = gi.all_edge_ids() {
-                for (edge_id, from, to) in &edges {
-                    let from_exists = self.storage.get(from).ok().flatten().is_some();
-                    let to_exists = self.storage.get(to).ok().flatten().is_some();
-                    if (!from_exists || !to_exists) && gi.unrelate(edge_id).unwrap_or(false) {
-                        cleaned += 1;
-                    }
-                }
+        let Some(graph) = self.graph_index.as_deref() else {
+            return 0;
+        };
+        let orphans = match self.orphaned_edges(graph) {
+            Ok(orphans) => orphans,
+            Err(e) => {
+                crate::diagln!("warning: orphaned edges were not looked for: {e}");
+                return 0;
             }
-        }
-        cleaned
+        };
+        graph.unrelate_batch(&orphans).unwrap_or_else(|e| {
+            crate::diagln!("warning: orphaned edges were not all removed: {e}");
+            // Some may be: see `GraphIndex::unrelate_batch`.
+            let Ok(left) = graph.all_edge_ids() else {
+                return 0;
+            };
+            let left: std::collections::HashSet<&RecordId> =
+                left.iter().map(|(edge, _, _)| edge).collect();
+            orphans.iter().filter(|edge| !left.contains(edge)).count()
+        })
     }
 
-    /// Remove orphaned vectors. Returns count removed.
+    /// Remove vectors in the default index whose record no longer exists.
+    /// Returns how many were removed.
+    ///
+    /// A vector whose record cannot be read (an I/O error, a body sealed
+    /// under another key) is kept: only a record that is certainly gone loses
+    /// its vector.
     pub fn clean_orphaned_vectors(&self) -> usize {
-        let mut cleaned = 0;
-        if let Some(ref vi) = self.vector_index {
-            if let Ok(vec_ids) = vi.all_ids() {
-                for vid in &vec_ids {
-                    if self.storage.get(vid).ok().flatten().is_none() {
-                        let _ = vi.on_record_delete(vid);
-                        cleaned += 1;
-                    }
-                }
+        let Some(ref vi) = self.vector_index else {
+            return 0;
+        };
+        let Ok(vec_ids) = vi.all_ids() else {
+            return 0;
+        };
+        let is_orphan = |vid: &RecordId| matches!(self.storage.get(vid), Ok(None));
+        let orphans: Vec<RecordId> = vec_ids.into_iter().filter(|vid| is_orphan(vid)).collect();
+        // One commit for the lot: a store holding hundreds of orphans would
+        // otherwise pay a durable write per vector. The check is repeated as
+        // each vector is removed: a record re-inserted under one of these ids
+        // since the scan above keeps the vector it was embedded with.
+        match vi.remove_batch_if(&orphans, &is_orphan) {
+            Ok(removed) => removed,
+            Err(e) => {
+                crate::diagln!(
+                    "warning: removing {} orphaned vector(s) failed: {e}",
+                    orphans.len()
+                );
+                0
             }
         }
-        cleaned
+    }
+
+    /// Remove the vectors of records deleted while the default vector store
+    /// was detached (see [`Axil::delete`]) and clear their notes. Returns how
+    /// many vectors were removed.
+    ///
+    /// Every noted id loses its vector: it was embedded from the deleted
+    /// record. An id whose record exists again, re-inserted while the store
+    /// was detached and possibly with other text, is then embedded afresh
+    /// from that record: a memory record always (the insert gate embeds it),
+    /// an internal-table row only when it held a vector, so this replaces
+    /// vectors and never adds a code-index one. A failed embed leaves the
+    /// record without a vector, which `doctor` reports and heal repairs.
+    fn apply_pending_vector_deletes(&self) -> Result<usize> {
+        let Some(ref vi) = self.vector_index else {
+            return Ok(0);
+        };
+        let pending = self.storage.pending_vector_deletes()?;
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let back: Vec<(Record, bool)> = pending
+            .iter()
+            .filter_map(|id| match self.storage.get(id) {
+                Ok(Some(record)) => {
+                    let had_vector = matches!(vi.get_vector(id), Ok(Some(_)));
+                    Some((record, had_vector))
+                }
+                _ => None,
+            })
+            .collect();
+        let removed = vi.remove_batch(&pending)?;
+        for (record, had_vector) in &back {
+            let text = if Self::is_embeddable(record) {
+                Some(crate::util::searchable_text(&record.data))
+            } else if *had_vector {
+                Self::writer_text(record).map(|(_, text)| text)
+            } else {
+                None
+            };
+            if let Some(text) = text {
+                let _ = self.embed_text(&record.id, &text);
+            }
+        }
+        // Cleared only once the vectors are gone, so a failure above leaves
+        // the notes for the next open.
+        self.storage.clear_pending_vector_deletes(&pending)?;
+        Ok(removed)
     }
 
     /// Remove orphaned FTS entries (indexed docs whose records no longer exist).
@@ -3111,11 +4084,15 @@ impl Axil {
         let now = chrono::Utc::now();
         let mut expired = 0usize;
         let mut superseded = 0usize;
-        // Scan all records directly (single pass) instead of IDs + N gets.
+        // What `is_expired_record` and `is_superseded_record` look for, in
+        // every spelling. Few records have it, and decoding all the others
+        // kept the database from the prompt hook for seconds during `axil
+        // maintain`.
+        const KEYS: [&str; 2] = ["valid_until", "superseded"];
         // Records in `compact = "never"` tables are not "dead" — they will
         // never be purged, so counting them would make doctor/session-heal
         // nag (and trigger auto-heal) about records that are kept by design.
-        if let Ok(records) = self.storage.scan_all_records() {
+        if let Ok(records) = self.storage.scan_records_with_key(&KEYS) {
             for record in &records {
                 if self.lifecycle.policy_for(&record.table).compact
                     == crate::config::CompactMode::Never
@@ -3207,12 +4184,12 @@ impl Axil {
                 match self.open_or_create_space(&space, None) {
                     Ok(vi) if vi.skipped_at_load() > 0 => match vi.purge_unloadable() {
                         Ok(n) => purged += n,
-                        Err(e) => eprintln!(
+                        Err(e) => crate::diagln!(
                             "warning: vector space '{space}' purge of unloadable rows failed: {e}"
                         ),
                     },
                     Ok(_) => {}
-                    Err(e) => eprintln!(
+                    Err(e) => crate::diagln!(
                         "warning: could not open vector space '{space}' for repair: {e}"
                     ),
                 }
@@ -3225,6 +4202,107 @@ impl Axil {
             );
         }
         Ok(purged)
+    }
+
+    /// Why the `_entities` key index needs repairing, if it does: it is
+    /// stale (the `_entities` list changed without it), or it is current but
+    /// disagrees with rows rewritten in place. Both come from a writer that
+    /// does not maintain the index, such as an older binary on the same file.
+    ///
+    /// Verifying a current index decodes every `_entities` row. `None` when
+    /// the index is absent (auto-linking builds it on first use), failed (see
+    /// [`Axil::entity_key_index_failure`]), in step with the rows, or not used
+    /// by this handle.
+    pub(crate) fn entity_key_index_drift(&self) -> Option<String> {
+        use crate::storage::EntityKeyIndexStatus;
+        match self.storage.entity_key_index_status().ok()? {
+            EntityKeyIndexStatus::Stale => Some(
+                "the _entities key index is stale: _entities changed without it \
+                 (written by an older axil binary?)"
+                    .to_string(),
+            ),
+            EntityKeyIndexStatus::Current => match self.storage.verify_entity_key_index() {
+                Ok(Some(0)) | Ok(None) | Err(_) => None,
+                Ok(Some(n)) => Some(format!(
+                    "the _entities key index disagrees with {n} _entities row(s) \
+                     rewritten without it (by an older axil binary?)"
+                )),
+            },
+            EntityKeyIndexStatus::Absent | EntityKeyIndexStatus::Failed { .. } => None,
+        }
+    }
+
+    /// The `_entities` row that stopped the last key index build, while the
+    /// `_entities` list has not changed since (so nothing retries the build).
+    pub(crate) fn entity_key_index_failure(&self) -> Option<String> {
+        match self.storage.entity_key_index_status().ok()? {
+            crate::storage::EntityKeyIndexStatus::Failed { row } => Some(row),
+            _ => None,
+        }
+    }
+
+    /// Bring the `_entities` key index in step with the rows: build it when
+    /// absent, repair it when stale or when rows were rewritten without it by
+    /// an older binary. Decodes every `_entities` row, as a scan does, but
+    /// writes only the index entries that differ, and commits nothing when
+    /// the index is already current (see
+    /// [`Storage::rebuild_entity_key_index`]).
+    ///
+    /// Returns what was done, or `None` on a read-only handle or one that
+    /// does not use the index (an encryption cipher). Auto-linking repairs a
+    /// stale index on its own; this is the explicit repair `axil heal
+    /// --reindex` runs, and it also covers in-place key rewrites that lookups
+    /// cannot see. A row that does not decode fails the repair and is
+    /// recorded, see [`Storage::entity_key_index_status`].
+    pub fn repair_entity_key_index(&self) -> Result<Option<crate::storage::EntityKeyIndexRebuild>> {
+        if self.storage.is_read_only() || !self.storage.entity_key_index_enabled() {
+            return Ok(None);
+        }
+        self.storage.rebuild_entity_key_index().map(Some)
+    }
+
+    /// Doctor's view of the `_entities` key index, from the marker and the
+    /// list's fingerprint alone; `axil detect` runs the full check that
+    /// decodes every row. `None` on a handle that does not use the index.
+    fn entity_key_index_check(&self) -> Option<CheckResult> {
+        use crate::storage::EntityKeyIndexStatus;
+        if !self.storage.entity_key_index_enabled() {
+            return None;
+        }
+        let (status, detail, fix) = match self.storage.entity_key_index_status() {
+            Ok(EntityKeyIndexStatus::Current) => (
+                Severity::Ok,
+                "built and in step with the _entities list".to_string(),
+                None,
+            ),
+            Ok(EntityKeyIndexStatus::Absent) => (
+                Severity::Ok,
+                "not built yet; the first insert that auto-links builds it".to_string(),
+                None,
+            ),
+            Ok(EntityKeyIndexStatus::Stale) => (
+                Severity::Warning,
+                "stale: _entities changed without it (written by an older axil binary?); \
+                 auto-linking scans _entities until the next insert repairs it"
+                    .to_string(),
+                Some("axil heal --reindex".to_string()),
+            ),
+            Ok(EntityKeyIndexStatus::Failed { row }) => (
+                Severity::Warning,
+                format!(
+                    "build failed on _entities row {row}, which does not decode; \
+                     auto-linking scans every _entities row on each insert instead"
+                ),
+                None,
+            ),
+            Err(e) => (Severity::Warning, format!("status unreadable: {e}"), None),
+        };
+        Some(CheckResult {
+            name: "entity_key_index".to_string(),
+            status,
+            detail,
+            fix,
+        })
     }
 
     /// Detect problems in the database.
@@ -3244,6 +4322,33 @@ impl Axil {
         dead_records: (usize, usize),
     ) -> Vec<crate::diagnostics::ProblemDetection> {
         let mut problems = Vec::new();
+
+        if let Some(reason) = self.entity_key_index_drift() {
+            problems.push(crate::diagnostics::ProblemDetection {
+                detector: "entity_key_index_drift".to_string(),
+                severity: Severity::Warning,
+                message: reason,
+                recommendation: "Repair it: axil heal --reindex".to_string(),
+                auto_fixable: true,
+            });
+        }
+        if let Some(row) = self.entity_key_index_failure() {
+            problems.push(crate::diagnostics::ProblemDetection {
+                detector: "entity_key_index_build_failed".to_string(),
+                severity: Severity::Warning,
+                message: format!(
+                    "the _entities key index could not be built: row {row} does not decode \
+                     (corrupt, or sealed under an encryption key this process does not \
+                     have), so auto-linking scans every _entities row on each insert"
+                ),
+                recommendation: format!(
+                    "If the store is encrypted, open it with its key (AXIL_ENC_KEY); \
+                     otherwise restore row {row} from a backup. The build is retried \
+                     once _entities changes."
+                ),
+                auto_fixable: false,
+            });
+        }
 
         // Vectors present on disk but unloadable into the live index (e.g.
         // written by an older version before insert-time validation). They
@@ -3293,26 +4398,18 @@ impl Axil {
             }
         }
 
-        // Index size mismatch (vectors vs records)
+        for d in &self.degraded_engines {
+            problems.push(crate::diagnostics::ProblemDetection {
+                detector: "engine_unavailable".to_string(),
+                severity: Severity::Error,
+                message: d.summary(),
+                recommendation: d.fix.clone(),
+                auto_fixable: false,
+            });
+        }
+
         if let Some(ref vi) = self.vector_index {
             let vec_count = vi.count();
-            let total = self.total_records().unwrap_or(0);
-            // Only flag if vectors exist but count is very different
-            if vec_count > 0 && total > 0 {
-                let ratio = vec_count as f64 / total as f64;
-                if !(0.5..=2.0).contains(&ratio) {
-                    problems.push(crate::diagnostics::ProblemDetection {
-                        detector: "index_size_mismatch".to_string(),
-                        severity: Severity::Warning,
-                        message: format!(
-                            "Vector count ({}) doesn't match record count ({})",
-                            vec_count, total
-                        ),
-                        recommendation: "Consider reindexing: axil heal --reindex".to_string(),
-                        auto_fixable: true,
-                    });
-                }
-            }
 
             // Vector deletion ratio
             let deleted = vi.deleted_count();
@@ -3343,20 +4440,52 @@ impl Axil {
         // One scan feeds both the embedding and FTS reconciliation.
         if self.vector_index.is_some() || self.fts_index.is_some() {
             if let Ok(records) = self.storage.scan_all_records() {
-                let missing_embeddings = self.count_missing_embeddings(&records);
-                if missing_embeddings > 0 {
+                let gap = self.embedding_gap(&records);
+                if gap.missing > 0 {
                     // Only auto-fixable when an embedder can regenerate them; a
                     // manual `add_vector` user with no embedder is already gated
-                    // out by `count_missing_embeddings`, but guard the flag too.
+                    // out by `embedding_gap`, but guard the flag too.
                     problems.push(crate::diagnostics::ProblemDetection {
                         detector: "missing_embeddings".to_string(),
-                        severity: Severity::Warning,
+                        severity: Self::embedding_gap_severity(gap.missing, gap.embeddable),
                         message: format!(
-                            "{} record(s) committed without a vector embedding",
-                            missing_embeddings
+                            "{} of {} record(s) committed without a vector embedding",
+                            gap.missing, gap.embeddable
                         ),
                         recommendation: "Re-embed missing records: axil heal --reindex".to_string(),
                         auto_fixable: self.embedder.is_some(),
+                    });
+                }
+                // Not auto-fixable on purpose: embedding these rows moves
+                // memory recall rankings, so automatic heals must not do it.
+                if let Some(internal) = gap.internal_summary() {
+                    problems.push(crate::diagnostics::ProblemDetection {
+                        detector: "missing_internal_embeddings".to_string(),
+                        severity: Severity::Warning,
+                        message: format!("{internal} have no vector embedding"),
+                        recommendation: format!(
+                            "Restore them on purpose: {INTERNAL_EMBED_EFFECT}. \
+                             To embed them: axil heal --embed-internal"
+                        ),
+                        auto_fixable: false,
+                    });
+                }
+
+                // The forward direction: vectors whose record is gone. Counting
+                // against live ids, not a vectors/records ratio, because many
+                // records are never embedded and some `_` tables (code
+                // proxies, dep docs) are.
+                let orphaned_vectors = self.count_orphaned_vectors(&records);
+                if orphaned_vectors > 0 {
+                    let vectors = self.vector_index.as_ref().map_or(0, |vi| vi.count());
+                    problems.push(crate::diagnostics::ProblemDetection {
+                        detector: "orphaned_vectors".to_string(),
+                        severity: Self::orphaned_vectors_severity(orphaned_vectors, vectors),
+                        message: format!(
+                            "{orphaned_vectors} vector(s) belong to records that no longer exist"
+                        ),
+                        recommendation: "Remove them: axil heal --orphans".to_string(),
+                        auto_fixable: true,
                     });
                 }
 
@@ -3514,10 +4643,12 @@ impl Axil {
                     Severity::Ok => "low",
                 };
                 let command = match p.detector.as_str() {
-                    "vector_deletion_ratio" | "index_size_mismatch" | "vector_load_skips" => {
-                        "axil heal --reindex"
-                    }
-                    "orphaned_edges" => "axil heal --orphans",
+                    "vector_deletion_ratio"
+                    | "vector_load_skips"
+                    | "missing_embeddings"
+                    | "missing_fts"
+                    | "entity_key_index_drift" => "axil heal --reindex",
+                    "orphaned_edges" | "orphaned_vectors" => "axil heal --orphans",
                     _ => "axil heal --compact",
                 };
                 recommendations.push(crate::diagnostics::Recommendation {
@@ -3692,6 +4823,34 @@ impl Axil {
                 action: "purge_unloadable_vectors".to_string(),
                 result: format!("removed {purged} unloadable vector row(s)"),
             });
+        }
+
+        // An `_entities` key index an older binary left behind the rows. A
+        // stale one also repairs itself on the next auto-link; one that
+        // missed an in-place key rewrite only repairs here. The repair writes
+        // nothing when the index is in step. An absent index is left for
+        // auto-linking to build, and a failed one for diagnostics to report
+        // (no heal can fix a row that does not decode).
+        if !self.storage.is_read_only() {
+            use crate::storage::EntityKeyIndexStatus;
+            let status = self.storage.entity_key_index_status().ok();
+            if let Some(EntityKeyIndexStatus::Current | EntityKeyIndexStatus::Stale) = status {
+                let result = match self.repair_entity_key_index() {
+                    Ok(Some(r)) if r.written => Some(format!(
+                        "repaired the _entities key index left behind by a writer that does \
+                         not maintain it (an older axil binary?): re-indexed {} of {} row(s)",
+                        r.changed, r.rows
+                    )),
+                    Ok(_) => None,
+                    Err(e) => Some(format!("_entities key index repair failed: {e}")),
+                };
+                if let Some(result) = result {
+                    actions.push(crate::diagnostics::HealAction {
+                        action: "entity_key_index_rebuild".to_string(),
+                        result,
+                    });
+                }
+            }
         }
 
         // 2. Rebuild vector index if needed
@@ -3933,7 +5092,10 @@ impl Axil {
     /// 1. While this handle is open it holds redb's **exclusive** OS write lock,
     ///    so no other process can mutate the database.
     /// 2. [`flush_engines`](Self::flush_engines) commits any buffered engine
-    ///    state (notably the FTS index) so every companion file is current.
+    ///    state (notably the FTS index) so every companion file is current,
+    ///    and waits for the FTS index's background segment merges, which
+    ///    would otherwise go on rewriting and deleting its files after the
+    ///    handle is dropped.
     /// 3. The handle is then **dropped**, releasing the OS lock, and only then
     ///    are the files copied. On Windows, redb holds a byte-range lock on the
     ///    core file for the lifetime of the [`Database`], so an open file cannot
@@ -3983,13 +5145,17 @@ impl Axil {
 
         let mut plugins = BTreeMap::new();
         if let Some(ref vi) = self.vector_index {
-            plugins.insert(
-                "vector".to_string(),
-                serde_json::json!({
-                    "count": vi.count(),
-                    "dimensions": vi.dimensions(),
-                }),
-            );
+            let mut vector = serde_json::json!({
+                "count": vi.count(),
+                "dimensions": vi.dimensions(),
+            });
+            if let Some(model) = vi.embedding_model() {
+                vector["model"] = serde_json::json!(model);
+                if vi.embedding_model_assumed() {
+                    vector["model_assumed"] = serde_json::json!(true);
+                }
+            }
+            plugins.insert("vector".to_string(), vector);
         }
         if self.graph_index.is_some() {
             plugins.insert(
@@ -4132,26 +5298,34 @@ impl Axil {
         if table.starts_with('_') {
             return;
         }
-        self.write_audit_entry(operation, record_id, table);
+        self.write_audit_entries(operation, [(record_id, table)]);
     }
 
-    /// Append a single audit entry to the log.
+    /// Append an audit entry for each of these records and their tables, all
+    /// in one transaction.
     ///
     /// Unconditional: callers own the `audit_enabled` gate and any
     /// table-prefix filtering. Shared by `audit` (per-record, user
-    /// tables) and `audit_inserts` (bulk imports, internal tables).
-    fn write_audit_entry(&self, operation: &str, record_id: &RecordId, table: &str) {
-        let entry = AuditEntry {
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            operation: operation.to_string(),
-            record_id: record_id.to_string(),
-            table: table.to_string(),
-        };
-        if let Ok(bytes) = serde_json::to_vec(&entry) {
-            let key = self.log_key();
-            let _ = self.storage.append_audit(&key, &bytes);
-            let _ = self.storage.trim_audit(MAX_AUDIT_ENTRIES);
+    /// tables) and by `audit_inserts` and `audit_deletes` (bulk imports,
+    /// internal tables).
+    fn write_audit_entries<'r>(
+        &self,
+        operation: &str,
+        records: impl IntoIterator<Item = (&'r RecordId, &'r str)>,
+    ) {
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for (record_id, table) in records {
+            let entry = AuditEntry {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                operation: operation.to_string(),
+                record_id: record_id.to_string(),
+                table: table.to_string(),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&entry) {
+                entries.push((self.log_key(), bytes));
+            }
         }
+        let _ = self.storage.append_audit_batch(&entries, MAX_AUDIT_ENTRIES);
     }
 
     /// Get the audit log. Entries are returned newest first.
@@ -4237,6 +5411,17 @@ impl Axil {
             });
         }
 
+        // An Engine found on disk but not attached means some retrieval runs
+        // without it (recall without vectors), which a green report would hide.
+        for d in &self.degraded_engines {
+            checks.push(CheckResult {
+                name: format!("{}_engine", d.engine),
+                status: Severity::Error,
+                detail: d.summary(),
+                fix: Some(d.fix.clone()),
+            });
+        }
+
         // Reconcile the vector and FTS indexes against live records once: a
         // torn insert can commit a record but skip its embedding/FTS document,
         // leaving the memory invisible to recall. Scan a single time and share
@@ -4250,59 +5435,134 @@ impl Axil {
         // 3. Vector index sync
         if let Some(ref vi) = self.vector_index {
             let vec_count = vi.count();
-            let missing = index_scan
+            let gap = index_scan
                 .as_ref()
-                .map(|recs| self.count_missing_embeddings(recs))
-                .unwrap_or(0);
-            if missing == 0 {
+                .map(|recs| self.embedding_gap(recs))
+                .unwrap_or_default();
+            // Name the model whose vectors these are: two models of the same
+            // width write vectors that cannot be compared.
+            let mut indexed = format!(
+                "{vec_count} vectors indexed, dimensions={}",
+                vi.dimensions()
+            );
+            if let Some(model) = vi.embedding_model() {
+                indexed.push_str(&format!(", model={model}"));
+                if vi.embedding_model_assumed() {
+                    indexed.push_str(
+                        " (assumed: the store predates model records, and names none until \
+                         its next vector write)",
+                    );
+                }
+            }
+            if gap.is_empty() {
                 checks.push(CheckResult {
                     name: "vector_index".to_string(),
                     status: Severity::Ok,
-                    detail: format!(
-                        "{vec_count} vectors indexed, dimensions={}",
-                        vi.dimensions()
-                    ),
+                    detail: indexed,
                     fix: None,
                 });
             } else {
+                let mut detail = indexed;
+                if gap.missing > 0 {
+                    detail.push_str(&format!(
+                        "; {} of {} record(s) missing an embedding, so recall can find them \
+                         only by keyword",
+                        gap.missing, gap.embeddable
+                    ));
+                }
+                if let Some(internal) = gap.internal_summary() {
+                    detail.push_str(&format!(
+                        "; {internal} missing an embedding, so code search, dep docs and \
+                         recall match them only by keyword. Backfilling is a ranking change: \
+                         {INTERNAL_EMBED_EFFECT}"
+                    ));
+                }
                 checks.push(CheckResult {
                     name: "vector_index".to_string(),
-                    status: Severity::Warning,
-                    detail: format!(
-                        "{vec_count} vectors indexed, dimensions={}; {missing} record(s) missing an embedding",
-                        vi.dimensions()
-                    ),
-                    fix: Some("axil heal --reindex".to_string()),
+                    status: gap.severity(),
+                    detail,
+                    fix: Some(gap.fix().to_string()),
                 });
             }
+
+            // The forward direction: vectors whose record is gone, and notes
+            // of deletes this handle was opened not to apply.
+            let orphaned = index_scan
+                .as_ref()
+                .map(|recs| self.count_orphaned_vectors(recs))
+                .unwrap_or(0);
+            let noted = self
+                .storage
+                .pending_vector_deletes()
+                .map_or(0, |ids| ids.len());
+            if orphaned == 0 && noted == 0 {
+                checks.push(CheckResult {
+                    name: "orphaned_vectors".to_string(),
+                    status: Severity::Ok,
+                    detail: format!("{vec_count} vectors, no orphans"),
+                    fix: None,
+                });
+            } else {
+                let mut detail = format!(
+                    "{orphaned} of {vec_count} vectors belong to records that no longer \
+                     exist; recall fetches them and then drops them, so each one takes a \
+                     live record's candidate slot"
+                );
+                if noted > 0 {
+                    detail.push_str(&format!(
+                        "; {noted} delete(s) made while the vector store was detached are \
+                         not applied yet (the next writable open applies them)"
+                    ));
+                }
+                checks.push(CheckResult {
+                    name: "orphaned_vectors".to_string(),
+                    status: Self::orphaned_vectors_severity(orphaned, vec_count),
+                    detail,
+                    fix: Some("axil heal --orphans".to_string()),
+                });
+            }
+        }
+
+        if let Some(check) = self.entity_key_index_check() {
+            checks.push(check);
         }
 
         // 4. Graph: orphaned edges
         if let Some(ref gi) = self.graph_index {
             let edge_count = gi.edge_count();
-            let mut orphaned = 0;
-            if let Ok(edges) = gi.all_edge_ids() {
-                for (_, from, to) in &edges {
-                    let from_exists = self.storage.get(from).ok().flatten().is_some();
-                    let to_exists = self.storage.get(to).ok().flatten().is_some();
-                    if !from_exists || !to_exists {
-                        orphaned += 1;
-                    }
-                }
-            }
-            if orphaned == 0 {
-                checks.push(CheckResult {
+            checks.push(match self.orphaned_edges(gi.as_ref()).map(|e| e.len()) {
+                Err(e) => CheckResult {
+                    name: "graph_store".to_string(),
+                    status: Severity::Error,
+                    detail: format!("the graph can't be read: {e}"),
+                    fix: None,
+                },
+                Ok(0) => CheckResult {
                     name: "orphaned_edges".to_string(),
                     status: Severity::Ok,
                     detail: format!("{edge_count} edges, no orphans"),
                     fix: None,
-                });
-            } else {
-                checks.push(CheckResult {
+                },
+                Ok(orphaned) => CheckResult {
                     name: "orphaned_edges".to_string(),
                     status: Severity::Warning,
                     detail: format!("{orphaned} orphaned edges found (of {edge_count} total)"),
                     fix: Some("axil heal".to_string()),
+                },
+            });
+            // Past it every new link is refused, a memory's as well as an
+            // index's. Say so while there is room to do something about it.
+            let is_near = |limit: &usize| edge_count >= limit - limit / 5;
+            if let Some(limit) = gi.edge_limit().filter(is_near) {
+                checks.push(CheckResult {
+                    name: "edge_limit".to_string(),
+                    status: Severity::Warning,
+                    detail: format!("{edge_count} edges, and the graph takes {limit}"),
+                    fix: Some(
+                        "axil scip refresh, after leaving generated and vendored code out of \
+                         what is indexed"
+                            .to_string(),
+                    ),
                 });
             }
         }
@@ -4470,6 +5730,11 @@ impl Axil {
     }
 
     /// Run built-in micro-benchmarks.
+    ///
+    /// With a vector index, the first search runs untimed by the per-search
+    /// loop and is reported as `vector_index_warmup`: it may build the index's
+    /// search structure, a one-off cost that would otherwise be averaged into
+    /// `vector_search_*`.
     pub fn bench(&self) -> Result<BenchReport> {
         let mut results = Vec::new();
 
@@ -4515,6 +5780,20 @@ impl Axil {
         if let Some(ref vi) = self.vector_index {
             let dims = vi.dimensions();
             let query: Vec<f32> = (0..dims).map(|i| (i as f32 * 0.01).sin()).collect();
+            // An index may build its search structure on the first query (the
+            // HNSW graph is built lazily above the exact-scan size). Averaged
+            // into the loop below, that one-off cost would pass for per-search
+            // latency, so it is timed and reported on its own.
+            let start = std::time::Instant::now();
+            let _ = vi.search(&query, 5)?;
+            let warmup_elapsed = start.elapsed();
+            results.push(BenchResult {
+                name: "vector_index_warmup".to_string(),
+                ops_per_sec: 1.0 / warmup_elapsed.as_secs_f64(),
+                avg_ms: warmup_elapsed.as_secs_f64() * 1000.0,
+                iterations: 1,
+            });
+
             let search_count = 100;
             let start = std::time::Instant::now();
             for _ in 0..search_count {
@@ -4668,20 +5947,33 @@ impl Axil {
             cfg.query_keywords = crate::scoring::extract_keywords(&effective_query);
         }
 
-        // B: widen candidate pool so downstream fusion / rerank
-        // has enough raw material; minor CPU cost, meaningful recall lift.
-        let fetch_k = top_k.saturating_mul(8).max(40);
+        // A fixed candidate pool, so the ranking does not depend on how many
+        // results were asked for: recall(q, 10) is the first 10 of
+        // recall(q, 25) for any top_k up to the pool. Graph proximity scores a
+        // candidate by its links to the rest of the pool, so a pool that grew
+        // with top_k lifted well-connected records over the answer at large k.
+        let fetch_k = RECALL_CANDIDATE_POOL.max(top_k);
         // Step 1: Vector search when an embedder + vector index are available.
         // Fall back to other retrieval signals instead of erroring out.
         let query_vec = if let (Some(embedder), Some(vi)) =
             (self.embedder.as_ref(), self.vector_index.as_ref())
         {
-            match embedder.embed(&effective_query) {
+            match embedder.embed_query(&effective_query) {
                 Ok(query_vec) => {
-                    let vector_results = vi.search(&query_vec, fetch_k.saturating_mul(2))?;
+                    let vector_results = self.recall_vector_hits(
+                        vi.as_ref(),
+                        &query_vec,
+                        fetch_k.saturating_mul(2),
+                    )?;
                     (Some(query_vec), vector_results)
                 }
-                Err(_) => (None, Vec::new()),
+                // The embedder loads its model on first use, so a broken model
+                // surfaces here: say so rather than quietly recalling without
+                // vectors.
+                Err(e) => {
+                    eprintln!("axil: recall ran without vector search: {e}");
+                    (None, Vec::new())
+                }
             }
         } else {
             (None, Vec::new())
@@ -4715,8 +6007,8 @@ impl Axil {
 
         let mut candidates: std::collections::HashMap<RecordId, RecallCandidate> =
             std::collections::HashMap::new();
-        for (rank, (rid, vec_score)) in vector_results.iter().enumerate() {
-            let Some((source_id, source_record)) = self.resolve_recall_candidate(rid)? else {
+        for (rank, (resolved, vec_score)) in vector_results.into_iter().enumerate() {
+            let Some((source_id, source_record)) = resolved else {
                 continue;
             };
             let rrf = 1.0 / (RRF_K + rank as f32);
@@ -4724,14 +6016,14 @@ impl Axil {
                 .entry(source_id.clone())
                 .or_insert_with(|| RecallCandidate {
                     record: source_record,
-                    vector_score: *vec_score,
+                    vector_score: vec_score,
                     fts_score: 0.0,
                     first_rank: rank,
                     rrf_score: 0.0,
                     fts_rank: None,
                 });
-            if *vec_score > entry.vector_score {
-                entry.vector_score = *vec_score;
+            if vec_score > entry.vector_score {
+                entry.vector_score = vec_score;
             }
             entry.first_rank = entry.first_rank.min(rank);
             entry.rrf_score += rrf;
@@ -4774,12 +6066,16 @@ impl Axil {
             .map(|(rid, candidate)| (rid.clone(), candidate.vector_score))
             .collect();
 
-        // Step 3: Compute graph proximity for candidates
+        // Step 3: Compute graph proximity for the candidates linked to an
+        // entity the query names. Without that evidence the signal only said
+        // how well connected a record is, which lifted hubs over answers.
         let graph_scores: std::collections::HashMap<String, f32> =
-            if let Some(ref gi) = self.graph_index {
-                compute_graph_proximity(gi.as_ref(), &candidate_vector_results)
-            } else {
-                std::collections::HashMap::new()
+            match self.graph_index.as_ref() {
+                Some(gi) => {
+                    let named = self.query_entity_ids(&effective_query);
+                    compute_graph_proximity(gi.as_ref(), &candidate_vector_results, &named)
+                }
+                None => std::collections::HashMap::new(),
             };
 
         // Step 4: Compute feedback boosts from provided store
@@ -4797,7 +6093,11 @@ impl Axil {
         let mut scored_results = Vec::new();
         let mut aggregated_candidates: Vec<(RecordId, RecallCandidate)> =
             candidates.into_iter().collect();
-        aggregated_candidates.sort_by(|a, b| a.1.first_rank.cmp(&b.1.first_rank));
+        aggregated_candidates.sort_by(|a, b| {
+            a.1.first_rank
+                .cmp(&b.1.first_rank)
+                .then_with(|| a.0.cmp(&b.0))
+        });
         for (rid, candidate) in aggregated_candidates {
             let record = candidate.record;
             // Scope filter — skip records outside requested scope(s).
@@ -4864,6 +6164,9 @@ impl Axil {
                     const RRF_K_FTS_IDENTIFIER: f32 = 10.0;
                     let tilt = 1.0 / (RRF_K_FTS_IDENTIFIER + fr as f32);
                     score += tilt;
+                    if let Some(relevance) = explanation.relevance.as_mut() {
+                        *relevance += tilt;
+                    }
                     explanation
                         .signals
                         .push(("fts_identifier_tilt".to_string(), tilt));
@@ -4879,25 +6182,36 @@ impl Axil {
             });
         }
 
-        // Sort by fused score descending
-        scored_results.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // A query that names a span of time ("in March", "last 3 days")
+        // keeps the candidates inside it, by when their event happened
+        // (`event_time`, else the store time). When none are, the span is
+        // set aside and relevance alone decides, as for a query without one.
+        if let Some(range) = cfg.temporal_target.as_ref().and_then(|t| t.range) {
+            let inside = |r: &crate::scoring::RecallResult| {
+                range.contains(&crate::temporal::record_time(&r.record))
+            };
+            if scored_results.iter().any(inside) {
+                scored_results.retain(inside);
+            }
+        }
 
-        // Query-Time Chunk reranking (optional). Rescores the top-K candidates
-        // using chunk-level embeddings of their text, then resorts. Applied
-        // BEFORE truncation so a chunk-match can promote a session that was
-        // barely outside top_k under fused-score-only ranking.
+        // Sort by fused score descending
+        scored_results.sort_by(crate::scoring::RecallResult::rank_order);
+
+        // Query-Time Chunk reranking (optional). Blends the best chunk cosine
+        // into the scores of the most relevant candidates, then resorts.
+        // Applied BEFORE truncation so a chunk match can promote a record that
+        // was just outside top_k.
         if let (Some(qtc), Some(q_vec)) = (cfg.qtc.as_ref(), query_vec.as_ref()) {
             if let Some(embedder) = self.embedder.as_ref() {
-                self.apply_query_time_chunks(&mut scored_results, q_vec, embedder.as_ref(), qtc);
-                scored_results.sort_by(|a, b| {
-                    b.score
-                        .partial_cmp(&a.score)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
+                self.apply_query_time_chunks(
+                    &mut scored_results,
+                    q_vec,
+                    embedder.as_ref(),
+                    qtc,
+                    &cfg,
+                );
+                scored_results.sort_by(crate::scoring::RecallResult::rank_order);
             }
         }
 
@@ -4973,6 +6287,13 @@ impl Axil {
     /// [`AxilBuilder::with_lifecycle`].
     pub fn lifecycle_warnings(&self) -> &[String] {
         &self.lifecycle_warnings
+    }
+
+    /// Engines whose companion file exists but could not be attached at open
+    /// (see [`AxilBuilder::with_degraded_engine`]). Non-empty means some
+    /// retrieval paths are running without them, e.g. recall without vectors.
+    pub fn degraded_engines(&self) -> &[crate::diagnostics::DegradedEngine] {
+        &self.degraded_engines
     }
 
     /// The auto-supersede similarity threshold in effect for this handle.
@@ -5104,39 +6425,19 @@ impl Axil {
         // Step 1: Entity extraction (capped to prevent unbounded work)
         const MAX_AUTO_LINK_ENTITIES: usize = 50;
         let text = record_text_for_entity(&record);
-        let mut entities = crate::entity::extract_entities(&text);
+        let mut entities = crate::entity::extract_entities_with(&text, self.entity_gazetteer());
         entities.truncate(MAX_AUTO_LINK_ENTITIES);
         report.entities_found = entities.len();
 
         use crate::util::edge_types;
 
-        // Load entity table for all lookups to avoid creating duplicates.
-        // Cache keys are canonical_ids; pre-migration rows synthesize one
-        // from `name` so lookups still hit.
-        let mut known_entities: std::collections::HashMap<String, RecordId> = self
-            .storage
-            .list("_entities", usize::MAX, 0)?
-            .into_iter()
-            .filter_map(|r| {
-                let canonical = r
-                    .data
-                    .get("canonical_id")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .or_else(|| {
-                        r.data
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string())
-                    })?;
-                Some((canonical, r.id))
-            })
-            .collect();
-
         // File hint for provisional code-symbol canonical ids: pull a
         // single path-like value off the record so two records mentioning
         // the same symbol in different files don't collapse.
         let file_hint = pick_file_hint(&record.data);
+
+        // Known entities, keyed by canonical_id, to avoid creating duplicates.
+        let mut known_entities = self.known_entities_for(&entities, file_hint.as_deref())?;
 
         // Step 2: Create/find entity nodes and link via →mentions→
         for entity in &entities {
@@ -5422,6 +6723,85 @@ impl Axil {
         Ok(updated)
     }
 
+    /// The existing `_entities` rows `auto_link` may resolve `entities` to,
+    /// keyed by canonical_id.
+    ///
+    /// With the entity key index built this holds only the extracted
+    /// entities' own keys, fetched by point lookup; otherwise (a read-only
+    /// handle on a store without the index, an encrypted store, a failed
+    /// build) it is the full map from a scan. The two agree on every key the
+    /// caller asks about, which are the only keys it reads before inserting
+    /// its own.
+    ///
+    /// A missing or stale index is built here, on a writable handle, rather
+    /// than when the database opens: this call would otherwise pay the full
+    /// scan, so the build replaces a cost the insert already had instead of
+    /// adding one to commands that never resolve entities. Only inserts reach
+    /// this, so lookups (the hooks' among them) never write.
+    fn known_entities_for(
+        &self,
+        entities: &[crate::entity::Entity],
+        file_hint: Option<&str>,
+    ) -> Result<std::collections::HashMap<String, RecordId>> {
+        if entities.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let keys: Vec<String> = entities
+            .iter()
+            .map(|e| entity_canonical_id(e, file_hint))
+            .collect();
+        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let built = match self.storage.lookup_entity_keys(&key_refs)? {
+            crate::storage::EntityKeyLookup::Found(found) => return Ok(found),
+            _ if self.storage.is_read_only() => false,
+            crate::storage::EntityKeyLookup::Unavailable => {
+                matches!(self.storage.ensure_entity_key_index(), Ok(true))
+            }
+            // Repaired here rather than deferred to a later heal: the answer
+            // needs every row decoded now anyway, and the repair decodes them
+            // once and writes only what the other writer changed, so later
+            // inserts go back to point lookups. `rebuild` rather than
+            // `ensure`, because a lookup that met a rewritten row leaves the
+            // list's fingerprint, and so the status, looking current.
+            crate::storage::EntityKeyLookup::Stale => {
+                self.storage.rebuild_entity_key_index().is_ok()
+            }
+        };
+        // A failed build is not an error here: the scan below reads the same
+        // rows and reports whatever stopped the build.
+        if built {
+            if let Some(found) = self.storage.lookup_entity_keys(&key_refs)?.into_found() {
+                return Ok(found);
+            }
+        }
+        self.scan_entity_keys()
+    }
+
+    /// Every `_entities` row keyed by canonical_id, from a full scan.
+    /// Pre-migration rows synthesize the key from `name` so lookups still
+    /// hit; when rows share a key the one listed last wins.
+    fn scan_entity_keys(&self) -> Result<std::collections::HashMap<String, RecordId>> {
+        Ok(self
+            .storage
+            .list("_entities", usize::MAX, 0)?
+            .into_iter()
+            .filter_map(|r| {
+                let canonical = r
+                    .data
+                    .get("canonical_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        r.data
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })?;
+                Some((canonical, r.id))
+            })
+            .collect())
+    }
+
     /// Find an existing entity node or create a new one, using an in-memory cache.
     ///
     /// Entities are keyed by `canonical_id`, not by `name` — code symbols
@@ -5475,29 +6855,10 @@ impl Axil {
             .get(record_id)?
             .ok_or_else(|| AxilError::NotFound(format!("record {record_id}")))?;
 
-        let vi = self.require_vector_index()?;
-        let embedder = self.require_embedder()?;
-
-        let text = record_text_for_entity(&record);
-        let query_vec = embedder.embed(&text)?;
-
-        // Find similar records
-        let similar = vi.search(&query_vec, 20)?;
         let mut conflicts = Vec::new();
-
-        for (sim_rid, sim_score) in &similar {
-            if sim_rid == record_id {
-                continue;
-            }
-            let Some(existing) = self.storage.get(sim_rid)? else {
-                continue;
-            };
-            // Conflicts are between live claims in the same table; a
-            // superseded record is history, not a competing claim.
-            if existing.table != record.table || is_superseded_record(&existing) {
-                continue;
-            }
-            let mut result = crate::consolidation::check_conflict(&record, &existing, *sim_score);
+        for (existing, sim_score) in &self.supersede_candidates(&record, 10)? {
+            let sim_rid = &existing.id;
+            let mut result = crate::consolidation::judge_conflict(&record, existing, *sim_score);
             if matches!(
                 result,
                 crate::consolidation::ConflictResult::Supersedes { .. }
@@ -5528,6 +6889,45 @@ impl Axil {
         }
 
         Ok(conflicts)
+    }
+
+    /// Live records in `record`'s table that it may have replaced: up to
+    /// `limit` of the most similar by embedding, with cosine at least
+    /// [`crate::consolidation::SUPERSEDE_CANDIDATE_FLOOR`], most similar first.
+    ///
+    /// Similarity only nominates. Deciding whether a candidate really was
+    /// replaced is a judge's job ([`crate::consolidation::judge_conflict`]
+    /// today), because a real update and a same-topic record that still holds
+    /// score alike.
+    pub fn supersede_candidates(
+        &self,
+        record: &Record,
+        limit: usize,
+    ) -> Result<Vec<(Record, f32)>> {
+        let vi = self.require_vector_index()?;
+        let embedder = self.require_embedder()?;
+        let query_vec = embedder.embed(&record_text_for_entity(record))?;
+        // Over-fetch: other tables and superseded records are filtered out.
+        let similar = vi.search(&query_vec, limit.saturating_mul(4).max(20))?;
+        let mut candidates = Vec::new();
+        for (rid, score) in similar {
+            if candidates.len() == limit {
+                break;
+            }
+            if rid == record.id || score < crate::consolidation::SUPERSEDE_CANDIDATE_FLOOR {
+                continue;
+            }
+            let Some(existing) = self.storage.get(&rid)? else {
+                continue;
+            };
+            // Conflicts are between live claims in the same table; a
+            // superseded record is history, not a competing claim.
+            if existing.table != record.table || is_superseded_record(&existing) {
+                continue;
+            }
+            candidates.push((existing, score));
+        }
+        Ok(candidates)
     }
 
     /// Consolidate facts about an entity.
@@ -5641,7 +7041,7 @@ impl Axil {
                             &summary_record.id,
                             None,
                         ) {
-                            eprintln!("warning: failed to link source to consolidated: {e}");
+                            crate::diagln!("warning: failed to link source to consolidated: {e}");
                         }
                     }
                 }
@@ -5707,9 +7107,50 @@ impl Axil {
         Ok(report)
     }
 
+    /// Load now what the first commands would otherwise load on use: the
+    /// embedding model, through one embed, and the graph's query backend.
+    /// For a process that keeps the database open across many commands
+    /// ([`Axil::warm_up`] does neither). Each part reports its own outcome.
+    pub fn prewarm(&self) -> PrewarmReport {
+        let embedder = self.embedder.as_ref().map(|embedder| {
+            embedder
+                .embed_query("warm")
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        let graph = self.graph_index.as_ref().map(|graph| {
+            // A failure is kept in the graph's state, reported below.
+            let _ = graph.ensure_loaded();
+            graph.load_state()
+        });
+        PrewarmReport { embedder, graph }
+    }
+
+    /// How far the graph's query backend has settled (see
+    /// [`GraphIndex::load_state`](crate::plugin::GraphIndex::load_state)),
+    /// without settling it. `None` without a graph.
+    pub fn graph_load_state(&self) -> Option<crate::plugin::GraphState> {
+        self.graph_index.as_ref().map(|graph| graph.load_state())
+    }
+
     /// Get the embedder reference (for external use like feedback).
     pub fn embedder(&self) -> Option<&dyn crate::plugin::TextEmbedder> {
         self.embedder.as_ref().map(|a| a.as_ref())
+    }
+
+    /// How many write transactions this handle has begun on the core file. One
+    /// that watches the file for what others write can tell this handle's own
+    /// writes by it: a recall writes too, to keep vectors or log a slow query.
+    pub fn writes_begun(&self) -> u64 {
+        self.storage.writes_begun()
+    }
+
+    /// The embedder's model, to go on using it once this handle is closed. The
+    /// embedder itself may be the vector engine, which would keep the vector
+    /// store open. `None` without an embedder, or with one that can't be had
+    /// apart ([`TextEmbedder::detached`]).
+    pub fn detached_embedder(&self) -> Option<Arc<dyn TextEmbedder>> {
+        self.embedder.as_ref()?.detached()
     }
 
     /// Get the storage reference (for advanced queries).
@@ -5897,9 +7338,21 @@ impl Axil {
         // `_`-prefixed rows a bulk import created (`_entities`,
         // `_scip_aliases`) — surfacing bulk imports in `axil audit-log`
         // so it has no "SCIP-shaped hole" is exactly this method's job.
-        for r in records {
-            self.write_audit_entry("insert", &r.id, &r.table);
+        let records = records.iter().map(|r| (&r.id, r.table.as_str()));
+        self.write_audit_entries("insert", records);
+    }
+
+    /// Append one `delete` audit-log entry for each of these rows of `table`:
+    /// what a bulk import removes again of the rows it had
+    /// [`Axil::audit_inserts`] record.
+    pub fn audit_deletes(&self, table: &str, ids: &[RecordId]) {
+        if !self
+            .audit_enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
         }
+        self.write_audit_entries("delete", ids.iter().map(|id| (id, table)));
     }
 
     /// Atlas publish: every `_entities` row with a
@@ -6299,37 +7752,65 @@ pub struct WarmUpReport {
     pub vector_rebuilt: bool,
 }
 
-/// Compute graph proximity scores for a set of candidate records.
-///
-/// For each candidate, checks how many other candidates are reachable
-/// within 2 hops. More connections = higher graph proximity.
+/// What [`Axil::prewarm`] loaded.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub struct PrewarmReport {
+    /// The embed that loads the model: `None` without an embedder, the
+    /// error when it failed.
+    pub embedder: Option<std::result::Result<(), String>>,
+    /// The graph's state afterwards; `None` without a graph.
+    pub graph: Option<crate::plugin::GraphState>,
+}
+
+/// Graph proximity of each candidate: its 1-hop neighbours among the seeds,
+/// the [`GRAPH_SEEDS`] candidates closest to the query by vector, normalized
+/// by its degree and the seed count, `links / sqrt(degree * seeds)`. Fixed
+/// seeds make the score independent of the pool's size and of whatever
+/// weakly matching records fill it; the degree keeps a hub linked to
+/// everything from outscoring a record whose few links all land on seeds.
+/// Only a candidate that is itself linked to an entity in `named` (the
+/// entities the query names) gets one; with none named, nobody does.
 fn compute_graph_proximity(
     gi: &dyn GraphIndex,
     candidates: &[(RecordId, f32)],
+    named: &std::collections::HashSet<String>,
 ) -> std::collections::HashMap<String, f32> {
     let mut scores = std::collections::HashMap::new();
-    let ids: std::collections::HashSet<String> = candidates
+    if candidates.len() <= 1 || named.is_empty() {
+        return scores;
+    }
+    let mut by_vector: Vec<&(RecordId, f32)> = candidates.iter().collect();
+    by_vector.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let seeds: std::collections::HashSet<String> = by_vector
         .iter()
+        .take(GRAPH_SEEDS)
         .map(|(rid, _)| rid.as_str().to_string())
         .collect();
 
-    if ids.len() <= 1 {
-        return scores;
-    }
-
     for (rid, _) in candidates {
-        // Check 1-hop neighbors
-        let neighbors = gi
+        // Distinct 1-hop neighbours: parallel edges count once.
+        let neighbors: std::collections::HashSet<RecordId> = gi
             .neighbors(rid.clone(), None, Direction::Both)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if !neighbors.iter().any(|nid| named.contains(nid.as_str())) {
+            continue;
+        }
 
         let connected = neighbors
             .iter()
-            .filter(|nid| ids.contains(nid.as_str()))
+            .filter(|nid| *nid != rid && seeds.contains(nid.as_str()))
             .count();
 
         if connected > 0 {
-            let proximity = (connected as f32 / ids.len() as f32).min(1.0);
+            let norm = ((neighbors.len() * seeds.len()) as f32).sqrt();
+            let proximity = (connected as f32 / norm).min(1.0);
             scores.insert(rid.as_str().to_string(), proximity);
         }
     }
@@ -6340,6 +7821,25 @@ fn compute_graph_proximity(
 /// Extract text from a record for entity extraction.
 fn record_text_for_entity(record: &Record) -> String {
     crate::util::record_text(record)
+}
+
+/// The dependency table `axil deps sync` writes (axil-docs owns it).
+const DEPS_TABLE: &str = "_deps";
+
+/// The project a database belongs to: the parent of the `.axil/` directory
+/// it sits in. A database anywhere else has no project, so its directory is
+/// never scanned for manifests (it may be a home directory).
+fn project_dir_of(db_path: &Path) -> Option<PathBuf> {
+    let dir = db_path.parent()?;
+    if dir.file_name()? != ".axil" {
+        return None;
+    }
+    let project = dir.parent()?;
+    Some(if project.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        project.to_path_buf()
+    })
 }
 
 /// Collapse near-duplicate recall results in place.
@@ -6540,6 +8040,85 @@ fn parse_source_record_id(record: &Record) -> Option<RecordId> {
         .and_then(|s| RecordId::from_string(s).ok())
 }
 
+/// The line put before a piece of a record's text when the piece is
+/// embedded on its own (a recall unit, or a chunk the query-time rerank
+/// cuts): the record's table and date, and the files and entities it names.
+/// A piece cut out of a long record no longer says what the record is
+/// about or when it happened; the header says it again. The stored and
+/// FTS-indexed text stays the piece alone.
+fn recall_unit_header(record: &Record) -> String {
+    let mut header = format!(
+        "{}, {}",
+        record.table,
+        crate::temporal::record_time(record).format("%Y-%m-%d")
+    );
+    let names = |key: &str| -> Vec<&str> {
+        match record.data.get(key) {
+            Some(Value::String(one)) => vec![one.as_str()],
+            Some(Value::Array(many)) => many.iter().filter_map(Value::as_str).take(5).collect(),
+            _ => Vec::new(),
+        }
+    };
+    for (key, label) in [("files", "files"), ("file", "files"), ("entities", "entities")] {
+        let found = names(key);
+        if !found.is_empty() {
+            header.push_str(&format!("; {label}: {}", found.join(", ")));
+        }
+    }
+    header
+}
+
+/// A recall unit's text as it is embedded: [`recall_unit_header`] first.
+fn with_unit_header(header: &str, piece: &str) -> String {
+    format!("{header}\n{piece}")
+}
+
+/// The pieces query-time chunking cuts a record's text into, alone and as
+/// they are embedded: headed like the stored units, so both kinds of window
+/// result are scored against the same kind of text. `None` for a record
+/// without text.
+fn cut_into_pieces(
+    record: &Record,
+    model: &str,
+    qtc: &crate::scoring::QtcConfig,
+) -> Option<(Vec<String>, UnembeddedPieces)> {
+    let text = crate::util::searchable_text(&record.data);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let pieces = chunk_by_chars(&text, qtc.chunk_chars, qtc.stride_chars);
+    if pieces.is_empty() {
+        return None;
+    }
+    let header = recall_unit_header(record);
+    let texts: Vec<String> = pieces
+        .iter()
+        .map(|piece| with_unit_header(&header, piece))
+        .collect();
+    let fingerprint = crate::piece_vectors::fingerprint(model, &texts);
+    let cut = UnembeddedPieces {
+        id: record.id.clone(),
+        texts,
+        fingerprint,
+    };
+    Some((pieces, cut))
+}
+
+/// These pieces' vectors as [`Storage::put_piece_vectors`] takes them, without
+/// the ones that can't be used again.
+fn piece_vector_entries<'a>(
+    embedded: impl IntoIterator<Item = (&'a UnembeddedPieces, &'a [Vec<f32>])>,
+) -> Vec<(RecordId, Vec<u8>)> {
+    embedded
+        .into_iter()
+        .filter(|(pieces, vectors)| pieces.texts.len() == vectors.len())
+        .filter_map(|(pieces, vectors)| {
+            let bytes = crate::piece_vectors::encode(&pieces.fingerprint, vectors)?;
+            Some((pieces.id.clone(), bytes))
+        })
+        .collect()
+}
+
 fn recall_chunk_ids(record: &Record) -> Vec<RecordId> {
     record
         .metadata
@@ -6606,11 +8185,7 @@ impl Axil {
             self.delete_recall_chunks_for_source(record)?;
 
             let text = crate::util::searchable_text(&record.data);
-            let chunks = crate::util::overlapping_chunks(
-                &text,
-                RECALL_CHUNK_MAX_BYTES,
-                RECALL_CHUNK_OVERLAP_BYTES,
-            );
+            let chunks = crate::util::recall_units(&text);
             if chunks.len() <= 1 {
                 self.persist_recall_chunk_ids(record, &[])?;
                 continue;
@@ -6637,10 +8212,14 @@ impl Axil {
                 })
                 .collect();
 
+            let header = recall_unit_header(record);
             plans.push(RecordPlan {
                 source_idx,
                 chunk_records,
-                chunk_texts: chunks,
+                chunk_texts: chunks
+                    .iter()
+                    .map(|chunk| with_unit_header(&header, chunk))
+                    .collect(),
             });
         }
 
@@ -6735,11 +8314,7 @@ impl Axil {
         self.delete_recall_chunks_for_source(record)?;
 
         let text = crate::util::searchable_text(&record.data);
-        let chunks = crate::util::overlapping_chunks(
-            &text,
-            RECALL_CHUNK_MAX_BYTES,
-            RECALL_CHUNK_OVERLAP_BYTES,
-        );
+        let chunks = crate::util::recall_units(&text);
         if chunks.len() <= 1 {
             self.persist_recall_chunk_ids(record, &[])?;
             return Ok(());
@@ -6773,7 +8348,12 @@ impl Axil {
 
         // Batch embed all chunks in one ONNX call.
         if has_vector {
-            let chunk_texts: Vec<&str> = chunks.iter().map(|s| s.as_str()).collect();
+            let header = recall_unit_header(record);
+            let embedded: Vec<String> = chunks
+                .iter()
+                .map(|chunk| with_unit_header(&header, chunk))
+                .collect();
+            let chunk_texts: Vec<&str> = embedded.iter().map(String::as_str).collect();
             if let (Ok(embedder), Ok(vi)) = (self.require_embedder(), self.require_vector_index()) {
                 let vectors = embedder.embed_batch(&chunk_texts).or_else(|_| {
                     chunk_texts
@@ -6846,39 +8426,42 @@ impl Axil {
         Ok(())
     }
 
-    /// Query-Time Chunk reranking: rescores the top-K recall candidates by
-    /// finding the chunk-level embedding that best matches the query and
-    /// blending its cosine into the fused score.
+    /// Query-Time Chunk reranking: blends the best chunk-level cosine against
+    /// the query into the fused score of a window of candidates, as
+    /// `alpha * best_chunk + (1 - alpha) * fused`.
     ///
-    /// Fast path: if the candidate already has index-time chunks registered
-    /// in `_recall_chunk_ids`, we look up their pre-computed vectors via
-    /// `VectorIndex::get_vector` and never touch the embedder. This is the
-    /// hot path for any dataset that goes through `insert_batch_raw` /
-    /// `insert`, since `sync_recall_chunks_for_record` already populates
-    /// both the `_recall_chunks` table and the vector index.
+    /// The window is the `qtc.top_k` most relevant candidates: ranked by fused
+    /// score without the recency term, equal ones by record id. Recency still
+    /// counts in every final score, but it no longer decides who gets the
+    /// blend. When the window followed the plain fused order, recency
+    /// dominated it (a fresh commit gained about 0.14), so an old record that
+    /// matched the query best could sit outside and never be rescored.
+    /// Blending every candidate instead removed the window but also its gate:
+    /// records with a high cosine and nothing else in their favour (file
+    /// summaries, code proxies) then outranked the answers, and dogfood hit@5
+    /// fell from 0.91 to 0.88.
     ///
-    /// Slow path: when no index-time chunks exist (short records, or
-    /// databases that were built without vector + FTS at insert time),
-    /// fall back to chunking the record's text at query time and embedding
-    /// each chunk on the fly.
+    /// Records long enough to be chunked at insert are scored from their
+    /// chunks' stored vectors; shorter ones have their `searchable_text`
+    /// chunked here, and only the chunks no earlier call embedded are embedded
+    /// now (see [`crate::piece_vectors`]). The record's own stored vector is
+    /// no substitute: for code proxies and file summaries it embeds different
+    /// text, and using it cost the dogfood eval's hit@1 about 3.5 points.
     ///
-    /// Writes back `alpha * best_chunk_cosine + (1-alpha) * fused_score` into
-    /// each scored result. Caller is responsible for the subsequent re-sort.
+    /// The blend is all or nothing. Blended and unblended scores are on
+    /// different scales, so when `cfg.deadline` comes before the window is
+    /// done, no score changes.
     ///
-    /// Why not index-time chunking alone: on corpora where each session has
-    /// one timestamp, promoting chunks to first-class result candidates makes
-    /// every chunk of a recent session share that timestamp — recency-max-pool
-    /// then pins the top-K to the latest sessions regardless of content. QTC
-    /// sidesteps this by keeping session-level records as the ranked unit and
-    /// only using chunk embeddings for scoring.
+    /// Caller is responsible for the subsequent re-sort.
     fn apply_query_time_chunks(
         &self,
         results: &mut [crate::scoring::RecallResult],
         query_vec: &[f32],
         embedder: &dyn crate::plugin::TextEmbedder,
         qtc: &crate::scoring::QtcConfig,
+        cfg: &crate::scoring::RecallConfig,
     ) {
-        if results.is_empty() || qtc.chunk_chars == 0 {
+        if results.is_empty() || qtc.chunk_chars == 0 || qtc.top_k == 0 {
             return;
         }
 
@@ -6888,44 +8471,238 @@ impl Axil {
         }
 
         let alpha = qtc.alpha.clamp(0.0, 1.0);
-        let rerank_n = results.len().min(qtc.top_k);
+        let relevance: Vec<f32> = results
+            .iter()
+            .map(|r| {
+                r.explanation.relevance.unwrap_or_else(|| {
+                    let recency = crate::scoring::recency_decay(
+                        &r.record.created_at,
+                        &cfg.now,
+                        cfg.recency_half_life_hours,
+                    );
+                    r.score - cfg.weights.recency * recency
+                })
+            })
+            .collect();
+        let mut window: Vec<usize> = (0..results.len()).collect();
+        window.sort_by(|a, b| {
+            relevance[*b]
+                .partial_cmp(&relevance[*a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| results[*a].record.id.cmp(&results[*b].record.id))
+        });
+        window.truncate(qtc.top_k);
 
-        for result in results.iter_mut().take(rerank_n) {
-            // Fast path: read pre-computed chunk vectors stored at insert.
-            if let Some(best) =
-                self.qtc_best_cosine_from_stored_chunks(&result.record, query_vec, q_norm)
-            {
-                result.score = alpha * best + (1.0 - alpha) * result.score;
-                continue;
-            }
-
-            // Slow path: chunk + embed at query time.
-            let text = crate::util::searchable_text(&result.record.data);
-            if text.trim().is_empty() {
-                continue;
-            }
-            let chunks = chunk_by_chars(&text, qtc.chunk_chars, qtc.stride_chars);
-            if chunks.is_empty() {
-                continue;
-            }
-            let refs: Vec<&str> = chunks.iter().map(String::as_str).collect();
-            let Ok(vectors) = embedder.embed_batch(&refs) else {
-                continue;
-            };
-            let mut best: f32 = 0.0;
-            for vec in &vectors {
-                let sim = cosine(query_vec, q_norm, vec);
-                if sim > best {
-                    best = sim;
-                }
-            }
-            result.score = alpha * best + (1.0 - alpha) * result.score;
+        // Best chunk cosine per window result, and the chunk's text where the
+        // record has more than one. Applied together at the end.
+        let mut rescored: Vec<(usize, f32, Option<String>)> = Vec::new();
+        // Window results without stored chunk vectors: `pieces` keeps each
+        // chunk's own text (`cut` holds it as embedded, headed) for the
+        // snippet.
+        struct Pending {
+            result: usize,
+            pieces: Vec<String>,
+            cut: UnembeddedPieces,
         }
+        let model = embedder.model_identity();
+        let mut pending: Vec<Pending> = Vec::new();
+        for i in window {
+            let record = &results[i].record;
+            if let Some((best, unit)) =
+                self.qtc_best_cosine_from_stored_chunks(record, query_vec, q_norm)
+            {
+                rescored.push((i, best, self.recall_unit_text(&unit)));
+                continue;
+            }
+            let model = model.as_deref().unwrap_or_default();
+            if let Some((pieces, cut)) = cut_into_pieces(record, model, qtc) {
+                pending.push(Pending {
+                    result: i,
+                    pieces,
+                    cut,
+                });
+            }
+        }
+
+        let mut vectors: Vec<Option<Vec<Vec<f32>>>> = vec![None; pending.len()];
+        if model.is_some() {
+            let of = |cut: &UnembeddedPieces, bytes: &[u8]| {
+                let (pieces, width) = (cut.texts.len(), query_vec.len());
+                crate::piece_vectors::decode(bytes, &cut.fingerprint, pieces, width)
+            };
+            let ids: Vec<&RecordId> = pending.iter().map(|p| &p.cut.id).collect();
+            let kept = self
+                .storage
+                .piece_vectors(&ids)
+                .unwrap_or_else(|_| vec![None; ids.len()]);
+            let new = self.new_piece_vectors.lock();
+            for ((slot, p), kept) in vectors.iter_mut().zip(&pending).zip(kept) {
+                *slot = kept
+                    .and_then(|bytes| of(&p.cut, &bytes))
+                    .or_else(|| of(&p.cut, new.get(&p.cut.id)?));
+            }
+        }
+        let missing: Vec<usize> = (0..pending.len())
+            .filter(|&at| vectors[at].is_none())
+            .collect();
+        let lists: Vec<&[String]> = missing
+            .iter()
+            .map(|&at| pending[at].cut.texts.as_slice())
+            .collect();
+        let (embedded, finished) = crate::piece_vectors::embed_lists(embedder, &lists, cfg.deadline);
+        if model.is_some() {
+            let new = missing
+                .iter()
+                .zip(&embedded)
+                .filter_map(|(&at, vectors)| Some((&pending[at].cut, vectors.as_deref()?)));
+            let entries = piece_vector_entries(new);
+            if !entries.is_empty() {
+                let mut waiting = self.new_piece_vectors.lock();
+                // Bounded, for a caller that never keeps any.
+                if waiting.len() >= 1_000 {
+                    waiting.clear();
+                }
+                waiting.extend(entries);
+            }
+            if cfg.keep_vectors {
+                // Only a saving for later recalls: a failed write leaves this
+                // one's answer as it is.
+                let _ = self.keep_new_piece_vectors();
+            }
+        }
+        if !finished {
+            crate::diagln!(
+                "axil: recall had no time left to rescore its best hits; \
+                 they are ranked without it"
+            );
+            return;
+        }
+        for (at, new) in missing.into_iter().zip(embedded) {
+            vectors[at] = new;
+        }
+
+        for (p, vectors) in pending.into_iter().zip(vectors) {
+            // Its pieces failed to embed: the result keeps its score.
+            let Some(vectors) = vectors else { continue };
+            let (best_at, best) = vectors
+                .iter()
+                .map(|vec| cosine(query_vec, q_norm, vec))
+                .enumerate()
+                .fold((0, 0.0f32), |kept, (at, sim)| {
+                    if sim > kept.1 {
+                        (at, sim)
+                    } else {
+                        kept
+                    }
+                });
+            let snippet = (p.pieces.len() > 1)
+                .then(|| p.pieces.get(best_at).cloned())
+                .flatten();
+            rescored.push((p.result, best, snippet));
+        }
+
+        for (i, best, snippet) in rescored {
+            let result = &mut results[i];
+            result.score = alpha * best + (1.0 - alpha) * result.score;
+            result
+                .explanation
+                .signals
+                .push(("qtc_best_chunk".to_string(), best));
+            result.explanation.best_chunk = snippet;
+        }
+    }
+
+    /// Keep these vectors for the pieces they were embedded from, so that no
+    /// recall embeds them again. Each list has one vector per piece; a list
+    /// that doesn't, or that holds a number that is not finite, is left out,
+    /// and so is a record that was deleted in the meantime. Returns how many
+    /// records' vectors were kept: none on a read-only handle, or while another
+    /// thread writes.
+    pub fn keep_piece_vectors<'a>(
+        &self,
+        embedded: impl IntoIterator<Item = (&'a UnembeddedPieces, &'a [Vec<f32>])>,
+    ) -> Result<usize> {
+        self.storage
+            .put_piece_vectors(&piece_vector_entries(embedded))
+    }
+
+    /// Keep the vectors that recalls with
+    /// [`keep_vectors`](crate::scoring::RecallConfig::keep_vectors) off have
+    /// made on this handle. Writes nothing when there are none, on a read-only
+    /// handle, and while another thread writes; the vectors are dropped then,
+    /// and a later recall makes them again. Returns how many records' vectors
+    /// were kept.
+    pub fn keep_new_piece_vectors(&self) -> Result<usize> {
+        let new = std::mem::take(&mut *self.new_piece_vectors.lock());
+        let entries: Vec<(RecordId, Vec<u8>)> = new.into_iter().collect();
+        self.storage.put_piece_vectors(&entries)
+    }
+
+    /// Which of the newest `limit` memory records recall would still have to
+    /// embed at query time, newest first: the ones with no vectors kept for
+    /// their pieces as [`QtcConfig::default`](crate::scoring::QtcConfig) cuts
+    /// them. Embed them with [`embed_pieces`](crate::piece_vectors::embed_pieces)
+    /// and hand the vectors to [`Axil::keep_piece_vectors`]. The two are apart
+    /// so that a caller can close the database while the model runs.
+    ///
+    /// Empty without an embedder, or with one that has no
+    /// [`model_identity`](crate::plugin::TextEmbedder::model_identity).
+    pub fn unembedded_pieces(&self, limit: usize) -> Result<Vec<UnembeddedPieces>> {
+        let Some(model) = self.embedder.as_ref().and_then(|e| e.model_identity()) else {
+            return Ok(Vec::new());
+        };
+        let mut records: Vec<Record> = Vec::new();
+        for table in self.storage.tables()? {
+            if !table.starts_with('_') {
+                records.extend(self.storage.list_newest(&table, limit)?);
+            }
+        }
+        records.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        records.truncate(limit);
+
+        let qtc = crate::scoring::QtcConfig::default();
+        let cuts: Vec<UnembeddedPieces> = records
+            .iter()
+            .filter(|record| Self::is_embeddable(record) && !self.has_stored_chunk_vector(record))
+            .filter_map(|record| cut_into_pieces(record, &model, &qtc).map(|(_, cut)| cut))
+            .collect();
+        let ids: Vec<&RecordId> = cuts.iter().map(|cut| &cut.id).collect();
+        let kept = self.storage.piece_vectors(&ids)?;
+        Ok(cuts
+            .into_iter()
+            .zip(kept)
+            .filter(|(cut, kept)| {
+                !kept
+                    .as_ref()
+                    .is_some_and(|bytes| crate::piece_vectors::is_current(bytes, &cut.fingerprint))
+            })
+            .map(|(cut, _)| cut)
+            .collect())
+    }
+
+    /// Whether recall scores the record from chunk vectors stored at insert.
+    fn has_stored_chunk_vector(&self, record: &Record) -> bool {
+        self.vector_index.as_ref().is_some_and(|vi| {
+            recall_chunk_ids(record)
+                .iter()
+                .any(|chunk| matches!(vi.get_vector(chunk), Ok(Some(_))))
+        })
+    }
+
+    /// The stored text of a recall unit.
+    fn recall_unit_text(&self, unit: &RecordId) -> Option<String> {
+        let unit = self.storage.get(unit).ok()??;
+        unit.data.get("content")?.as_str().map(str::to_string)
     }
 
     /// If the source record has index-time chunks registered, pull each
     /// chunk's stored vector from the vector index and return the max
-    /// cosine against the query. Returns `None` when:
+    /// cosine against the query, with the chunk that scored it. Returns
+    /// `None` when:
     /// - the record has no registered chunks (short content → no chunking)
     /// - the vector index is missing or doesn't implement `get_vector`
     /// - every chunk vector lookup fails
@@ -6937,31 +8714,24 @@ impl Axil {
         source_record: &Record,
         query_vec: &[f32],
         query_norm: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, RecordId)> {
         let chunk_ids = recall_chunk_ids(source_record);
         if chunk_ids.is_empty() {
             return None;
         }
         let vi = self.vector_index.as_ref()?;
 
-        let mut best: f32 = f32::NEG_INFINITY;
-        let mut any_hit = false;
-        for chunk_id in &chunk_ids {
-            let Ok(Some(chunk_vec)) = vi.get_vector(chunk_id) else {
+        let mut best: Option<(f32, RecordId)> = None;
+        for chunk_id in chunk_ids {
+            let Ok(Some(chunk_vec)) = vi.get_vector(&chunk_id) else {
                 continue;
             };
-            any_hit = true;
             let sim = cosine(query_vec, query_norm, &chunk_vec);
-            if sim > best {
-                best = sim;
+            if sim.is_finite() && best.as_ref().is_none_or(|(kept, _)| sim > *kept) {
+                best = Some((sim, chunk_id));
             }
         }
-
-        if any_hit && best.is_finite() {
-            Some(best)
-        } else {
-            None
-        }
+        best
     }
 
     fn resolve_recall_candidate(
@@ -6982,6 +8752,72 @@ impl Axil {
             return Ok(None);
         };
         Ok(Some((source_id, source_record)))
+    }
+
+    /// Ids of the `_entities` rows the query names, found through the entity
+    /// key index. Empty when the query names none, or when the index cannot
+    /// answer (not built, or left stale by another writer): recall then has
+    /// no evidence for graph proximity and leaves it out.
+    fn query_entity_ids(&self, query: &str) -> std::collections::HashSet<String> {
+        let entities = crate::entity::extract_entities(query);
+        if entities.is_empty() {
+            return std::collections::HashSet::new();
+        }
+        let keys: Vec<String> = entities
+            .iter()
+            .map(|e| entity_canonical_id(e, None))
+            .collect();
+        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        match self.storage.lookup_entity_keys(&key_refs) {
+            Ok(crate::storage::EntityKeyLookup::Found(found)) => {
+                found.into_values().map(|id| id.to_string()).collect()
+            }
+            _ => std::collections::HashSet::new(),
+        }
+    }
+
+    /// Recall's vector candidates: the `want` nearest hits in the default
+    /// vector index that are not code-index rows, each resolved as
+    /// [`Axil::resolve_recall_candidate`] does, in rank order. A hit whose
+    /// record is gone resolves to `None` and keeps its rank, as before.
+    ///
+    /// Code-search embeds code proxies and file / module / project summaries
+    /// into the same index, and memory recall must not rank them: on the
+    /// dogfood eval (snap-prefix, 2026-10-14), restoring the code-index
+    /// vectors a dead `.vec` had left out took memory recall's hit@1 from 0.68
+    /// to 0.58 while recall still ranked them
+    /// (`benchmarks/results/dogfood-recall-2026-10-14-recall-skips-code-vectors-before.json`
+    /// against `…-before-embedded.json`). Skipping them after
+    /// the search would shrink the pool instead, so the search widens until
+    /// `want` hits remain or the index runs out.
+    fn recall_vector_hits(
+        &self,
+        vi: &dyn VectorIndex,
+        query: &[f32],
+        want: usize,
+    ) -> Result<Vec<(Option<(RecordId, Record)>, f32)>> {
+        let mut fetch = want;
+        loop {
+            let hits = vi.search(query, fetch)?;
+            let exhausted = hits.len() < fetch;
+            let mut kept = Vec::with_capacity(want);
+            for (id, score) in hits {
+                let resolved = self.resolve_recall_candidate(&id)?;
+                if let Some((_, ref record)) = resolved {
+                    if record.table.starts_with(CODE_INDEX_TABLE_PREFIX) {
+                        continue;
+                    }
+                }
+                kept.push((resolved, score));
+                if kept.len() == want {
+                    return Ok(kept);
+                }
+            }
+            if exhausted || fetch == usize::MAX {
+                return Ok(kept);
+            }
+            fetch = fetch.saturating_mul(4);
+        }
     }
 }
 
@@ -7031,6 +8867,79 @@ pub(crate) fn entity_canonical_id(
 }
 
 #[cfg(test)]
+mod database_file_name_tests {
+    use super::is_database_file_name;
+
+    #[test]
+    fn the_database_and_everything_derived_from_its_path() {
+        for name in [
+            "memory.axil",
+            "memory.axil.vec",
+            "memory.axil.graph",
+            "memory.axil.ts",
+            "memory.axil.fts",
+            "memory.axil.fts.old",
+            "memory.axil.vec.code",
+            "memory.axil.mmap",
+            "memory.axil.branch-lock",
+            "memory.axil.snapshots",
+            "memory.axil.prefetch-cache",
+            "memory.axil.vec-rebuild",
+            "memory.axil.reembed-lock",
+            "memory.axil.reembed-bak",
+            "memory.axil.branch.try-1",
+            "memory.axil.branch.try-1.ts",
+            "memory.axil.branch.try-1.vec.code",
+            "memory.axil.branch.try-1.staging-4242-1f3a0",
+            "memory.axil.branch.try-1.staging-4242-1f3a0.fts",
+        ] {
+            assert!(is_database_file_name("memory.axil", name), "{name}");
+        }
+    }
+
+    #[test]
+    fn not_a_source_file_that_shares_the_name() {
+        for name in [
+            "memory.axil.helpers.ts",
+            "memory.axil.vec.helpers.ts",
+            "memory.axil.branch.try-1.helpers.ts",
+            "memory.axil.branch.try-1.staging-4242.helpers.ts",
+            "memory.axil.branch.has.dot",
+            "memory.axilx.ts",
+            "memory.ax",
+            "other.axil.ts",
+        ] {
+            assert!(!is_database_file_name("memory.axil", name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod project_dir_tests {
+    use super::project_dir_of;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_a_database_in_a_dot_axil_directory_has_a_project() {
+        assert_eq!(
+            project_dir_of(Path::new("/work/app/.axil/memory.axil")),
+            Some(PathBuf::from("/work/app"))
+        );
+        assert_eq!(
+            project_dir_of(Path::new(".axil/memory.axil")),
+            Some(PathBuf::from("."))
+        );
+        for path in [
+            "/home/me/memory.axil",
+            "memory.axil",
+            "/work/app/axil/memory.axil",
+        ] {
+            assert_eq!(project_dir_of(Path::new(path)), None, "{path}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -7040,6 +8949,211 @@ mod tests {
         let path = dir.path().join("test.axil");
         let db = Axil::open(&path).build().unwrap();
         (db, dir)
+    }
+
+    /// The text each embedding writer embeds, spelled out, so a change to a
+    /// table's entry in `EMBEDDED_TABLES` that its writer would not make
+    /// fails here.
+    #[test]
+    fn rows_are_embedded_from_the_text_their_writers_embed() {
+        let text = |table: &str, data: Value| Axil::embedding_text(&Record::new(table, data));
+        assert_eq!(
+            text(
+                "_cache_entries",
+                json!({"question": "how do I rebuild", "answer": "reembed", "hit_count": 0})
+            )
+            .as_deref(),
+            Some("how do I rebuild")
+        );
+        assert_eq!(
+            text("_preferences", json!({"key": "editor", "value": "vim"})).as_deref(),
+            Some("editor: vim")
+        );
+        assert_eq!(
+            text(
+                "_procedures",
+                json!({"pattern_name": "release", "description": "tag and publish"})
+            )
+            .as_deref(),
+            Some("release: tag and publish")
+        );
+        assert_eq!(
+            text("_entities", json!({"entity": "redb", "fact": "embedded"})).as_deref(),
+            Some("redb: embedded")
+        );
+        // The rows entity extraction writes carry no fact, and get no vector.
+        assert_eq!(text("_entities", json!({"canonical_id": "k"})), None);
+        assert_eq!(
+            text("_sessions", json!({"summary": "fixed the timeout"})).as_deref(),
+            Some("fixed the timeout")
+        );
+        assert_eq!(text("_working", json!({"summary": "scratch"})), None);
+        // Memory records are embedded from their searchable text.
+        assert_eq!(
+            text("decisions", json!({"summary": "use redb everywhere"})).as_deref(),
+            Some("use redb everywhere")
+        );
+        // Reconciliation covers only the tables it covered before.
+        let reconciled = |table: &str, data: Value| {
+            Axil::embedded_internal_text(&Record::new(table, data)).is_some()
+        };
+        assert!(reconciled("_dep_docs", json!({"content": "docs"})));
+        assert!(!reconciled(
+            "_preferences",
+            json!({"key": "k", "value": "v"})
+        ));
+    }
+
+    /// Entity resolution must see what an older binary (one that does not
+    /// maintain the `_entities` key index) wrote: resolving against a stale
+    /// index would duplicate an entity it added, or link to one it deleted.
+    #[test]
+    fn entity_resolution_sees_an_older_writers_entities() {
+        use crate::storage::EntityKeyIndexStatus;
+        let (db, _dir) = temp_db();
+        let entities = crate::entity::extract_entities("The `kafka_broker` carries AuditEvents");
+        let key = entity_canonical_id(&entities[0], None);
+        assert_eq!(
+            db.storage.entity_key_index_status().unwrap(),
+            EntityKeyIndexStatus::Absent,
+            "opening does not build the index"
+        );
+        assert!(db.known_entities_for(&entities, None).unwrap().is_empty());
+        assert!(
+            db.storage.entity_key_index_ready().unwrap(),
+            "the first resolution builds it"
+        );
+
+        let added = Record::new("_entities", json!({ "canonical_id": key }));
+        db.storage.older_writer_insert(&added);
+        let known = db.known_entities_for(&entities, None).unwrap();
+        assert_eq!(known.get(&key), Some(&added.id), "no duplicate");
+        assert!(db.storage.entity_key_index_ready().unwrap(), "rebuilt");
+
+        db.storage.older_writer_delete(&added.id);
+        let known = db.known_entities_for(&entities, None).unwrap();
+        assert_eq!(known.get(&key), None, "no link to a deleted entity");
+
+        let kept = db
+            .storage
+            .insert(&Record::new("_entities", json!({ "canonical_id": key })))
+            .unwrap();
+        db.storage
+            .older_writer_update(&kept, json!({ "canonical_id": "renamed" }));
+        let known = db.known_entities_for(&entities, None).unwrap();
+        assert_eq!(known.get(&key), None, "the row no longer carries the key");
+    }
+
+    /// An in-place key rewrite by an older binary leaves the `_entities` list
+    /// alone, so only a full check sees it; diagnostics report it and a heal
+    /// rebuilds the index.
+    #[test]
+    fn heal_rebuilds_an_entity_key_index_an_older_writer_left_behind() {
+        let (db, _dir) = temp_db();
+        let id = db
+            .storage
+            .insert(&Record::new("_entities", json!({"canonical_id": "kafka"})))
+            .unwrap();
+        db.storage.ensure_entity_key_index().unwrap();
+        assert!(!db
+            .detect_problems()
+            .iter()
+            .any(|p| p.detector == "entity_key_index_drift"));
+
+        db.storage
+            .older_writer_update(&id, json!({"canonical_id": "rabbitmq"}));
+        let problem = db
+            .detect_problems()
+            .into_iter()
+            .find(|p| p.detector == "entity_key_index_drift")
+            .expect("drift is reported");
+        assert!(problem.auto_fixable);
+        let recommended = db.report().unwrap().recommendations;
+        assert!(
+            recommended
+                .iter()
+                .any(|r| r.action == problem.recommendation && r.command == "axil heal --reindex"),
+            "health-report points at the repair: {recommended:?}"
+        );
+
+        let report = db
+            .heal_all(&crate::config::HealingConfig::default(), false)
+            .unwrap();
+        assert!(report
+            .actions
+            .iter()
+            .any(|a| a.action == "entity_key_index_rebuild"));
+        assert!(!db
+            .detect_problems()
+            .iter()
+            .any(|p| p.detector == "entity_key_index_drift"));
+        let found = db
+            .storage
+            .lookup_entity_keys(&["rabbitmq"])
+            .unwrap()
+            .into_found()
+            .unwrap();
+        assert_eq!(found["rabbitmq"], id);
+    }
+
+    /// Doctor reports where the `_entities` key index stands from its marker
+    /// alone, and `detect` names the row a failed build stopped on, since
+    /// nothing else would tell the user why auto-linking went back to
+    /// scanning.
+    #[test]
+    fn doctor_and_detect_report_the_entity_key_index() {
+        let (db, _dir) = temp_db();
+        let check = |db: &Axil| {
+            db.doctor()
+                .unwrap()
+                .checks
+                .into_iter()
+                .find(|c| c.name == "entity_key_index")
+                .expect("an entity_key_index check")
+        };
+        assert_eq!(check(&db).status, Severity::Ok, "absent is not a problem");
+
+        let good = db
+            .storage
+            .insert(&Record::new("_entities", json!({"canonical_id": "kafka"})))
+            .unwrap();
+        db.storage.ensure_entity_key_index().unwrap();
+        assert_eq!(check(&db).status, Severity::Ok);
+
+        let bad = Record::new("_entities", json!({"canonical_id": "broken"}));
+        db.storage.older_writer_insert(&bad);
+        let stale = check(&db);
+        assert_eq!(stale.status, Severity::Warning);
+        assert_eq!(stale.fix.as_deref(), Some("axil heal --reindex"));
+
+        db.storage.older_writer_put_raw(&bad.id, b"not a record");
+        assert!(db.repair_entity_key_index().is_err());
+        let failed = check(&db);
+        assert_eq!(failed.status, Severity::Warning);
+        assert!(failed.detail.contains(bad.id.as_str()), "{}", failed.detail);
+        let problem = db
+            .detect_problems()
+            .into_iter()
+            .find(|p| p.detector == "entity_key_index_build_failed")
+            .expect("the failed build is reported");
+        assert!(problem.message.contains(bad.id.as_str()));
+        assert!(!problem.auto_fixable, "nothing here can repair the row");
+        assert!(!db
+            .detect_problems()
+            .iter()
+            .any(|p| p.detector == "entity_key_index_drift"));
+
+        // Once the bad row is gone the build is retried and succeeds.
+        db.storage.older_writer_delete_raw(&bad.id);
+        assert!(db.storage.ensure_entity_key_index().unwrap());
+        assert_eq!(check(&db).status, Severity::Ok);
+        let found = db
+            .storage
+            .lookup_entity_keys(&["kafka"])
+            .unwrap()
+            .into_found()
+            .unwrap();
+        assert_eq!(found["kafka"], good);
     }
 
     #[test]
@@ -7101,6 +9215,31 @@ mod tests {
         assert!(!is_expired_record(&fresh, &now));
     }
 
+    #[test]
+    fn dead_records_are_counted_in_all_schema_spellings_without_reading_the_rest() {
+        let (db, _dir) = temp_db();
+        let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let bodies = [
+            (json!({ "summary": "current" }), None),
+            // Only talks about it.
+            (json!({ "summary": "sets valid_until, superseded" }), None),
+            (json!({ "valid_until": past }), None),
+            (json!({ "_meta": { "valid_until": past } }), None),
+            (json!({}), Some(json!({ "valid_until": past }))),
+            (json!({ "_superseded": true }), None),
+            (json!({ "_meta": { "superseded": true } }), None),
+            (json!({}), Some(json!({ "superseded": true }))),
+        ];
+        for (data, metadata) in bodies {
+            let mut record = Record::new("notes", data);
+            record.metadata = metadata;
+            db.storage.insert(&record).unwrap();
+        }
+        assert_eq!(db.count_dead_records(), (3, 3));
+        let decoded = db.storage.scan_records_with_key(&["valid_until", "superseded"]);
+        assert_eq!(decoded.unwrap().len(), 7);
+    }
+
     /// Minimal vector index stub for doctor-problem tests.
     struct StubVectorIndex {
         skips: usize,
@@ -7137,6 +9276,84 @@ mod tests {
         fn on_record_delete(&self, _id: &RecordId) -> Result<()> {
             Ok(())
         }
+    }
+
+    /// A vector index whose first search is slow, like an HNSW index that
+    /// builds its graph on first use. Counts every search.
+    struct LazyBuildIndex {
+        build: std::time::Duration,
+        searches: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::plugin::VectorIndex for LazyBuildIndex {
+        fn add(&self, _id: RecordId, _vector: &[f32]) -> Result<()> {
+            Ok(())
+        }
+        fn search(&self, _query: &[f32], _top_k: usize) -> Result<Vec<(RecordId, f32)>> {
+            use std::sync::atomic::Ordering;
+            if self.searches.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::thread::sleep(self.build);
+            }
+            Ok(Vec::new())
+        }
+        fn count(&self) -> usize {
+            0
+        }
+        fn dimensions(&self) -> usize {
+            4
+        }
+    }
+
+    impl crate::plugin::Engine for LazyBuildIndex {
+        fn name(&self) -> &str {
+            "lazy-build-vector"
+        }
+        fn capabilities(&self) -> Vec<crate::plugin::Capability> {
+            vec![crate::plugin::Capability::VectorSearch]
+        }
+        fn on_record_insert(&self, _record: &Record) -> Result<()> {
+            Ok(())
+        }
+        fn on_record_delete(&self, _id: &RecordId) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn bench_reports_the_first_vector_search_apart_from_the_timed_ones() {
+        let build = std::time::Duration::from_millis(300);
+        let searches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("bench-warmup.axil"))
+            .with_vector_index(Box::new(LazyBuildIndex {
+                build,
+                searches: searches.clone(),
+            }))
+            .build()
+            .unwrap();
+
+        let report = db.bench().unwrap();
+        let find = |prefix: &str| {
+            report
+                .benchmarks
+                .iter()
+                .find(|b| b.name.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no {prefix} result in {:?}", report.benchmarks))
+        };
+        let warmup = find("vector_index_warmup");
+        let timed = find("vector_search_");
+
+        assert_eq!(warmup.iterations, 1);
+        assert!(warmup.avg_ms >= build.as_secs_f64() * 1000.0, "{warmup:?}");
+        assert_eq!(
+            searches.load(std::sync::atomic::Ordering::SeqCst),
+            1 + timed.iterations,
+            "one warm-up search, then the timed ones"
+        );
+        // Averaged in, the build alone would put every timed search at
+        // build / iterations or more.
+        let build_share_ms = build.as_secs_f64() * 1000.0 / timed.iterations as f64;
+        assert!(timed.avg_ms < build_share_ms, "{timed:?}");
     }
 
     #[test]
@@ -7228,6 +9445,8 @@ mod tests {
                 signals: vec![],
                 summary: String::new(),
                 query_class: None,
+                best_chunk: None,
+                relevance: None,
             },
         }
     }
@@ -7665,6 +9884,188 @@ mod tests {
     }
 
     // ── QTC helpers ────────────────────────────────────────────────────
+
+    fn bag_of_bytes(text: &str) -> Vec<f32> {
+        let mut v = vec![0.0f32; 8];
+        for b in text.bytes() {
+            v[usize::from(b % 8)] += 1.0;
+        }
+        v
+    }
+
+    /// Bag-of-bytes embedder that counts its batch calls.
+    struct CountingEmbedder(std::sync::atomic::AtomicUsize);
+
+    impl crate::plugin::TextEmbedder for CountingEmbedder {
+        fn embed(&self, text: &str) -> Result<Vec<f32>> {
+            Ok(bag_of_bytes(text))
+        }
+
+        fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            texts.iter().map(|t| self.embed(t)).collect()
+        }
+    }
+
+    /// Bag-of-bytes embedder that refuses any text containing "poison", so a
+    /// batch holding one fails as a whole.
+    struct PoisonedEmbedder;
+
+    impl crate::plugin::TextEmbedder for PoisonedEmbedder {
+        fn embed(&self, text: &str) -> Result<Vec<f32>> {
+            if text.contains("poison") {
+                return Err(crate::error::AxilError::InvalidQuery(
+                    "poisoned text".into(),
+                ));
+            }
+            Ok(bag_of_bytes(text))
+        }
+    }
+
+    fn qtc_results(texts: &[&str]) -> Vec<crate::scoring::RecallResult> {
+        texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| crate::scoring::RecallResult {
+                record: Record::new("notes", json!({ "summary": t })),
+                score: 0.1 * i as f32,
+                explanation: crate::scoring::ScoreExplanation {
+                    signals: Vec::new(),
+                    summary: String::new(),
+                    query_class: None,
+                    best_chunk: None,
+                    relevance: None,
+                },
+            })
+            .collect()
+    }
+
+    /// The score query-time chunking gives `before` when its chunks are
+    /// embedded in a call of their own, as they were before batching.
+    fn qtc_score_per_record(
+        before: &crate::scoring::RecallResult,
+        query: &[f32],
+        embedder: &dyn crate::plugin::TextEmbedder,
+        qtc: &crate::scoring::QtcConfig,
+    ) -> f32 {
+        let text = crate::util::searchable_text(&before.record.data);
+        if text.trim().is_empty() {
+            return before.score;
+        }
+        let header = recall_unit_header(&before.record);
+        let chunks: Vec<String> = chunk_by_chars(&text, qtc.chunk_chars, qtc.stride_chars)
+            .iter()
+            .map(|chunk| with_unit_header(&header, chunk))
+            .collect();
+        let refs: Vec<&str> = chunks.iter().map(String::as_str).collect();
+        let Ok(vectors) = embedder.embed_batch(&refs) else {
+            return before.score;
+        };
+        let q_norm = l2_norm(query);
+        let best = vectors
+            .iter()
+            .map(|v| cosine(query, q_norm, v))
+            .fold(0.0f32, f32::max);
+        qtc.alpha * best + (1.0 - qtc.alpha) * before.score
+    }
+
+    #[test]
+    fn query_time_chunks_are_embedded_in_one_call_with_the_same_scores() {
+        // No vector index: every result has to be chunked at query time.
+        let (db, _dir) = temp_db();
+        let qtc = crate::scoring::QtcConfig {
+            top_k: 20,
+            chunk_chars: 40,
+            stride_chars: 30,
+            alpha: 0.7,
+        };
+        let texts = [
+            "short text",
+            "a much longer text that spans several chunks of forty characters each",
+            "",
+            "another record about chunks",
+        ];
+        let embedder = CountingEmbedder(std::sync::atomic::AtomicUsize::new(0));
+        let query = crate::plugin::TextEmbedder::embed(&embedder, "chunk text").unwrap();
+
+        let mut got = qtc_results(&texts);
+        db.apply_query_time_chunks(&mut got, &query, &embedder, &qtc, &Default::default());
+        assert_eq!(embedder.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        for (got, before) in got.iter().zip(qtc_results(&texts)) {
+            let expected = qtc_score_per_record(&before, &query, &embedder, &qtc);
+            assert!(
+                (got.score - expected).abs() < 1e-6,
+                "{:?}: {} vs {expected}",
+                before.record.data,
+                got.score
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_batch_rescores_the_other_results_one_at_a_time() {
+        let (db, _dir) = temp_db();
+        let qtc = crate::scoring::QtcConfig {
+            top_k: 20,
+            chunk_chars: 40,
+            stride_chars: 30,
+            alpha: 0.7,
+        };
+        let texts = [
+            "short text",
+            "a poison record that fails to embed",
+            "a much longer text that spans several chunks of forty characters each",
+            "another record about chunks",
+        ];
+        let query = bag_of_bytes("chunk text");
+
+        let mut got = qtc_results(&texts);
+        db.apply_query_time_chunks(&mut got, &query, &PoisonedEmbedder, &qtc, &Default::default());
+
+        let before = qtc_results(&texts);
+        assert_eq!(
+            got[1].score, before[1].score,
+            "the failed one is not blended"
+        );
+        for i in [0, 2, 3] {
+            let expected = qtc_score_per_record(&before[i], &query, &PoisonedEmbedder, &qtc);
+            assert_ne!(expected, before[i].score);
+            assert!(
+                (got[i].score - expected).abs() < 1e-6,
+                "{}: {} vs {expected}",
+                texts[i],
+                got[i].score
+            );
+        }
+    }
+
+    #[test]
+    fn a_unit_header_says_what_the_record_is_and_when() {
+        let mut record = Record::new(
+            "decisions",
+            json!({
+                "summary": "x",
+                "files": ["src/db.rs", "src/util.rs"],
+                "entities": ["Axil", "QTC"],
+            }),
+        );
+        record.created_at = chrono::DateTime::parse_from_rfc3339("2026-03-12T09:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            recall_unit_header(&record),
+            "decisions, 2026-03-12; files: src/db.rs, src/util.rs; entities: Axil, QTC"
+        );
+        record.data["event_time"] = json!("2025-12-01");
+        record.data["files"] = json!(null);
+        record.data["file"] = json!("README.md");
+        assert_eq!(
+            recall_unit_header(&record),
+            "decisions, 2025-12-01; files: README.md; entities: Axil, QTC"
+        );
+        assert_eq!(with_unit_header("h", "piece"), "h\npiece");
+    }
 
     #[test]
     fn chunk_by_chars_short_text_single_chunk() {

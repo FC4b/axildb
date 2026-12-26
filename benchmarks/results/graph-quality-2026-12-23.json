@@ -1,0 +1,1068 @@
+{
+  "what": "What the SCIP-derived code graph of this repo holds: what `calls` edges point at, how many nodes are really document-local symbols, and the bytes stored.",
+  "date": "2026-12-23",
+  "machine": "Windows 11 Pro, 16 logical CPUs",
+  "command": "cargo run --release -p axil-scip --example graph_quality -- --fresh index-rust.scip index-python-clients-python-e45ffb.scip   (and: -- --db .axil/memory.axil)",
+  "inputs": {
+    "index-rust.scip": {
+      "bytes": 29009571,
+      "sha256": "ceb9ce64804bcdbc4795ec4a341c26910d5956dc6786b15367ac563d99da3906",
+      "indexer": "rust-analyzer 1.95.0 (59807616 2026-04-14)"
+    },
+    "index-python-clients-python-e45ffb.scip": {
+      "bytes": 87136,
+      "sha256": "7fe11bb210bc895eb4f30461f6ca9e643a6b7444a82d0fa6b7726cc47ce1a95d",
+      "indexer": "scip-python 0.6.6"
+    },
+    "note": "Made by `axil scip refresh` in this repo at 06ef7d0. Not committed (29 MB); a refresh at another commit gives slightly different counts."
+  },
+  "notes": [
+    "`fresh_ingest` ingests both inputs into an empty database, once per version of the ingest, always measured with the same version of the probe. `existing_db` is this repo's own database, which many earlier ingests also wrote to; it changes with use, and its graph file has no adjacency tables (axil 2.3.1 wrote it).",
+    "`project` means the index defines the symbol; `external` means it does not.",
+    "`if_calls_meant_calls` applies the rule of the third version to whatever `calls` edges there are.",
+    "`seconds` is one run of three at once on a machine doing other work; indicative only."
+  ],
+  "fresh_ingest": {
+    "1_every_reference_is_a_call": {
+      "commit": "06ef7d0",
+      "result": {
+        "graph": {
+          "calls": {
+            "by_target_kind": {
+              "function": {
+                "edges": 52779,
+                "percent": 35.7
+              },
+              "local": {
+                "edges": 35190,
+                "percent": 23.8
+              },
+              "macro": {
+                "edges": 6337,
+                "percent": 4.3
+              },
+              "meta": {
+                "edges": 5005,
+                "percent": 3.4
+              },
+              "namespace": {
+                "edges": 7089,
+                "percent": 4.8
+              },
+              "parameter": {
+                "edges": 93,
+                "percent": 0.1
+              },
+              "term": {
+                "edges": 12899,
+                "percent": 8.7
+              },
+              "type": {
+                "edges": 27842,
+                "percent": 18.9
+              },
+              "type_parameter": {
+                "edges": 407,
+                "percent": 0.3
+              }
+            },
+            "by_target_scope": {
+              "external": {
+                "edges": 69410,
+                "percent": 47.0
+              },
+              "project": {
+                "edges": 78231,
+                "percent": 53.0
+              }
+            },
+            "credited_to_a_local": {
+              "edges": 836,
+              "percent": 0.6
+            },
+            "if_calls_meant_calls": {
+              "calls": {
+                "edges": 59116,
+                "percent": 40.0
+              },
+              "dropped": {
+                "edges": 63565,
+                "percent": 43.1
+              },
+              "references": {
+                "edges": 24960,
+                "percent": 16.9
+              }
+            },
+            "to_project_function_or_macro": {
+              "edges": 15454,
+              "percent": 10.5
+            },
+            "total": 147641
+          },
+          "edges": 196699,
+          "edges_by_type": {
+            "calls": 147641,
+            "defined_in": 49057,
+            "implements": 1
+          },
+          "entities": 18558,
+          "hubs": [
+            {
+              "degree": 6329,
+              "node": "_idx_files: crates\\adapters\\axil-cli\\src\\main.rs"
+            },
+            {
+              "degree": 4044,
+              "node": "rust-analyzer cargo axildb 2.3.1 dispatch_command()."
+            },
+            {
+              "degree": 2838,
+              "node": "_idx_files: crates\\axil-core\\src\\db.rs"
+            },
+            {
+              "degree": 2408,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/builtin/test:"
+            },
+            {
+              "degree": 1959,
+              "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc string/String#"
+            },
+            {
+              "degree": 1819,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core result/impl#[`Result<T, E>`]unwrap()."
+            },
+            {
+              "degree": 1817,
+              "node": "_idx_files: crates\\adapters\\axil-cli\\src\\hook_brain.rs"
+            },
+            {
+              "degree": 1614,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core option/Option#Some#"
+            },
+            {
+              "degree": 1592,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/assert_eq!"
+            },
+            {
+              "degree": 1585,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/builtin/assert!"
+            }
+          ],
+          "local_aliases": 14886,
+          "local_entities": 4962,
+          "local_nodes_called": {
+            "edges_to_shared": 32598,
+            "most_files_sharing_one": 220,
+            "nodes": 4818,
+            "shared_by_several_files": 2226
+          }
+        },
+        "ingests": [
+          {
+            "input": "index-rust.scip",
+            "input_bytes": 29009571,
+            "report": {
+              "applied": true,
+              "calls_edges": 261015,
+              "defined_in_edges": 48869,
+              "document_count": 269,
+              "entities_created": 18381,
+              "implements_edges": 0,
+              "imports_edges": 0,
+              "indexer_name": "rust-analyzer",
+              "indexer_version": "1.95.0 (59807616 2026-04-14)",
+              "provisional_ambiguous": 0,
+              "provisional_upgraded": 0,
+              "references_edges": 0,
+              "symbol_count": 16421,
+              "type_of_edges": 0
+            },
+            "seconds": 25.4
+          },
+          {
+            "input": "index-python-clients-python-e45ffb.scip",
+            "input_bytes": 87136,
+            "report": {
+              "applied": true,
+              "calls_edges": 598,
+              "defined_in_edges": 196,
+              "document_count": 3,
+              "entities_created": 177,
+              "implements_edges": 1,
+              "imports_edges": 0,
+              "indexer_name": "scip-python",
+              "indexer_version": "0.6.6",
+              "provisional_ambiguous": 0,
+              "provisional_upgraded": 0,
+              "references_edges": 0,
+              "symbol_count": 273,
+              "type_of_edges": 0
+            },
+            "seconds": 1.5
+          }
+        ],
+        "mode": "fresh",
+        "storage": {
+          "file_mb": 257.0,
+          "live_mb": 73.3,
+          "tables": {
+            "adj_in": {
+              "fragmented_mb": 13.0,
+              "live_mb": 12.4
+            },
+            "adj_out": {
+              "fragmented_mb": 10.3,
+              "live_mb": 12.4
+            },
+            "edges": {
+              "fragmented_mb": 42.7,
+              "live_mb": 48.4
+            },
+            "graph_meta": {
+              "fragmented_mb": 0.0,
+              "live_mb": 0.0
+            }
+          }
+        }
+      }
+    },
+    "2_local_symbols_left_out": {
+      "commit": "bf960e6",
+      "result": {
+        "graph": {
+          "calls": {
+            "by_target_kind": {
+              "function": {
+                "edges": 52779,
+                "percent": 46.9
+              },
+              "macro": {
+                "edges": 6337,
+                "percent": 5.6
+              },
+              "meta": {
+                "edges": 5005,
+                "percent": 4.5
+              },
+              "namespace": {
+                "edges": 7087,
+                "percent": 6.3
+              },
+              "parameter": {
+                "edges": 93,
+                "percent": 0.1
+              },
+              "term": {
+                "edges": 12878,
+                "percent": 11.5
+              },
+              "type": {
+                "edges": 27836,
+                "percent": 24.8
+              },
+              "type_parameter": {
+                "edges": 407,
+                "percent": 0.4
+              }
+            },
+            "by_target_scope": {
+              "external": {
+                "edges": 69402,
+                "percent": 61.7
+              },
+              "project": {
+                "edges": 43020,
+                "percent": 38.3
+              }
+            },
+            "credited_to_a_local": {
+              "edges": 0,
+              "percent": 0.0
+            },
+            "if_calls_meant_calls": {
+              "calls": {
+                "edges": 59116,
+                "percent": 52.6
+              },
+              "dropped": {
+                "edges": 28367,
+                "percent": 25.2
+              },
+              "references": {
+                "edges": 24939,
+                "percent": 22.2
+              }
+            },
+            "to_project_function_or_macro": {
+              "edges": 15454,
+              "percent": 13.7
+            },
+            "total": 112422
+          },
+          "edges": 123875,
+          "edges_by_type": {
+            "calls": 112422,
+            "defined_in": 11452,
+            "implements": 1
+          },
+          "entities": 13596,
+          "hubs": [
+            {
+              "degree": 2408,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/builtin/test:"
+            },
+            {
+              "degree": 2149,
+              "node": "rust-analyzer cargo axildb 2.3.1 dispatch_command()."
+            },
+            {
+              "degree": 1959,
+              "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc string/String#"
+            },
+            {
+              "degree": 1819,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core result/impl#[`Result<T, E>`]unwrap()."
+            },
+            {
+              "degree": 1614,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core option/Option#Some#"
+            },
+            {
+              "degree": 1592,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/assert_eq!"
+            },
+            {
+              "degree": 1585,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/builtin/assert!"
+            },
+            {
+              "degree": 1566,
+              "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc vec/Vec#"
+            },
+            {
+              "degree": 1367,
+              "node": "_idx_files: crates\\adapters\\axil-cli\\src\\main.rs"
+            },
+            {
+              "degree": 1296,
+              "node": "rust-analyzer cargo axil-core 3.0.0 crate/"
+            }
+          ],
+          "local_aliases": 0,
+          "local_entities": 0,
+          "local_nodes_called": {
+            "edges_to_shared": 0,
+            "most_files_sharing_one": 0,
+            "nodes": 0,
+            "shared_by_several_files": 0
+          }
+        },
+        "ingests": [
+          {
+            "input": "index-rust.scip",
+            "input_bytes": 29009571,
+            "report": {
+              "applied": true,
+              "calls_edges": 194428,
+              "defined_in_edges": 11333,
+              "document_count": 269,
+              "entities_created": 13419,
+              "implements_edges": 0,
+              "imports_edges": 0,
+              "indexer_name": "rust-analyzer",
+              "indexer_version": "1.95.0 (59807616 2026-04-14)",
+              "provisional_ambiguous": 0,
+              "provisional_upgraded": 0,
+              "references_edges": 0,
+              "symbol_count": 11459,
+              "type_of_edges": 0
+            },
+            "seconds": 16.3
+          },
+          {
+            "input": "index-python-clients-python-e45ffb.scip",
+            "input_bytes": 87136,
+            "report": {
+              "applied": true,
+              "calls_edges": 385,
+              "defined_in_edges": 127,
+              "document_count": 3,
+              "entities_created": 177,
+              "implements_edges": 1,
+              "imports_edges": 0,
+              "indexer_name": "scip-python",
+              "indexer_version": "0.6.6",
+              "provisional_ambiguous": 0,
+              "provisional_upgraded": 0,
+              "references_edges": 0,
+              "symbol_count": 174,
+              "type_of_edges": 0
+            },
+            "seconds": 1.0
+          }
+        ],
+        "mode": "fresh",
+        "storage": {
+          "file_mb": 128.5,
+          "live_mb": 45.9,
+          "tables": {
+            "adj_in": {
+              "fragmented_mb": 7.7,
+              "live_mb": 7.7
+            },
+            "adj_out": {
+              "fragmented_mb": 5.6,
+              "live_mb": 7.7
+            },
+            "edges": {
+              "fragmented_mb": 27.0,
+              "live_mb": 30.5
+            },
+            "graph_meta": {
+              "fragmented_mb": 0.0,
+              "live_mb": 0.0
+            }
+          }
+        }
+      }
+    },
+    "3_calls_only_for_calls": {
+      "commit": "e2be68d",
+      "result": {
+        "graph": {
+          "calls": {
+            "by_target_kind": {
+              "function": {
+                "edges": 52779,
+                "percent": 89.3
+              },
+              "macro": {
+                "edges": 6337,
+                "percent": 10.7
+              }
+            },
+            "by_target_scope": {
+              "external": {
+                "edges": 43662,
+                "percent": 73.9
+              },
+              "project": {
+                "edges": 15454,
+                "percent": 26.1
+              }
+            },
+            "credited_to_a_local": {
+              "edges": 0,
+              "percent": 0.0
+            },
+            "if_calls_meant_calls": {
+              "calls": {
+                "edges": 59116,
+                "percent": 100.0
+              }
+            },
+            "to_project_function_or_macro": {
+              "edges": 15454,
+              "percent": 26.1
+            },
+            "total": 59116
+          },
+          "edges": 95563,
+          "edges_by_type": {
+            "calls": 59116,
+            "defined_in": 11452,
+            "implements": 1,
+            "references": 24994
+          },
+          "entities": 13049,
+          "hubs": [
+            {
+              "degree": 2020,
+              "node": "rust-analyzer cargo axildb 2.3.1 dispatch_command()."
+            },
+            {
+              "degree": 1819,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core result/impl#[`Result<T, E>`]unwrap()."
+            },
+            {
+              "degree": 1592,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/assert_eq!"
+            },
+            {
+              "degree": 1585,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/builtin/assert!"
+            },
+            {
+              "degree": 1367,
+              "node": "_idx_files: crates\\adapters\\axil-cli\\src\\main.rs"
+            },
+            {
+              "degree": 1169,
+              "node": "rust-analyzer cargo serde_json 1.0.151 macros/json!"
+            },
+            {
+              "degree": 1041,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core ops/bit/impl#[bool][Not]not()."
+            },
+            {
+              "degree": 1020,
+              "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc string/impl#[T][ToString]to_string()."
+            },
+            {
+              "degree": 894,
+              "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core slice/impl#[`[T]`]iter()."
+            },
+            {
+              "degree": 824,
+              "node": "rust-analyzer cargo axil-core 3.0.0 error/Result#"
+            }
+          ],
+          "local_aliases": 0,
+          "local_entities": 0,
+          "local_nodes_called": {
+            "edges_to_shared": 0,
+            "most_files_sharing_one": 0,
+            "nodes": 0,
+            "shared_by_several_files": 0
+          }
+        },
+        "ingests": [
+          {
+            "input": "index-rust.scip",
+            "input_bytes": 29009571,
+            "report": {
+              "applied": true,
+              "calls_edges": 112198,
+              "defined_in_edges": 11333,
+              "document_count": 269,
+              "entities_created": 12906,
+              "implements_edges": 0,
+              "imports_edges": 0,
+              "indexer_name": "rust-analyzer",
+              "indexer_version": "1.95.0 (59807616 2026-04-14)",
+              "provisional_ambiguous": 0,
+              "provisional_upgraded": 0,
+              "references_edges": 37317,
+              "skipped_references": 111737,
+              "symbol_count": 11459,
+              "type_of_edges": 0
+            },
+            "seconds": 9.3
+          },
+          {
+            "input": "index-python-clients-python-e45ffb.scip",
+            "input_bytes": 87136,
+            "report": {
+              "applied": true,
+              "calls_edges": 37,
+              "defined_in_edges": 127,
+              "document_count": 3,
+              "entities_created": 143,
+              "implements_edges": 1,
+              "imports_edges": 0,
+              "indexer_name": "scip-python",
+              "indexer_version": "0.6.6",
+              "provisional_ambiguous": 0,
+              "provisional_upgraded": 0,
+              "references_edges": 24,
+              "skipped_references": 537,
+              "symbol_count": 174,
+              "type_of_edges": 0
+            },
+            "seconds": 1.1
+          }
+        ],
+        "mode": "fresh",
+        "storage": {
+          "file_mb": 128.5,
+          "live_mb": 35.8,
+          "tables": {
+            "adj_in": {
+              "fragmented_mb": 5.9,
+              "live_mb": 6.1
+            },
+            "adj_out": {
+              "fragmented_mb": 4.6,
+              "live_mb": 6.1
+            },
+            "edges": {
+              "fragmented_mb": 20.4,
+              "live_mb": 23.6
+            },
+            "graph_meta": {
+              "fragmented_mb": 0.0,
+              "live_mb": 0.0
+            }
+          }
+        }
+      }
+    }
+  },
+  "existing_db": {
+    "graph": {
+      "calls": {
+        "by_target_kind": {
+          "function": {
+            "edges": 92547,
+            "percent": 32.2
+          },
+          "local": {
+            "edges": 84870,
+            "percent": 29.5
+          },
+          "macro": {
+            "edges": 10296,
+            "percent": 3.6
+          },
+          "meta": {
+            "edges": 8983,
+            "percent": 3.1
+          },
+          "namespace": {
+            "edges": 12774,
+            "percent": 4.4
+          },
+          "parameter": {
+            "edges": 94,
+            "percent": 0.0
+          },
+          "term": {
+            "edges": 26938,
+            "percent": 9.4
+          },
+          "type": {
+            "edges": 50373,
+            "percent": 17.5
+          },
+          "type_parameter": {
+            "edges": 887,
+            "percent": 0.3
+          }
+        },
+        "by_target_scope": {
+          "external": {
+            "edges": 158391,
+            "percent": 55.0
+          },
+          "project": {
+            "edges": 129371,
+            "percent": 45.0
+          }
+        },
+        "credited_to_a_local": {
+          "edges": 3274,
+          "percent": 1.1
+        },
+        "if_calls_meant_calls": {
+          "calls": {
+            "edges": 102843,
+            "percent": 35.7
+          },
+          "dropped": {
+            "edges": 158617,
+            "percent": 55.1
+          },
+          "references": {
+            "edges": 26302,
+            "percent": 9.1
+          }
+        },
+        "to_project_function_or_macro": {
+          "edges": 15564,
+          "percent": 5.4
+        },
+        "total": 287762
+      },
+      "edges": 347616,
+      "edges_by_type": {
+        "calls": 287762,
+        "contains": 395,
+        "defined_in": 49090,
+        "implements": 1,
+        "mentions": 2356,
+        "related_to": 1,
+        "same_file": 8008,
+        "session_checkpoint_for": 3
+      },
+      "entities": 35231,
+      "hubs": [
+        {
+          "degree": 6330,
+          "node": "_idx_files: crates\\adapters\\axil-cli\\src\\main.rs"
+        },
+        {
+          "degree": 5121,
+          "node": "rust-analyzer cargo axil-cli 0.7.11 crate/"
+        },
+        {
+          "degree": 4341,
+          "node": "rust-analyzer cargo axildb 2.3.1 dispatch_command()."
+        },
+        {
+          "degree": 3767,
+          "node": "rust-analyzer cargo axildb 2.1.2 run()."
+        },
+        {
+          "degree": 3682,
+          "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/builtin/test:"
+        },
+        {
+          "degree": 3477,
+          "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc string/String#"
+        },
+        {
+          "degree": 2840,
+          "node": "_idx_files: crates\\axil-core\\src\\db.rs"
+        },
+        {
+          "degree": 2669,
+          "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core option/Option#Some#"
+        },
+        {
+          "degree": 2634,
+          "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc vec/Vec#"
+        },
+        {
+          "degree": 2618,
+          "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core result/impl#[`Result<T, E>`]unwrap()."
+        }
+      ],
+      "local_aliases": 14886,
+      "local_entities": 4962,
+      "local_nodes_called": {
+        "edges_to_shared": 77303,
+        "most_files_sharing_one": 220,
+        "nodes": 4955,
+        "shared_by_several_files": 2320
+      }
+    },
+    "mode": "db",
+    "storage": {
+      "file_mb": 230.2,
+      "live_mb": 85.1,
+      "tables": {
+        "edges": {
+          "fragmented_mb": 52.6,
+          "live_mb": 85.1
+        }
+      }
+    }
+  },
+  "cleanup_of_an_existing_db": {
+    "commit": "the commit that adds this entry",
+    "what": "A later copy of the database under `existing_db`: `axil scip refresh` with the two inputs as what the indexers give, which ingests both and then removes what is left of packages that no index has any more; the same once more; then `axil compact`. `before` and `after` are what the measuring example says.",
+    "first_refresh": {
+      "seconds": 42.5,
+      "rust": {
+        "edges_added": 95379,
+        "edges_removed": 333452,
+        "entities_removed": 18831
+      },
+      "python": {
+        "edges_added": 184,
+        "edges_removed": 380,
+        "entities_removed": 37
+      },
+      "leftovers": {
+        "edges_removed": 3021,
+        "entities_removed": 2013
+      }
+    },
+    "second_refresh": {
+      "seconds": 7.1,
+      "edges_added": 0,
+      "edges_removed": 0,
+      "entities_removed": 0
+    },
+    "graph_file_mb": {
+      "before": 230.2,
+      "after_opening_it": 460.4,
+      "after_the_refresh": 469.0,
+      "after_compact": 172.7
+    },
+    "compared_with_a_fresh_ingest": "The same 95,563 edges, 13,049 symbols and 36,094 aliases, by name and content; 159 of the 272 files are rows of the indexer instead of stubs. Beyond that one document-local symbol of an older ingest is kept, with its 3 aliases, because a memory is linked to it.",
+    "notes": [
+      "The `after` edges beyond 95,563 are not from an index: links to memories and between proxies.",
+      "The file doubles when an older one is first opened for writing, before anything is ingested: that builds its adjacency tables. redb does not give free pages back; `axil compact` does.",
+      "`seconds` is one run each on a machine doing other work; indicative only."
+    ],
+    "before": {
+      "graph": {
+        "calls": {
+          "by_target_kind": {
+            "function": {
+              "edges": 92547,
+              "percent": 32.2
+            },
+            "local": {
+              "edges": 84870,
+              "percent": 29.5
+            },
+            "macro": {
+              "edges": 10296,
+              "percent": 3.6
+            },
+            "meta": {
+              "edges": 8983,
+              "percent": 3.1
+            },
+            "namespace": {
+              "edges": 12774,
+              "percent": 4.4
+            },
+            "parameter": {
+              "edges": 94,
+              "percent": 0.0
+            },
+            "term": {
+              "edges": 26938,
+              "percent": 9.4
+            },
+            "type": {
+              "edges": 50373,
+              "percent": 17.5
+            },
+            "type_parameter": {
+              "edges": 887,
+              "percent": 0.3
+            }
+          },
+          "by_target_scope": {
+            "external": {
+              "edges": 158391,
+              "percent": 55.0
+            },
+            "project": {
+              "edges": 129371,
+              "percent": 45.0
+            }
+          },
+          "credited_to_a_local": {
+            "edges": 3274,
+            "percent": 1.1
+          },
+          "if_calls_meant_calls": {
+            "calls": {
+              "edges": 102843,
+              "percent": 35.7
+            },
+            "dropped": {
+              "edges": 158617,
+              "percent": 55.1
+            },
+            "references": {
+              "edges": 26302,
+              "percent": 9.1
+            }
+          },
+          "to_project_function_or_macro": {
+            "edges": 15564,
+            "percent": 5.4
+          },
+          "total": 287762
+        },
+        "edges": 347629,
+        "edges_by_type": {
+          "calls": 287762,
+          "contains": 395,
+          "defined_in": 49090,
+          "implements": 1,
+          "mentions": 2369,
+          "related_to": 1,
+          "same_file": 8008,
+          "session_checkpoint_for": 3
+        },
+        "entities": 35239,
+        "hubs": [
+          {
+            "degree": 6330,
+            "node": "_idx_files: crates\\adapters\\axil-cli\\src\\main.rs"
+          },
+          {
+            "degree": 5121,
+            "node": "rust-analyzer cargo axil-cli 0.7.11 crate/"
+          },
+          {
+            "degree": 4341,
+            "node": "rust-analyzer cargo axildb 2.3.1 dispatch_command()."
+          },
+          {
+            "degree": 3767,
+            "node": "rust-analyzer cargo axildb 2.1.2 run()."
+          },
+          {
+            "degree": 3682,
+            "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/builtin/test:"
+          },
+          {
+            "degree": 3477,
+            "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc string/String#"
+          },
+          {
+            "degree": 2840,
+            "node": "_idx_files: crates\\axil-core\\src\\db.rs"
+          },
+          {
+            "degree": 2669,
+            "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core option/Option#Some#"
+          },
+          {
+            "degree": 2634,
+            "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc vec/Vec#"
+          },
+          {
+            "degree": 2618,
+            "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core result/impl#[`Result<T, E>`]unwrap()."
+          }
+        ],
+        "local_aliases": 14886,
+        "local_entities": 4962,
+        "local_nodes_called": {
+          "edges_to_shared": 77303,
+          "most_files_sharing_one": 220,
+          "nodes": 4955,
+          "shared_by_several_files": 2320
+        }
+      },
+      "mode": "db",
+      "storage": {
+        "file_mb": 230.2,
+        "live_mb": 85.1,
+        "tables": {
+          "edges": {
+            "fragmented_mb": 52.6,
+            "live_mb": 85.1
+          }
+        }
+      }
+    },
+    "after": {
+      "graph": {
+        "calls": {
+          "by_target_kind": {
+            "function": {
+              "edges": 52779,
+              "percent": 89.3
+            },
+            "macro": {
+              "edges": 6337,
+              "percent": 10.7
+            }
+          },
+          "by_target_scope": {
+            "external": {
+              "edges": 43662,
+              "percent": 73.9
+            },
+            "project": {
+              "edges": 15454,
+              "percent": 26.1
+            }
+          },
+          "credited_to_a_local": {
+            "edges": 0,
+            "percent": 0.0
+          },
+          "if_calls_meant_calls": {
+            "calls": {
+              "edges": 59116,
+              "percent": 100.0
+            }
+          },
+          "to_project_function_or_macro": {
+            "edges": 15454,
+            "percent": 26.1
+          },
+          "total": 59116
+        },
+        "edges": 106339,
+        "edges_by_type": {
+          "calls": 59116,
+          "contains": 395,
+          "defined_in": 11452,
+          "implements": 1,
+          "mentions": 2369,
+          "references": 24994,
+          "related_to": 1,
+          "same_file": 8008,
+          "session_checkpoint_for": 3
+        },
+        "entities": 14358,
+        "hubs": [
+          {
+            "degree": 2020,
+            "node": "rust-analyzer cargo axildb 2.3.1 dispatch_command()."
+          },
+          {
+            "degree": 1819,
+            "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core result/impl#[`Result<T, E>`]unwrap()."
+          },
+          {
+            "degree": 1592,
+            "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/assert_eq!"
+          },
+          {
+            "degree": 1585,
+            "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core macros/builtin/assert!"
+          },
+          {
+            "degree": 1368,
+            "node": "_idx_files: crates/adapters/axil-cli/src/main.rs"
+          },
+          {
+            "degree": 1169,
+            "node": "rust-analyzer cargo serde_json 1.0.151 macros/json!"
+          },
+          {
+            "degree": 1041,
+            "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core ops/bit/impl#[bool][Not]not()."
+          },
+          {
+            "degree": 1020,
+            "node": "rust-analyzer cargo alloc https://github.com/rust-lang/rust/library/alloc string/impl#[T][ToString]to_string()."
+          },
+          {
+            "degree": 894,
+            "node": "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core slice/impl#[`[T]`]iter()."
+          },
+          {
+            "degree": 824,
+            "node": "rust-analyzer cargo axil-core 3.0.0 error/Result#"
+          }
+        ],
+        "local_aliases": 3,
+        "local_entities": 1,
+        "local_nodes_called": {
+          "edges_to_shared": 0,
+          "most_files_sharing_one": 0,
+          "nodes": 0,
+          "shared_by_several_files": 0
+        }
+      },
+      "mode": "db",
+      "storage": {
+        "file_mb": 172.7,
+        "live_mb": 39.7,
+        "tables": {
+          "adj_in": {
+            "fragmented_mb": 9.5,
+            "live_mb": 6.8
+          },
+          "adj_out": {
+            "fragmented_mb": 11.1,
+            "live_mb": 6.8
+          },
+          "edges": {
+            "fragmented_mb": 22.2,
+            "live_mb": 26.1
+          },
+          "graph_meta": {
+            "fragmented_mb": 0.0,
+            "live_mb": 0.0
+          }
+        }
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@
 //! staleness without doing a full re-index. Returns a compact freshness
 //! report that agents can use to decide whether to re-index.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -99,7 +99,7 @@ pub fn check_freshness(
         .unwrap_or("")
         .to_string();
 
-    let drift = scan_file_drift(db, project_root, config);
+    let drift = scan_file_drift(db, project_root, config, None);
     let total_drift = drift.changed.len() + drift.new_files.len() + drift.deleted.len();
     let indexed_count = drift.indexed_count;
     let disk_count = drift.disk_count;
@@ -162,6 +162,15 @@ pub fn check_freshness(
     }
 }
 
+/// The directory the code index was last built from, if it still exists.
+/// `None` without an index, and for an index built before the root was
+/// recorded.
+pub fn indexed_root(db: &Axil) -> Option<PathBuf> {
+    let projects = db.list(TABLE_PROJECT).ok()?;
+    let root = PathBuf::from(projects.first()?.data.get("root")?.as_str()?);
+    root.is_dir().then_some(root)
+}
+
 /// Return the set of relative file paths that are stale (changed or deleted since indexing).
 ///
 /// Useful for filtering recall/search results to exclude records from stale files.
@@ -170,7 +179,25 @@ pub fn stale_file_paths(
     project_root: &Path,
     config: &axil_core::IndexConfig,
 ) -> std::collections::HashSet<String> {
-    let drift = scan_file_drift(db, project_root, config);
+    stale_of(scan_file_drift(db, project_root, config, None))
+}
+
+/// The paths among `paths` that [`stale_file_paths`] would return. Reads
+/// those files alone, so a caller that has its results checks them at a cost
+/// that doesn't grow with the project.
+pub fn stale_among(
+    db: &Axil,
+    project_root: &Path,
+    config: &axil_core::IndexConfig,
+    paths: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
+    if paths.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    stale_of(scan_file_drift(db, project_root, config, Some(paths)))
+}
+
+fn stale_of(drift: FileDrift) -> std::collections::HashSet<String> {
     let mut stale = drift.changed;
     stale.extend(drift.new_files);
     stale.extend(drift.deleted);
@@ -187,8 +214,14 @@ struct FileDrift {
     disk_count: usize,
 }
 
-/// Scan files on disk and compare against stored hashes to find drift.
-fn scan_file_drift(db: &Axil, project_root: &Path, config: &axil_core::IndexConfig) -> FileDrift {
+/// Scan files on disk and compare against stored hashes to find drift: of
+/// every file, or with `only` of those, as if the project had no others.
+fn scan_file_drift(
+    db: &Axil,
+    project_root: &Path,
+    config: &axil_core::IndexConfig,
+    only: Option<&std::collections::HashSet<String>>,
+) -> FileDrift {
     let stored_files = db.list(TABLE_FILES).unwrap_or_default();
     let mut stored_hashes: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
@@ -197,11 +230,20 @@ fn scan_file_drift(db: &Axil, project_root: &Path, config: &axil_core::IndexConf
             record.data.get("path").and_then(|v| v.as_str()),
             record.data.get("content_hash").and_then(|v| v.as_str()),
         ) {
-            stored_hashes.insert(path.to_string(), hash.to_string());
+            if only.is_none_or(|only| only.contains(path)) {
+                stored_hashes.insert(path.to_string(), hash.to_string());
+            }
         }
     }
 
-    let current_files = scanner::scan_files(project_root, config);
+    // Freshness is checked on every read, so the files left out for size go
+    // unreported here: reporting them is an index run's job.
+    let current_files = match only {
+        None => scanner::scan_files(project_root, config, Some(db.path())).files,
+        Some(only) => {
+            scanner::scan_these_files(project_root, config, Some(db.path()), only).files
+        }
+    };
     let mut changed = std::collections::HashSet::new();
     let mut new_files = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
@@ -234,7 +276,8 @@ fn scan_file_drift(db: &Axil, project_root: &Path, config: &axil_core::IndexConf
         changed,
         new_files,
         deleted,
-        indexed_count: stored_files.len(),
+        // A row that only a SCIP ingest made is not of an indexed file.
+        indexed_count: stored_hashes.len(),
         disk_count: current_files.len(),
     }
 }

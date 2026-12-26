@@ -16,10 +16,7 @@ project-root config for that database only.
 ```toml
 [database]
 path = "./memory.axil"
-
-[index]
 embedding_model = "bge-small-en-v1.5"
-embedding_dimensions = 384
 
 [runtime]
 max_results = 50
@@ -47,13 +44,20 @@ model = "gpt-4o-mini"
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `database.path` | string | `./memory.axil` | Default database path |
+| `database.embedding_model` | string | `bge-small-en-v1.5` | ONNX embedding model; the vector dimensions follow from it |
 
-### Index
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `index.embedding_model` | string | `bge-small-en-v1.5` | ONNX embedding model |
-| `index.embedding_dimensions` | int | `384` | Vector dimensions |
+The registered models are listed under
+[Embedding models](installation.md#embedding-models). `granite-small`
+(`granite-embedding-small-english-r2`) is experimental, and the default stays
+`bge-small-en-v1.5`. The vector store records the model that built it, so a
+switch is caught even between two 384-d models such as granite and
+bge-small: commands run without vectors until `axil reembed` rebuilds the
+store (see [Switching embedding models](installation.md#switching-embedding-models)).
+The 0.65
+conflict-candidate floor and the 0.92 `healing.supersede_similarity_threshold`
+were tuned on bge-small, and granite's same-table cosines run higher (median
+0.80 against 0.66 on Axil's own project memory,
+`benchmarks/results/embedding-model-ab-2026-10-15.json`).
 
 ### Runtime
 
@@ -113,6 +117,22 @@ problem is printed as a warning when the database opens and reported by
 whole file is not valid TOML, every table named in a
 `[lifecycle.tables.<t>]` header is protected the same way.
 
+### Possible-contradiction review (optional)
+
+Read only by a build with the `decide` feature (see
+[Memory Hygiene](../advanced/memory-hygiene.md#possible-contradictions-opt-in)).
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `decide.review` | bool | `false` | Run the review pass in `axil worker run`: judge new records against their supersede candidates and flag possible contradictions. Never supersedes anything. |
+| `decide.tables` | string list | `["decisions", "context", "rules"]` | Tables whose new records are judged; `_`-prefixed tables are skipped. |
+| `decide.max_records` | int | `20` | Most records judged per pass, newest first; the rest wait for the next pass. |
+| `decide.window_days` | int | `7` | Only records created this recently are judged by a pass. |
+| `decide.candidates` | int | `5` | Older records judged against each new one, most similar first. |
+
+A malformed `[decide]` section (a wrong type, a value below 1, an unknown
+key) prints a warning and turns review off until it is fixed.
+
 ### LLM (optional)
 
 | Key | Type | Default | Description |
@@ -135,9 +155,9 @@ whole file is not valid TOML, every table named in a
 # View current config
 axil config show
 
-# Set a value
-axil config set index.embedding_model bge-base-en-v1.5
+# Set a value (a new embedding model then needs `axil reembed`)
+axil config set database.embedding_model bge-base-en-v1.5
 
 # Get a value
-axil config get index.embedding_model
+axil config get database.embedding_model
 ```

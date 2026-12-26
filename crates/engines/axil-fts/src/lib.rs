@@ -130,12 +130,21 @@ impl Engine for FtsEngine {
         self.index.remove_document(id)
     }
 
+    /// One commit for all of them; a commit is what a delete costs here.
+    fn on_records_delete(&self, ids: &[RecordId]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.index.remove_documents(ids)
+    }
+
     /// Flush the Tantivy write buffer so the on-disk index reflects every
-    /// document indexed so far. The per-record `index_text`/`on_record_*` paths
-    /// already commit, but a caller copying the `.fts` directory needs a hard
-    /// guarantee the segments on disk are current.
+    /// document indexed so far, and wait for background segment merges. The
+    /// per-record `index_text`/`on_record_*` paths already commit, but a
+    /// caller copying the `.fts` directory needs a hard guarantee the segments
+    /// on disk are current and that no merge is still replacing them.
     fn flush(&self) -> Result<()> {
-        self.index.commit()
+        self.index.wait_for_merges()
     }
 }
 
@@ -245,6 +254,18 @@ mod tests {
         let db_path = dir.path().join("test.axil");
         let plugin = FtsEngine::open(&db_path).unwrap();
         (plugin, dir)
+    }
+
+    #[test]
+    fn opening_an_index_another_handle_holds_is_busy() {
+        let (plugin, dir) = temp_fts_engine();
+        let db_path = dir.path().join("test.axil");
+        match FtsEngine::open(&db_path) {
+            Err(e) => assert!(e.is_busy(), "expected Busy, got {e}"),
+            Ok(_) => panic!("a second handle opened an index that is held"),
+        }
+        drop(plugin);
+        assert!(FtsEngine::open(&db_path).is_ok());
     }
 
     #[test]

@@ -751,8 +751,11 @@ impl Default for MetricsHealingConfig {
 /// has elapsed since the last run (tracked in the `_maintenance_runs`
 /// table). The brain hook fires `axil maintain --if-stale --in-background`
 /// on session start, so "the next command after the cadence elapses"
-/// triggers the work, non-blocking. Only SAFE, additive tasks auto-run:
-/// `snapshot` and `health-report --save`. Destructive maintenance —
+/// triggers the work, non-blocking. Only SAFE tasks auto-run, which take
+/// nothing away: `snapshot`, `health-report --save`, embedding ahead for
+/// recall, which keeps derived vectors beside the records, linking the names
+/// in new memories to the code, and giving the free pages of a mostly empty
+/// graph file back to the filesystem. Destructive maintenance —
 /// downsampling (which purges old records) and `heal --reindex` — is
 /// **never** auto-run; keep it explicit via `axil heal`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -766,6 +769,16 @@ pub struct MaintenanceConfig {
     pub snapshot_every: String,
     /// Run `axil health-report --save` at most this often.
     pub health_report_every: String,
+    /// Look at most this often for memories whose text recall would still
+    /// have to embed at query time, and embed it ahead.
+    pub recall_vectors_every: String,
+    /// Link the names in memories to the symbols of the code graph at most
+    /// this often. An ingest does it as well, but knows nothing of the
+    /// memories stored after it.
+    pub name_links_every: String,
+    /// Look at most this often whether the graph file is mostly empty, as a
+    /// refresh of the code graph can leave it, and compact it if so.
+    pub graph_file_every: String,
 }
 
 impl Default for MaintenanceConfig {
@@ -774,6 +787,9 @@ impl Default for MaintenanceConfig {
             auto: true,
             snapshot_every: "24h".to_string(),
             health_report_every: "7d".to_string(),
+            recall_vectors_every: "1h".to_string(),
+            name_links_every: "24h".to_string(),
+            graph_file_every: "24h".to_string(),
         }
     }
 }
@@ -826,6 +842,9 @@ pub fn default_config_toml() -> String {
 # auto = true                        # opportunistic `axil maintain --if-stale` trigger (brain hook)
 # snapshot_every = "24h"             # min interval between auto `axil snapshot`
 # health_report_every = "7d"         # min interval between auto `axil health-report --save`
+# recall_vectors_every = "1h"        # min interval between checks for memories to embed ahead for recall
+# name_links_every = "24h"           # min interval between linking names in new memories to the code
+# graph_file_every = "24h"           # min interval between checks for a graph file that is mostly empty
 #                                    # (downsampling is destructive, so it is NOT auto-run — use `axil heal`)
 
 [dev]
@@ -906,10 +925,23 @@ pub fn default_config_toml() -> String {
     .to_string()
 }
 
+/// Where a walk up for `axil.toml` starts: `start_dir` made absolute (see
+/// [`absolute_path`]), so a relative directory (the parent of `--db
+/// .axil/memory.axil`, say) walks the same directories as its absolute form
+/// instead of stopping at the working directory.
+fn walk_start(start_dir: &Path) -> PathBuf {
+    let dir = if start_dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        start_dir
+    };
+    absolute_path(dir)
+}
+
 /// Find the nearest `axil.toml` by walking up from `start_dir`.
 /// Returns `None` if no config file is found (defaults should be used).
 pub fn find_config_file(start_dir: &Path) -> Option<PathBuf> {
-    let mut dir = start_dir.to_path_buf();
+    let mut dir = walk_start(start_dir);
     loop {
         let candidate = dir.join("axil.toml");
         if candidate.exists() {
@@ -933,7 +965,7 @@ pub fn find_config_file(start_dir: &Path) -> Option<PathBuf> {
 /// Falls back to `~/.config/axil/config.toml` then defaults.
 pub fn load_config_from(start_dir: &Path) -> Result<AxilConfig, String> {
     // Walk up from start_dir looking for axil.toml
-    let mut dir = start_dir.to_path_buf();
+    let mut dir = walk_start(start_dir);
     loop {
         let candidate = dir.join("axil.toml");
         if candidate.exists() {
@@ -1135,6 +1167,36 @@ pub fn set_config_string_array(
         .map_err(|e| format!("failed to write {}: {e}", config_path.display()))?;
 
     Ok(())
+}
+
+/// `path` made absolute against the working directory, with each `.`
+/// dropped and each `..` folded into the directory before it, without
+/// touching the filesystem: the absolute path a user would write for it.
+/// [`std::path::absolute`] keeps `..` on Unix, and a walk up from
+/// `/w/app/../shared/.axil` would visit `/w/app/..` and then `/w/app`, a
+/// directory its absolute form `/w/shared/.axil` never reaches. `path` comes
+/// back as given when the working directory can't be read.
+pub fn absolute_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let Ok(path) = std::path::absolute(path) else {
+        return path.to_path_buf();
+    };
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                // `..` at the root is the root.
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(c),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Get the user's home directory (`HOME` or `USERPROFILE`).
@@ -1570,6 +1632,39 @@ full_retention_days = 7
         let found = find_config_file(&sub);
         assert!(found.is_some());
         assert_eq!(found.unwrap(), dir.path().join("axil.toml"));
+    }
+
+    /// A relative start walks the directories its absolute form walks, past
+    /// the working directory: the workspace's own `axil.toml` sits above this
+    /// crate's directory, where tests run.
+    #[test]
+    fn a_relative_start_walks_like_its_absolute_form() {
+        let cwd = std::env::current_dir().unwrap();
+        let from_abs = find_config_file(&cwd.join("src"));
+        assert!(from_abs.as_ref().is_some_and(|p| !p.starts_with(&cwd)));
+        assert_eq!(find_config_file(Path::new("src")), from_abs);
+        assert_eq!(find_config_file(Path::new("")), find_config_file(&cwd));
+    }
+
+    #[test]
+    fn a_start_through_dotdot_walks_the_directories_it_names() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let app = tmp.path().join("app");
+        let shared = tmp.path().join("shared").join(".axil");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(app.join("axil.toml"), "").unwrap();
+        let through_app = app.join("..").join("shared").join(".axil");
+        assert_eq!(absolute_path(&through_app), shared);
+        assert_eq!(find_config_file(&through_app), find_config_file(&shared));
+        assert_ne!(find_config_file(&through_app), Some(app.join("axil.toml")));
+
+        // Relative, from the crate directory the tests run in.
+        let cwd = std::env::current_dir().unwrap();
+        let up = Path::new("..").join(cwd.file_name().unwrap()).join("src");
+        assert_eq!(absolute_path(&up), cwd.join("src"));
+        assert_eq!(find_config_file(&up), find_config_file(&cwd.join("src")));
+        assert_eq!(absolute_path(Path::new("/..")), Path::new("/"));
     }
 
     #[test]

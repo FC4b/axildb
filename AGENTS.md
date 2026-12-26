@@ -1,7 +1,7 @@
 <!-- AXIL:BEGIN -->
 # Axil Agent Memory
 
-This repo uses Axil as persistent agent memory at `/Users/sek/Documents/GitHub/axildb/.axil/memory.axil`.
+This repo uses Axil as persistent agent memory at `/Users/sek/Documents/GitHub/axil-project/axildb/.axil/memory.axil`.
 
 ## Axil-First Rules
 
@@ -20,9 +20,13 @@ Bypass Axil only for a user-named exact file/line, a command/test output you jus
 
 - Store design choices immediately: `axil store decisions '{"summary":"<what>","reason":"<why>","files":["<path>"]}'`
 - Store bugs/gotchas immediately: `axil store errors '{"error":"<what>","root_cause":"<why>","fix":"<how>"}'`
+- Close an error once it is fixed: `axil resolve <error-id> --by <fix-record-id>`
 - Store architecture learned while reading: `axil store context '{"type":"architecture","summary":"<what you learned>","files":["<path>"]}'`
+- When a record is about something that happened at a known time other than now (a release, a meeting, an incident), give it an `event_time` (a date or RFC 3339), e.g. `axil store context '{"summary":"Shipped v2.3","event_time":"2026-03-12"}'`: time questions read it before the time the record was stored. Store one fact per record.
 - Before a final response after substantive work, write a checkpoint: `axil checkpoint '{"state":"<where things stand>","next_steps":["<remaining work>"],"references":[{"kind":"file","ref":"<path>"}]}'`
+- Axil holds project knowledge: architecture, gotchas, file- and symbol-anchored facts, errors with their cause and fix, decisions with their reason, and the code graph. Notes about how the user likes you to work belong to your harness's own memory where it has one (such as Claude Code's auto-memory); don't mirror them into Axil.
 <!-- AXIL:END -->
+
 
 ## Contributing to Axil — Task → Guide
 

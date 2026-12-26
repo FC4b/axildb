@@ -19,6 +19,10 @@
 git_release_enable = false
 # Bump intra-workspace dependency requirements when a dependency is released.
 dependencies_update = true
+# Publish only when the release PR is merged. By default every push to `main`
+# publishes each crate whose version isn't on crates.io yet, so a version bump
+# made by hand on `dev` would go out as soon as it is merged, without the rest.
+release_always = false
 
 [[package]]
 name = "axildb"

@@ -1,23 +1,37 @@
-use std::io::{self, Read as IoRead, Write as IoWrite};
+use std::io::{self, Write as IoWrite};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use clap::builder::{EnumValueParser, TypedValueParser};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 
 use axil_core::{Axil, Direction, Op, RecordId, SortDirection};
 
+// Declared first: its print macros are in textual scope only for the code
+// that follows the declaration.
+#[macro_use]
+mod cli_io;
+
 #[cfg(feature = "http")]
 mod http_server;
 
+mod contradictions;
+#[cfg(unix)]
+mod daemon;
+mod detach;
 mod features;
+#[cfg(any(feature = "indexer", feature = "scip"))]
+mod file_lookup;
 mod hook_brain;
 mod install_wizard;
 #[cfg(feature = "scip")]
 mod scip_detect;
 mod workspace;
+
+use detach::{spawn_detached, Log};
 
 #[cfg(feature = "vector")]
 use axil_vector::AxilBuilderVectorExt;
@@ -97,8 +111,7 @@ impl axil_indexer::IndexProgress for IndicatifIndexProgress {
 /// output stays clean in CI / pipelines.
 #[cfg(feature = "indexer")]
 fn make_index_progress(quiet: bool) -> Box<dyn axil_indexer::IndexProgress> {
-    use std::io::IsTerminal;
-    if quiet || !std::io::stderr().is_terminal() {
+    if quiet || !cli_io::stderr_is_terminal() {
         Box::new(axil_indexer::NoopProgress)
     } else {
         Box::new(IndicatifIndexProgress::new())
@@ -179,9 +192,10 @@ fn reindex_scip(db_path: &Path, root: &Path, full: bool, wait: bool, quiet: bool
 }
 
 /// SCIP feature compiled out — `reindex` still rebuilds the proxy index and
-/// reports the skip so the combined JSON shape stays stable.
+/// reports the skip so the combined JSON shape stays stable. Same signature as
+/// the real one so the call site needs no gate of its own.
 #[cfg(all(feature = "indexer", not(feature = "scip")))]
-fn reindex_scip(_db_path: &Path, _full: bool, _wait: bool, _quiet: bool) -> Value {
+fn reindex_scip(_db_path: &Path, _root: &Path, _full: bool, _wait: bool, _quiet: bool) -> Value {
     json!({ "status": "skipped", "reason": "scip_feature_disabled" })
 }
 
@@ -195,6 +209,42 @@ enum OutputFormat {
     /// Pretty-printed JSON (for humans).
     Pretty,
     /// Human-readable table (for terminal use).
+    Table,
+}
+
+/// What the global `--format` flag parsed to.
+///
+/// `context-savings` declares its own `--format` under the same arg id, so
+/// clap does not propagate the global flag into it and that command can take
+/// its report formats (`text`, `markdown`). clap still copies a subcommand's
+/// value for a global arg's id up to [`Cli::format`], so both declarations
+/// must parse to this one type.
+#[derive(Clone)]
+enum FormatFlag {
+    /// The global flag, on every command but `context-savings`, or given
+    /// before the subcommand name.
+    Output(OutputFormat),
+    /// `context-savings --format`.
+    #[cfg(feature = "indexer")]
+    Savings(SavingsFormat),
+}
+
+/// `context-savings` report format.
+#[cfg(feature = "indexer")]
+#[derive(Clone, ValueEnum)]
+enum SavingsFormat {
+    /// Plain-text table (default).
+    Text,
+    /// Markdown table, for docs and PR comments.
+    #[value(alias = "md")]
+    Markdown,
+    /// The full report as JSON.
+    Json,
+    // The global flag's other values print the text table, so a script that
+    // passes one to every command keeps working; hidden from help.
+    #[value(hide = true)]
+    Pretty,
+    #[value(hide = true)]
     Table,
 }
 
@@ -232,6 +282,29 @@ enum RerankMode {
     Llm,
 }
 
+/// With `--rerank`, `axil recall` hands the reranker this many candidates per
+/// requested result, and cuts the reranked list back to `--top-k`: a reranker
+/// can only promote what it is given, so reordering just the `--top-k` that
+/// recall would print changes their order and never their membership.
+const RERANK_POOL_PER_RESULT: usize = 4;
+
+/// The smallest rerank pool: the reranker's default window, and the 20
+/// candidates the LongMemEval harness reranks, so the default `--top-k 5`
+/// reranks the same depth the harness measures.
+const RERANK_POOL_MIN: usize = 20;
+
+/// How many recall candidates `axil recall` keeps for printing: `top_k`
+/// without a reranker, `max(4 × top_k, 20)` with one (cut to `top_k` after
+/// the rerank).
+fn rerank_pool_size(top_k: usize, rerank: &RerankMode) -> usize {
+    match rerank {
+        RerankMode::Off => top_k,
+        RerankMode::CrossEncoder | RerankMode::Llm => top_k
+            .saturating_mul(RERANK_POOL_PER_RESULT)
+            .max(RERANK_POOL_MIN),
+    }
+}
+
 /// Boot context output format.
 #[derive(Clone, ValueEnum, Default)]
 enum BootFormat {
@@ -252,13 +325,28 @@ struct Output {
 }
 
 impl Output {
+    /// The output settings a parsed command line asks for.
+    fn for_cli(cli: &Cli) -> Self {
+        Self {
+            format: match &cli.format {
+                FormatFlag::Output(format) => format.clone(),
+                // `context-savings` renders text and markdown itself and
+                // prints its JSON report compact.
+                #[cfg(feature = "indexer")]
+                FormatFlag::Savings(_) => OutputFormat::Json,
+            },
+            quiet: cli.quiet,
+            jsonl: cli.jsonl,
+        }
+    }
+
     /// Print a single JSON value to stdout.
     fn print(&self, v: &Value) {
         match self.format {
             OutputFormat::Json => {
-                println!("{}", serde_json::to_string(v).expect("JSON serialization"))
+                outln!("{}", serde_json::to_string(v).expect("JSON serialization"))
             }
-            OutputFormat::Pretty => println!(
+            OutputFormat::Pretty => outln!(
                 "{}",
                 serde_json::to_string_pretty(v).expect("JSON serialization")
             ),
@@ -270,17 +358,17 @@ impl Output {
     fn print_array(&self, values: &[Value]) {
         if self.jsonl {
             for v in values {
-                println!("{}", serde_json::to_string(v).expect("JSON serialization"));
+                outln!("{}", serde_json::to_string(v).expect("JSON serialization"));
             }
         } else {
             match self.format {
                 OutputFormat::Table => print_table_rows(values),
                 // Serialize the slice directly to avoid cloning into Value::Array.
-                OutputFormat::Json => println!(
+                OutputFormat::Json => outln!(
                     "{}",
                     serde_json::to_string(values).expect("JSON serialization")
                 ),
-                OutputFormat::Pretty => println!(
+                OutputFormat::Pretty => outln!(
                     "{}",
                     serde_json::to_string_pretty(values).expect("JSON serialization")
                 ),
@@ -291,7 +379,7 @@ impl Output {
     /// Print a status message to stderr (suppressed by --quiet).
     fn status(&self, msg: &str) {
         if !self.quiet {
-            eprintln!("{msg}");
+            errln!("{msg}");
         }
     }
 }
@@ -300,17 +388,17 @@ impl Output {
 fn print_table_object(v: &Value) {
     if let Some(obj) = v.as_object() {
         for (k, val) in obj {
-            println!("{:<20} {}", k, format_table_value(val));
+            outln!("{:<20} {}", k, format_table_value(val));
         }
     } else {
-        println!("{}", serde_json::to_string_pretty(v).unwrap());
+        outln!("{}", serde_json::to_string_pretty(v).unwrap());
     }
 }
 
 /// Print an array of JSON objects as an aligned table.
 fn print_table_rows(values: &[Value]) {
     if values.is_empty() {
-        println!("(no results)");
+        outln!("(no results)");
         return;
     }
 
@@ -352,9 +440,9 @@ fn print_table_rows(values: &[Value]) {
         .enumerate()
         .map(|(i, c)| format!("{:<width$}", c, width = widths[i]))
         .collect();
-    println!("{}", header.join("  "));
+    outln!("{}", header.join("  "));
     let separator: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
-    println!("{}", separator.join("  "));
+    outln!("{}", separator.join("  "));
 
     // Print rows.
     for row in &rows {
@@ -372,7 +460,7 @@ fn print_table_rows(values: &[Value]) {
                 }
             })
             .collect();
-        println!("{}", cells.join("  "));
+        outln!("{}", cells.join("  "));
     }
 }
 
@@ -420,6 +508,7 @@ When to use which:
     want a scored checkup           -> axil health-report
     DB grew / slow, reclaim space   -> axil compact
     index returns wrong/empty hits  -> axil heal --reindex
+    changed the embedding model     -> axil reembed
     (recurring upkeep is automatic via the brain hook -> axil maintain)
 ";
 
@@ -441,8 +530,13 @@ struct Cli {
     db: Option<PathBuf>,
 
     /// Output format: json (default) or pretty.
-    #[arg(long, global = true, default_value = "json")]
-    format: OutputFormat,
+    #[arg(
+        long,
+        global = true,
+        default_value = "json",
+        value_parser = EnumValueParser::<OutputFormat>::new().map(FormatFlag::Output)
+    )]
+    format: FormatFlag,
 
     /// Suppress non-essential output.
     #[arg(long, global = true)]
@@ -496,10 +590,13 @@ enum Command {
     Init {
         /// Path for the new database (overrides --db).
         path: Option<PathBuf>,
-        /// Vector dimensions (default: 384 for bge-small; use 768 for bge-base/nomic).
+        /// Vector dimensions for the default vector store. Defaults to the
+        /// dimensions of the embedding model set in axil.toml
+        /// (`[database] embedding_model`; bge-small, 384, when unset), which
+        /// is the size every later open expects.
         #[cfg(feature = "vector")]
-        #[arg(long, default_value = "384")]
-        vector_dims: usize,
+        #[arg(long)]
+        vector_dims: Option<usize>,
     },
 
     /// Install Axil agent memory in the current project.
@@ -560,10 +657,13 @@ enum Command {
         /// Also print setup instructions for a generic AI agent.
         #[arg(long, value_name = "AGENT")]
         agent: Option<String>,
-        /// Vector dimensions (default: 384 for bge-small; use 768 for bge-base/nomic).
+        /// Vector dimensions for the default vector store. Defaults to the
+        /// dimensions of the embedding model set in axil.toml
+        /// (`[database] embedding_model`; bge-small, 384, when unset), which
+        /// is the size every later open expects.
         #[cfg(feature = "vector")]
-        #[arg(long, default_value = "384")]
-        vector_dims: usize,
+        #[arg(long)]
+        vector_dims: Option<usize>,
         /// Print every file/entry that would be written without touching the filesystem (12.1).
         #[arg(long)]
         dry_run: bool,
@@ -691,6 +791,12 @@ enum Command {
         /// Parse and count edges without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Only add to the code graph. For an index that covers part of a
+        /// project, such as one build target: an ingest otherwise takes the
+        /// index for the whole project, and removes what earlier indexes of
+        /// it said that this one doesn't.
+        #[arg(long)]
+        partial: bool,
         /// Watch the SCIP file and re-ingest on change, using a
         /// size/mtime stabilization gate to avoid reading a partial write.
         #[arg(long)]
@@ -792,10 +898,11 @@ enum Command {
     #[command(subcommand)]
     Cache(CacheCommand),
 
-    /// Resolve a display name to a canonical id via scoped aliases.
-    /// Distinct from `entity-resolve` (which does fuzzy/strategy
-    /// disambiguation against natural-language aliases) — this walks
-    /// `_scip_aliases` narrowest-first.
+    /// Resolve the name of a symbol (`name` or `Type::name`) to its canonical
+    /// id, with the other symbols it could mean under `candidates`. Distinct
+    /// from `entity-resolve`, which does fuzzy/strategy disambiguation
+    /// against natural-language aliases. With `--scope` it only takes a name
+    /// known in one of the scopes, narrowest first.
     #[cfg(feature = "scip")]
     #[command(name = "entity-resolve-scoped")]
     EntityResolveScoped {
@@ -882,8 +989,9 @@ enum Command {
     },
 
     // ── Diagnostics (5b) ───────────────────────────────────────────────
-    /// Quick read-only health check — "is anything wrong right now?".
-    /// For a scored report + fix recommendations use `health-report`.
+    /// Quick health check that changes no memories — "is anything wrong
+    /// right now?". For a scored report + fix recommendations use
+    /// `health-report`.
     Doctor,
 
     /// Deep problem scan — the expensive detectors `doctor` skips
@@ -989,6 +1097,8 @@ enum Command {
 
     /// Memory lifecycle: hard-delete expired/superseded records and clean
     /// orphaned edges/vectors/FTS, reclaiming space. Does NOT downsample.
+    /// Then compacts the graph file when at most 40% of its disk use holds
+    /// data (reported under `graph_file`).
     Compact {
         /// Instead of compacting, delete the companion file left behind by a
         /// removed Engine: `vector`, `graph`, `timeseries`, or `fts`. The core
@@ -1024,16 +1134,22 @@ enum Command {
     #[command(visible_alias = "metrics-snapshot")]
     Snapshot,
 
-    /// Automation: run the additive diagnostics — `snapshot` and
-    /// `health-report --save` — only when their cadence (`[maintenance]`
-    /// in axil.toml) has elapsed. Cheap when fresh; fired by the brain hook
-    /// each session. Never runs destructive downsample/reindex.
+    /// Automation: run the safe tasks — `snapshot`, `health-report --save`,
+    /// embedding ahead for recall, linking memories to the code they name, and
+    /// compacting a mostly empty graph file — only when their cadence
+    /// (`[maintenance]` in axil.toml) has elapsed. Cheap when fresh; fired by
+    /// the brain hook each session. Never runs destructive downsample/reindex.
     Maintain {
         /// Only run tasks whose cadence has elapsed, and only when
         /// `[maintenance] auto` is true. Without this flag, every
         /// eligible task runs now regardless of cadence.
         #[arg(long)]
         if_stale: bool,
+        /// This run was started by `--in-background`, whose lock it removes
+        /// when it ends.
+        #[arg(long, hide = true, conflicts_with = "in_background")]
+        holds_lock: bool,
+
         /// Spawn a detached child and return immediately. A lock at
         /// `.axil/maintain.lock` makes concurrent invocations no-op.
         #[arg(long)]
@@ -1208,7 +1324,9 @@ enum Command {
         /// Only include records before this date (ISO 8601).
         #[arg(long)]
         before: Option<String>,
-        /// Blend factor: alpha * similarity + (1-alpha) * recency. Default 0.7.
+        /// How recall splits its similarity + recency share: alpha to
+        /// similarity, 1-alpha to recency. The other signals (graph, keyword,
+        /// temporal, …) keep their weights, and all weights sum to 1. Default 0.7.
         #[arg(long, default_value = "0.7")]
         alpha: f32,
         /// Exclude results from files that changed since last index.
@@ -1264,8 +1382,18 @@ enum Command {
         #[arg(long)]
         timeout_ms: Option<u64>,
         /// Reranking mode (12.4): off (default), cross-encoder, or llm.
+        /// A reranker reorders a pool of max(4 × --top-k, 20) recall
+        /// candidates, and the first --top-k of its order are printed.
         #[arg(long, default_value = "off")]
         rerank: RerankMode,
+        /// With --rerank cross-encoder: the cross-encoder's share of the
+        /// final order, 0.0–1.0. Below 1.0 each candidate is ranked by
+        /// W × cross-encoder + (1 − W) × recall score, both min-max
+        /// normalized over the pool; 1.0 uses the cross-encoder's order
+        /// alone. The default, 0.3, ranked best on the dogfood eval
+        /// (benchmarks/results/dogfood-recall-2026-10-14-rerank.json).
+        #[arg(long, default_value = "0.3")]
+        rerank_weight: f32,
         /// Expand the query with graph neighbors + alias synonyms before retrieval (12.5).
         #[arg(long)]
         expand: bool,
@@ -1386,9 +1514,15 @@ enum Command {
         /// Hits per task — more hits = more files an unaided agent reads.
         #[arg(long, default_value = "5")]
         top_k: usize,
+        // Same id as the global `--format`, which it replaces here: see
+        // `FormatFlag`.
         /// Output format: `text` (default), `markdown`, or `json`.
-        #[arg(long = "format", default_value = "text")]
-        savings_format: String,
+        #[arg(
+            long,
+            default_value = "text",
+            value_parser = EnumValueParser::<SavingsFormat>::new().map(FormatFlag::Savings)
+        )]
+        format: FormatFlag,
         /// Persist the full JSON report to this path (A/B baseline).
         #[arg(long = "save")]
         save: Option<String>,
@@ -1617,12 +1751,27 @@ enum Command {
         /// Just compact (purge expired/superseded).
         #[arg(long)]
         compact: bool,
-        /// Rebuild all indexes from records.
+        /// Rebuild all indexes from records: drop vectors whose record is
+        /// gone, compact the vector index, and re-embed / re-index records
+        /// missing from it.
         #[arg(long)]
         reindex: bool,
-        /// Clean orphaned edges/vectors/FTS.
+        /// Clean orphaned edges and vectors.
         #[arg(long)]
         orphans: bool,
+        /// Embed rows of internal tables (code index, dep docs, recall
+        /// chunks, checkpoints) that have no vector, as rows written while
+        /// the vector store was unavailable. Opt-in, because it changes
+        /// rankings: code-search's for code-index rows, memory recall's for
+        /// the others (memory recall passes over code-index vectors).
+        #[arg(long)]
+        embed_internal: bool,
+        /// Split long records into recall units again with this version's
+        /// splitter (one per dialog turn or fact), replacing the units and
+        /// vectors written when they were stored. Re-embeds every long
+        /// record's units; a ranking change, so opt-in.
+        #[arg(long)]
+        rechunk: bool,
         /// Show what would be fixed without doing it.
         #[arg(long)]
         dry_run: bool,
@@ -1658,9 +1807,12 @@ enum Command {
         id: String,
         /// Field name to embed.
         field: String,
-        /// Model name: bge-small, bge-base, nomic.
-        #[arg(long, default_value = "bge-small")]
-        model: String,
+        /// Model name (default: the one axil.toml `[database] embedding_model`
+        /// names, bge-small when unset). Another model is refused unless the
+        /// vector store already holds its vectors, since its vectors cannot
+        /// be compared with the configured model's.
+        #[arg(long)]
+        model: Option<String>,
     },
 
     // ── Advanced vector commands ────────────────────────────────────
@@ -1823,7 +1975,9 @@ enum Command {
     /// Download an embedding model.
     #[cfg(feature = "vector")]
     ModelDownload {
-        /// Model name: bge-small, bge-small-int8, bge-base, nomic, or bge-m3.
+        /// Model name: bge-small, bge-small-int8, bge-base, nomic, bge-m3,
+        /// gte-modernbert-base, or granite-small (granite-embedding-small-english-r2,
+        /// experimental).
         #[arg(default_value = "bge-small")]
         model: String,
     },
@@ -1839,22 +1993,39 @@ enum Command {
         model: String,
     },
 
-    /// Re-embed all records with a different model.
+    /// Rebuild the vector store under an embedding model.
     ///
-    /// Deletes the existing vector store, creates a new one with the target model's
-    /// dimensions, and embeds the specified field from every record that has it.
-    /// This embeds ALL matching records, not just those that previously had vectors.
+    /// Without `--field`, re-embeds every vector owner into a new store that
+    /// records the model: every memory record, and every other row that had
+    /// a vector (code index, dependency docs, recall chunks, checkpoints),
+    /// each from the text its writer embeds. This is the fix when the store
+    /// holds another model's vectors than axil.toml configures. With
+    /// `--field`, embeds that field of every record that has it instead, and
+    /// drops every other vector unless `--table` scopes it.
+    ///
+    /// The new store is built beside the old one, which it replaces only once
+    /// it is complete: a failure or an interruption leaves the old store as
+    /// it was. The database is held for the whole rebuild, so other commands
+    /// on it wait and then fail as busy until it ends: run it with no agent
+    /// session or MCP server open on the database. A second reembed of the
+    /// same database stops at once.
     #[cfg(feature = "embed")]
     Reembed {
         /// Model name: bge-small, bge-small-int8, bge-base, nomic, bge-m3,
-        /// or a registered custom model.
-        #[arg(long, default_value = "bge-small")]
-        model: String,
-        /// Record field to embed (must be a string field present on all records).
+        /// gte-modernbert-base, granite-small (experimental), or a registered
+        /// custom model. Default: the one axil.toml `[database]
+        /// embedding_model` names, bge-small when unset.
         #[arg(long)]
-        field: String,
-        /// Only re-embed records in this table (default: all tables).
+        model: Option<String>,
+        /// Record field to embed (must be a string field present on all
+        /// records). Without it, every vector owner is re-embedded.
         #[arg(long)]
+        field: Option<String>,
+        /// Only re-embed records in this table (default: all tables). The
+        /// other tables keep their vectors, so the model must be the one
+        /// that built them: the one the store records, or, for a store from
+        /// before model records, the configured one.
+        #[arg(long, requires = "field")]
         table: Option<String>,
     },
 
@@ -1967,7 +2138,10 @@ enum Command {
     IndexStats,
 
     // ── Agent runtime (4e) ─────────────────────────────────────────
-    /// Smart query — auto-routes to vector/graph/FTS/time/rules based on intent.
+    /// Smart query: ranks by relevance (the same scorer as `recall`), then
+    /// adjusts by intent — a time question narrows the window, a graph or
+    /// "why" question adds linked records, a rule question puts matching rules
+    /// first, and an exact-text question uses full-text search.
     #[cfg(feature = "indexer")]
     Ask {
         /// Natural language question.
@@ -1975,10 +2149,12 @@ enum Command {
         /// Number of results.
         #[arg(long, default_value = "5")]
         top_k: usize,
-        /// Run all strategies in parallel with Reciprocal Rank Fusion.
+        /// With `--strategy`, run those strategies in parallel and fuse them by
+        /// rank (Reciprocal Rank Fusion). Without it, the same as plain `ask`.
         #[arg(long)]
         parallel: bool,
-        /// Limit which strategies run (comma-separated: vector,fts,graph,time).
+        /// Strategies for `--parallel` (comma-separated: recall,vector,fts,graph,time).
+        /// `time` narrows the fused results to the query's window.
         #[arg(long)]
         strategy: Option<String>,
         /// Decompose the query into a multi-step plan and execute sequentially.
@@ -2164,6 +2340,14 @@ enum Command {
         id: String,
     },
 
+    /// Review pairs of records a local model flagged as possible
+    /// contradictions (suggestions only: nothing changes until you accept or
+    /// dismiss one). Judging needs a build with the `decide` feature.
+    Contradictions {
+        #[command(subcommand)]
+        command: Option<contradictions::ContradictionsCommand>,
+    },
+
     /// Consolidate facts about an entity into a merged summary.
     #[cfg(all(feature = "embed", feature = "graph"))]
     Consolidate {
@@ -2232,8 +2416,10 @@ enum Command {
     // ── AI Agent Performance ──────────────────────────────
     /// Extract entities from text using pattern-based extraction (no LLM).
     ///
-    /// Extracts file paths, CamelCase/snake_case identifiers, backtick code,
-    /// and quoted strings. Used by hooks for auto-entity capture.
+    /// Extracts file paths, commands, long flags, constants, branch names,
+    /// CamelCase/snake_case identifiers and backtick code. Known tool and
+    /// dependency names are added only on insert, where the database's
+    /// project is known. Used by hooks for auto-entity capture.
     #[command(name = "extract-entities")]
     ExtractEntities {
         /// Text to extract entities from (or "-" to read from stdin).
@@ -2242,10 +2428,14 @@ enum Command {
 
     /// Session boot context — curated wake-up context for agent sessions.
     ///
-    /// Combines recent sessions, decisions, errors, and architecture notes
-    /// into a single context payload for session initialization.
+    /// Combines the resume block, rules, open errors, decisions, recent
+    /// sessions and architecture notes into one payload, one line per item
+    /// (`id · age · status · summary`; `axil get <id>` expands a row).
     Boot {
-        /// Maximum token budget for output (estimate: 1 token ≈ 4 bytes).
+        /// Token budget for the output, estimated as ceil(bytes / 4); `0` or
+        /// omitted means the default (1000). Sections fill in priority order —
+        /// Resume Here, rules, open errors, decisions, then the rest — and
+        /// rows that do not fit are left out.
         #[arg(long)]
         budget: Option<usize>,
         /// Boot output format: json (default), narrative (plain text), compact.
@@ -2263,10 +2453,12 @@ enum Command {
         /// Context-aware: push memories related to this error text.
         #[arg(long)]
         error: Option<String>,
-        /// Use the stable v1 boot schema (fixed section order + token budget
-        /// discipline). Opt-in for one release; will become the default later.
-        /// Emits JSON matching `axil_core::BootContext`.
-        #[arg(long = "schema", value_parser = ["v1"])]
+        /// Emit the structured boot schema, JSON matching
+        /// `axil_core::BootContext` (the MCP `boot` payload): fixed section
+        /// order, the same budget. `v2` is the current schema, one string per
+        /// row. `v1` (a whole record per row) is no longer produced, and
+        /// asking for it is an error rather than a silently different shape.
+        #[arg(long = "schema", value_parser = ["v1", "v2"])]
         schema: Option<String>,
     },
 
@@ -2322,6 +2514,26 @@ enum Command {
         id: String,
     },
 
+    /// Mark an error as resolved, or reopen it.
+    ///
+    /// Sets `resolved: true` on an `errors` record, so open-error views such
+    /// as the "Resume Here" block in `axil boot` stop listing it. The error
+    /// itself stays recallable: a resolved error with its fix is a lesson.
+    Resolve {
+        /// ID of the `errors` record.
+        id: String,
+        /// ID of the record that fixed it (a decision, commit, or context
+        /// note). Linked `->resolves->` when the graph engine is on.
+        #[arg(long)]
+        by: Option<String>,
+        /// How it was resolved, when the fixing record doesn't say.
+        #[arg(long)]
+        note: Option<String>,
+        /// Reopen a resolved error instead.
+        #[arg(long, conflicts_with_all = ["by", "note"])]
+        reopen: bool,
+    },
+
     /// Analyze text and auto-capture errors/decisions/context.
     ///
     /// Reads text from stdin or argument, classifies it, and stores
@@ -2336,7 +2548,8 @@ enum Command {
         /// Minimum confidence to auto-store (default: 0.7).
         #[arg(long, default_value = "0.7")]
         min_confidence: f32,
-        /// Source label for the capture (e.g., "bash", "agent").
+        /// Source label for the capture (e.g., "bash", "agent"). "bash"
+        /// marks command output, which is read for failures only.
         #[arg(long, default_value = "auto")]
         source: String,
     },
@@ -2360,20 +2573,20 @@ enum Command {
 
     /// Recall memories relevant to a code entity — walks the SCIP graph.
     ///
-    /// Accepts either a display name (resolved via `_entity_aliases`) or a
-    /// raw SCIP canonical id. Surfaces memories attached to the entity +
-    /// its 1-hop neighbors on `calls`, `references`, `implements`, and
-    /// `defined_in → file → mentions`.
+    /// Accepts a name (`login`, `Session::login`) or a raw SCIP canonical id.
+    /// Surfaces memories that name the symbol or are attached to it + its
+    /// 1-hop neighbors on `calls`, `references`, `implements` and `type_of`.
+    /// When several symbols have the name, the others are under `candidates`.
     #[cfg(feature = "scip")]
     #[command(name = "recall-for-entity")]
     RecallForEntity {
-        /// Entity display name or SCIP canonical id.
+        /// Name of a symbol (`name` or `Type::name`) or its SCIP canonical id.
         entity: String,
         /// Maximum hop depth (default 1).
         #[arg(long, default_value = "1")]
         depth: usize,
-        /// Comma-separated edge types to traverse (default: all of calls,
-        /// references, implements, type_of, defined_in).
+        /// Comma-separated edge types to traverse (default: calls,
+        /// references, implements, type_of).
         #[arg(long)]
         edge_types: Option<String>,
         /// Scopes to resolve the display name through (repeatable).
@@ -2399,6 +2612,14 @@ enum Command {
         /// Maximum number of results.
         #[arg(long, default_value = "5")]
         top_k: usize,
+        /// A function or type of the file that is going to change, `name` or
+        /// `Type::name` (repeatable). What is remembered about it comes
+        /// first. Needs an ingested SCIP index.
+        #[arg(long = "symbol")]
+        symbols: Vec<String>,
+        /// Look for memories about the symbols alone, not about the file.
+        #[arg(long, requires = "symbols")]
+        only_symbols: bool,
     },
 
     // ── Agent Brain ──────────────────────────────────────────
@@ -2585,6 +2806,16 @@ enum Command {
         id: String,
     },
 
+    // ── Warm daemon ─────────────────────────────────────────
+    /// The warm daemon: one process that keeps this database open, with its
+    /// embedder and graph loaded, and runs the hot commands sent to it.
+    /// Started by hand only (`axil daemon start`).
+    #[cfg(unix)]
+    Daemon {
+        #[command(subcommand)]
+        command: daemon::control::DaemonCommand,
+    },
+
     // ── Worker & Branching ──────────────────────────────────
     /// Run background worker tasks (consolidation, connection strengthening, stale detection).
     Worker {
@@ -2609,6 +2840,11 @@ enum Command {
         /// Example: http://localhost:4317
         #[arg(long)]
         otel_endpoint: Option<String>,
+        /// Tool profile: `core` serves the tools a session needs (boot,
+        /// recall, search, get, code_search, store, remember_*, resolve_error,
+        /// checkpoint); `full` serves every tool.
+        #[arg(long, env = "AXIL_MCP_TOOLS", default_value = "core", value_parser = ["core", "full"])]
+        tools: String,
     },
 
     // ── HTTP API server ────────────────────────────────────
@@ -3353,6 +3589,10 @@ enum McpCommand {
         /// Print the config path and entry without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Pin the server's tool profile in the entry (`--tools <profile>`).
+        /// Omit it to leave the server on its default, `core`.
+        #[arg(long, value_parser = ["core", "full"])]
+        tools: Option<String>,
     },
 }
 
@@ -3386,6 +3626,22 @@ enum HookCommand {
         #[arg(long)]
         event: Option<String>,
     },
+    /// Run the database writes hooks have queued in its queue
+    /// (`<db dir>/hook-queue/` for `memory.axil`, `hook-queue.<file>/` for
+    /// another database file). Hooks start this detached after queuing a
+    /// write; it is safe to run by hand. A job cut off mid-run is moved to
+    /// the queue's `interrupted/` and never retried. One whose step finds
+    /// the database busy past 120 s goes back to the queue, to resume at
+    /// that step; the third time, it is moved to `interrupted/` too, as is
+    /// a job queued for another database file.
+    #[command(hide = true)]
+    Drain,
+    /// Print the storage formats this build reads, one per line, so that a
+    /// newer build's `axil doctor` can tell whether the axil a hook runs can
+    /// open a database it wrote. A build from before this command fails it,
+    /// which reads as none.
+    #[command(hide = true)]
+    Formats,
 }
 
 /// Scheduled task operations (12.3).
@@ -3547,8 +3803,7 @@ struct LockGuard(PathBuf);
 impl LockGuard {
     /// Drop-only guard — assumes the lock file already exists (the
     /// parent created it via [`LockGuard::try_acquire`]). Used by the
-    /// scip child process for cleanup-on-exit.
-    #[cfg(feature = "scip")]
+    /// scip and maintenance child processes for cleanup-on-exit.
     fn new(path: PathBuf) -> Self {
         LockGuard(path)
     }
@@ -3786,6 +4041,9 @@ fn follow_bridges_for_entity(
             }
             continue;
         }
+        // Opened for writing, since the traversal needs the member's
+        // engines: this converts a member's legacy table index, after which
+        // an older axil (that member's own hooks may run one) can't open it.
         let Ok(remote_db) = open_with_all_detected(&remote_path) else {
             if trace_graph {
                 trace.push(json!({
@@ -3817,14 +4075,7 @@ fn follow_bridges_for_entity(
             }
             continue;
         };
-        let Some(gi) = remote_db.graph_index_ref() else {
-            continue;
-        };
-        let Ok(mentions) = gi.edges(
-            remote_entity.id.clone(),
-            Some(axil_core::util::edge_types::MENTIONS),
-            axil_core::Direction::In,
-        ) else {
+        let Ok(memories) = memories_about(&remote_db, &remote_entity.id) else {
             continue;
         };
 
@@ -3838,15 +4089,9 @@ fn follow_bridges_for_entity(
         };
 
         let mut surfaced = 0usize;
-        for edge in mentions {
+        for (_, record) in memories {
             if hits.len() >= top_k {
                 break;
-            }
-            let Ok(Some(record)) = remote_db.get(&edge.from) else {
-                continue;
-            };
-            if record.table.starts_with('_') {
-                continue;
             }
             let read_consent: axil_workspace::consent::ReadConsent =
                 serde_json::from_value(record.read_consent_raw()).unwrap_or_default();
@@ -3885,112 +4130,295 @@ fn follow_bridges_for_entity(
     Ok((hits, trace))
 }
 
-/// Pass 4 of `recall-for-file`: walk SCIP-grounded entity edges rooted
-/// at the file's `_idx_files` row and surface memories attached to
-/// entities defined in this file plus their 1-hop neighbors (callers,
-/// callees, references, implementations). Deduped via `seen_ids`.
+/// What a name on the command line stands for.
+#[cfg(feature = "scip")]
+struct ResolvedEntity {
+    canonical_id: String,
+    /// Other symbols that could just as well be meant.
+    candidates: Vec<axil_scip::Match>,
+}
+
+/// The scopes to look a name up in, `global` being the last resort.
+#[cfg(feature = "scip")]
+fn scopes_to_walk(scopes: &[String]) -> Vec<&str> {
+    let mut walked: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    if !walked.contains(&"global") {
+        walked.push("global");
+    }
+    walked
+}
+
+/// Find the entity a name stands for: a symbol of the code, `name` or
+/// `Type::name`, or else a word that memories use. With `scopes` only a name
+/// that is known in one of them, and otherwise the first that has it.
+#[cfg(feature = "scip")]
+fn resolve_entity(
+    db: &axil_core::Axil,
+    entities: &[axil_core::Record],
+    name: &str,
+    scopes: &[String],
+) -> Result<ResolvedEntity> {
+    const MOST_CANDIDATES: usize = 10;
+
+    // A SCIP symbol has spaces between its parts.
+    let is_canonical = name.contains(' ') || name.starts_with("provisional:");
+    if is_canonical {
+        return Ok(ResolvedEntity {
+            canonical_id: name.to_string(),
+            candidates: Vec::new(),
+        });
+    }
+    if scopes.is_empty() {
+        let found = axil_scip::SymbolNames::new(entities).matching(db, name);
+        let mut found = found.into_iter().filter(|m| m.is_as_likely);
+        if let Some(best) = found.next() {
+            return Ok(ResolvedEntity {
+                canonical_id: best.canonical_id,
+                candidates: found.take(MOST_CANDIDATES).collect(),
+            });
+        }
+    }
+    // Also knows the symbols of libraries.
+    let resolved = db.resolve_entity_alias(name, &scopes_to_walk(scopes))?;
+    Ok(ResolvedEntity {
+        canonical_id: resolved.unwrap_or_else(|| axil_core::entity::natural_canonical_id(name)),
+        candidates: Vec::new(),
+    })
+}
+
+/// The memories that mention an entity, or a name that stands for it, each
+/// once, with the edge that says so. In the same order every time: what was
+/// decided, learned or went wrong, and after that the commits.
+///
+/// Without those that another one replaced or that have expired, and without
+/// the notes the hook makes of a file that was read after a search found
+/// nothing. They quote the search, and know nothing about the code.
+#[cfg(feature = "scip")]
+fn memories_about(
+    db: &axil_core::Axil,
+    entity: &axil_core::RecordId,
+) -> axil_core::Result<Vec<(axil_core::EdgeInfo, axil_core::Record)>> {
+    use axil_core::Direction;
+
+    let Some(gi) = db.graph_index_ref() else {
+        return Ok(Vec::new());
+    };
+    let mentions = axil_core::util::edge_types::MENTIONS;
+    let mut edges = gi.edges(entity.clone(), Some(mentions), Direction::In)?;
+    for name in gi.neighbors(entity.clone(), Some(axil_scip::EDGE_NAMES), Direction::In)? {
+        edges.extend(gi.edges(name, Some(mentions), Direction::In)?);
+    }
+    edges.sort_by(|a, b| a.id.cmp(&b.id));
+    let now = chrono::Utc::now();
+    let mut seen = std::collections::HashSet::new();
+    let mut memories = Vec::new();
+    for edge in edges {
+        if !seen.insert(edge.from.clone()) {
+            continue;
+        }
+        let Some(record) = db.get(&edge.from)? else {
+            continue;
+        };
+        let origin = record.data.get("_origin").and_then(Value::as_str);
+        let is_left_out = record.table.starts_with('_')
+            || origin == Some("fallback_capture")
+            || axil_core::is_superseded_record(&record)
+            || axil_core::is_expired_record(&record, &now);
+        if !is_left_out {
+            memories.push((edge, record));
+        }
+    }
+    memories.sort_by_key(|(_, record)| record.table == "commits");
+    Ok(memories)
+}
+
+/// A memory as a result of `recall-for-file`, found this way.
+fn file_hit(record: &axil_core::Record, how: &str) -> Value {
+    json!({
+        "table": record.table,
+        "id": record.id.to_string(),
+        "summary": record.data.get("summary")
+            .or_else(|| record.data.get("error"))
+            .or_else(|| record.data.get("fact"))
+            .cloned()
+            .unwrap_or_else(|| truncate_value(&record.data, 150)),
+        "line": context_line(&record.table, Some(&record.data)),
+        "importance": axil_core::importance::get_importance(&record.data),
+        "match": how,
+    })
+}
+
+/// What is remembered about `symbols`, functions and types that the file with
+/// these `_idx_files` rows defines and that are going to change. The newest
+/// first, up to `limit`.
+///
+/// Not every memory that names a function has something to say about it: a long
+/// status note names many. One that is about it names it early. On this
+/// repository, 33 of 40 memories that do so within `EARLY` were worth reading
+/// before a change, and 22 of 40 of all that name it anywhere
+/// (benchmarks/results/graph-name-links-2026-12-26.json).
+///
+/// A hook waits for this, so it only reads the rows of this file.
+#[cfg(feature = "scip")]
+fn symbol_pass(
+    db: &axil_core::Axil,
+    file_rows: &[&axil_core::Record],
+    symbols: &[String],
+    limit: usize,
+) -> axil_core::Result<Vec<Value>> {
+    use axil_core::code_symbols::{defined_in, DefinedIn};
+
+    /// In characters.
+    const EARLY: usize = 200;
+
+    let Some(gi) = db.graph_index_ref().filter(|_| !symbols.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut defined = Vec::new();
+    for file in file_rows {
+        let edge_type = Some(axil_scip::EDGE_DEFINED_IN);
+        for id in gi.neighbors(file.id.clone(), edge_type, axil_core::Direction::In)? {
+            defined.extend(db.get(&id)?);
+        }
+    }
+    let names = axil_scip::SymbolNames::new(&defined);
+    let mut found = Vec::new();
+    for symbol in symbols {
+        let mut meant = names.matching(db, symbol);
+        meant.retain(|m| m.is_as_likely);
+        // Nothing tells which of several it is.
+        let [only] = &meant[..] else {
+            continue;
+        };
+        if defined_in(db, &only.id)? != DefinedIn::OneFile {
+            continue;
+        }
+        let name = symbol.rsplit("::").next().unwrap_or(symbol);
+        for (_, record) in memories_about(db, &only.id)? {
+            // What the names of a memory are taken from.
+            let text = axil_core::util::record_text(&record);
+            let start: String = text.chars().take(EARLY).collect();
+            let is_about_it = record.table != "commits" && has_word(&start, name);
+            if is_about_it && found.iter().all(|(known, _)| *known != record.id) {
+                let mut hit = file_hit(&record, "symbol");
+                hit["symbol"] = json!(symbol);
+                found.push((record.id, hit));
+            }
+        }
+    }
+    // Ids start with the time they were made.
+    found.sort_by(|(a, _), (b, _)| b.cmp(a));
+    found.truncate(limit);
+    Ok(found.into_iter().map(|(_, hit)| hit).collect())
+}
+
+/// Why the graph can't be asked although there is one: another process has its
+/// file open. A command that only reads goes on without it.
+#[cfg(feature = "scip")]
+fn graph_out_of_reach(db: &axil_core::Axil, path: &Path) -> Option<String> {
+    if db.has_graph_index() || !axil_core::companion_path(path, ".graph").exists() {
+        return None;
+    }
+    let config = path
+        .parent()
+        .and_then(|dir| axil_core::load_config_from(dir).ok());
+    let is_off = config.is_some_and(|config| config.is_engine_disabled("graph"));
+    (!is_off).then(|| "the graph is in use by another process".to_string())
+}
+
+/// Whether `text` has `word` in it, not only as a part of a longer one.
+#[cfg(feature = "scip")]
+fn has_word(text: &str, word: &str) -> bool {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    !word.is_empty()
+        && text.match_indices(word).any(|(at, _)| {
+            !text[..at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part)
+        })
+}
+
+/// Pass 4 of `recall-for-file`: surface up to `limit` memories about the
+/// entities defined in the file with these `_idx_files` rows, and after those
+/// about their 1-hop neighbors (callers, callees, references,
+/// implementations). Deduped via `seen_ids`.
+///
+/// A symbol that other files define as well is left out, with its neighbors:
+/// what is linked to `main` may be about the `main` of any of them.
+///
+/// A hook waits for this, and a widely used file has thousands of neighbors.
+/// So it looks at them one after the other, only until it has enough, and at
+/// no more than `MOST_NEIGHBORS`.
 #[cfg(feature = "scip")]
 fn scip_entity_pass(
     db: &axil_core::Axil,
-    file: &str,
-    short_name: &str,
+    file_rows: &[&axil_core::Record],
     seen_ids: &mut std::collections::HashSet<String>,
-    top_k: usize,
+    limit: usize,
 ) -> Vec<Value> {
+    use axil_core::Direction;
+
+    // The most any file of Axil itself has is 2,948, which take about 0.1 s.
+    const MOST_NEIGHBORS: usize = 10_000;
+
     let mut out = Vec::new();
-    let Some(gi) = db.graph_index_ref() else {
+    let Some(gi) = db.graph_index_ref().filter(|_| limit > 0) else {
         return out;
     };
-
-    // Find the `_idx_files` row for this path. `recall-for-file` Pass 3
-    // already has this machinery; we re-do it so the function works even
-    // when `indexer` feature is off.
-    let Ok(rows) = db.list("_idx_files") else {
-        return out;
+    // Ids alone, which the graph has at hand without reading any edge. One
+    // that can't be looked up only costs its own matches.
+    let linked = |id: &axil_core::RecordId, edge_type, direction| {
+        let ids = gi.neighbors(id.clone(), Some(edge_type), direction);
+        let mut ids = ids.unwrap_or_default();
+        ids.sort();
+        ids
     };
-    let file_row = rows.into_iter().find(|r| {
-        r.data
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(|p| p == file || p.ends_with(short_name))
-            .unwrap_or(false)
-    });
-    let Some(file_row) = file_row else { return out };
-
-    // Entities with `defined_in` edge into this file.
-    let incoming = match gi.edges(
-        file_row.id.clone(),
-        Some(axil_scip::EDGE_DEFINED_IN),
-        axil_core::Direction::In,
-    ) {
-        Ok(v) => v,
-        Err(_) => return out,
+    // Also one that can't be looked up.
+    let may_be_several = |id: &axil_core::RecordId| {
+        use axil_core::code_symbols::{defined_in, DefinedIn};
+        !matches!(
+            defined_in(db, id),
+            Ok(DefinedIn::OneFile | DefinedIn::Nowhere)
+        )
     };
-    let mut entity_ids: Vec<axil_core::RecordId> = incoming.into_iter().map(|e| e.from).collect();
-
-    // Expand 1 hop across calls/references/implements so we can surface
-    // memories about callers/callees of each entity in this file.
-    let mut neighbors: Vec<axil_core::RecordId> = Vec::new();
-    for eid in &entity_ids {
-        for etype in &[
+    let defined: Vec<axil_core::RecordId> = file_rows
+        .iter()
+        .flat_map(|row| linked(&row.id, axil_scip::EDGE_DEFINED_IN, Direction::In))
+        .collect();
+    let one_thing = defined.iter().filter(|id| !may_be_several(id));
+    let around = one_thing.flat_map(|id| {
+        let edge_types = [
             axil_scip::EDGE_CALLS,
             axil_scip::EDGE_REFERENCES,
             axil_scip::EDGE_IMPLEMENTS,
             axil_scip::EDGE_TYPE_OF,
-        ] {
-            if let Ok(edges) = gi.edges(eid.clone(), Some(*etype), axil_core::Direction::Both) {
-                for e in edges {
-                    let other = if &e.from == eid { e.to } else { e.from };
-                    neighbors.push(other);
-                }
-            }
-        }
-    }
-    entity_ids.extend(neighbors);
-    entity_ids.sort();
-    entity_ids.dedup();
+        ];
+        let linked = &linked;
+        edge_types
+            .into_iter()
+            .flat_map(move |edge_type| linked(id, edge_type, Direction::Both))
+    });
 
-    // For each entity, follow `mentions` inbound edges to the memory
-    // records that mention it, filtered to user tables.
-    for eid in entity_ids.iter().take(top_k * 3) {
-        let Ok(mentions) = gi.edges(
-            eid.clone(),
-            Some(axil_core::util::edge_types::MENTIONS),
-            axil_core::Direction::In,
-        ) else {
+    // For each entity, the memories that mention it.
+    let mut seen_entities = std::collections::HashSet::new();
+    let entities = defined.iter().cloned().chain(around);
+    for id in entities
+        .filter(|id| seen_entities.insert(id.clone()))
+        .take(defined.len() + MOST_NEIGHBORS)
+    {
+        let memories = memories_about(db, &id).unwrap_or_default();
+        if memories.is_empty() || may_be_several(&id) {
             continue;
-        };
-        for edge in mentions {
-            let rid_str = edge.from.to_string();
+        }
+        for (edge, record) in memories {
+            let rid_str = record.id.to_string();
             if !seen_ids.insert(rid_str.clone()) {
                 continue;
             }
-            let Ok(Some(record)) = db.get(&edge.from) else {
-                continue;
-            };
-            if record.table.starts_with('_') {
-                continue;
-            }
-            let confidence = edge
-                .properties
-                .get("confidence")
-                .and_then(|v| v.as_str())
-                .unwrap_or("direct")
-                .to_string();
-            out.push(json!({
-                "table": record.table,
-                "id": rid_str,
-                "summary": record.data.get("summary")
-                    .or_else(|| record.data.get("error"))
-                    .or_else(|| record.data.get("fact"))
-                    .cloned()
-                    .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                "importance": axil_core::importance::get_importance(&record.data),
-                "match": "entity_graph",
-                "source": "entity_graph",
-                "confidence": confidence,
-            }));
-            if out.len() >= top_k {
+            let confidence = edge.properties.get("confidence");
+            let mut hit = file_hit(&record, "entity_graph");
+            hit["source"] = json!("entity_graph");
+            hit["confidence"] = json!(confidence.and_then(Value::as_str).unwrap_or("direct"));
+            out.push(hit);
+            if out.len() >= limit {
                 return out;
             }
         }
@@ -4114,7 +4542,11 @@ fn require_db(db: &Option<PathBuf>) -> Result<PathBuf> {
 
 /// Walk up from cwd looking for `.axil/memory.axil`.
 fn find_axil_dir() -> Option<PathBuf> {
-    let mut dir = std::env::current_dir().ok()?;
+    find_axil_dir_from(std::env::current_dir().ok()?)
+}
+
+/// Walk up from `dir` looking for `.axil/memory.axil`.
+fn find_axil_dir_from(mut dir: PathBuf) -> Option<PathBuf> {
     loop {
         let candidate = dir.join(".axil").join("memory.axil");
         if candidate.exists() {
@@ -4193,7 +4625,15 @@ fn add_to_gitignore(path: &Path, pattern: &str) -> bool {
 }
 
 /// Claude Code hook events Axil owns. New events must land here so install / uninstall / dry-run stay in sync.
-const AXIL_HOOK_EVENTS: &[&str] = &["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"];
+const AXIL_HOOK_EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+    "SessionEnd",
+];
 /// Legacy hook scripts earlier installs wrote to `.claude/hooks/`. The brain
 /// now lives in the binary (`axil hook run`); these names remain only so
 /// install/sync/uninstall can clean old copies up.
@@ -4250,6 +4690,344 @@ fn resolve_axil_exe_with(
         return "axil".to_string();
     }
     current_exe().unwrap_or_else(|| "axil".to_string())
+}
+
+/// Storage formats this build writes that builds from before them can't
+/// open, as `axil hook formats` prints them.
+const STORAGE_FORMATS: &[&str] = &["table-index-keyed"];
+
+/// Agent config files, relative to a project (or the home directory, for
+/// user-level ones), where `axil install` wires `axil hook run`.
+const HOOK_CONFIG_FILES: &[&str] = &[
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".codex/hooks.json",
+    ".github/hooks/axil.json",
+    ".factory/hooks.json",
+    ".qwen/settings.json",
+    ".agents/axil-plugin/hooks.json",
+];
+
+/// How long doctor waits for a hook's axil to answer `axil hook formats`.
+const HOOK_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The executable an `axil hook run` command starts, as the command names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HookExe {
+    /// Its first word, or a quoted path; for [`HookExe::unquoted_spaces`],
+    /// the whole path.
+    exe: String,
+    /// The command starts with a path that has a space in it, unquoted
+    /// (`C:\Program Files\axil\axil.exe hook run`): the shell runs only
+    /// its first word.
+    unquoted_spaces: bool,
+}
+
+/// The last component of `path`, split at either separator whatever the
+/// platform: a hook config may come from another one.
+fn last_path_component(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Whether the file name `name` starts with `axil`, whatever follows
+/// (`axil`, `axil.exe`, `axil.cmd`, `axil-old`).
+fn looks_like_axil(name: &str) -> bool {
+    name.get(..4)
+        .is_some_and(|start| start.eq_ignore_ascii_case("axil"))
+}
+
+/// Add to `exes` the executable each `axil hook run` command in `value`
+/// starts ([`HookExe`]).
+fn hook_run_exes(value: &Value, exes: &mut Vec<HookExe>) {
+    match value {
+        Value::String(cmd) if is_axil_hook_command(cmd) && cmd.contains(" hook run") => {
+            let cmd = cmd.trim_start();
+            let exe = match cmd.strip_prefix('"') {
+                Some(rest) => HookExe {
+                    exe: rest.split('"').next().unwrap_or_default().to_string(),
+                    unquoted_spaces: false,
+                },
+                None => {
+                    let first = cmd.split_whitespace().next().unwrap_or_default();
+                    let head = cmd[..cmd.find(" hook run").unwrap_or(cmd.len())].trim_end();
+                    // `C:\Program Files\axil\axil.exe hook run`: a first word
+                    // that is the start of a path, and a path that ends in
+                    // an axil after it. `/usr/bin/env axil` ends in `env
+                    // axil`, and `/opt/axil --db x` starts with an axil.
+                    let spaced = head != first
+                        && first.contains(['/', '\\'])
+                        && !looks_like_axil(last_path_component(first))
+                        && looks_like_axil(last_path_component(head));
+                    HookExe {
+                        exe: if spaced { head } else { first }.to_string(),
+                        unquoted_spaces: spaced,
+                    }
+                }
+            };
+            if !exe.exe.is_empty() && !exes.contains(&exe) {
+                exes.push(exe);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| hook_run_exes(v, exes)),
+        Value::Object(map) => map.values().for_each(|v| hook_run_exes(v, exes)),
+        _ => {}
+    }
+}
+
+/// What doctor makes of the executable a hook command starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HookExeCheck {
+    /// The axil binary doctor runs to ask it what it opens.
+    Run(PathBuf),
+    /// A wrapper (`bash -lc`, `npx`, `wsl`): not the axil it starts, which
+    /// doctor doesn't look for.
+    Wrapper,
+    /// It starts the hook's axil, or looks like it does, but doctor can't
+    /// tell which axil that is, or won't run it: why.
+    Unverifiable(&'static str),
+}
+
+/// What doctor makes of a hook command's executable ([`HookExeCheck`]).
+/// Doctor runs only an executable named `axil` (`axil.exe` on Windows),
+/// either bare (found on the absolute entries of `PATH`, as the hook finds
+/// it) or an absolute path outside `project`, the directory whose config
+/// names it (`None` for a user-level config): `axil install` writes nothing
+/// else. A repository's config must not make doctor run the repository's
+/// code, and a script or another binary named like axil may start any axil,
+/// or none, so neither is run. One that looks like axil but isn't run is
+/// unverifiable, which doctor warns about: the hooks may run an axil too old
+/// for the database. One that doesn't is a wrapper, not checked.
+fn classify_hook_exe(exe: &HookExe, project: Option<&Path>) -> HookExeCheck {
+    use HookExeCheck::{Run, Unverifiable, Wrapper};
+    if exe.unquoted_spaces {
+        return Unverifiable("is a path with a space in it that the command doesn't quote");
+    }
+    let name = last_path_component(&exe.exe);
+    if !looks_like_axil(name) {
+        return Wrapper;
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
+        _ => (name, None),
+    };
+    if !stem.eq_ignore_ascii_case("axil") {
+        return Unverifiable("is not named `axil`");
+    }
+    let binary = match extension {
+        None => true,
+        Some(extension) => cfg!(windows) && extension.eq_ignore_ascii_case("exe"),
+    };
+    if !binary {
+        return Unverifiable("is a script or shim, not the axil binary");
+    }
+    let path = Path::new(&exe.exe);
+    if path.components().count() == 1 {
+        let name = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
+        let found = std::env::var_os("PATH").and_then(|dirs| {
+            std::env::split_paths(&dirs)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(&name))
+                .find(|candidate| candidate.is_file())
+        });
+        return found.map_or(Unverifiable("is not on PATH"), Run);
+    }
+    if !path.is_absolute() {
+        return Unverifiable("is a relative path, which doctor doesn't run");
+    }
+    if !path.is_file() {
+        return Unverifiable("does not exist");
+    }
+    if let Some(project) = project {
+        let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let inside = project.canonicalize().is_ok_and(|p| real.starts_with(p));
+        if inside {
+            return Unverifiable("is inside the project, whose code doctor doesn't run");
+        }
+    }
+    Run(path.to_path_buf())
+}
+
+/// Doctor's `hook_binary` checks: whether each axil the agent hooks run can
+/// open a database this build has written, for the hook configs under
+/// `projects` and the user-level ones under `home`. A hook exits 0 whatever
+/// happens, so that it never blocks the agent, and one whose axil can't
+/// open the database fails without a word: no memory injected, nothing
+/// captured. An axil that is this binary (`this_exe`) is not asked; any
+/// other that doctor may run ([`classify_hook_exe`]) is asked `axil hook
+/// formats`, which builds from before the keyed table index don't have, and
+/// killed after [`HOOK_PROBE_WAIT`]. One doctor can't verify is a warning
+/// too, without being run.
+fn hook_binary_checks(
+    projects: &[&Path],
+    home: Option<&Path>,
+    this_exe: Option<&Path>,
+) -> Vec<axil_core::diagnostics::CheckResult> {
+    use axil_core::diagnostics::{CheckResult, Severity};
+    let mut found: Vec<(HookExe, Option<&Path>, PathBuf)> = Vec::new();
+    let roots = projects
+        .iter()
+        .map(|p| (*p, Some(*p)))
+        .chain(home.map(|h| (h, None)));
+    for (dir, project) in roots {
+        for file in HOOK_CONFIG_FILES {
+            let config = dir.join(file);
+            let Ok(text) = std::fs::read_to_string(&config) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let mut exes = Vec::new();
+            hook_run_exes(&value, &mut exes);
+            for exe in exes {
+                if !found.iter().any(|(e, _, _)| *e == exe) {
+                    found.push((exe, project, config.clone()));
+                }
+            }
+        }
+    }
+    let this = this_exe.and_then(|p| p.canonicalize().ok());
+    let mut checks = Vec::new();
+    for (hook_exe, project, config) in found {
+        let exe = hook_exe.exe.as_str();
+        let path = match classify_hook_exe(&hook_exe, project) {
+            HookExeCheck::Run(path) => path,
+            HookExeCheck::Wrapper => {
+                checks.push(CheckResult {
+                    name: "hook_binary".to_string(),
+                    status: Severity::Ok,
+                    detail: format!(
+                        "an agent hook in {} starts `{exe}`, which does not start axil \
+                         directly: not checked",
+                        config.display()
+                    ),
+                    fix: None,
+                });
+                continue;
+            }
+            HookExeCheck::Unverifiable(why) => {
+                checks.push(CheckResult {
+                    name: "hook_binary".to_string(),
+                    status: Severity::Warning,
+                    detail: format!(
+                        "an agent hook in {} starts `{exe}`, which {why}: can't verify which \
+                         axil the hooks run, or whether it opens this database",
+                        config.display()
+                    ),
+                    fix: Some(
+                        "run `axil install` to wire the hooks to an axil doctor can check, or \
+                         check by hand that the hooks' axil lists `table-index-keyed` in `axil \
+                         hook formats`"
+                            .to_string(),
+                    ),
+                });
+                continue;
+            }
+        };
+        let named = if exe == path.display().to_string() {
+            format!("`{exe}`")
+        } else {
+            format!("`{exe}` ({})", path.display())
+        };
+        let is_this = this.is_some() && path.canonicalize().ok() == this;
+        let started = std::time::Instant::now();
+        let formats = if is_this {
+            Some(STORAGE_FORMATS.join("\n"))
+        } else {
+            hook_brain::run_capture_until(
+                std::process::Command::new(&path)
+                    .args(["hook", "formats"])
+                    .current_dir(std::env::temp_dir())
+                    .stdin(std::process::Stdio::null()),
+                started + HOOK_PROBE_WAIT,
+            )
+        };
+        let reads_all = formats.as_deref().is_some_and(|formats| {
+            STORAGE_FORMATS
+                .iter()
+                .all(|f| formats.lines().any(|line| line.trim() == *f))
+        });
+        let fix = Some(
+            "upgrade that axil to this build (from a checkout: `cargo install --path \
+             crates/adapters/axil-cli`)"
+                .to_string(),
+        );
+        checks.push(if reads_all {
+            CheckResult {
+                name: "hook_binary".to_string(),
+                status: Severity::Ok,
+                detail: format!("agent hooks run {named}, which opens this database"),
+                fix: None,
+            }
+        } else if formats.is_none() && started.elapsed() >= HOOK_PROBE_WAIT {
+            CheckResult {
+                name: "hook_binary".to_string(),
+                status: Severity::Warning,
+                detail: format!(
+                    "agent hooks run {named}, which did not answer `axil hook formats` within \
+                     {} s, so whether it opens this database is unknown",
+                    HOOK_PROBE_WAIT.as_secs()
+                ),
+                fix,
+            }
+        } else {
+            CheckResult {
+                name: "hook_binary".to_string(),
+                status: Severity::Warning,
+                detail: format!(
+                    "agent hooks run {named}, a build older than this one that can't open \
+                     this database: every hook fails without a word (no memory injected, \
+                     nothing captured)"
+                ),
+                fix,
+            }
+        });
+    }
+    checks
+}
+
+/// [`hook_binary_checks`] for the database at `db`: the hook configs of its
+/// project (the directory holding `.axil/`), of the working directory, and
+/// the user's own.
+fn hook_binary_checks_for(db: &Path) -> Vec<axil_core::diagnostics::CheckResult> {
+    let cwd = std::env::current_dir().ok();
+    let project = db.parent().and_then(Path::parent).map(Path::to_path_buf);
+    let mut projects: Vec<&Path> = Vec::new();
+    for dir in [project.as_deref(), cwd.as_deref()].into_iter().flatten() {
+        if !projects.contains(&dir) {
+            projects.push(dir);
+        }
+    }
+    let home = axil_core::home_dir();
+    let home = home.as_deref().filter(|h| !projects.contains(h));
+    let this_exe = std::env::current_exe().ok();
+    hook_binary_checks(&projects, home, this_exe.as_deref())
+}
+
+/// Runs after this process converted a database's table index (see
+/// [`axil_core::storage::set_table_index_conversion_observer`]): from now on
+/// an agent hook whose axil is older fails without a word, so say so where
+/// the command that converted it is seen. Hooks never convert one, so this
+/// is a command run by hand, a drainer (into its log) or a daemon, which
+/// writes it to its log: what its open prints would keep it from serving
+/// the database.
+fn warn_after_table_index_conversion(db: &Path) {
+    for check in hook_binary_checks_for(db) {
+        if check.status == axil_core::diagnostics::Severity::Warning {
+            let warning = format!(
+                "axil: warning: converted the table index of {} to the keyed layout, and {}. {}",
+                db.display(),
+                check.detail,
+                check.fix.unwrap_or_default()
+            );
+            #[cfg(unix)]
+            if daemon::lease::serving() {
+                daemon::server::log_uncaptured(&warning);
+                continue;
+            }
+            errln!("{warning}");
+        }
+    }
 }
 
 /// The executable to reference from agent configs. Prefers bare `axil` when a
@@ -4435,7 +5213,7 @@ fn install_droid_hooks(cwd: &Path) -> Result<bool> {
 fn mcp_register_soft(cwd: &Path, target: &str) -> Value {
     #[cfg(feature = "mcp")]
     {
-        mcp_register(cwd, target, false).unwrap_or_else(|e| json!({"error": e.to_string()}))
+        mcp_register(cwd, target, false, None).unwrap_or_else(|e| json!({"error": e.to_string()}))
     }
     #[cfg(not(feature = "mcp"))]
     {
@@ -4713,6 +5491,18 @@ fn install_hooks_to_settings(path: &Path) -> Result<bool> {
     let cmd_owned = hook_run_command();
     let cmd = cmd_owned.as_str();
     let axil_hooks = [
+        // Boot context, injected where the model sees it. Also fires after
+        // a compaction or /clear, when re-injecting it is the point.
+        (
+            "SessionStart",
+            json!([{
+                "hooks": [{
+                    "type": "command",
+                    "command": cmd,
+                    "timeout": 10
+                }]
+            }]),
+        ),
         // 12.1: inject <context> block on every user prompt. Tight 3s cap —
         // the brain enforces its own 1.8s deadline inside `axil recall`.
         (
@@ -4770,11 +5560,11 @@ fn install_hooks_to_settings(path: &Path) -> Result<bool> {
                     }]
                 },
                 {
-                    // Store reminder when a todo flips to completed. Matches
-                    // TodoWrite — the tool stock Claude Code actually emits
-                    // (the old TaskUpdate matcher never fired). Synchronous:
-                    // the reminder must land before the agent moves on.
-                    "matcher": "TodoWrite",
+                    // Store reminder when a task is completed: one TaskUpdate
+                    // per task on current Claude Code, TodoWrite on older
+                    // versions. Synchronous: the reminder must land before the
+                    // agent moves on.
+                    "matcher": "TodoWrite|TaskUpdate",
                     "hooks": [{
                         "type": "command",
                         "command": cmd,
@@ -4782,6 +5572,20 @@ fn install_hooks_to_settings(path: &Path) -> Result<bool> {
                     }]
                 }
             ]),
+        ),
+        // A failed tool call skips PostToolUse and arrives here; the brain
+        // captures errors from failed shell commands.
+        (
+            "PostToolUseFailure",
+            json!([{
+                "matcher": "Bash",
+                "hooks": [{
+                    "type": "command",
+                    "command": cmd,
+                    "async": true,
+                    "timeout": 10
+                }]
+            }]),
         ),
         // Stop must be SYNCHRONOUS — the hook returns {"decision":"block"}
         // when files were edited but no narrative was stored, which only
@@ -4794,6 +5598,18 @@ fn install_hooks_to_settings(path: &Path) -> Result<bool> {
                     "type": "command",
                     "command": cmd,
                     "timeout": 15
+                }]
+            }]),
+        ),
+        // The session close. The harness allows this event very little
+        // time, so the brain only queues the close for a detached drainer.
+        (
+            "SessionEnd",
+            json!([{
+                "hooks": [{
+                    "type": "command",
+                    "command": cmd,
+                    "timeout": 5
                 }]
             }]),
         ),
@@ -5297,7 +6113,7 @@ fn uninstall_claude_code_files(cwd: &Path, dry_run: bool) -> Result<Value> {
         if p.exists() {
             if !dry_run {
                 if let Err(e) = std::fs::remove_file(&p) {
-                    eprintln!("[uninstall] warn: failed to remove {}: {e}", p.display());
+                    errln!("[uninstall] warn: failed to remove {}: {e}", p.display());
                 }
             }
             removed.push(p.display().to_string());
@@ -5319,7 +6135,7 @@ fn uninstall_claude_code_files(cwd: &Path, dry_run: bool) -> Result<Value> {
             if skill_dir.is_dir() {
                 if !dry_run {
                     if let Err(e) = std::fs::remove_dir_all(&skill_dir) {
-                        eprintln!(
+                        errln!(
                             "[uninstall] warn: failed to remove {}: {e}",
                             skill_dir.display()
                         );
@@ -5331,7 +6147,7 @@ fn uninstall_claude_code_files(cwd: &Path, dry_run: bool) -> Result<Value> {
             if p.is_file() {
                 if !dry_run {
                     if let Err(e) = std::fs::remove_file(&p) {
-                        eprintln!("[uninstall] warn: failed to remove {}: {e}", p.display());
+                        errln!("[uninstall] warn: failed to remove {}: {e}", p.display());
                     }
                 }
                 removed.push(p.display().to_string());
@@ -5449,6 +6265,7 @@ In the {project_name} project, axil (`.axil/memory.axil`) is the persistent brai
   - `axil store context '{{"type":"architecture",...}}'` after learning how something works
   - `axil checkpoint '{{"state":"<where things stand>","next_steps":["<remaining work>"]}}'` after finishing a task
 - Don't wait for the user to say "update axil memory" — that means I already missed the moment.
+- Keep the split: apart from this pointer to axil, project knowledge (architecture, gotchas, file/symbol-anchored facts, errors with cause and fix, decisions with reason, the code graph) goes to axil, and notes about how the user wants me to work stay in this auto-memory. Neither is mirrored into the other.
 "#
     )
 }
@@ -5648,7 +6465,7 @@ fn install_agent_integrations(
             if content.contains("Axil Agent Memory") {
                 std::fs::remove_file(&rules_dir)?;
             } else {
-                eprintln!(
+                errln!(
                     "[install] warn: {} is a file (not the directory Cursor expects) and wasn't written by Axil — leaving it; skipping the Cursor rule",
                     rules_dir.display()
                 );
@@ -5689,11 +6506,7 @@ fn install_agent_integrations(
 /// Read JSON from the argument, or from stdin if the value is "-".
 fn read_json_input(data: &str) -> Result<Value> {
     if data == "-" {
-        let mut buf = String::new();
-        io::stdin()
-            .take(MAX_STDIN_BYTES + 1)
-            .read_to_string(&mut buf)
-            .context("failed to read from stdin")?;
+        let buf = cli_io::read_stdin(MAX_STDIN_BYTES + 1).context("failed to read from stdin")?;
         if buf.len() as u64 > MAX_STDIN_BYTES {
             anyhow::bail!(
                 "stdin input exceeds {} MB limit",
@@ -5959,19 +6772,83 @@ fn ql_apply_flags(input: &str, explain: bool, profile: bool) -> String {
     }
 }
 
-/// Attach all auto-detected plugins to a builder.
-/// Resolve embedding model from config or default to BgeSmall.
+/// Resolve embedding model from config or default to BgeSmall. A model
+/// registered with `axil model-add` is found by its registered name.
 #[cfg(feature = "embed")]
 fn resolve_embedding_model(db_path: &Path) -> axil_vector::models::EmbeddingModel {
     if let Ok(config) = load_config(db_path) {
         if let Some(name) = &config.database.embedding_model {
-            if let Some(model) = axil_vector::models::EmbeddingModel::from_name(name) {
+            if let Some(model) = axil_vector::models::EmbeddingModel::from_config_name(name) {
                 return model;
             }
-            eprintln!("warning: unknown embedding model '{name}' in axil.toml, using bge-small");
+            errln!("warning: unknown embedding model '{name}' in axil.toml, using bge-small");
         }
     }
     axil_vector::models::EmbeddingModel::BgeSmall
+}
+
+/// Tell the user that probing the default vector store repaired it: the
+/// writer that last had it open died before closing it.
+#[cfg(feature = "vector")]
+fn note_vector_store_repaired(db_path: &Path) {
+    errln!(
+        "axil: vector store {} was not closed cleanly; repaired it",
+        axil_vector::vector_db_path(db_path).display()
+    );
+}
+
+/// Check the default vector store before `heal` opens the database, since
+/// heal re-embeds records missing from a store and can neither create one nor
+/// rebuild one under another model.
+///
+/// A store that holds another model's vectors (another size, or the same size
+/// from a different model) is refused by every open. When the heal would
+/// write vectors (`writes_vectors`) that is an error naming `axil reembed`,
+/// which rebuilds it under the configured model; any other heal runs without
+/// the vector engine and lists it under `degraded`. A missing store (with the
+/// engine enabled) returns a note: `--reindex` would otherwise report zero
+/// embeddings restored as if nothing were wrong. A store that cannot be
+/// probed is left to the open, which reports busy or degraded.
+#[cfg(feature = "embed")]
+fn heal_vector_store_check(
+    db_path: &Path,
+    config: &axil_core::AxilConfig,
+    writes_vectors: bool,
+) -> Result<Option<String>> {
+    if config.is_engine_disabled("vec") {
+        return Ok(None);
+    }
+    let Ok(probe) = axil_vector::probe_vector_store(db_path) else {
+        return Ok(None);
+    };
+    // This probe repairs a store a killed writer left dirty, so the later
+    // attach probe finds it clean: the notice has to come from here.
+    if let axil_vector::VectorStoreProbe::Ready { repaired: true, .. } = probe {
+        note_vector_store_repaired(db_path);
+    }
+    let model = resolve_embedding_model(db_path);
+    let vec_path = axil_vector::vector_db_path(db_path);
+    if probe == axil_vector::VectorStoreProbe::Missing {
+        return Ok(Some(format!(
+            "no vector store at {}, so heal cannot restore embeddings. Run `axil init {}` \
+             to create one sized for {} ({} dimensions), then `axil heal --reindex` again",
+            vec_path.display(),
+            db_path.display(),
+            model.name(),
+            model.dimensions(),
+        )));
+    }
+    if !writes_vectors {
+        return Ok(None);
+    }
+    if let Ok(Some(mismatch)) = axil_vector::store_model_mismatch(db_path, &model) {
+        anyhow::bail!(
+            "{}; heal can neither embed into it nor rebuild it. Fix: {}",
+            mismatch.reason(db_path),
+            mismatch.fix(db_path),
+        );
+    }
+    Ok(None)
 }
 
 /// Reject a raw vector bound for the *default* vector space unless it has the
@@ -5979,6 +6856,10 @@ fn resolve_embedding_model(db_path: &Path) -> axil_vector::models::EmbeddingMode
 /// open attaches it at the model's dimension, so a store created (or written)
 /// at any other length makes the whole database refuse to open. Call before
 /// opening, since the open itself may create that store.
+///
+/// A store that holds another model's vectors is refused too: a vector added
+/// to it would be compared with vectors it can't be compared with, by
+/// whichever model the store ends up rebuilt under.
 #[cfg(feature = "embed")]
 fn ensure_default_space_dims(db_path: &Path, len: usize) -> Result<()> {
     let model = resolve_embedding_model(db_path);
@@ -5991,7 +6872,532 @@ fn ensure_default_space_dims(db_path: &Path, len: usize) -> Result<()> {
             model.name()
         );
     }
+    // A store whose model can't be read is not written to: the vector could
+    // land beside another model's.
+    match axil_vector::store_model_mismatch(db_path, &model) {
+        Ok(None) => Ok(()),
+        Ok(Some(mismatch)) => anyhow::bail!(
+            "{}. Fix: {}",
+            mismatch.reason(db_path),
+            mismatch.fix(db_path)
+        ),
+        Err(e) if e.is_busy() => Err(anyhow::Error::new(e).context("vector store is busy")),
+        Err(e) => Err(anyhow::Error::new(e).context(
+            "failed to read which embedding model the vector store holds, so the vector \
+             was not added",
+        )),
+    }
+}
+
+/// Refuse an embedding model a command names (`--model`) when it is not the
+/// configured one, unless the default vector store already records it: its
+/// vectors would land beside the configured model's, or start a store that
+/// every open under the configured model refuses. The configured model
+/// passes, and is checked by the open as always.
+#[cfg(feature = "embed")]
+fn check_named_model(
+    db_path: &Path,
+    named: &axil_vector::models::EmbeddingModel,
+    configured: &axil_vector::models::EmbeddingModel,
+) -> Result<()> {
+    use axil_vector::identity::{check_store_model_for, ModelCheck};
+    if named.store_identity() == configured.store_identity() {
+        return Ok(());
+    }
+    let stored = axil_vector::read_stored_model(db_path)
+        .context("failed to read which embedding model the vector store holds")?;
+    let holds_vectors = stored.as_ref().is_some_and(|stored| stored.vectors > 0);
+    match stored.map(|stored| check_store_model_for(&stored, named, configured)) {
+        Some(ModelCheck::Recorded) if holds_vectors => Ok(()),
+        Some(ModelCheck::Refused(mismatch)) => anyhow::bail!(
+            "{}. Fix: {}",
+            mismatch.reason(db_path),
+            mismatch.fix(db_path)
+        ),
+        // No store, or an empty one, even one that already records the named
+        // model: the named model's vectors would make it a store of that
+        // model's.
+        _ => anyhow::bail!(
+            "--model {} would start the vector store with its vectors, but axil.toml \
+             configures {} (`[database] embedding_model`, bge-small when unset), so every \
+             open would refuse the store. Fix: drop --model, or set `[database] \
+             embedding_model = \"{}\"` in axil.toml first",
+            named.name(),
+            configured.name(),
+            named.name(),
+        ),
+    }
+}
+
+/// Why the open left the default vector store detached, as an error naming
+/// the fix: it holds another embedding model's vectors, or it could not be
+/// read. `None` when the vector engine is attached, or no store was found.
+#[cfg(feature = "vector")]
+fn vector_refusal(db: &Axil) -> Option<anyhow::Error> {
+    db.degraded_engines()
+        .iter()
+        .find(|d| d.engine == "vector")
+        .map(|d| anyhow::anyhow!("{}. Fix: {}", d.summary(), d.fix))
+}
+
+/// Attach the default vector store at `dims` without loading an embedder,
+/// for a command that sets the store up or writes raw vectors into it. A
+/// store this creates at the configured model's size records that model, so
+/// the first open that loads the model finds the store its own; one that
+/// exists is checked against the model the way every model open checks it.
+#[cfg(feature = "vector")]
+fn with_default_store(
+    builder: axil_core::AxilBuilder,
+    dims: usize,
+) -> Result<axil_core::AxilBuilder> {
+    #[cfg(feature = "embed")]
+    {
+        let model = resolve_embedding_model(builder.path());
+        if model.dimensions() == dims {
+            return axil_vector::with_model_store(builder, &model)
+                .context("failed to open vector store");
+        }
+    }
+    builder
+        .with_vector(dims)
+        .context("failed to open vector store")
+}
+
+/// Rows `reembed` re-embeds between two progress lines.
+#[cfg(feature = "embed")]
+const REEMBED_PROGRESS_EVERY: usize = 500;
+
+/// Where `reembed` builds the replacement for the default vector store of
+/// the database at `db_path`: beside it, under a name no open reads. (A
+/// `<db>.vec.<name>` file would be read as a named vector space.)
+#[cfg(feature = "embed")]
+fn rebuild_store_path(db_path: &Path) -> PathBuf {
+    axil_core::companion_path(db_path, ".vec-rebuild")
+}
+
+/// Held for the whole of one `axil reembed`, so that a second one of the
+/// same database stops at once: it would otherwise delete the first one's
+/// replacement store as one an interrupted run left, or move its own over
+/// the live store. Every deletion and move of the replacement happens while
+/// this is held ([`rebuild_vector_store`], [`clear_interrupted_rebuild`]), so
+/// the replacement a run moves into place is the one it built.
+///
+/// An OS lock on `<db>.reembed-lock`, which a crashed run's process releases
+/// as it dies. Where the filesystem refuses OS locks, the file's existence is
+/// the lock instead, and one a crashed run left has to be removed by hand: a
+/// rebuild runs for as long as the database is large, so no age tells a
+/// crashed run from a live one.
+#[cfg(feature = "embed")]
+struct ReembedLock {
+    db_path: PathBuf,
+    path: PathBuf,
+    /// The OS-locked handle, or `None` when the file's existence is the lock.
+    file: Option<std::fs::File>,
+}
+
+#[cfg(feature = "embed")]
+impl ReembedLock {
+    fn acquire(db_path: &Path) -> Result<Self> {
+        Self::acquire_with(db_path, std::fs::File::try_lock)
+    }
+
+    /// [`ReembedLock::acquire`], with the OS lock call passed in so tests can
+    /// stand in for a filesystem that refuses it.
+    fn acquire_with(
+        db_path: &Path,
+        try_lock: impl Fn(&std::fs::File) -> std::result::Result<(), std::fs::TryLockError>,
+    ) -> Result<Self> {
+        let path = axil_core::companion_path(db_path, ".reembed-lock");
+        let busy = || {
+            anyhow::anyhow!(
+                "another `axil reembed` of {} is running (it holds {}); wait for it to \
+                 finish",
+                db_path.display(),
+                path.display()
+            )
+        };
+        let open_err = |e: std::io::Error| {
+            anyhow::Error::new(e).context(format!(
+                "failed to open {}, the re-embed lock of {}",
+                path.display(),
+                db_path.display()
+            ))
+        };
+        // A holder unlinks the path before its lock goes, so a run that
+        // locked the old file in that gap finds the path moved on and tries
+        // again.
+        for _ in 0..4 {
+            let (file, created) = match hook_brain::open_lock_file(&path, true) {
+                Ok(file) => (file, true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    match hook_brain::open_lock_file(&path, false) {
+                        Ok(file) => (file, false),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(open_err(e)),
+                    }
+                }
+                Err(e) => return Err(open_err(e)),
+            };
+            match try_lock(&file) {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
+                // No OS locks here: the run that created the file holds it.
+                Err(std::fs::TryLockError::Error(_)) if created => {
+                    drop(file);
+                    let _ = std::fs::write(&path, std::process::id().to_string());
+                    return Ok(Self {
+                        db_path: db_path.to_path_buf(),
+                        path,
+                        file: None,
+                    });
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    anyhow::bail!(
+                        "{} exists and this filesystem refuses file locks ({e}), so another \
+                         `axil reembed` of {} may be running. If none is, one that did not \
+                         finish left it: remove it and run reembed again",
+                        path.display(),
+                        db_path.display()
+                    );
+                }
+            }
+            if !hook_brain::same_file(&file, &path) {
+                continue;
+            }
+            return Ok(Self {
+                db_path: db_path.to_path_buf(),
+                path,
+                file: Some(file),
+            });
+        }
+        Err(busy())
+    }
+
+    /// The database the lock is held for.
+    fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+}
+
+#[cfg(feature = "embed")]
+impl Drop for ReembedLock {
+    fn drop(&mut self) {
+        match self.file.take() {
+            // Unlink while still locked, so nobody can lock this file after
+            // the path stops naming it and believe they hold the lock.
+            #[cfg(unix)]
+            Some(file) => {
+                if hook_brain::same_file(&file, &self.path) {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+                drop(file);
+            }
+            // The handle withholds delete sharing, so the path cannot be
+            // removed while it is open: close it, then remove the path, which
+            // fails harmlessly when another run opened it in between.
+            #[cfg(not(unix))]
+            Some(file) => {
+                drop(file);
+                let _ = std::fs::remove_file(&self.path);
+            }
+            None => {
+                let ours = std::process::id().to_string();
+                if std::fs::read_to_string(&self.path).is_ok_and(|body| body.trim() == ours) {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+            }
+        }
+    }
+}
+
+/// Build a replacement for the default vector store of the database `lock`
+/// is held for, for `model`'s vectors, and move it into the live store's
+/// place once `build` has filled it.
+///
+/// `build` gets the new store, empty and recording `model`, at
+/// [`rebuild_store_path`], and returns the database handle it filled the
+/// store through. The live store is not opened, let alone written, and stays
+/// in place throughout, so a failure or a crash at any point leaves it as it
+/// was; the one other outcome is the finished replacement in its place. The
+/// move happens while `build`'s handle still holds the database, so no other
+/// process opens it in between, and a rename replaces the live store in one
+/// step. Should the rename fail (the replacement removed by hand, a
+/// directory this process may not write to, or, on Windows, a live store
+/// another program holds open without sharing deletion), the replacement is
+/// deleted and the live store left as it was.
+///
+/// What an interrupted run left is dealt with first
+/// ([`clear_interrupted_rebuild`]).
+#[cfg(feature = "embed")]
+fn rebuild_vector_store<T>(
+    lock: &ReembedLock,
+    model: &axil_vector::models::EmbeddingModel,
+    build: impl FnOnce(axil_vector::VectorEngine) -> Result<(Axil, T)>,
+) -> Result<T> {
+    clear_interrupted_rebuild(lock)?;
+    let db_path = lock.db_path();
+    let vec_path = axil_vector::vector_db_path(db_path);
+    let new_path = rebuild_store_path(db_path);
+    let store = axil_vector::create_store_for_model_at(&new_path, model)
+        .context("failed to create the replacement vector store")?;
+    let (db, value) = match build(store) {
+        Ok(built) => built,
+        Err(e) => {
+            discard_rebuild(&new_path);
+            return Err(e);
+        }
+    };
+    if let Err(e) = std::fs::rename(&new_path, &vec_path) {
+        drop(db);
+        discard_rebuild(&new_path);
+        return Err(anyhow::Error::new(e).context(format!(
+            "failed to move the rebuilt vector store {} into the place of {}, which was left \
+             as it was",
+            new_path.display(),
+            vec_path.display()
+        )));
+    }
+    sync_parent_dir(&vec_path);
+    drop(db);
+    Ok(value)
+}
+
+/// Deal with what an interrupted re-embed left beside the database `lock` is
+/// held for, before a re-embed reads or replaces its vector store. With the
+/// lock held, no re-embed is running that the leftovers could belong to.
+///
+/// A replacement store ([`rebuild_store_path`]) is deleted: it may be
+/// incomplete, and it was never live. A `<db>.reembed-bak` is refused: earlier
+/// versions set the live store aside there while they rebuilt it in place, so
+/// after an interrupted run of theirs it holds the vectors from before while
+/// the live store may be half rebuilt, and only the user knows what was
+/// written since.
+#[cfg(feature = "embed")]
+fn clear_interrupted_rebuild(lock: &ReembedLock) -> Result<()> {
+    let db_path = lock.db_path();
+    let vec_path = axil_vector::vector_db_path(db_path);
+    let old_backup = vec_path.with_extension("reembed-bak");
+    if old_backup.exists() {
+        anyhow::bail!(
+            "{backup} was left by a re-embed an earlier version of axil did not finish: \
+             it holds the vectors from before that re-embed, and {live} may be only partly \
+             rebuilt. Fix: if nothing was stored since, move {backup} back to {live}; \
+             otherwise delete {backup}. Then run reembed again",
+            backup = old_backup.display(),
+            live = vec_path.display(),
+        );
+    }
+    let new_path = rebuild_store_path(db_path);
+    if new_path.exists() {
+        std::fs::remove_file(&new_path).with_context(|| {
+            format!(
+                "failed to remove {}, left unfinished by an interrupted re-embed",
+                new_path.display()
+            )
+        })?;
+        errln!(
+            "axil: removed {}, a replacement vector store an interrupted re-embed left \
+             unfinished",
+            new_path.display()
+        );
+    }
     Ok(())
+}
+
+/// Delete a replacement vector store that will not be used. One left behind
+/// is deleted by the next re-embed, so failing here is only worth a line.
+#[cfg(feature = "embed")]
+fn discard_rebuild(new_path: &Path) {
+    if let Err(e) = std::fs::remove_file(new_path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            errln!(
+                "axil: warning: could not remove {} ({e}); the next reembed removes it",
+                new_path.display()
+            );
+        }
+    }
+}
+
+/// Make a rename in `path`'s directory durable, where the platform lets a
+/// directory be synced: until then a power loss may undo it.
+#[cfg(feature = "embed")]
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(dir) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// A database handle over a replacement vector store (see
+/// [`rebuild_vector_store`]), with `model` loaded to fill it.
+#[cfg(feature = "embed")]
+fn open_rebuild(
+    db_path: &Path,
+    store: axil_vector::VectorEngine,
+    model: &axil_vector::models::EmbeddingModel,
+) -> Result<Axil> {
+    let store = store
+        .with_model(model.clone())
+        .map_err(anyhow::Error::msg)
+        .context("failed to initialize embedder")?;
+    // Notes of deletes made while the store was detached are left for the
+    // live store: applied to this one, they would be cleared, and lost to
+    // the live store should the rebuild fail.
+    let db = Axil::open(db_path)
+        .defer_vector_delete_notes(true)
+        .with_vector_and_embedder(store)
+        .build()
+        .context("failed to open database with the replacement vector store")?;
+    match vector_refusal(&db) {
+        Some(refusal) => Err(refusal),
+        None => Ok(db),
+    }
+}
+
+/// How long a rebuild waits for another reader of the live vector store to
+/// let go of it (an open of the database elsewhere, say) before it gives up.
+#[cfg(feature = "embed")]
+const LIVE_STORE_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Run `read` until it is not refused as busy, for up to `wait`; the last
+/// result is returned either way.
+#[cfg(feature = "embed")]
+fn retry_while_busy<T>(
+    wait: std::time::Duration,
+    mut read: impl FnMut() -> axil_core::Result<T>,
+) -> axil_core::Result<T> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match read() {
+            Err(e) if e.is_busy() && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// What `axil reembed --field` re-embeds ([`scoped_reembed_work`]).
+#[cfg(feature = "embed")]
+struct ScopedReembedWork {
+    /// Each record with a non-empty string in the field, with that text.
+    texts: Vec<(RecordId, String)>,
+    /// Every record of the re-embedded tables, text or not: their vectors
+    /// are rebuilt from scratch, so none of them carry over.
+    rebuilt: std::collections::HashSet<RecordId>,
+}
+
+/// What `axil reembed --field <field>` re-embeds in `table`, or in every
+/// table when `None`.
+#[cfg(feature = "embed")]
+fn scoped_reembed_work(db: &Axil, table: Option<&str>, field: &str) -> Result<ScopedReembedWork> {
+    let tables: Vec<String> = match table {
+        Some(t) => vec![t.to_string()],
+        None => db.tables().context("failed to list tables")?,
+    };
+    let mut work = ScopedReembedWork {
+        texts: Vec::new(),
+        rebuilt: std::collections::HashSet::new(),
+    };
+    for tbl in &tables {
+        for record in db.list(tbl).unwrap_or_default() {
+            if let Some(text) = record.data.get(field).and_then(|v| v.as_str()) {
+                if !text.is_empty() {
+                    work.texts.push((record.id.clone(), text.to_string()));
+                }
+            }
+            work.rebuilt.insert(record.id);
+        }
+    }
+    Ok(work)
+}
+
+/// The model the live default vector store of the database at `db_path`
+/// records, and the records it holds vectors for, read without loading them.
+/// A store that can't be read is ridden over, since a full re-embed replaces
+/// it: memory records are found without it, other rows are not.
+#[cfg(feature = "embed")]
+fn live_vector_owners(
+    db_path: &Path,
+) -> Result<(Option<String>, std::collections::HashSet<RecordId>)> {
+    let read = retry_while_busy(LIVE_STORE_BUSY_WAIT, || {
+        axil_vector::read_stored_model(db_path)
+            .and_then(|stored| axil_vector::stored_vector_ids(db_path).map(|ids| (stored, ids)))
+    });
+    match read {
+        Ok((stored, ids)) => Ok((stored.and_then(|s| s.model), ids.into_iter().collect())),
+        Err(e) if e.is_busy() => Err(anyhow::Error::new(e).context("vector store is busy")),
+        Err(e) => {
+            errln!(
+                "axil: warning: the existing vector store could not be read ({e}), so only \
+                 memory records are re-embedded; other rows that had a vector get none"
+            );
+            Ok((None, std::collections::HashSet::new()))
+        }
+    }
+}
+
+/// `axil reembed` without `--field`: rebuild the default vector store of the
+/// database `lock` is held for under `model`, re-embedding every memory
+/// record and every other row that had a vector in the old store, each from
+/// the text its writer embeds (see [`Axil::embed_vector_owners`]). The new
+/// store records `model`, and takes the old one's place only when every row
+/// embedded (see [`rebuild_vector_store`]).
+#[cfg(feature = "embed")]
+fn reembed_every_owner(
+    out: &Output,
+    lock: &ReembedLock,
+    model: &axil_vector::models::EmbeddingModel,
+) -> Result<i32> {
+    let db_path = lock.db_path();
+    out.status(&format!(
+        "Re-embedding every vector owner with {} ({} dims)...",
+        model.name(),
+        model.dimensions(),
+    ));
+    let (report, previous_model) = rebuild_vector_store(lock, model, |store| {
+        let db = open_rebuild(db_path, store, model)?;
+        // Whose vectors to rebuild, and whose they were, read once the
+        // rebuild holds the database, so no vector is added to the live
+        // store between this read and the move.
+        let (previous_model, owners) = live_vector_owners(db_path)?;
+        let mut next = REEMBED_PROGRESS_EVERY;
+        let report = db
+            .embed_vector_owners(&owners, &mut |done, total| {
+                if done >= next || done == total {
+                    errln!("  [{done}/{total}] re-embedded...");
+                    next = done + REEMBED_PROGRESS_EVERY;
+                }
+            })
+            .context("re-embed failed")?;
+        if report.failed > 0 {
+            anyhow::bail!(
+                "re-embed failed for {}/{} row(s) (first error: {}); the vector store was \
+                 left as it was",
+                report.failed,
+                report.failed + report.embedded(),
+                report.first_error.as_deref().unwrap_or_default()
+            );
+        }
+        Ok((db, (report, previous_model)))
+    })?;
+
+    out.print(&json!({
+        "reembedded": report.embedded(),
+        "memory_records": report.memory,
+        "internal_rows": report.internal,
+        "other_rows": report.other,
+        "dropped": report.dropped,
+        "errors": 0,
+        "model": model.name(),
+        "dimensions": model.dimensions(),
+        "previous_model": previous_model,
+    }));
+    Ok(EXIT_OK)
 }
 
 // NOTE: `axil_mcp::attach_detected_engines` is the parallel implementation for
@@ -6043,10 +7449,7 @@ fn attach_detected_engines(mut builder: axil_core::AxilBuilder) -> Result<axil_c
     // register (`[extensions] disabled`). An Engine with a companion file on
     // disk but listed in `[engines] disabled` is skipped — the operator can keep
     // the data and turn the Engine off for a session without a rebuild.
-    let config = path
-        .parent()
-        .and_then(|dir| axil_core::load_config_from(dir).ok())
-        .unwrap_or_default();
+    let config = config_beside(&path);
 
     #[cfg(feature = "vector")]
     {
@@ -6056,19 +7459,42 @@ fn attach_detected_engines(mut builder: axil_core::AxilBuilder) -> Result<axil_c
         // unit that leaves every existing vector path byte-identical.
         builder = axil_vector::with_vector_spaces(builder);
         if !config.is_engine_disabled("vec") {
-            if let Ok(Some(_)) = axil_vector::read_stored_dimensions(&path) {
-                // Attach vector index + embedder together so auto-embed on insert works.
-                #[cfg(feature = "embed")]
-                {
-                    builder = builder
-                        .with_embedder_model(resolve_embedding_model(&path))
-                        .context("failed to open vector store with embedder")?;
+            // The probe repairs a store left dirty by a killed writer. Any
+            // other failure must stay visible: skipping the engine quietly
+            // turns recall keyword-only with nothing in the output to say so.
+            match axil_vector::probe_vector_store(&path) {
+                Ok(axil_vector::VectorStoreProbe::Missing) => {}
+                Ok(axil_vector::VectorStoreProbe::Ready { repaired, .. }) => {
+                    if repaired {
+                        note_vector_store_repaired(&path);
+                    }
+                    // Attach vector index + embedder together so auto-embed on insert works.
+                    #[cfg(feature = "embed")]
+                    {
+                        builder = builder
+                            .with_embedder_model(resolve_embedding_model(&path))
+                            .context("failed to open vector store with embedder")?;
+                    }
+                    #[cfg(not(feature = "embed"))]
+                    {
+                        builder = builder
+                            .with_vector_auto()
+                            .context("failed to open vector store")?;
+                    }
                 }
-                #[cfg(not(feature = "embed"))]
-                {
-                    builder = builder
-                        .with_vector_auto()
-                        .context("failed to open vector store")?;
+                // Another process holds the store. Returning `Busy` lets the
+                // caller's busy-retry wait for it rather than open without vectors.
+                Err(e) if e.is_busy() => {
+                    return Err(anyhow::Error::new(e).context("vector store is busy"));
+                }
+                Err(e) => {
+                    let degraded = axil_vector::vector_store_unavailable(&path, &e);
+                    errln!(
+                        "axil: warning: {}. Fix: {}",
+                        degraded.summary(),
+                        degraded.fix
+                    );
+                    builder = builder.with_degraded_engine(degraded);
                 }
             }
         }
@@ -6111,9 +7537,88 @@ fn attach_detected_engines(mut builder: axil_core::AxilBuilder) -> Result<axil_c
     Ok(builder)
 }
 
+/// Give the free pages in the database's `.graph` file back to the
+/// filesystem, for `axil compact`; see [`axil_graph::compact_graph_store`]
+/// for when it does. The database must be closed. `None` when there is no
+/// graph file to compact: none on disk, the graph Engine disabled in
+/// `axil.toml`, or a build without it.
+///
+/// Records were already purged by then, so a failure here is reported in
+/// the result, not raised.
+fn compact_graph_file(path: &Path) -> Option<serde_json::Value> {
+    #[cfg(feature = "graph")]
+    {
+        let config = path
+            .parent()
+            .and_then(|dir| axil_core::load_config_from(dir).ok())
+            .unwrap_or_default();
+        if config.is_engine_disabled("graph") {
+            return None;
+        }
+        match axil_graph::compact_graph_store(path) {
+            Ok(report) => report.map(|r| serde_json::to_value(r).unwrap()),
+            Err(e) if e.is_busy() => Some(json!({
+                "compacted": false,
+                "skipped": "another process has the graph store open; run `axil compact` again once it is done",
+            })),
+            Err(e) => {
+                errln!("axil: warning: graph file not compacted: {e}");
+                Some(json!({ "compacted": false, "error": e.to_string() }))
+            }
+        }
+    }
+    #[cfg(not(feature = "graph"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Do the same for `axil maintain`. `false` if another process has the file
+/// open, so that it was not even looked at.
+#[cfg(feature = "graph")]
+fn pack_graph_file(path: &Path) -> Result<bool> {
+    let report = compact_graph_file(path).unwrap_or_default();
+    if let Some(error) = report["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    let is_in_use = report["skipped"].is_string() && report["in_use_bytes"].is_null();
+    Ok(!is_in_use)
+}
+
+#[cfg(all(test, feature = "graph"))]
+mod pack_graph_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_in_use_is_left_for_the_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.axil");
+        // Nothing there is nothing to do.
+        assert!(pack_graph_file(&path).unwrap());
+        let other = axil_graph::GraphEngine::open(&path).unwrap();
+        // It opens the file when it is first asked something.
+        assert_eq!(other.edge_count(), 0);
+        assert!(!pack_graph_file(&path).unwrap());
+        drop(other);
+        assert!(pack_graph_file(&path).unwrap());
+    }
+}
+
 /// Open a database with all detected plugins.
 fn open_with_all_detected(path: &Path) -> Result<Axil> {
     let builder = attach_detected_engines(Axil::open(path))?;
+    builder.build().context("failed to open database")
+}
+
+/// Open a database with all detected plugins for a command that only
+/// inspects it (diagnostics, dry runs). Deletes noted while the vector store
+/// was detached are left for a later open rather than applied by this one,
+/// so the command changes no memories. It is still a writable open, which
+/// repairs a file not closed cleanly and converts a legacy table index (see
+/// the doctor command, which checks the agent hooks before allowing that).
+fn open_for_inspection(path: &Path) -> Result<Axil> {
+    let builder = attach_detected_engines(Axil::open(path).defer_vector_delete_notes(true))?;
     builder.build().context("failed to open database")
 }
 
@@ -6127,7 +7632,9 @@ const BUSY_RETRY_ATTEMPTS: u32 = 3;
 const BUSY_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// True if an `anyhow` error chain bottoms out in
-/// [`axil_core::AxilError::Busy`] — the single-writer lock is contended.
+/// [`axil_core::AxilError::Busy`] — another handle holds one of the database's
+/// stores (core, or an Engine's such as the full-text writer), so waiting may
+/// clear it.
 ///
 /// Open helpers wrap the core error with `.context(...)`, so the `Busy` is
 /// nested in the chain rather than the outermost error; this walks the chain
@@ -6135,6 +7642,33 @@ const BUSY_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(50
 fn is_busy_chain(err: &anyhow::Error) -> bool {
     err.chain()
         .any(|c| matches!(c.downcast_ref::<axil_core::AxilError>(), Some(e) if e.is_busy()))
+}
+
+/// How long a test waits for a lock a child of another test may hold. The
+/// unit tests run on many threads of one process, and a thread spawning a
+/// child gives it copies of every descriptor open in the process just then.
+/// The database locks belong to the open file, not the descriptor, so one
+/// another thread closes a moment later stays held until the child execs,
+/// as a socket it closes stays connected.
+#[cfg(test)]
+const INHERITED_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Run `open` again while it fails only on a lock ([`is_busy_chain`]),
+/// for up to [`INHERITED_LOCK_WAIT`]. The last result is returned either
+/// way, so a lock that stays held still fails the test.
+#[cfg(test)]
+fn retry_while_contended<T, E: Into<anyhow::Error>>(
+    mut open: impl FnMut() -> std::result::Result<T, E>,
+) -> Result<T> {
+    let deadline = std::time::Instant::now() + INHERITED_LOCK_WAIT;
+    loop {
+        match open().map_err(Into::into) {
+            Err(e) if is_busy_chain(&e) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Retry a database open that may hit the single-writer lock.
@@ -6161,6 +7695,102 @@ fn retry_busy_open(mut open: impl FnMut() -> Result<Axil>) -> Result<Axil> {
     Err(last.unwrap_or_else(|| anyhow::Error::from(axil_core::AxilError::Busy)))
 }
 
+/// How long a write command waits for another process to release the writer
+/// lock. The hook queue's drainer holds it for a few seconds per job, and a
+/// write that failed on the first contended open would be lost.
+const WRITE_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Embed the text of memories that recall would otherwise embed while someone
+/// waits for its answer (see [`axil_core::piece_vectors`]): the newest ones,
+/// until time runs out. Older ones than that are embedded when a recall first
+/// ranks them high. Returns whether every one of them had its turn: one that
+/// can't be embedded is counted on stderr and tried again when the task is
+/// next due, not at once.
+///
+/// The model runs with the database closed, and `reopen` opens it again to keep
+/// each batch: hooks and other commands need the writer lock in the meantime.
+/// A process that keeps the database open for others (`kept_open`) can't do
+/// that. It runs this under its own writer lock, and has one model for every
+/// request, so there it takes little time and few records per call.
+fn embed_ahead_for_recall(
+    db: Arc<Axil>,
+    kept_open: bool,
+    reopen: impl Fn() -> Result<Arc<Axil>>,
+) -> Result<bool> {
+    const NEWEST: usize = 10_000;
+    let (budget, batch_size) = if kept_open { (2, 2) } else { (60, 8) };
+    let budget = std::time::Duration::from_secs(budget);
+
+    let missing = db.unembedded_pieces(NEWEST)?;
+    let Some(embedder) = db.detached_embedder().filter(|_| !missing.is_empty()) else {
+        return Ok(true);
+    };
+    drop(db);
+    let start = std::time::Instant::now();
+    let (mut any, mut all, mut failed) = (false, true, 0);
+    for batch in missing.chunks(batch_size) {
+        if start.elapsed() > budget {
+            all = false;
+            break;
+        }
+        let vectors = axil_core::piece_vectors::embed_pieces(embedder.as_ref(), batch);
+        let embedded: Vec<_> = batch
+            .iter()
+            .zip(&vectors)
+            .filter_map(|(pieces, vectors)| Some((pieces, vectors.as_deref()?)))
+            .collect();
+        failed += batch.len() - embedded.len();
+        if !embedded.is_empty() {
+            any = true;
+            // Fewer when another thread wrote at that moment.
+            let handed_in = embedded.len();
+            all &= reopen()?.keep_piece_vectors(embedded)? == handed_in;
+        } else if !any {
+            // Not a text the model can't take, but the model.
+            embedder.embed("axil").context("embedding failed")?;
+        }
+    }
+    if failed > 0 {
+        errln!("axil maintain: {failed} memories could not be embedded for recall");
+    }
+    Ok(all)
+}
+
+/// How much earlier than `recall --timeout-ms` the search itself has to be
+/// done: a tenth of the time given, for the final cut and the output, and for
+/// a last model run that took longer than the one before it.
+const RECALL_DEADLINE_MARGIN: u32 = 10;
+
+/// Open for a write command, waiting out another process's writer lock for up
+/// to [`WRITE_BUSY_WAIT`] with a doubling backoff. Any other error returns
+/// immediately.
+fn open_waiting_for_writer(mut open: impl FnMut() -> Result<Axil>) -> Result<Axil> {
+    let deadline = std::time::Instant::now() + WRITE_BUSY_WAIT;
+    let mut delay = std::time::Duration::from_millis(100);
+    loop {
+        match open() {
+            Err(e) if is_busy_chain(&e) => {
+                if std::time::Instant::now() + delay >= deadline {
+                    return Err(e.context(format!(
+                        "another axil process held the writer lock for {}s; retry shortly",
+                        WRITE_BUSY_WAIT.as_secs()
+                    )));
+                }
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(std::time::Duration::from_secs(1));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// The `axil.toml` in the database's directory, or the defaults.
+fn config_beside(path: &Path) -> axil_core::AxilConfig {
+    path.parent()
+        .and_then(|dir| axil_core::load_config_from(dir).ok())
+        .unwrap_or_default()
+}
+
 /// Open for a hot read command, tolerating a concurrent writer.
 ///
 /// Axil is single-writer: while another process holds the writable handle, a
@@ -6172,7 +7802,9 @@ fn retry_busy_open(mut open: impl FnMut() -> Result<Axil>) -> Result<Axil> {
 /// writer sessions (redb's shared lock can't coexist with a live writer's
 /// exclusive lock). The fallback serves committed records (boot/get/list) but
 /// attaches no companion engines, so vector/FTS-backed features degrade to what
-/// the core store alone can answer.
+/// the core store alone can answer. Extensions are registered as in a normal
+/// open: their boot blocks, the checkpoint's "Resume Here" among them, need
+/// only those records.
 fn open_read_command(path: &Path) -> Result<Axil> {
     match retry_busy_open(|| open_with_all_detected(path)) {
         Ok(db) => Ok(db),
@@ -6181,13 +7813,22 @@ fn open_read_command(path: &Path) -> Result<Axil> {
             // committed records read-only without contending for the lock. No
             // companion engines are attached in this mode, so flag the
             // degradation rather than silently returning core-only results.
-            eprintln!(
+            errln!(
                 "axil: another process holds the writer lock — opening read-only \
                  (engine-backed features like vector recall are unavailable until \
                  the writer is idle)."
             );
-            Axil::open(path)
-                .read_only(true)
+            let builder =
+                Axil::open(path)
+                    .read_only(true)
+                    .with_degraded_engine(axil_core::DegradedEngine {
+                        engine: "all".into(),
+                        reason: "another axil process holds the writer lock, so this read-only \
+                             open attached no engines (no vector, graph or full-text search)"
+                            .into(),
+                        fix: "retry once the other axil process has finished".into(),
+                    });
+            axil_bundle::register_builtin_extensions(builder, &config_beside(path))
                 .build()
                 .context("failed to open database read-only")
         }
@@ -6236,7 +7877,7 @@ fn open_for_scip_ingest(path: &Path) -> Result<Axil> {
         builder = builder
             .with_graph_engine()
             .context("failed to create graph store for SCIP ingest")?;
-        eprintln!(
+        errln!(
             "axil ingest-scip: created graph store at {}",
             axil_core::companion_path(path, ".graph").display()
         );
@@ -6245,18 +7886,34 @@ fn open_for_scip_ingest(path: &Path) -> Result<Axil> {
 }
 
 /// Open a database with vector support (auto-detecting dimensions).
+///
+/// A store at the configured model's size is opened for that model (see
+/// [`with_default_store`]): one that holds another model's vectors is
+/// refused, so raw vector reads and writes fail with the reason, and one that
+/// records no model yet records it with the next vector written.
 #[cfg(feature = "vector")]
 fn open_with_vector(path: &Path, dimensions: Option<usize>) -> Result<Axil> {
+    const AUTO_DETECT: &str = "failed to auto-detect vector dimensions — use --dimensions";
     let builder = axil_vector::with_vector_spaces(Axil::open(path));
-    let db = match dimensions {
-        Some(dims) => builder
-            .with_vector(dims)
-            .context("failed to open vector store")?,
-        None => builder
-            .with_vector_auto()
-            .context("failed to auto-detect vector dimensions — use --dimensions")?,
+    let dims = match dimensions {
+        Some(dims) => dims,
+        None => axil_vector::read_stored_dimensions(path)
+            .context(AUTO_DETECT)?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no vector store found — create one first with with_vector(dims) or \
+                     `axil create --vector <dims>`"
+                )
+                .context(AUTO_DETECT)
+            })?,
     };
-    db.build().context("failed to open database")
+    let db = with_default_store(builder, dims)?
+        .build()
+        .context("failed to open database")?;
+    match vector_refusal(&db) {
+        Some(refusal) if !db.has_vector_index() => Err(refusal),
+        _ => Ok(db),
+    }
 }
 
 /// Open for a `store --vector` in the *default* space: attach all detected
@@ -6275,10 +7932,8 @@ fn open_with_vector_creating(path: &Path, dims: usize) -> Result<Axil> {
             .and_then(|dir| axil_core::load_config_from(dir).ok())
             .unwrap_or_default();
         if !config.is_engine_disabled("vec") {
-            builder = builder
-                .with_vector(dims)
-                .context("failed to create vector store")?;
-            eprintln!(
+            builder = with_default_store(builder, dims).context("failed to create vector store")?;
+            errln!(
                 "axil: created vector store at {}",
                 axil_vector::vector_db_path(path).display()
             );
@@ -6286,6 +7941,9 @@ fn open_with_vector_creating(path: &Path, dims: usize) -> Result<Axil> {
     }
     let db = builder.build().context("failed to open database")?;
     if !db.has_vector_index() {
+        if let Some(refusal) = vector_refusal(&db) {
+            return Err(refusal);
+        }
         anyhow::bail!(
             "the vector engine is disabled in axil.toml ([engines] disabled) — \
              re-enable it to attach raw vectors"
@@ -6401,10 +8059,7 @@ fn open_with_embedder(path: &Path) -> Result<Axil> {
         .is_none()
     {
         // Require an existing vector store — don't silently create one on read operations.
-        anyhow::bail!(
-            "no vector store found — run `axil init <path>` or store with \
-             `--embed <field>` to create one"
-        );
+        anyhow::bail!(NO_VECTOR_STORE);
     }
     // The store exists, so `attach_detected_engines` attaches the vector index
     // + embedder itself (unless the operator disabled the engine in axil.toml).
@@ -6414,12 +8069,33 @@ fn open_with_embedder(path: &Path) -> Result<Axil> {
         .build()
         .context("failed to open database")?;
     if !db.has_embedder() {
-        anyhow::bail!(
-            "the vector engine is disabled in axil.toml ([engines] disabled) — \
-             re-enable it to run embedding commands"
-        );
+        // The store holds another model's vectors (or can't be read), or
+        // the operator turned the engine off.
+        return Err(vector_refusal(&db).unwrap_or_else(|| anyhow::anyhow!(VECTOR_ENGINE_DISABLED)));
     }
     Ok(db)
+}
+
+const NO_VECTOR_STORE: &str = "no vector store found — run `axil init <path>` or store with \
+     `--embed <field>` to create one";
+
+const VECTOR_ENGINE_DISABLED: &str = "the vector engine is disabled in axil.toml \
+     ([engines] disabled) — re-enable it to run embedding commands";
+
+/// The error [`open_with_embedder`] fails with for the database at `path`
+/// whatever else is so, if it does: there is no vector store, or the vector
+/// engine is disabled in axil.toml. `None` when neither holds. It opens
+/// nothing, so a daemon can ask it of the database it holds.
+#[cfg(all(feature = "embed", feature = "graph"))]
+fn embedder_unavailable(path: &Path) -> Option<anyhow::Error> {
+    if !axil_vector::vector_db_path(path).exists() {
+        return Some(anyhow::anyhow!(NO_VECTOR_STORE));
+    }
+    let disabled = path
+        .parent()
+        .and_then(|dir| axil_core::load_config_from(dir).ok())
+        .is_some_and(|config| config.is_engine_disabled("vec"));
+    disabled.then(|| anyhow::anyhow!(VECTOR_ENGINE_DISABLED))
 }
 
 /// Like [`open_with_embedder`], but for write commands with an explicit
@@ -6446,7 +8122,7 @@ fn open_with_embedder_creating(path: &Path) -> Result<Axil> {
             builder = builder
                 .with_embedder_model(resolve_embedding_model(path))
                 .context("failed to create vector store")?;
-            eprintln!(
+            errln!(
                 "axil: created vector store at {}",
                 axil_vector::vector_db_path(path).display()
             );
@@ -6454,10 +8130,8 @@ fn open_with_embedder_creating(path: &Path) -> Result<Axil> {
     }
     let db = builder.build().context("failed to open database")?;
     if !db.has_embedder() {
-        anyhow::bail!(
-            "the vector engine is disabled in axil.toml ([engines] disabled) — \
-             re-enable it to run embedding commands"
-        );
+        // A store holding another model's vectors takes none of this one's.
+        return Err(vector_refusal(&db).unwrap_or_else(|| anyhow::anyhow!(VECTOR_ENGINE_DISABLED)));
     }
     Ok(db)
 }
@@ -6502,7 +8176,7 @@ fn open_with_timeseries(path: &Path) -> Result<Axil> {
             .backfill_timeseries()
             .context("failed to backfill timeseries index")?;
         if n > 0 {
-            eprintln!("Indexed {n} existing records into timeseries.");
+            errln!("Indexed {n} existing records into timeseries.");
         }
     }
 
@@ -6523,12 +8197,49 @@ fn open_with_fts(path: &Path) -> Result<Axil> {
     builder.build().context("failed to open database")
 }
 
-/// Open with all features enabled (for init).
+/// Dimensions for the default vector store that `init` / `install` create:
+/// `--vector-dims` when given, else the configured embedding model's. Every
+/// later open attaches that model and refuses a store of any other size, so a
+/// fixed default would leave a non-bge-small database unopenable.
+///
+/// An explicit size that the configured model does not produce is kept, since
+/// axil.toml may be written after init, but warned about: until the config
+/// names a model of that size, every open in this build refuses the store.
+#[cfg(feature = "vector")]
+fn init_vector_dims(db_path: &Path, explicit: Option<usize>) -> usize {
+    #[cfg(feature = "embed")]
+    {
+        let model = resolve_embedding_model(db_path);
+        match explicit {
+            Some(dims) if dims != model.dimensions() => {
+                errln!(
+                    "warning: --vector-dims {dims} does not match the embedding model {} \
+                     ({} dimensions; axil.toml `[database] embedding_model`, bge-small \
+                     when unset). Opening this database fails until axil.toml names a \
+                     {dims}-dimension model",
+                    model.name(),
+                    model.dimensions(),
+                );
+                dims
+            }
+            Some(dims) => dims,
+            None => model.dimensions(),
+        }
+    }
+    // Without an embedder no model is ever attached (opens read the stored
+    // size), so any size opens; use the default model's.
+    #[cfg(not(feature = "embed"))]
+    {
+        let _ = db_path;
+        explicit.unwrap_or_else(|| axil_vector::models::EmbeddingModel::BgeSmall.dimensions())
+    }
+}
+
+/// Open with all features enabled (for init). A vector store this creates at
+/// the configured model's size records that model.
 #[cfg(feature = "vector")]
 fn open_with_all_features(path: &Path, vector_dims: usize) -> Result<Axil> {
-    let mut builder = Axil::open(path);
-    builder = builder
-        .with_vector(vector_dims)
+    let builder = with_default_store(Axil::open(path), vector_dims)
         .context("failed to create vector store")?;
     open_with_all_features_inner(builder)
 }
@@ -6644,6 +8355,18 @@ fn main() {
 
 /// Real entry point — runs on a large-stack worker thread (see `main`).
 fn real_main() -> i32 {
+    detach::keep_streams_to_ourselves();
+    cli_io::install_diagnostic_sink();
+    // Every open asks the database's daemon, if one runs, to let go of it.
+    #[cfg(unix)]
+    daemon::lease::install();
+    // A hook's lookup is killed when the hook's time runs out: converting a
+    // legacy table index, or repairing a file not closed cleanly, can take
+    // longer, so it is left to another process.
+    if hook_brain::defers_table_index_conversion() {
+        axil_core::storage::defer_table_index_conversion();
+    }
+    axil_core::storage::set_table_index_conversion_observer(warn_after_table_index_conversion);
     // The CLI is Axil's Tier-3 argv Adapter; drive it through that type. `main`
     // uses the inherent `dispatch` (which returns the process exit code) rather
     // than `Adapter::run` so exit-code fidelity is preserved.
@@ -6670,21 +8393,39 @@ impl CliAdapter {
     /// (`Result<()>`) cannot carry the exit code.
     fn dispatch(self) -> i32 {
         let cli = Cli::parse();
-        let out = Output {
-            format: cli.format.clone(),
-            quiet: cli.quiet,
-            jsonl: cli.jsonl,
-        };
+        // A hot command goes to the database's daemon when one runs it.
+        #[cfg(unix)]
+        if let Some(code) = daemon::client::forward_cli(&cli) {
+            return code;
+        }
+        run_cli(cli)
+    }
+}
 
-        match run(cli, &out) {
-            Ok(code) => code,
-            Err(e) => {
-                let err_json = json!({"error": format!("{e:#}")});
-                eprintln!("{}", serde_json::to_string(&err_json).unwrap());
-                EXIT_ERROR
-            }
+/// Run a parsed command line and return its exit code, printing a failure
+/// as [`format_cli_error`]'s line on stderr.
+fn run_cli(cli: Cli) -> i32 {
+    match run_command(cli) {
+        Ok(code) => code,
+        Err(e) => {
+            errln!("{}", format_cli_error(&e));
+            EXIT_ERROR
         }
     }
+}
+
+/// [`run_cli`] short of printing a failure: the command's exit code, or the
+/// error it failed with.
+fn run_command(cli: Cli) -> Result<i32> {
+    let out = Output::for_cli(&cli);
+    process_setup(&cli).and_then(|()| dispatch_command(cli, &out))
+}
+
+/// The line the CLI prints on stderr when a command fails:
+/// `{"error":"<e:#>"}`, the whole context chain on one line.
+fn format_cli_error(e: &anyhow::Error) -> String {
+    let err_json = json!({"error": format!("{e:#}")});
+    serde_json::to_string(&err_json).unwrap()
 }
 
 impl axil_core::Adapter for CliAdapter {
@@ -6715,9 +8456,127 @@ impl axil_core::Adapter for CliAdapter {
     }
 }
 
-/// Run the CLI command. Returns the exit code.
-fn run(cli: Cli, out: &Output) -> Result<i32> {
-    let db_opt = cli.db;
+/// Whether a command serves many searches from one process (the MCP and HTTP
+/// servers, the worker), which amortizes building the vector graph.
+///
+/// The warm daemon serves many searches too, but is left out on purpose: a
+/// command it runs must rank as the one-shot command the client would
+/// otherwise run, and the one-shot ceiling scans exactly where the graph
+/// would answer approximately. Up to that ceiling the daemon pays the exact
+/// scan on each search instead of building the graph once. `worker run` is
+/// the exception: served, it scans up to the one-shot ceiling where its own
+/// process, long-lived, builds the graph above
+/// `axil_vector::hnsw::EXACT_SCAN_MAX`, so `worker run --brain` can cluster
+/// differently on a store between the two.
+#[cfg(feature = "vector")]
+fn is_long_lived(command: &Command) -> bool {
+    match command {
+        #[cfg(feature = "mcp")]
+        Command::Mcp { .. } => true,
+        #[cfg(feature = "http")]
+        Command::Serve { .. } => true,
+        Command::Worker { .. } => true,
+        _ => false,
+    }
+}
+
+/// The variables `deps refresh` finds dependency sources by: Cargo's
+/// registry under `CARGO_HOME`, Go's module cache under `GOMODCACHE` or
+/// `GOPATH`. No other command the daemon serves reads them, so they are
+/// left out of its environment fingerprint: each request carries the
+/// client's values instead, and the daemon runs `deps refresh` only for a
+/// client whose values are its own. A queued `deps refresh` records the
+/// hook's values, for whichever process runs it.
+pub(crate) const DEPS_ENV: &[&str] = &["CARGO_HOME", "GOPATH", "GOMODCACHE"];
+
+/// What an open handle must already have for `command` to run on it: the
+/// stores and providers the command's own open would attach or create. Checked
+/// before the command writes anything (see [`cli_io::hot_db`]). `None` for a
+/// command that opens its database itself.
+fn hot_needs(command: &Command) -> Option<Vec<cli_io::Need>> {
+    use cli_io::Need;
+    match command {
+        Command::Store {
+            #[cfg(feature = "embed")]
+            embed,
+            #[cfg(feature = "vector")]
+            vector,
+            #[cfg(feature = "vector")]
+            space,
+            llm,
+            ..
+        } => {
+            let mut needs = Vec::new();
+            #[cfg(feature = "embed")]
+            if embed.is_some() {
+                needs.extend([Need::Vectors, Need::Embedder]);
+            }
+            // A raw vector for the default space would size a new store.
+            #[cfg(feature = "vector")]
+            if vector.is_some() && space.is_none() {
+                needs.push(Need::Vectors);
+            }
+            if *llm {
+                needs.push(Need::Llm);
+            }
+            Some(needs)
+        }
+        #[cfg(feature = "fts")]
+        Command::Fts { .. } => Some(vec![Need::FullText]),
+        #[cfg(feature = "timeseries")]
+        Command::Since { .. } => Some(vec![Need::TimeSeries]),
+        #[cfg(feature = "embed")]
+        Command::Recall { .. } => Some(Vec::new()),
+        #[cfg(feature = "indexer")]
+        Command::CodeSearch { .. } => Some(Vec::new()),
+        #[cfg(feature = "checkpoint")]
+        Command::Checkpoint { .. } => Some(Vec::new()),
+        Command::Boot { .. } | Command::RecallForFile { .. } => Some(Vec::new()),
+        Command::AutoCapture { .. } | Command::ExtractEntities { .. } => Some(Vec::new()),
+        // It needs the vector store and the embedder, which its arm checks
+        // itself: a handle without them fails as the one-shot open does.
+        #[cfg(all(feature = "embed", feature = "graph"))]
+        Command::AutoLink { .. } => Some(Vec::new()),
+        // The possible-contradiction review loads its model in the process
+        // that runs the worker, which a daemon would then keep.
+        #[cfg(not(feature = "decide"))]
+        Command::Worker {
+            command: WorkerCommand::Run { .. },
+        } => Some(Vec::new()),
+        Command::Beliefs { generate: true, .. } => Some(Vec::new()),
+        // A dry run opens for inspection, which a warm handle can't stand
+        // in for, and a relative problems file is the client's to find.
+        Command::SessionHeal {
+            dry_run: false,
+            problems_file,
+            ..
+        } if problems_file.as_deref().is_none_or(Path::is_absolute) => Some(Vec::new()),
+        // In the background it spawns a child, which the daemon must not;
+        // that child, run in the foreground, is served.
+        Command::Maintain {
+            in_background: false,
+            ..
+        } => Some(Vec::new()),
+        // A relative path is the client's to find. It reads dependency
+        // sources where the `DEPS_ENV` variables say, so it is served only
+        // to a client whose values of those are the daemon's.
+        #[cfg(feature = "deps")]
+        Command::Deps(DepsCommand::Refresh { path, .. }) if path.is_absolute() => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// Set the process-wide state a command runs under: the vector exact-scan
+/// ceiling and the encryption cipher. Both outlive the command, which is why
+/// this is separate from [`dispatch_command`].
+#[cfg_attr(not(feature = "vector"), allow(unused_variables))]
+fn process_setup(cli: &Cli) -> Result<()> {
+    // A command that searches a few times and exits never earns back building
+    // the vector graph, so it scans exactly up to a much larger store.
+    #[cfg(feature = "vector")]
+    if !is_long_lived(&cli.command) {
+        axil_vector::hnsw::set_process_exact_scan_max(axil_vector::hnsw::ONE_SHOT_EXACT_SCAN_MAX);
+    }
 
     // Install the process-wide encryption cipher before any command opens a
     // database, so every open — including core-internal multi-DB ops and the
@@ -6725,6 +8584,17 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
     // is configured or the `encryption` feature is off.
     #[cfg(feature = "encryption")]
     init_default_cipher()?;
+
+    Ok(())
+}
+
+/// Run the parsed command and return its exit code. An error is left for the
+/// caller to print with [`format_cli_error`].
+fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
+    let db_opt = cli.db;
+    // What a handle the request already holds must have for this command.
+    // An in-process host checks the same before it runs the command.
+    let needs = hot_needs(&cli.command).unwrap_or_default();
 
     match cli.command {
         // ── Init ────────────────────────────────────────────────────
@@ -6738,7 +8608,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 .ok_or_else(|| anyhow::anyhow!("path required: axil init <path> or --db <path>"))?;
 
             #[cfg(feature = "vector")]
-            let _db = open_with_all_features(&db_path, vector_dims)?;
+            let dims = init_vector_dims(&db_path, vector_dims);
+            #[cfg(feature = "vector")]
+            let _db = open_with_all_features(&db_path, dims)?;
             #[cfg(not(feature = "vector"))]
             let _db = open_with_all_features(&db_path)?;
 
@@ -6752,11 +8624,17 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             #[cfg(feature = "fts")]
             features.push("fts");
 
-            out.print(&json!({
+            #[allow(unused_mut)]
+            let mut result = json!({
                 "path": db_path.display().to_string(),
                 "created": true,
                 "features": features,
-            }));
+            });
+            #[cfg(feature = "vector")]
+            {
+                result["vector_dims"] = json!(dims);
+            }
+            out.print(&result);
             Ok(EXIT_OK)
         }
 
@@ -6806,7 +8684,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         "generated_at": chrono::Utc::now().to_rfc3339(),
                     }),
                 );
-                eprintln!("[retro] wrote {}", out_path.display());
+                errln!("[retro] wrote {}", out_path.display());
             }
             Ok(EXIT_OK)
         }
@@ -7139,7 +9017,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             // Create the database
             #[cfg(feature = "vector")]
-            let _db = open_with_all_features(&db_path, vector_dims)?;
+            let _db = open_with_all_features(&db_path, init_vector_dims(&db_path, vector_dims))?;
             #[cfg(not(feature = "vector"))]
             let _db = open_with_all_features(&db_path)?;
 
@@ -7277,11 +9155,13 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         .unwrap_or_default();
                     let index_result = (|| -> anyhow::Result<Value> {
                         let db = open_with_all_detected(&db_path)?;
+                        let max_file_size_kb = index_config.max_file_size_kb;
                         let indexer = axil_indexer::ProjectIndexer::new(&db, index_config)
                             .with_progress(make_index_progress(out.quiet));
                         let report = indexer
                             .index_full(&cwd)
                             .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        warn_skipped_large(&report, max_file_size_kb);
                         Ok(serde_json::to_value(&report)?)
                     })();
                     match index_result {
@@ -7560,7 +9440,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         // ── Info ────────────────────────────────────────────────────
         Command::Info => {
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = open_for_inspection(&db_path)?;
             let info = db.info().context("failed to get database info")?;
 
             let mut features = Vec::new();
@@ -7574,14 +9454,16 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 .map(|(name, count)| json!({"name": name, "count": count}))
                 .collect();
 
-            out.print(&json!({
+            let mut output = json!({
                 "path": info.path.display().to_string(),
                 "size_bytes": info.total_size,
                 "record_count": info.total_records,
                 "tables": tables,
                 "features": features,
                 "plugins": info.plugins,
-            }));
+            });
+            insert_degraded(&mut output, &db);
+            out.print(&output);
             Ok(EXIT_OK)
         }
 
@@ -7613,7 +9495,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         // ── Detect ──────────────────────────────────────────────────
         Command::Detect => {
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = open_for_inspection(&db_path)?;
             let results = axil_core::run_all_detectors(&db);
             let triggered: Vec<_> = results.iter().filter(|r| r.triggered).collect();
             out.print(&json!({
@@ -7625,55 +9507,107 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
         // ── Doctor ───────────────────────────────────────────────────
         Command::Doctor => {
+            use axil_core::diagnostics::{CheckResult, DoctorReport, Severity};
+            use axil_core::TableIndexState;
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            // Asked before opening: the open below converts a legacy table
+            // index (and repairs a file not closed cleanly, which may be
+            // one), after which an agent hook whose axil is older fails
+            // without a word. Doctor doesn't do that to a database such a
+            // hook uses.
+            let hook_checks = hook_binary_checks_for(&db_path);
+            let hooks_too_old = hook_checks.iter().any(|c| c.status != Severity::Ok);
+            let state = axil_core::Storage::table_index_state(&db_path);
+            if hooks_too_old
+                && matches!(
+                    state,
+                    Ok(TableIndexState::Legacy | TableIndexState::Unclean)
+                )
+            {
+                let mut report = DoctorReport::from_checks(hook_checks);
+                report.add_check(CheckResult {
+                    name: "table_index".to_string(),
+                    status: Severity::Warning,
+                    detail: if matches!(state, Ok(TableIndexState::Legacy)) {
+                        "the database keeps its table index in the legacy layout, and opening \
+                         it for the other checks would convert it, which the agent hooks' axil \
+                         above can't open, or may not: doctor left it as it is and ran no \
+                         other check"
+                    } else {
+                        "the database was not closed cleanly, and opening it for the other \
+                         checks would repair it and convert its table index if it is in the \
+                         legacy layout, which the agent hooks' axil above can't open, or may \
+                         not: doctor left it as it is and ran no other check"
+                    }
+                    .to_string(),
+                    fix: Some(
+                        "have the agent hooks run this build or a newer one (see `hook_binary` \
+                         above), then run `axil doctor` again"
+                            .to_string(),
+                    ),
+                });
+                let exit_code = report.exit_code();
+                out.print(&serde_json::to_value(&report).unwrap());
+                return Ok(exit_code);
+            }
+            let db = open_for_inspection(&db_path)?;
             let mut report = db.doctor().context("doctor failed")?;
 
-            // Check if downloaded models have checksum sidecar files.
-            // Full SHA256 verification is expensive (17-500MB per model), so doctor
-            // only checks that checksums exist. Use `verify_model()` for full verification.
+            // Check each installed embedding model's files against their
+            // pinned sizes. Re-hashing would read hundreds of MB per model on
+            // every doctor run, so this is the cheap check; `axil
+            // model-download <model>` re-hashes against the pins and repairs.
             #[cfg(feature = "vector")]
             if db.has_vector_index() {
                 use axil_core::diagnostics::{CheckResult, Severity};
+                use axil_vector::models::EmbeddingModel;
                 let models_to_check = [
-                    axil_vector::models::EmbeddingModel::BgeSmall,
-                    axil_vector::models::EmbeddingModel::BgeSmallInt8,
-                    axil_vector::models::EmbeddingModel::BgeBase,
-                    axil_vector::models::EmbeddingModel::Nomic,
+                    EmbeddingModel::BgeSmall,
+                    EmbeddingModel::BgeSmallInt8,
+                    EmbeddingModel::BgeBase,
+                    EmbeddingModel::Nomic,
+                    EmbeddingModel::BgeM3,
+                    EmbeddingModel::GteModernbertBase,
+                    EmbeddingModel::GraniteSmallR2,
                 ];
                 for model in &models_to_check {
-                    if axil_vector::download::is_model_available(model) {
-                        let check_name = format!("model_integrity_{}", model.name());
-                        match axil_vector::download::has_checksums(model) {
-                            Ok(results) => {
-                                let missing: Vec<_> = results
-                                    .iter()
-                                    .filter(|(_, ok)| !*ok)
-                                    .map(|(f, _)| f.as_str())
-                                    .collect();
-                                if missing.is_empty() {
-                                    report.add_check(CheckResult {
-                                        name: check_name,
-                                        status: Severity::Ok,
-                                        detail: format!("{}: checksums present", model.name()),
-                                        fix: None,
-                                    });
-                                } else {
-                                    report.add_check(CheckResult {
-                                        name: check_name,
-                                        status: Severity::Warning,
-                                        detail: format!(
-                                            "{}: missing checksums for: {}",
-                                            model.name(),
-                                            missing.join(", "),
-                                        ),
-                                        fix: Some(format!("axil model-download {}", model.name())),
-                                    });
-                                }
+                    // A model with no directory was never installed.
+                    if !model.model_dir().is_some_and(|d| d.exists()) {
+                        continue;
+                    }
+                    let check_name = format!("model_integrity_{}", model.name());
+                    match axil_vector::download::check_sizes(model) {
+                        Ok(results) => {
+                            let bad: Vec<_> = results
+                                .iter()
+                                .filter(|(_, ok)| !*ok)
+                                .map(|(f, _)| f.as_str())
+                                .collect();
+                            if bad.is_empty() {
+                                report.add_check(CheckResult {
+                                    name: check_name,
+                                    status: Severity::Ok,
+                                    detail: format!(
+                                        "{}: files at their pinned sizes",
+                                        model.name()
+                                    ),
+                                    fix: None,
+                                });
+                            } else {
+                                report.add_check(CheckResult {
+                                    name: check_name,
+                                    status: Severity::Warning,
+                                    detail: format!(
+                                        "{}: missing or not the pinned size: {}",
+                                        model.name(),
+                                        bad.join(", "),
+                                    ),
+                                    fix: Some(format!("axil model-download {}", model.name())),
+                                });
                             }
-                            Err(e) => {
-                                eprintln!("  [warn] model check for {}: {e}", model.name());
-                            }
+                        }
+                        Err(e) => {
+                            errln!("  [warn] model check for {}: {e}", model.name());
                         }
                     }
                 }
@@ -7778,6 +9712,12 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         });
                     }
                 }
+            }
+
+            // The axil the agent hooks run, which fail silently when it is
+            // a build that can't open this database.
+            for check in hook_checks {
+                report.add_check(check);
             }
 
             let exit_code = report.exit_code();
@@ -7999,7 +9939,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             activation,
         } => {
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = open_for_inspection(&db_path)?;
 
             if activation {
                 let config = axil_core::ActivationConfig::default();
@@ -8014,9 +9954,12 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 let interval = std::time::Duration::from_secs(interval_secs.max(1));
                 loop {
                     // Clear screen for watch mode.
-                    eprint!("\x1B[2J\x1B[H");
+                    errp!("\x1B[2J\x1B[H");
                     let stats = db.stats(table.as_deref()).context("stats failed")?;
                     out.print(&serde_json::to_value(&stats).unwrap());
+                    if cli_io::stdout_closed() {
+                        break Ok(EXIT_OK);
+                    }
                     out.status(&format!(
                         "(refreshing every {interval_secs}s — Ctrl+C to stop)"
                     ));
@@ -8169,7 +10112,10 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             if let Some(engine) = drop_engine {
                 // Never open the DB here — the Engine being dropped may be
                 // orphaned or version-incompatible, which is exactly why it's
-                // being removed. This is a pure file operation on the companion.
+                // being removed. This is a pure file operation on the companion,
+                // made once a daemon that has the database open has let go.
+                #[cfg(unix)]
+                daemon::lease::hold(&db_path);
                 let report = axil_core::drop_engine_companion(&db_path, &engine)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 out.print(&serde_json::to_value(&report).unwrap());
@@ -8177,7 +10123,14 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             } else {
                 let db = open_with_all_detected(&db_path)?;
                 let report = db.compact().context("compact failed")?;
-                out.print(&serde_json::to_value(&report).unwrap());
+                // The graph file compacts only through the one writable
+                // handle, which the open database holds.
+                drop(db);
+                let mut value = serde_json::to_value(&report).unwrap();
+                if let Some(graph_file) = compact_graph_file(&db_path) {
+                    value["graph_file"] = graph_file;
+                }
+                out.print(&value);
                 Ok(EXIT_OK)
             }
         }
@@ -8189,7 +10142,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             compare,
         } => {
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = open_for_inspection(&db_path)?;
             let report = db.report().context("report generation failed")?;
             let report_json = serde_json::to_value(&report).unwrap();
 
@@ -8254,6 +10207,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         // ── Maintain (opportunistic, time-gated) ────────────────────
         Command::Maintain {
             if_stale,
+            holds_lock,
             in_background,
             dry_run,
         } => {
@@ -8265,6 +10219,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("."));
             let lock_path = axil_dir.join("maintain.lock");
+            // A lock claimed for this run goes however the run ends; any other
+            // is another run's.
+            let _lock_guard = holds_lock.then(|| LockGuard::new(lock_path.clone()));
 
             // Opportunistic mode honors the [maintenance] auto switch; an
             // explicit `axil maintain` (no --if-stale) always runs.
@@ -8277,10 +10234,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             // Background: re-exec detached so the brain hook never blocks.
-            // `nohup` matches the scip-refresh detachment idiom — a plain
-            // spawn can catch SIGHUP when the parent exits. The lock is
-            // claimed atomically (O_CREAT|O_EXCL) so two concurrent fires
-            // can't both spawn; an mtime gate reclaims a crashed run's lock.
+            // The lock is claimed atomically (O_CREAT|O_EXCL) so two concurrent
+            // fires can't both spawn; an mtime gate reclaims a crashed run's
+            // lock.
             if in_background {
                 const STALE_LOCK_SECS: u64 = 300;
                 if let Ok(md) = std::fs::metadata(&lock_path) {
@@ -8305,11 +10261,10 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 // Atomically claim the lock BEFORE spawning (shared
                 // `LockGuard::try_acquire`, same as scip-refresh). If a racing
                 // invocation created it between our mtime check and here, bail
-                // the guard a plain `fs::write` would miss. `mem::forget`
-                // keeps the file for the detached child, which removes it on exit.
+                // the guard a plain `fs::write` would miss.
                 let pid = std::process::id().to_string();
-                match LockGuard::try_acquire(lock_path.clone(), &pid) {
-                    Ok(g) => std::mem::forget(g),
+                let lock = match LockGuard::try_acquire(lock_path, &pid) {
+                    Ok(lock) => lock,
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         out.print(&json!({
                             "ok": true, "skipped": true,
@@ -8320,52 +10275,45 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     Err(e) => {
                         return Err(anyhow::Error::new(e).context("failed to claim maintain lock"));
                     }
-                }
+                };
                 let exe =
                     std::env::current_exe().context("failed to resolve current executable")?;
-                let db_abs = db_path.canonicalize().unwrap_or_else(|_| db_path.clone());
-                let mut parts = vec!["nohup".to_string(), shell_quote(&exe.to_string_lossy())];
-                parts.push("--db".to_string());
-                parts.push(shell_quote(&db_abs.display().to_string()));
-                parts.push("maintain".to_string());
+                // Absolute, since the child runs in the database's directory,
+                // which `memory.axil` alone doesn't name.
+                let db_path = std::path::absolute(&db_path)?;
+                let axil_dir = db_path.parent().unwrap_or(&db_path);
+                let mut args = vec![
+                    "--db".to_string(),
+                    db_path.to_string_lossy().into_owned(),
+                    "maintain".to_string(),
+                    "--holds-lock".to_string(),
+                ];
                 if if_stale {
-                    parts.push("--if-stale".to_string());
+                    args.push("--if-stale".to_string());
                 }
                 if dry_run {
-                    parts.push("--dry-run".to_string());
+                    args.push("--dry-run".to_string());
                 }
-                parts.push(format!(
-                    ">/dev/null 2>{}",
-                    shell_quote(&axil_dir.join("maintain.log").to_string_lossy())
-                ));
-                parts.push("</dev/null &".to_string());
-                let shell_cmd = parts.join(" ");
-                match std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(&shell_cmd)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                {
-                    Ok(_) => out.print(&json!({ "ok": true, "spawned": true })),
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&lock_path);
-                        return Err(
-                            anyhow::Error::new(e).context("failed to spawn background maintain")
-                        );
-                    }
-                }
+                let log = axil_dir.join("maintain.log");
+                spawn_detached(&exe, &args, axil_dir, Log::Errors(&log))
+                    .context("failed to spawn background maintain")?;
+                // The lock is the child's now, which removes it on exit.
+                std::mem::forget(lock);
+                out.print(&json!({ "ok": true, "spawned": true }));
                 return Ok(EXIT_OK);
             }
 
-            // Foreground: run each due task. Only SAFE, ADDITIVE tasks run
-            // automatically — `snapshot` (trend metrics) and `health-report
-            // --save`. Downsampling is deliberately excluded: `db.heal`'s
+            // Foreground: run each due task.
+            //
+            // Only SAFE tasks run automatically: `snapshot` (trend metrics),
+            // `health-report --save`, embedding ahead for recall, linking names
+            // to the code graph, and packing the graph file. None of them
+            // deletes what somebody stored.
+            // Downsampling is deliberately excluded: `db.heal`'s
             // downsample purges (deletes) records past the retention window,
             // so auto-firing it from the hook would silently destroy memory.
             // Keep downsampling explicit via `axil heal`.
-            let db = open_with_all_detected(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &needs, || open_with_all_detected(&db_path))?;
             let now_secs = chrono::Utc::now().timestamp();
             let runs = db.list("_maintenance_runs").unwrap_or_default();
             let last_run = |task: &str| -> Option<i64> {
@@ -8382,7 +10330,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             // row's intrinsic `created_at`, so no timestamp field is stored.
             // Drop any prior row for the same task first, so `_maintenance_runs`
             // holds one row per task and can't grow unbounded over the DB's life.
-            let mark = |task: &str| {
+            let mark = |db: &Axil, task: &str| {
                 for r in runs
                     .iter()
                     .filter(|r| r.data.get("task").and_then(|v| v.as_str()) == Some(task))
@@ -8414,7 +10362,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 } else {
                     match db.snapshot_metrics() {
                         Ok(_) => {
-                            mark("snapshot");
+                            mark(&db, "snapshot");
                             ran.push("snapshot");
                         }
                         Err(e) => errors.push(json!({"task": "snapshot", "error": e.to_string()})),
@@ -8435,7 +10383,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                                 .insert("_health_reports", serde_json::to_value(&report).unwrap());
                             // Bound the report table (~1 year of weekly reports).
                             trim_latest("_health_reports", 52);
-                            mark("health_report");
+                            mark(&db, "health_report");
                             ran.push("health_report");
                         }
                         Err(e) => {
@@ -8447,8 +10395,100 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 skipped.push("health_report");
             }
 
-            // Clear the background-spawn lock (no-op for a direct foreground run).
-            let _ = std::fs::remove_file(&lock_path);
+            // The names in memories that came after the last ingest. An
+            // ordinary command doesn't wait for this.
+            #[cfg(feature = "scip")]
+            if db.has_graph_index() {
+                if due("name_links", &m.name_links_every, 86_400) {
+                    if dry_run {
+                        ran.push("name_links");
+                    } else {
+                        match axil_scip::link_names(&db) {
+                            Ok(_) => {
+                                mark(&db, "name_links");
+                                ran.push("name_links");
+                            }
+                            Err(e) => {
+                                errors.push(json!({"task": "name_links", "error": e.to_string()}))
+                            }
+                        }
+                    }
+                } else {
+                    skipped.push("name_links");
+                }
+            }
+
+            let reopen = |open: &dyn Fn() -> Result<Axil>| {
+                cli_io::hot_db(&db_path, &needs, || open_waiting_for_writer(open))
+            };
+            #[cfg(feature = "graph")]
+            let has_graph_file = db.has_graph_index();
+
+            // Embedding ahead for recall — additive. It lets go of the database,
+            // so what needs it open comes before.
+            if due("recall_vectors", &m.recall_vectors_every, 3_600) {
+                if dry_run {
+                    ran.push("recall_vectors");
+                } else {
+                    // Keeping vectors takes the core file alone.
+                    let core_only = || Axil::open(&db_path).build().map_err(Into::into);
+                    let done = embed_ahead_for_recall(
+                        db,
+                        cli_io::warm_db(&db_path).is_some(),
+                        || reopen(&core_only),
+                    );
+                    let marked = done.and_then(|done| {
+                        // One that ran out of time goes on in the next run.
+                        if done {
+                            let db = reopen(&|| open_with_all_detected(&db_path))?;
+                            mark(&db, "recall_vectors");
+                        }
+                        Ok(())
+                    });
+                    match marked {
+                        Ok(()) => ran.push("recall_vectors"),
+                        Err(e) => {
+                            errors.push(json!({"task": "recall_vectors", "error": e.to_string()}))
+                        }
+                    }
+                }
+            } else {
+                drop(db);
+                skipped.push("recall_vectors");
+            }
+
+            // The graph file can only be packed while nobody has it open, and a
+            // process that keeps the database open for others does.
+            #[cfg(feature = "graph")]
+            if has_graph_file {
+                let is_kept_open = cli_io::warm_db(&db_path).is_some();
+                if is_kept_open || !due("graph_file", &m.graph_file_every, 86_400) {
+                    skipped.push("graph_file");
+                } else if dry_run {
+                    ran.push("graph_file");
+                } else {
+                    let packed = pack_graph_file(&db_path).and_then(|is_done| {
+                        if is_done {
+                            let db = reopen(&|| open_with_all_detected(&db_path))?;
+                            mark(&db, "graph_file");
+                        }
+                        Ok(is_done)
+                    });
+                    match packed {
+                        Ok(true) => ran.push("graph_file"),
+                        // Tried again next time, not when it is due again.
+                        Ok(false) => skipped.push("graph_file"),
+                        Err(e) => {
+                            errors.push(json!({"task": "graph_file", "error": e.to_string()}))
+                        }
+                    }
+                }
+            }
+
+            // In the background nobody reads the report below, but there is a log.
+            for failed in &errors {
+                errln!("axil maintain: {failed}");
+            }
 
             out.print(&json!({
                 "ok": errors.is_empty(),
@@ -8498,23 +10538,33 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 ensure_default_space_dims(&db_path, v.len())?;
             }
 
-            // Open path: `--embed` needs the embedder; otherwise the raw-vector
-            // policy is shared across feature ladders by `open_for_store` (a
-            // default-space vector creates the store at the vector's dimension;
-            // a named space or no vector opens all detected engines).
-            #[cfg(feature = "embed")]
-            let db = if embed.is_some() {
-                open_with_embedder_creating(&db_path)?
-            } else {
-                open_for_store(&db_path, raw_vector.as_deref(), space.is_some())?
-            };
-            #[cfg(all(feature = "vector", not(feature = "embed")))]
-            let db = open_for_store(&db_path, raw_vector.as_deref(), space.is_some())?;
-            #[cfg(not(feature = "vector"))]
-            let db = open_with_all_detected(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &needs, || {
+                // Open path: `--embed` needs the embedder; otherwise the raw-vector
+                // policy is shared across feature ladders by `open_for_store` (a
+                // default-space vector creates the store at the vector's dimension;
+                // a named space or no vector opens all detected engines).
+                #[cfg(feature = "embed")]
+                let db = open_waiting_for_writer(|| {
+                    if embed.is_some() {
+                        open_with_embedder_creating(&db_path)
+                    } else {
+                        open_for_store(&db_path, raw_vector.as_deref(), space.is_some())
+                    }
+                })?;
+                #[cfg(all(feature = "vector", not(feature = "embed")))]
+                let db = open_waiting_for_writer(|| {
+                    open_for_store(&db_path, raw_vector.as_deref(), space.is_some())
+                })?;
+                #[cfg(not(feature = "vector"))]
+                let db = open_waiting_for_writer(|| open_with_all_detected(&db_path))?;
 
-            // Wire up LLM if --llm flag is set and config exists.
-            let db = if llm { wire_llm(db, &db_path)? } else { db };
+                // Wire up LLM if --llm flag is set and config exists.
+                if llm {
+                    wire_llm(db, &db_path)
+                } else {
+                    Ok(db)
+                }
+            })?;
 
             let mut data = read_json_input(&json_data)?;
 
@@ -8541,12 +10591,10 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     match resolve_code_ref(&db, spec) {
                         Ok(Some(v)) => refs.push(v),
                         Ok(None) => {
-                            eprintln!(
-                                "warning: --code-ref '{spec}' did not match any proxy or path"
-                            );
+                            errln!("warning: --code-ref '{spec}' did not match any proxy or path");
                         }
                         Err(e) => {
-                            eprintln!("warning: --code-ref '{spec}' resolution error: {e}");
+                            errln!("warning: --code-ref '{spec}' resolution error: {e}");
                         }
                     }
                 }
@@ -8560,7 +10608,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             // that feature there is nothing to resolve against.
             #[cfg(not(feature = "indexer"))]
             if !code_ref.is_empty() {
-                eprintln!("warning: --code-ref requires the `indexer` feature; ignored");
+                errln!("warning: --code-ref requires the `indexer` feature; ignored");
             }
 
             // LLM-enhanced entity extraction.
@@ -8658,11 +10706,8 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             let items: Vec<Value> = if json_data == "-" {
                 // Read from stdin — support both JSON array and JSONL (one object per line).
-                let mut buf = String::new();
-                io::stdin()
-                    .take(MAX_STDIN_BYTES + 1)
-                    .read_to_string(&mut buf)
-                    .context("failed to read from stdin")?;
+                let buf =
+                    cli_io::read_stdin(MAX_STDIN_BYTES + 1).context("failed to read from stdin")?;
                 if buf.len() as u64 > MAX_STDIN_BYTES {
                     anyhow::bail!("stdin input exceeds size limit");
                 }
@@ -8715,7 +10760,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     Ok(EXIT_OK)
                 }
                 None => {
-                    eprintln!("{{\"error\":\"not found\",\"id\":{}}}", json!(id));
+                    errln!("{{\"error\":\"not found\",\"id\":{}}}", json!(id));
                     Ok(EXIT_NOT_FOUND)
                 }
             }
@@ -8743,7 +10788,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 out.print(&json!({"deleted": true, "id": id}));
                 Ok(EXIT_OK)
             } else {
-                eprintln!("{{\"error\":\"not found\",\"id\":{}}}", json!(id));
+                errln!("{{\"error\":\"not found\",\"id\":{}}}", json!(id));
                 Ok(EXIT_NOT_FOUND)
             }
         }
@@ -8841,8 +10886,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 w.flush().ok();
                 stats
             } else {
-                let stdout = io::stdout();
-                let mut w = io::BufWriter::new(stdout.lock());
+                let mut w = io::BufWriter::new(cli_io::stdout());
                 let stats = axil_core::export_to_writer(&db, &opts, &mut w)
                     .context("export failed")?;
                 w.flush().ok();
@@ -8875,8 +10919,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             let opts = axil_core::ImportOptions { dedup, dry_run };
 
             let result = if file == "-" {
-                let stdin = io::stdin();
-                axil_core::import_from_reader(&db, &opts, stdin.lock())
+                axil_core::import_from_reader(&db, &opts, cli_io::stdin_reader())
             } else {
                 let f = std::fs::File::open(&file)
                     .with_context(|| format!("failed to open '{file}'"))?;
@@ -8911,20 +10954,20 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             // An import that replaces or demotes existing records should never
             // pass silently — the report counts it, but say it out loud too.
             if report.overwritten > 0 {
-                eprintln!(
+                errln!(
                     "warning: {} record(s) overwritten in place (same id already existed) — \
                      re-importing a stale export replaces newer local data; use --dedup to skip instead",
                     report.overwritten
                 );
             }
             if report.superseded > 0 {
-                eprintln!(
+                errln!(
                     "warning: {} local record(s) superseded by newer imported near-duplicates",
                     report.superseded
                 );
             }
             if let Some(source) = interrupted {
-                eprintln!(
+                errln!(
                     "error: import interrupted after partial write — the counts above are what \
                      was committed before the failure: {source}"
                 );
@@ -8937,7 +10980,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 Some(axil_core::EmbeddingVerification::Verified { missing, .. })
                     if *missing > 0 =>
                 {
-                    eprintln!(
+                    errln!(
                         "warning: {missing} imported record(s) have no embedding — \
                          semantic recall won't see them until `axil heal --reindex`"
                     );
@@ -8945,7 +10988,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 Some(axil_core::EmbeddingVerification::EngineUnavailable { affected })
                     if *affected > 0 =>
                 {
-                    eprintln!(
+                    errln!(
                         "warning: imported {affected} record(s) with no embedder attached — \
                          run `axil heal --reindex` once embeddings are available"
                     );
@@ -8978,6 +11021,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             min_confidence,
             timeout_ms,
             rerank,
+            rerank_weight,
             expand,
             expand_neighbors,
             no_cascade,
@@ -8987,6 +11031,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             if top_k > MAX_RESULT_LIMIT {
                 anyhow::bail!("--top-k exceeds maximum of {MAX_RESULT_LIMIT}");
             }
+            if !(0.0..=1.0).contains(&rerank_weight) {
+                anyhow::bail!("--rerank-weight must be between 0.0 and 1.0");
+            }
             let recall_start = std::time::Instant::now();
             let deadline = timeout_ms.map(|ms| recall_start + std::time::Duration::from_millis(ms));
             let deadline_exceeded = || -> bool {
@@ -8995,8 +11042,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     .unwrap_or(false)
             };
 
-            #[allow(unused_mut)]
-            let mut db = open_read_command(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &needs, || open_read_command(&db_path))?;
 
             // Expand BEFORE the similarity fetch so every downstream stage sees the same query.
             let query = if expand {
@@ -9008,29 +11054,34 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             // Resolve project root and config once for freshness + auto-refresh.
             #[cfg(feature = "indexer")]
             let (resolved_root, resolved_config) = {
-                let root = detect_project_root(&db_path);
+                let root = freshness_root(&db, &db_path);
                 let cfg = root
                     .as_ref()
                     .and_then(|r| axil_core::load_config_from(r).ok());
                 (root, cfg)
             };
 
-            // Compute stale file set for freshness annotations and --fresh-only filtering.
-            let stale_paths: std::collections::HashSet<String> = {
-                #[cfg(feature = "indexer")]
-                {
-                    match (&resolved_root, &resolved_config) {
-                        (Some(root), Some(cfg)) => {
-                            axil_indexer::freshness::stale_file_paths(&db, root, &cfg.index)
-                        }
-                        _ => std::collections::HashSet::new(),
-                    }
-                }
-                #[cfg(not(feature = "indexer"))]
-                {
-                    std::collections::HashSet::new()
-                }
+            // Which files changed since they were indexed; `None` when there is
+            // no project to check. `--fresh-only` filters the candidates by it,
+            // so it needs the whole project's. Otherwise it only marks the
+            // results: checked once those are known, for the files they name,
+            // instead of reading every file of the project.
+            #[cfg(feature = "indexer")]
+            let stale_files = |only: Option<&std::collections::HashSet<String>>| {
+                use axil_indexer::freshness::{stale_among, stale_file_paths};
+                let (root, cfg) = (resolved_root.as_ref()?, resolved_config.as_ref()?);
+                Some(match only {
+                    None => stale_file_paths(&db, root, &cfg.index),
+                    Some(paths) => stale_among(&db, root, &cfg.index, paths),
+                })
             };
+            #[cfg(not(feature = "indexer"))]
+            let stale_files =
+                |_: Option<&std::collections::HashSet<String>>| -> Option<std::collections::HashSet<String>> {
+                    None
+                };
+            let stale_in_project = fresh_only.then(|| stale_files(None)).flatten();
+            let stale_paths = stale_in_project.clone().unwrap_or_default();
 
             // Parse time filters.
             let after_dt = after
@@ -9069,11 +11120,13 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 Vec::new()
             };
             let cfg = axil_core::RecallConfig {
-                weights: axil_core::ScoreWeights {
-                    vector: alpha,
-                    recency: 1.0 - alpha,
-                    ..Default::default()
-                },
+                deadline: timeout_ms.map(|ms| {
+                    let given = std::time::Duration::from_millis(ms);
+                    recall_start + (given - given / RECALL_DEADLINE_MARGIN)
+                }),
+                // Kept further down, once the answer is out.
+                keep_vectors: false,
+                weights: axil_core::ScoreWeights::with_vector_recency_split(alpha),
                 scope_filter,
                 min_confidence,
                 min_importance,
@@ -9114,54 +11167,54 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 || agent_filter.is_some()
                 || min_importance.is_some()
                 || (fresh_only && !stale_paths.is_empty());
+            // With a reranker, recall keeps a wider pool than --top-k for it
+            // to reorder; without one the pool is --top-k.
+            let rerank_pool = rerank_pool_size(top_k, &rerank);
             let fetch_k = if post_filtered {
-                top_k.saturating_mul(FILTER_INFLATION)
+                top_k.saturating_mul(FILTER_INFLATION).max(rerank_pool)
             } else {
-                top_k
+                rerank_pool
             };
 
             // Deadline-bounded recall: when --timeout-ms is set we run db.recall in a worker
             // thread and wait up to the remaining budget on a channel. If it doesn't finish
             // in time we return empty partial results and abandon the thread — the CLI process
-            // exits shortly afterward and tears down any lingering work.
-            // The handle lives in an Arc from here on: the timeout path shares it
-            // with a worker thread, and every later use in this command is by
-            // reference, so the shared form costs nothing.
-            let (db, mut recall_results) = if deadline_exceeded() {
-                (Arc::new(db), Vec::new())
+            // exits shortly afterward and tears down any lingering work. A long-lived process
+            // doesn't, so a worker needs one of the process's few recall slots, and waits for
+            // one until the deadline.
+            let mut recall_results = if deadline_exceeded() {
+                Vec::new()
             } else if let Some(d) = deadline {
-                let db_arc: Arc<axil_core::Axil> = Arc::new(db);
-                let db_handle = db_arc.clone();
-                let q = query.clone();
-                let cfg_clone = cfg.clone();
-                let tk = fetch_k;
                 let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(db_handle.recall(&q, tk, Some(cfg_clone)));
-                });
+                if let Some(slot) = cli_io::RECALL_SLOTS.take_by(d) {
+                    let db_handle = Arc::clone(&db);
+                    let q = query.clone();
+                    let cfg_clone = cfg.clone();
+                    let tk = fetch_k;
+                    std::thread::spawn(move || {
+                        let _ = tx.send(db_handle.recall(&q, tk, Some(cfg_clone)));
+                        drop(slot);
+                    });
+                } else {
+                    // The deadline passed waiting for a slot. With no sender
+                    // left, the wait below ends at once.
+                    drop(tx);
+                }
                 let remaining = d.saturating_duration_since(std::time::Instant::now());
-                let result = match rx.recv_timeout(remaining) {
+                match rx.recv_timeout(remaining) {
                     Ok(Ok(r)) => r,
                     Ok(Err(e)) => return Err(e.into()),
                     Err(_) => {
-                        eprintln!(
+                        errln!(
                             "[axil recall] timeout_ms={} exceeded inside db.recall; \
                                    returning partial results",
                             timeout_ms.unwrap_or(0)
                         );
                         Vec::new()
                     }
-                };
-                // Keep the Arc rather than trying to reclaim the inner value: on
-                // timeout the worker still owns a clone, and that clone holds the
-                // single-writer file lock, so re-opening the database here could
-                // never succeed. One extra live handle for the remainder of this
-                // command is bounded and harmless.
-                (db_arc, result)
+                }
             } else {
-                let db = Arc::new(db);
-                let r = db.recall(&query, fetch_k, Some(cfg))?;
-                (db, r)
+                db.recall(&query, fetch_k, Some(cfg))?
             };
 
             // Normalize the --type facet filter once (case-insensitive,
@@ -9361,7 +11414,8 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 // (file/symbol names, error strings, config keys) the vector
                 // index missed because it semantically clustered them away.
                 if cascade_rung.is_none() && !deadline_exceeded() {
-                    if let Ok(fts_hits) = db.search_text(&query, top_k.saturating_mul(2)) {
+                    let fts_k = top_k.saturating_mul(2).max(rerank_pool);
+                    if let Ok(fts_hits) = db.search_text(&query, fts_k) {
                         let mut r3: Vec<axil_core::scoring::RecallResult> = fts_hits
                             .into_iter()
                             .map(|(rec, score)| axil_core::scoring::RecallResult {
@@ -9375,7 +11429,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             .collect();
                         apply_filters(&mut r3);
                         if !r3.is_empty() {
-                            r3.truncate(top_k);
+                            r3.truncate(rerank_pool);
                             recall_results = r3;
                             cascade_rung = Some("fts");
                         }
@@ -9383,14 +11437,16 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 }
 
                 if let Some(rung) = cascade_rung {
-                    eprintln!(
+                    errln!(
                         "[recall] cascade rung={} (primary recall returned empty)",
                         rung
                     );
                 }
             }
-            if fetch_k > top_k {
-                recall_results.truncate(top_k);
+            // A filtered query over-fetched; keep the pool. (Unfiltered, recall
+            // was asked for the pool, and widening may have grown it.)
+            if post_filtered {
+                recall_results.truncate(rerank_pool);
             }
 
             // --profile: surface the identifier-aware query classification and
@@ -9413,16 +11469,40 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     } else {
                         "FTS tilt eligible (no FTS hit to tilt)"
                     };
-                    eprintln!("[recall] query_class={} ({note})", qc.tag());
+                    errln!("[recall] query_class={} ({note})", qc.tag());
                 } else {
-                    eprintln!("[recall] query_class={} (pure RRF, no tilt)", qc.tag());
+                    errln!("[recall] query_class={} (pure RRF, no tilt)", qc.tag());
+                }
+                if rerank != RerankMode::Off {
+                    errln!(
+                        "[recall] rerank pool={} (cut to --top-k {top_k} after the rerank)",
+                        recall_results.len()
+                    );
                 }
             }
+
+            // Of the results that name a file, which are out of date. Only the
+            // full format says so.
+            let checked = if !matches!(recall_format, RecallFormat::Full) {
+                None
+            } else if fresh_only {
+                stale_in_project
+            } else {
+                let named = recall_results
+                    .iter()
+                    .filter_map(|rr| rr.record.data.get("path")?.as_str().map(str::to_string))
+                    .collect();
+                stale_files(Some(&named))
+            };
 
             let values: Vec<Value> = recall_results
                 .iter()
                 .map(|rr| {
                     let mut v = scored_to_json(&rr.record, rr.score);
+                    // The piece of a long record that matched the query best.
+                    if let Some(snippet) = &rr.explanation.best_chunk {
+                        v["snippet"] = json!(snippet);
+                    }
                     // Include explanation when --explain is set
                     if explain {
                         let signals: Value = rr
@@ -9442,14 +11522,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         v["has_prior_feedback"] =
                             json!(db.feedback_store().has_feedback(&rr.record.id));
                     }
-                    if !stale_paths.is_empty() {
-                        let path = rr
-                            .record
-                            .data
-                            .get("path")
-                            .and_then(|p| p.as_str())
-                            .unwrap_or("");
-                        let is_fresh = !stale_paths.contains(path);
+                    let path = rr.record.data.get("path").and_then(|p| p.as_str());
+                    if let (Some(stale), Some(path)) = (&checked, path) {
+                        let is_fresh = !stale.contains(path);
                         v["fresh"] = json!(is_fresh);
                         if !is_fresh {
                             v["stale_reason"] = json!("file modified since index");
@@ -9461,7 +11536,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             // Skip rerank when the caller's deadline has already passed — reranking is
             // quality sugar, never worth blowing the budget the hook promised.
-            let values = if deadline_exceeded() {
+            let mut values = if deadline_exceeded() {
                 values
             } else {
                 match rerank {
@@ -9472,40 +11547,51 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             let mut vals = values;
                             let rerank_config = axil_indexer::rerank::RerankConfig {
                                 enabled: true,
+                                // The pool was sized for the reranker: score all of it.
+                                top_k_rerank: vals.len(),
+                                blend_weight: rerank_weight,
                                 ..Default::default()
                             };
                             if let Err(e) =
                                 axil_indexer::rerank::rerank(&query, &mut vals, &rerank_config)
                             {
-                                eprintln!(
-                                    "[rerank] cross-encoder failed: {e} — returning RRF order"
-                                );
+                                errln!("[rerank] cross-encoder failed: {e} — returning RRF order");
                             }
                             vals
                         }
                         #[cfg(not(feature = "rerank"))]
                         {
-                            eprintln!("[rerank] cross-encoder not compiled in (build with --features rerank)");
+                            errln!("[rerank] cross-encoder not compiled in (build with --features rerank)");
                             values
                         }
                     }
                     RerankMode::Llm => {
                         let mut vals = values;
                         if !db.has_llm() {
-                            eprintln!(
+                            errln!(
                                 "[rerank] no LLM configured — returning RRF order. \
                                    Run `axil llm config` to configure."
                             );
                         } else if let Err(e) = rerank_via_llm(&db, &query, &mut vals) {
-                            eprintln!("[rerank] LLM rerank failed: {e} — returning RRF order");
+                            errln!("[rerank] LLM rerank failed: {e} — returning RRF order");
                         }
                         vals
                     }
                 }
             };
+            // The pool only widened for the reranker. Cut it here even when
+            // the rerank was skipped or failed, so --rerank never prints more
+            // than --top-k.
+            if rerank != RerankMode::Off {
+                values.truncate(top_k);
+            }
 
             let recall_ms = recall_start.elapsed().as_secs_f64() * 1000.0;
-            db.record_slow_query(&format!("recall {query}"), recall_ms, values.len());
+            // Logging a slow query is a write. A request can turn it off for
+            // its reads, as `AXIL_SLOW_QUERY_LOG=0` does for a whole process.
+            if cli_io::slow_query_log_enabled() {
+                db.record_slow_query(&format!("recall {query}"), recall_ms, values.len());
+            }
 
             // Apply format and budget
             match recall_format {
@@ -9516,18 +11602,18 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     // nothing may be printed after it (a trailing line would land
                     // outside the wrapper). Each line already carries `(id=…)`, so the
                     // expand path is discoverable without an extra footer here.
-                    let block = format_context_block(&values, budget);
+                    let block = format_context_block(&values, budget, &degraded_warnings(&db));
                     if !block.is_empty() {
-                        print!("{block}");
+                        outp!("{block}");
                     }
                 }
                 RecallFormat::Oneline => {
                     let formatted = format_recall_results(&values, &recall_format, budget);
                     for line in &formatted {
                         if let Some(s) = line.as_str() {
-                            println!("{s}");
+                            outln!("{s}");
                         } else {
-                            println!("{}", serde_json::to_string(line).unwrap_or_default());
+                            outln!("{}", serde_json::to_string(line).unwrap_or_default());
                         }
                     }
                 }
@@ -9537,17 +11623,23 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     // Compact output omits full record bodies. Surface the
                     // expand path on stderr so stdout stays valid JSON.
                     if matches!(recall_format, RecallFormat::Compact) && !formatted.is_empty() {
-                        eprintln!("[axil] compact view — expand any hit with: axil get <id>");
+                        errln!("[axil] compact view — expand any hit with: axil get <id>");
                     }
                 }
             }
 
             // 12.1: emit deadline-exceeded marker on stderr so hooks can log silently if desired.
             if deadline.is_some() && deadline_exceeded() {
-                eprintln!(
+                errln!(
                     "[axil recall] timeout_ms={} exceeded; returned partial results",
                     timeout_ms.unwrap_or(0)
                 );
+            }
+
+            // With the answer out, keep the vectors it took, so that later
+            // recalls don't make them again.
+            if cli_io::reads_may_write() {
+                let _ = db.keep_new_piece_vectors();
             }
 
             // Auto-refresh: if stale results were returned, trigger incremental re-index.
@@ -9584,7 +11676,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             trace_graph,
         } => {
             let db_path = require_db(&db_opt)?;
-            let db = open_read_command(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &needs, || open_read_command(&db_path))?;
             // Fetch a larger pool so non-proxy hits (project/file index)
             // don't crowd proxies out before we filter.
             let pool = top_k.saturating_mul(5).max(15);
@@ -9613,20 +11705,19 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 let v = serde_json::to_value(&proxies).unwrap_or(json!([]));
                 out.print(&v);
             } else if proxies.is_empty() {
-                println!(
+                outln!(
                     "(no code proxies matched — run `axil index .` if you have not indexed yet)"
                 );
             } else {
                 for r in &proxies {
-                    let pointer = match (r.path.as_deref(), r.line_start, r.symbol.as_deref()) {
-                        (Some(p), Some(l), Some(s)) => format!("{p}:{l} {s}"),
-                        (Some(p), Some(l), None) => format!("{p}:{l}"),
-                        (Some(p), None, Some(s)) => format!("{p} {s}"),
-                        (Some(p), None, None) => p.to_string(),
-                        _ => r.id.clone(),
-                    };
-                    let why = r.why.as_deref().unwrap_or("matched code proxy");
-                    println!("{pointer} — {why}");
+                    let line = code_hit_line(
+                        r.path.as_deref(),
+                        r.line_start.map(|l| l as u64),
+                        r.symbol.as_deref(),
+                        &r.id,
+                        r.why.as_deref(),
+                    );
+                    outln!("{line}");
                 }
             }
             Ok(EXIT_OK)
@@ -9650,9 +11741,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             let value = axil_indexer::recall::context(&db, &opts).context("code-context failed")?;
             match context_format.as_str() {
                 "json" => out.print(&value),
-                // `compact` (default): lean pointer lines, ~10× smaller than
+                // `compact` (default): lean pointer lines, much smaller than
                 // the JSON bundle — the right shape for locating code.
-                _ => print!("{}", axil_indexer::recall::render_context_compact(&value)),
+                _ => outp!("{}", axil_indexer::recall::render_context_compact(&value)),
             }
             Ok(EXIT_OK)
         }
@@ -9756,7 +11847,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             match bench_format.as_str() {
                 "markdown" | "md" => {
-                    print!(
+                    outp!(
                         "{}",
                         axil_indexer::code_recall_eval::render_markdown_table(&report)
                     );
@@ -9765,7 +11856,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     out.print(&axil_indexer::code_recall_eval::report_to_json(&report));
                 }
                 _ => {
-                    print!(
+                    outp!(
                         "{}",
                         axil_indexer::code_recall_eval::render_plain_table(&report)
                     );
@@ -9780,9 +11871,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 let regressions =
                     axil_indexer::code_recall_eval::compare_for_gate(&baseline, &report);
                 if !regressions.is_empty() {
-                    eprintln!("regression gate FAILED:");
+                    errln!("regression gate FAILED:");
                     for msg in &regressions {
-                        eprintln!("  - {msg}");
+                        errln!("  - {msg}");
                     }
                     return Ok(EXIT_BENCH_REGRESSION);
                 }
@@ -9795,7 +11886,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             task,
             tasks,
             top_k,
-            savings_format,
+            format,
             save,
         } => {
             use axil_indexer::context_savings as cs;
@@ -9820,10 +11911,14 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     .with_context(|| format!("write savings report to {path}"))?;
             }
 
-            match savings_format.as_str() {
-                "markdown" | "md" => print!("{}", cs::render_markdown(&report)),
-                "json" => out.print(&cs::report_to_json(&report)),
-                _ => print!("{}", cs::render_plain(&report)),
+            // A global `--format` given before the subcommand name arrives as
+            // `FormatFlag::Output` and keeps the text default.
+            match format {
+                FormatFlag::Savings(SavingsFormat::Markdown) => {
+                    outp!("{}", cs::render_markdown(&report))
+                }
+                FormatFlag::Savings(SavingsFormat::Json) => out.print(&cs::report_to_json(&report)),
+                _ => outp!("{}", cs::render_plain(&report)),
             }
             Ok(EXIT_OK)
         }
@@ -9845,7 +11940,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 .map(|(r, score)| scored_to_json(r, *score))
                 .collect();
 
-            db.record_slow_query(&format!("search {query}"), ms, values.len());
+            if cli_io::slow_query_log_enabled() {
+                db.record_slow_query(&format!("search {query}"), ms, values.len());
+            }
             out.print_array(&values);
             Ok(EXIT_OK)
         }
@@ -9854,7 +11951,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         #[cfg(feature = "fts")]
         Command::Fts { query, limit } => {
             let db_path = require_db(&db_opt)?;
-            let db = open_read_command_fts(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &needs, || open_read_command_fts(&db_path))?;
 
             let start = std::time::Instant::now();
             let results = db
@@ -9867,7 +11964,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 .map(|(r, score)| scored_to_json(r, *score))
                 .collect();
 
-            db.record_slow_query(&format!("fts {query}"), ms, values.len());
+            if cli_io::slow_query_log_enabled() {
+                db.record_slow_query(&format!("fts {query}"), ms, values.len());
+            }
             out.print_array(&values);
             Ok(EXIT_OK)
         }
@@ -9919,7 +12018,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 out.print(&json!({"deleted": true, "edge_id": edge_id}));
                 Ok(EXIT_OK)
             } else {
-                eprintln!(
+                errln!(
                     "{{\"error\":\"edge not found\",\"edge_id\":{}}}",
                     json!(edge_id)
                 );
@@ -9999,11 +12098,13 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             if profile {
                 let (results, prof) = qb.exec_profiled().context("query failed")?;
-                db.record_slow_query(
-                    &format!("query {} --profile", table),
-                    prof.total_ms,
-                    results.len(),
-                );
+                if cli_io::slow_query_log_enabled() {
+                    db.record_slow_query(
+                        &format!("query {} --profile", table),
+                        prof.total_ms,
+                        results.len(),
+                    );
+                }
                 let values: Vec<Value> = results.iter().map(record_to_json).collect();
                 out.print(&json!({
                     "results": values,
@@ -10013,7 +12114,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 let start = std::time::Instant::now();
                 let results = qb.exec().context("query failed")?;
                 let ms = start.elapsed().as_secs_f64() * 1000.0;
-                db.record_slow_query(&format!("query {table}"), ms, results.len());
+                if cli_io::slow_query_log_enabled() {
+                    db.record_slow_query(&format!("query {table}"), ms, results.len());
+                }
                 let values: Vec<Value> = results.iter().map(record_to_json).collect();
                 out.print_array(&values);
             }
@@ -10034,8 +12137,8 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             // Interactive REPL mode
             if interactive || query_str.is_none() {
-                eprintln!("AxilQL interactive mode — type queries, Ctrl+D to exit");
-                eprintln!(
+                errln!("AxilQL interactive mode — type queries, Ctrl+D to exit");
+                errln!(
                     "  RECALL \"text\" TOP k | FIND \"text\" | COUNT | GET <id> | EXPLAIN <query>"
                 );
 
@@ -10059,19 +12162,21 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             let effective = ql_apply_flags(line, explain, profile);
                             match axil_ql::run(&db, &effective) {
                                 Ok(result) => {
-                                    db.record_slow_query(
-                                        &format!(
-                                            "ql: {}",
-                                            effective.chars().take(80).collect::<String>()
-                                        ),
-                                        result.elapsed_ms,
-                                        result.count,
-                                    );
-                                    eprintln!("{}", serde_json::to_string_pretty(&result).unwrap());
+                                    if cli_io::slow_query_log_enabled() {
+                                        db.record_slow_query(
+                                            &format!(
+                                                "ql: {}",
+                                                effective.chars().take(80).collect::<String>()
+                                            ),
+                                            result.elapsed_ms,
+                                            result.count,
+                                        );
+                                    }
+                                    errln!("{}", serde_json::to_string_pretty(&result).unwrap());
                                 }
                                 Err(e) => {
                                     let err_resp = axil_ql::ErrorResponse::from(&e);
-                                    eprintln!(
+                                    errln!(
                                         "error: {}",
                                         serde_json::to_string_pretty(&err_resp).unwrap()
                                     );
@@ -10081,7 +12186,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         Err(rustyline::error::ReadlineError::Interrupted) => continue,
                         Err(rustyline::error::ReadlineError::Eof) => break,
                         Err(e) => {
-                            eprintln!("readline error: {e}");
+                            errln!("readline error: {e}");
                             break;
                         }
                     }
@@ -10094,11 +12199,8 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             // Single query mode
             let query_str = query_str.unwrap();
             let input = if query_str == "-" {
-                let mut buf = String::new();
-                io::stdin()
-                    .take(MAX_STDIN_BYTES + 1)
-                    .read_to_string(&mut buf)
-                    .context("failed to read from stdin")?;
+                let buf =
+                    cli_io::read_stdin(MAX_STDIN_BYTES + 1).context("failed to read from stdin")?;
                 buf.trim().to_string()
             } else {
                 query_str
@@ -10107,11 +12209,13 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             let effective = ql_apply_flags(&input, explain, profile);
             match axil_ql::run(&db, &effective) {
                 Ok(result) => {
-                    db.record_slow_query(
-                        &format!("ql: {}", effective.chars().take(80).collect::<String>()),
-                        result.elapsed_ms,
-                        result.count,
-                    );
+                    if cli_io::slow_query_log_enabled() {
+                        db.record_slow_query(
+                            &format!("ql: {}", effective.chars().take(80).collect::<String>()),
+                            result.elapsed_ms,
+                            result.count,
+                        );
+                    }
                     out.print(&serde_json::to_value(&result).unwrap());
                     Ok(EXIT_OK)
                 }
@@ -10178,7 +12282,11 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let secs = parse_duration(&duration)?;
-            let db = open_with_timeseries(&db_path)?;
+            // The Stop hook counts recent records with this: ride out a short
+            // writer instead of failing on the first contended open.
+            let db = cli_io::hot_db(&db_path, &needs, || {
+                retry_busy_open(|| open_with_timeseries(&db_path))
+            })?;
 
             let mut records = db.since(table.as_deref(), secs)?;
             // `since` yields oldest-first; a limit should keep the *newest* N,
@@ -10279,28 +12387,52 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             compact,
             reindex,
             orphans,
+            embed_internal,
+            rechunk,
             dry_run,
         } => {
             let db_path = require_db(&db_opt)?;
             let config = load_config(&db_path)?;
-            let db = open_with_all_detected(&db_path)?;
+            #[cfg(feature = "embed")]
+            let missing_vector_store = heal_vector_store_check(
+                &db_path,
+                &config,
+                !dry_run && (reindex || embed_internal || rechunk),
+            )?;
+            #[cfg(not(feature = "embed"))]
+            let missing_vector_store: Option<String> = None;
+            let db = if dry_run {
+                open_for_inspection(&db_path)?
+            } else {
+                open_with_all_detected(&db_path)?
+            };
 
+            let mut exit = EXIT_OK;
             // If specific flags are given, run only those actions
-            if compact || reindex || orphans {
+            if compact || reindex || orphans || embed_internal || rechunk {
                 let mut actions = Vec::new();
 
                 if dry_run {
                     // Dry-run: report what would happen without modifying anything
                     let problems = db.detect_problems();
                     for p in &problems {
+                        if embed_internal && p.detector == "missing_internal_embeddings" {
+                            actions.push(json!({
+                                "action": p.detector,
+                                "result": format!("[dry-run] would fix: {}", p.message),
+                            }));
+                        }
                         if p.auto_fixable {
                             let dominated = match p.detector.as_str() {
                                 "expired_records" | "superseded_records" | "storage_bloat" => {
                                     compact
                                 }
-                                "vector_deletion_ratio" | "index_size_mismatch"
-                                | "missing_embeddings" | "missing_fts"
-                                | "vector_load_skips" => reindex,
+                                "vector_deletion_ratio"
+                                | "missing_embeddings"
+                                | "missing_fts"
+                                | "vector_load_skips"
+                                | "entity_key_index_drift" => reindex,
+                                "orphaned_vectors" => orphans || reindex,
                                 "orphaned_edges" => orphans,
                                 _ => compact || orphans,
                             };
@@ -10344,6 +12476,23 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         }
                     }
 
+                    if reindex {
+                        // Rebuilding from the records means dropping vectors
+                        // no record backs: recall would fetch them and throw
+                        // them away. First, so the rebuild below compacts the
+                        // tombstones this leaves. Finds nothing after
+                        // --compact or --orphans.
+                        let ov = db.clean_orphaned_vectors();
+                        if ov > 0 {
+                            actions.push(json!({
+                                "action": "clean_orphaned_vectors",
+                                "result": format!(
+                                    "removed {ov} vectors whose record no longer exists"
+                                ),
+                            }));
+                        }
+                    }
+
                     if reindex && db.has_vector_index() {
                         let rebuild_report =
                             db.vector_rebuild().context("vector rebuild failed")?;
@@ -10374,19 +12523,88 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                                 ),
                             }));
                         }
+
+                        // The `_entities` key index: built when absent,
+                        // repaired when stale or when an older binary rewrote
+                        // a row's key in place (which only a check of every
+                        // row sees). An index already in step costs that
+                        // check and no write, so nothing is reported.
+                        match db.repair_entity_key_index() {
+                            Ok(Some(r)) if r.written => actions.push(json!({
+                                "action": "entity_key_index_rebuild",
+                                "result": format!(
+                                    "re-indexed {} of {} _entities rows",
+                                    r.changed, r.rows
+                                ),
+                            })),
+                            Ok(_) => {}
+                            Err(e) => {
+                                let row = match db.storage().entity_key_index_status() {
+                                    Ok(axil_core::EntityKeyIndexStatus::Failed { row }) => {
+                                        format!(" on row {row}, which does not decode")
+                                    }
+                                    _ => String::new(),
+                                };
+                                actions.push(json!({
+                                    "action": "entity_key_index_rebuild",
+                                    "result": format!("rebuild failed{row}: {e}"),
+                                }))
+                            }
+                        }
+                    }
+
+                    if rechunk {
+                        let n = db
+                            .rebuild_recall_units()
+                            .context("rebuilding recall units failed")?;
+                        actions.push(json!({
+                            "action": "rebuild_recall_units",
+                            "result": format!("re-split {n} records into recall units"),
+                        }));
+                    }
+
+                    if embed_internal {
+                        let (embedded, failed) = db
+                            .reembed_missing_internal()
+                            .context("embedding internal rows failed")?;
+                        if embedded + failed > 0 {
+                            actions.push(json!({
+                                "action": "reembed_missing_internal",
+                                "result": format!(
+                                    "embedded {embedded} internal-table rows that had no vector, \
+                                     {failed} failed"
+                                ),
+                                "failed": failed,
+                            }));
+                        }
+                        if failed > 0 {
+                            out.status(&format!(
+                                "axil: {failed} internal-table row(s) could not be embedded and \
+                                 still have no vector; `axil doctor` lists them by table"
+                            ));
+                            exit = EXIT_ERROR;
+                        }
                     }
                 }
 
-                out.print(&json!({
+                let mut output = json!({
                     "healed": !dry_run && !actions.is_empty(),
                     "actions": actions,
-                }));
+                });
+                if let (true, Some(note)) = (reindex, &missing_vector_store) {
+                    out.status(&format!("axil: {note}"));
+                    output["vector_store"] = json!({ "status": "missing", "fix": note });
+                }
+                insert_degraded(&mut output, &db);
+                out.print(&output);
             } else {
                 // Full heal
                 let report = db
                     .heal_all(&config.healing, dry_run)
                     .context("heal failed")?;
-                out.print(&serde_json::to_value(&report).unwrap());
+                let mut output = serde_json::to_value(&report).unwrap();
+                insert_degraded(&mut output, &db);
+                out.print(&output);
             }
 
             if !dry_run {
@@ -10403,6 +12621,8 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 && !compact
                 && !reindex
                 && !orphans
+                && !embed_internal
+                && !rechunk
                 && db.has_timeseries_index()
                 && config.timeseries.auto_downsample
             {
@@ -10416,7 +12636,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 }
             }
 
-            Ok(EXIT_OK)
+            Ok(exit)
         }
 
         // ── Session-Heal ────────────────────────────────────────────
@@ -10428,7 +12648,11 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let config = load_config(&db_path)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = if dry_run {
+                std::sync::Arc::new(open_for_inspection(&db_path)?)
+            } else {
+                cli_io::hot_db(&db_path, &needs, || open_with_all_detected(&db_path))?
+            };
 
             let problems = problems_file
                 .as_ref()
@@ -10494,7 +12718,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             };
 
             if !quiet {
-                eprintln!(
+                errln!(
                     "🧠 Axil session-heal: {} session-problem(s), {} db problem(s), {} fixed{}",
                     problems.len(),
                     detected.len(),
@@ -10521,12 +12745,23 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         #[cfg(feature = "embed")]
         Command::Embed { id, field, model } => {
             let db_path = require_db(&db_opt)?;
-            let embedding_model = parse_model(&model)?;
+            let configured = resolve_embedding_model(&db_path);
+            let embedding_model = match model {
+                Some(name) => {
+                    let named = parse_model(&name)?;
+                    check_named_model(&db_path, &named, &configured)?;
+                    named
+                }
+                None => configured,
+            };
             let db = Axil::open(&db_path)
                 .with_embedder_model(embedding_model)
                 .context("failed to open vector store with embedder")?
                 .build()
                 .context("failed to open database")?;
+            if let Some(refusal) = vector_refusal(&db) {
+                return Err(refusal);
+            }
 
             let rid = RecordId::from_string(&id).context("invalid record ID")?;
             db.embed_field(&rid, &field).context("embed failed")?;
@@ -10741,6 +12976,17 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         Command::Hook {
             command: HookCommand::Capture { dialect, event },
         } => hook_brain::capture(&dialect, event.as_deref()),
+        Command::Hook {
+            command: HookCommand::Drain,
+        } => hook_brain::drain(&require_db(&db_opt)?),
+        Command::Hook {
+            command: HookCommand::Formats,
+        } => {
+            for format in STORAGE_FORMATS {
+                outln!("{format}");
+            }
+            Ok(EXIT_OK)
+        }
 
         // ── Model management ────────────────────────────────────────
         #[cfg(feature = "vector")]
@@ -10803,56 +13049,59 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             table,
         } => {
             let db_path = require_db(&db_opt)?;
-
-            let embedding_model = parse_model(&model)?;
-            let new_dims = embedding_model.dimensions();
-
-            // The old store sits at `backup_path` while the new one is built.
-            // A backup that already exists was left by a run that died
-            // mid-rebuild: it is the only intact copy of the original vectors
-            // (the live store is the half-built one), so it is restored before
-            // anything reads or moves the store — never deleted.
-            let vec_path = axil_vector::vector_db_path(&db_path);
-            let backup_path = vec_path.with_extension("reembed-bak");
-            if backup_path.exists() {
-                std::fs::rename(&backup_path, &vec_path).context(
-                    "failed to restore the vector store backup left by an interrupted re-embed",
-                )?;
-                eprintln!(
-                    "axil: restored {} from an interrupted re-embed",
-                    vec_path.display()
+            // A re-embed rebuilds an existing database's vectors: one that
+            // isn't there is named, rather than created or failed on by the
+            // lock file beside it.
+            if !db_path.is_file() {
+                anyhow::bail!(
+                    "no database at {}: reembed rebuilds the vector store of an existing \
+                     database",
+                    db_path.display()
                 );
             }
+            // Before anything is read or deleted: a second reembed of this
+            // database stops here.
+            let lock = ReembedLock::acquire(&db_path)?;
+            // The vector store is replaced below: the daemon lets go of the
+            // database before anything here reads it.
+            #[cfg(unix)]
+            daemon::lease::hold(&db_path);
 
-            // Step 1: Open DB without vector to collect record IDs + text.
-            let db = Axil::open(&db_path)
-                .build()
-                .context("failed to open database")?;
+            let configured = resolve_embedding_model(&db_path);
+            let embedding_model = match model {
+                Some(name) => parse_model(&name)?,
+                None => configured.clone(),
+            };
+            // The new store records its model, and every open checks it
+            // against the configured one.
+            if embedding_model.store_identity() != configured.store_identity() {
+                errln!(
+                    "axil: warning: axil.toml configures {} (`[database] embedding_model`, \
+                     bge-small when unset), so every open refuses a store rebuilt with {} \
+                     until it names that model",
+                    configured.name(),
+                    embedding_model.name()
+                );
+            }
+            let new_dims = embedding_model.dimensions();
+            clear_interrupted_rebuild(&lock)?;
 
-            // Gather records that need re-embedding.
-            let tables: Vec<String> = if let Some(ref t) = table {
-                vec![t.clone()]
-            } else {
-                db.tables().context("failed to list tables")?
+            let Some(field) = field else {
+                return reembed_every_owner(out, &lock, &embedding_model);
             };
 
-            let mut work: Vec<(RecordId, String)> = Vec::new();
-            // Every record of the re-embedded tables, text or not: their
-            // vectors are rebuilt from scratch, so none of them carry over.
-            let mut rebuilt_ids: std::collections::HashSet<RecordId> =
-                std::collections::HashSet::new();
-            for tbl in &tables {
-                for record in db.list(tbl).unwrap_or_default() {
-                    if let Some(text) = record.data.get(&field).and_then(|v| v.as_str()) {
-                        if !text.is_empty() {
-                            work.push((record.id.clone(), text.to_string()));
-                        }
-                    }
-                    rebuilt_ids.insert(record.id);
-                }
-            }
-
-            if work.is_empty() {
+            // Whether there is anything to re-embed, read before the model
+            // loads. The rebuild reads the records again once it holds the
+            // database.
+            let pending = {
+                let db = Axil::open(&db_path)
+                    .build()
+                    .context("failed to open database")?;
+                scoped_reembed_work(&db, table.as_deref(), &field)?
+                    .texts
+                    .len()
+            };
+            if pending == 0 {
                 out.print(&json!({
                     "reembedded": 0,
                     "model": embedding_model.name(),
@@ -10863,87 +13112,90 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             out.status(&format!(
-                "Re-embedding {} records with {} ({} dims)...",
-                work.len(),
+                "Re-embedding {pending} records with {} ({new_dims} dims)...",
                 embedding_model.name(),
-                new_dims,
             ));
 
             // A table-scoped re-embed must not silently destroy every other
-            // table's vectors. With unchanged dimensions they are carried over
-            // from the old store; with a dimension change only a full re-embed
-            // can rebuild them, so scoping is refused outright. The old vectors
-            // are read through an engine opened on the store itself: `db` has
-            // no vector index attached, so `db.get_vector` sees none.
-            let mut preserve: Vec<(RecordId, Vec<f32>)> = Vec::new();
+            // table's vectors. When they are the new model's own they are
+            // carried over from the old store; when they are another model's
+            // (of any size) only a full re-embed can rebuild them, so scoping
+            // is refused outright, before the model loads.
+            let mut kept_dimensions: Option<usize> = None;
             if table.is_some() {
                 // A full re-embed rebuilds everything, so it can ride over an
                 // unreadable store; a scoped one would silently discard it.
-                let stored_dims = axil_vector::read_stored_dimensions(&db_path).context(
+                let stored = axil_vector::read_stored_model(&db_path).context(
                     "failed to read the existing vector store; a --table re-embed \
                      would discard every other table's vectors, so it was not started",
                 )?;
-                match stored_dims {
-                    Some(old) if old == new_dims => {
-                        use axil_core::plugin::VectorIndex;
-                        let old_store = axil_vector::VectorEngine::open(&db_path, old)
-                            .context("failed to open the existing vector store")?;
-                        for id in old_store
-                            .all_ids()
-                            .context("failed to list stored vectors")?
-                        {
-                            if rebuilt_ids.contains(&id) {
-                                continue;
-                            }
-                            if let Some(v) = old_store
-                                .get_vector(&id)
-                                .context("failed to read a stored vector")?
-                            {
-                                preserve.push((id, v));
-                            }
-                        }
+                if let Some(stored) = stored {
+                    // Only vectors of the model the new store records carry
+                    // over: the ones a store records for it, or, in a store
+                    // from before model records, the configured model's.
+                    if let axil_vector::identity::ModelCheck::Refused(mismatch) =
+                        axil_vector::identity::check_store_model_for(
+                            &stored,
+                            &embedding_model,
+                            &configured,
+                        )
+                    {
+                        anyhow::bail!(
+                            "cannot re-embed only one table with {}: {}, so the other \
+                             tables' vectors cannot be kept. Fix: {}",
+                            embedding_model.name(),
+                            mismatch.reason(&db_path),
+                            mismatch.fix(&db_path),
+                        );
                     }
-                    Some(old) => anyhow::bail!(
-                        "cannot re-embed only one table when dimensions change \
-                         ({old} -> {new_dims}): the other tables' vectors cannot be \
-                         preserved. Run without --table to re-embed every table."
-                    ),
-                    None => {}
+                    kept_dimensions = Some(stored.dimensions);
                 }
             }
 
-            // Step 2: Move the old vector store aside and rebuild from scratch.
-            // The backup is deleted only after every record embeds cleanly —
-            // any failure restores it, so the command is atomic.
-            drop(db);
-            let had_old_store = vec_path.exists();
-            if had_old_store {
-                std::fs::rename(&vec_path, &backup_path).map_err(|e| {
-                    anyhow::anyhow!(e).context("failed to back up old vector store")
-                })?;
-            }
+            // Build the new store beside the old one, which stays in place,
+            // untouched, until the new one is complete.
+            let (success, preserved) = rebuild_vector_store(&lock, &embedding_model, |store| {
+                let db = open_rebuild(&db_path, store, &embedding_model)?;
 
-            let rebuilt = (|| -> Result<(usize, usize)> {
-                // Seed the fresh store with the untouched tables' vectors in
-                // one batch, before the embedder attaches to it.
-                if !preserve.is_empty() {
+                // Read once the rebuild holds the database, so no write lands
+                // between these reads and the move: the records to re-embed,
+                // and the other tables' vectors to keep. `db` holds the new
+                // store, so the old vectors are read through an engine opened
+                // on the live store itself.
+                let ScopedReembedWork {
+                    texts: work,
+                    rebuilt: rebuilt_ids,
+                } = scoped_reembed_work(&db, table.as_deref(), &field)?;
+                let mut preserve: Vec<(RecordId, Vec<f32>)> = Vec::new();
+                if let Some(dimensions) = kept_dimensions {
                     use axil_core::plugin::VectorIndex;
-                    let store = axil_vector::VectorEngine::open(&db_path, new_dims)
-                        .context("failed to create the new vector store")?;
+                    let old_store = retry_while_busy(LIVE_STORE_BUSY_WAIT, || {
+                        axil_vector::VectorEngine::open(&db_path, dimensions)
+                    })
+                    .context("failed to open the existing vector store")?;
+                    for id in old_store
+                        .all_ids()
+                        .context("failed to list stored vectors")?
+                    {
+                        if rebuilt_ids.contains(&id) {
+                            continue;
+                        }
+                        if let Some(v) = old_store
+                            .get_vector(&id)
+                            .context("failed to read a stored vector")?
+                        {
+                            preserve.push((id, v));
+                        }
+                    }
+                }
+                if !preserve.is_empty() {
                     let items: Vec<(RecordId, &[f32])> = preserve
                         .iter()
                         .map(|(id, v)| (id.clone(), v.as_slice()))
                         .collect();
-                    store
-                        .add_batch(&items)
+                    db.add_vectors(&items)
                         .context("failed to carry over the other tables' vectors")?;
                 }
-
-                let db = Axil::open(&db_path)
-                    .with_embedder_model(embedding_model.clone())
-                    .context("failed to initialize embedder")?
-                    .build()
-                    .context("failed to open database with new vector store")?;
 
                 // Verify through the handle doing the rebuild: a short count
                 // would commit as vectors silently lost from other tables.
@@ -10954,12 +13206,12 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 if preserved != preserve.len() {
                     anyhow::bail!(
                         "only {preserved}/{} of the other tables' vectors carried over; \
-                         the previous vector store was restored unchanged",
+                         the vector store was left as it was",
                         preserve.len()
                     );
                 }
 
-                // Step 3: Re-embed all collected records.
+                // Re-embed all collected records.
                 let mut success = 0usize;
                 let mut errors = 0usize;
                 let mut first_error: Option<String> = None;
@@ -10968,58 +13220,25 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     match db.embed_text(rid, text) {
                         Ok(()) => success += 1,
                         Err(e) => {
-                            eprintln!("  [skip] {rid}: {e}");
+                            errln!("  [skip] {rid}: {e}");
                             errors += 1;
                             first_error.get_or_insert_with(|| e.to_string());
                         }
                     }
                     if (i + 1) % 100 == 0 {
-                        eprintln!("  [{}/{total}] re-embedded...", i + 1);
+                        errln!("  [{}/{total}] re-embedded...", i + 1);
                     }
                 }
 
                 if errors > 0 {
                     anyhow::bail!(
                         "re-embed failed for {errors}/{total} record(s) (first error: {}); \
-                         the previous vector store was restored unchanged",
+                         the vector store was left as it was",
                         first_error.unwrap_or_default()
                     );
                 }
-                Ok((success, preserved))
-            })();
-
-            let (success, preserved) = match rebuilt {
-                Ok(counts) => counts,
-                Err(e) => {
-                    // Atomic semantics: restore the previous store instead of
-                    // leaving a partially-populated index behind. The rename
-                    // replaces the partial store in one step; if it fails, the
-                    // backup stays put and the next run restores it.
-                    if had_old_store {
-                        std::fs::rename(&backup_path, &vec_path).map_err(|restore_err| {
-                            anyhow::anyhow!(restore_err).context(format!(
-                                "re-embed failed ({e:#}) AND restoring the old vector store \
-                                 failed; the original is kept at {}",
-                                backup_path.display()
-                            ))
-                        })?;
-                    }
-                    return Err(e);
-                }
-            };
-
-            // A backup left behind would be restored over this finished
-            // rebuild by the next re-embed, so failing to remove it is an
-            // error, not a shrug.
-            if had_old_store {
-                std::fs::remove_file(&backup_path).with_context(|| {
-                    format!(
-                        "re-embed succeeded but its backup {} could not be removed; \
-                         delete it before the next re-embed",
-                        backup_path.display()
-                    )
-                })?;
-            }
+                Ok((db, (success, preserved)))
+            })?;
 
             out.print(&json!({
                 "reembedded": success,
@@ -11100,7 +13319,15 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             } else {
                 // Benchmark all available built-in models
                 let mut available = Vec::new();
-                for name in ["bge-small", "bge-small-int8", "bge-base", "nomic", "bge-m3"] {
+                for name in [
+                    "bge-small",
+                    "bge-small-int8",
+                    "bge-base",
+                    "nomic",
+                    "bge-m3",
+                    "gte-modernbert-base",
+                    "granite-small",
+                ] {
                     if let Ok(model) = name.parse::<EmbeddingModel>() {
                         if axil_vector::download::is_model_available(&model) {
                             available.push(name.to_string());
@@ -11170,18 +13397,23 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             if dry_run {
                 let project_type = axil_indexer::scanner::detect_project_type(&root);
-                let files = axil_indexer::scanner::scan_files(&root, &config);
+                // No database is needed for a dry run, but when there is one
+                // its files are left out exactly as the real run leaves them.
+                let db_path = require_db(&db_opt).ok();
+                let scan = axil_indexer::scanner::scan_files(&root, &config, db_path.as_deref());
                 out.print(&json!({
                     "dry_run": true,
                     "project_type": project_type.as_str(),
-                    "files_to_index": files.len(),
-                    "files": files.iter().map(|f| &f.rel_path).collect::<Vec<_>>(),
+                    "files_to_index": scan.files.len(),
+                    "files": scan.files.iter().map(|f| &f.rel_path).collect::<Vec<_>>(),
+                    "skipped_large": scan.skipped_large,
                 }));
                 return Ok(EXIT_OK);
             }
 
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
+            let max_file_size_kb = config.max_file_size_kb;
             let indexer = axil_indexer::ProjectIndexer::new(&db, config)
                 .with_progress(make_index_progress(out.quiet));
 
@@ -11195,6 +13427,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             };
 
+            warn_skipped_large(&result, max_file_size_kb);
             out.print(&serde_json::to_value(&result)?);
             Ok(EXIT_OK)
         }
@@ -11216,6 +13449,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let proxies = {
                 let db = open_with_all_detected(&db_path)?;
+                let max_file_size_kb = config.max_file_size_kb;
                 let indexer = axil_indexer::ProjectIndexer::new(&db, config)
                     .with_progress(make_index_progress(out.quiet));
                 let result = if full || !indexer.has_index() {
@@ -11227,6 +13461,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         .index_incremental(&root)
                         .map_err(|e| anyhow::anyhow!("{e}"))?
                 };
+                warn_skipped_large(&result, max_file_size_kb);
                 // Drop the DB handle (end of scope) before spawning the SCIP
                 // child so the worker can take the redb write lock cleanly.
                 serde_json::to_value(&result)?
@@ -11271,7 +13506,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_best_effort(&db_path)?;
 
-            let project_root = detect_project_root(&db_path);
+            let project_root = freshness_root(&db, &db_path);
             let index_config = project_root
                 .as_ref()
                 .and_then(|root| axil_core::load_config_from(root).ok())
@@ -11317,7 +13552,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         Command::IndexStats => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let project_root = detect_project_root(&db_path);
+            let project_root = freshness_root(&db, &db_path);
             let index_config = project_root
                 .as_ref()
                 .and_then(|root| axil_core::load_config_from(root).ok())
@@ -11852,7 +14087,18 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             if !(0.5..=1.0).contains(&threshold) {
                 anyhow::bail!("--threshold must be between 0.5 and 1.0");
             }
-            let db = open_with_embedder(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &needs, || open_with_embedder(&db_path))?;
+            // Only a warm handle can lack them, the one-shot open having
+            // failed first. When that open would fail (no vector store, or
+            // the engine disabled), so does this run, with its error, rather
+            // than leave the command to a process of its own that fails so.
+            let lacks = [cli_io::Need::Vectors, cli_io::Need::Embedder]
+                .into_iter()
+                .find(|need| !need.met_by(&db));
+            if let Some(need) = lacks {
+                return Err(embedder_unavailable(&db_path)
+                    .unwrap_or_else(|| cli_io::WarmLacks(need).into()));
+            }
             let rid = RecordId::from_string(&id).context("invalid record ID")?;
             let report = db
                 .auto_link(&rid, Some(threshold))
@@ -12120,8 +14366,10 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         Command::IngestScip {
             path,
             dry_run,
+            partial,
             watch,
         } => {
+            let options = axil_scip::IngestOptions { dry_run, partial };
             let db_path = require_db(&db_opt)?;
             let path_was_inferred = path.is_none();
             let paths: Vec<PathBuf> = match path {
@@ -12196,7 +14444,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 // confirm which *.scip got picked when multiple are
                 // present in the tree.
                 for p in &paths {
-                    eprintln!("axil ingest-scip: using {}", p.display());
+                    errln!("axil ingest-scip: using {}", p.display());
                 }
             }
             if watch {
@@ -12213,14 +14461,14 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 // then poll for fresh mtimes. Cheap enough without depending on notify.
                 let mut last_ingested_mtime: Option<std::time::SystemTime> = None;
                 let stabilize_timeout = std::time::Duration::from_secs(30);
-                eprintln!("axil ingest-scip --watch: waiting for {}…", path.display());
+                errln!("axil ingest-scip --watch: waiting for {}…", path.display());
                 loop {
                     match std::fs::metadata(&path) {
                         Ok(md) => {
                             let mtime = md.modified().ok();
                             if mtime != last_ingested_mtime {
                                 if !axil_scip::wait_for_stable(&path, stabilize_timeout)? {
-                                    eprintln!(
+                                    errln!(
                                         "axil ingest-scip --watch: index still being written after {}s; skipping cycle",
                                         stabilize_timeout.as_secs()
                                     );
@@ -12229,7 +14477,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                                     let report = axil_scip::ingest_scip_opts(
                                         &db,
                                         &path,
-                                        axil_scip::IngestOptions { dry_run },
+                                        options.clone(),
                                     )?;
                                     out.print(
                                         &serde_json::to_value(&report)
@@ -12240,8 +14488,11 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             }
                         }
                         Err(e) => {
-                            eprintln!("axil ingest-scip --watch: stat failed: {e}");
+                            errln!("axil ingest-scip --watch: stat failed: {e}");
                         }
+                    }
+                    if cli_io::stdout_closed() {
+                        break Ok(EXIT_OK);
                     }
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
@@ -12267,8 +14518,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     // Per-file capture: one unreadable file (e.g. a write
                     // race) must not abort the rest after earlier files
                     // already mutated the DB, nor eat the whole report.
-                    match axil_scip::ingest_scip_opts(&db, p, axil_scip::IngestOptions { dry_run })
-                    {
+                    match axil_scip::ingest_scip_opts(&db, p, options.clone()) {
                         Ok(report) => {
                             ok_count += 1;
                             let mut v = serde_json::to_value(&report).unwrap_or(json!({"ok":true}));
@@ -12292,6 +14542,15 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     anyhow::bail!("ingest failed for every file:\n  {}", errs.join("\n  "));
                 }
                 let all_ok = ok_count == reports.len();
+                let mut left = reports.iter().rev();
+                let left = left.find_map(|r| r["unrecorded_edges"].as_u64());
+                if let Some(left @ 1..) = left {
+                    errln!(
+                        "axil ingest-scip: {left} edges from before edges recorded their project \
+                         are still in the graph, with the symbols they are at. `axil scip refresh` \
+                         removes them"
+                    );
+                }
                 let mut out_value = if reports.len() == 1 {
                     reports.pop().expect("len checked")
                 } else {
@@ -12475,7 +14734,21 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             });
                         }
                     }
-                    if projects.is_empty() {
+                    // Indexes of projects that are gone: what the graph
+                    // has of those is to be removed, even when nothing
+                    // else needs a refresh. Told by file names alone,
+                    // which the fast path below can afford.
+                    let leftovers =
+                        if skip_ingest || output_is_custom || root_override.is_some() {
+                            Vec::new()
+                        } else {
+                            scip_detect::leftover_outputs(
+                                &all_projects,
+                                &axil_dir_abs,
+                                &repo_root_abs,
+                            )
+                        };
+                    if projects.is_empty() && leftovers.is_empty() {
                         anyhow::bail!(
                             "no language detected in {} (or any subfolder). Pass --language explicitly, or add a marker file (Cargo.toml, package.json, pyproject.toml, go.mod, pom.xml).",
                             repo_root_abs.display()
@@ -12517,11 +14790,53 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         })
                         .collect();
 
+                    // Without a marker, `--language` still makes one.
+                    let leftovers: Vec<PathBuf> = leftovers
+                        .into_iter()
+                        .filter(|file| !targets.iter().any(|(_, out_path)| out_path == file))
+                        .collect();
+
                     let threshold = max_age_days.saturating_mul(86_400);
+                    // The index from when there was only one project, or the
+                    // other way round the one the only project had when it was
+                    // one of several.
+                    let of_other_layout = if output_is_custom {
+                        None
+                    } else if polyglot {
+                        Some(axil_dir_abs.join("index.scip"))
+                    } else {
+                        all_projects
+                            .first()
+                            .filter(|only| {
+                                root_override.is_none() && targets.iter().any(|(p, _)| p == *only)
+                            })
+                            .map(|only| {
+                                scip_detect::expected_output(
+                                    only,
+                                    true,
+                                    &axil_dir_abs,
+                                    &repo_root_abs,
+                                )
+                            })
+                    };
+                    // If that one is newer, this one is out of date. The
+                    // single index doesn't say whose it is, so for that one it
+                    // is any other, also of a project that is gone.
+                    let mut others: Vec<PathBuf> = of_other_layout.iter().cloned().collect();
+                    if !polyglot && of_other_layout.is_some() {
+                        others.extend(scip_detect::leftover_outputs(
+                            &all_projects,
+                            &axil_dir_abs,
+                            &repo_root_abs,
+                        ));
+                    }
+                    let changed = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+                    let other_changed = others.iter().filter_map(|path| changed(path)).max();
                     let is_fresh = |out_path: &Path| {
-                        scip_detect::age_secs(out_path)
-                            .map(|a| a < threshold)
-                            .unwrap_or(false)
+                        scip_detect::age_secs(out_path).is_some_and(|age| age < threshold)
+                            && other_changed.is_none_or(|other| {
+                                changed(out_path).is_some_and(|this| this > other)
+                            })
                     };
                     // One skip-entry shape shared by the fast path and the
                     // run loop, so consumers see a single schema.
@@ -12585,7 +14900,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                                 }
                             }
                         }
-                        if actionable == 0 {
+                        if actionable == 0 && leftovers.is_empty() {
                             let all_fresh = skips
                                 .iter()
                                 .all(|e| e.get("reason") == Some(&json!("fresh")));
@@ -12712,64 +15027,22 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             }
                         }
                         let stderr_log = axil_dir.join("scip-refresh.log");
-                        // Spawn through a shell-level `nohup` wrapper.
-                        // Direct std::process::Command::spawn was being
-                        // killed mid-rust-analyzer when the parent
-                        // process exited — even with `process_group(0)`
-                        // the child died ~9KB into rust-analyzer's
-                        // metadata phase. `nohup` is the canonical
-                        // Unix way to disown a child from the parent's
-                        // controlling terminal and SIGHUP propagation,
-                        // and it's POSIX-standard so always available.
-                        // Quoting: paths shell-escaped with single
-                        // quotes and embedded `'` doubled to `'\''`.
-                        fn sh_quote(s: &str) -> String {
-                            let escaped = s.replace('\'', "'\\''");
-                            format!("'{escaped}'")
-                        }
-                        let mut shell_parts: Vec<String> =
-                            vec!["nohup".into(), sh_quote(&exe.to_string_lossy())];
-                        for a in &child_args {
-                            shell_parts.push(sh_quote(a));
-                        }
-                        shell_parts.push(format!(
-                            ">/dev/null 2>{}",
-                            sh_quote(&stderr_log.to_string_lossy())
-                        ));
-                        shell_parts.push("</dev/null &".into());
-                        shell_parts.push("echo $!".into());
-                        let shell_cmd = shell_parts.join(" ");
-                        let mut cmd = std::process::Command::new("sh");
-                        cmd.arg("-c")
-                            .arg(&shell_cmd)
-                            // Use the absolutized root: a relative `--db`
-                            // (e.g. `.axil/memory.axil`) makes `repo_root`
-                            // an empty path, and `current_dir("")` fails the
-                            // spawn with ENOENT.
-                            .current_dir(&repo_root_abs)
-                            .stdin(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::piped());
-                        let mut child = match cmd.spawn() {
-                            Ok(c) => c,
+                        // In the absolutized root: a relative `--db` (e.g.
+                        // `.axil/memory.axil`) makes `repo_root` an empty
+                        // path, which no process can start in.
+                        let pid_for_lock = match spawn_detached(
+                            &exe,
+                            &child_args,
+                            &repo_root_abs,
+                            Log::Errors(&stderr_log),
+                        ) {
+                            Ok(pid) => pid,
                             Err(e) => {
                                 let _ = std::fs::remove_file(&lock_path);
                                 return Err(anyhow::Error::new(e)
                                     .context("failed to spawn background refresh"));
                             }
                         };
-                        // Wait for the shell to background the real
-                        // worker and print its PID, then exit. Should
-                        // be instant — we're not waiting for the
-                        // worker itself.
-                        let mut bg_pid_text = String::new();
-                        if let Some(mut stdout) = child.stdout.take() {
-                            use std::io::Read;
-                            let _ = stdout.read_to_string(&mut bg_pid_text);
-                        }
-                        let _ = child.wait();
-                        let bg_pid: u32 = bg_pid_text.trim().parse().unwrap_or(0);
-                        let pid_for_lock = if bg_pid != 0 { bg_pid } else { child.id() };
                         let _ = std::fs::write(&lock_path, pid_for_lock.to_string());
                         out.print(&json!({
                             "ok": true,
@@ -12834,7 +15107,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             })
                             .collect();
 
-                        eprintln!(
+                        errln!(
                             "axil scip refresh: running `{bin} {}` (cwd: {})",
                             resolved_args.join(" "),
                             project.dir.display()
@@ -12845,8 +15118,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         // finishes, after which we finish_and_clear so the JSON
                         // output that follows is the only thing left on screen.
                         let spinner = {
-                            use std::io::IsTerminal;
-                            if !out.quiet && std::io::stderr().is_terminal() {
+                            if !out.quiet && cli_io::stderr_is_terminal() {
                                 let s = indicatif::ProgressBar::new_spinner();
                                 s.set_draw_target(indicatif::ProgressDrawTarget::stderr());
                                 s.set_style(
@@ -12883,7 +15155,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             Ok(ref out_run) if !out_run.status.success() => {
                                 let child_err = String::from_utf8_lossy(&out_run.stderr);
                                 if !child_err.is_empty() {
-                                    eprint!("{child_err}");
+                                    errp!("{child_err}");
                                 }
                                 let mut msg = format!(
                                     "`{bin}` exited with status {} (cwd: {})",
@@ -12938,13 +15210,17 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     }
 
                     let mut proxy_backfill: Option<Value> = None;
-                    if !skip_ingest && !produced.is_empty() {
+                    let mut removed_projects: Option<Value> = None;
+                    if !skip_ingest && !(produced.is_empty() && leftovers.is_empty()) {
                         let db = open_for_scip_ingest(&db_path)?;
                         for (entry_idx, scip_path) in &produced {
                             match axil_scip::ingest_scip_opts(
                                 &db,
                                 scip_path,
-                                axil_scip::IngestOptions { dry_run },
+                                axil_scip::IngestOptions {
+                                    dry_run,
+                                    ..Default::default()
+                                },
                             ) {
                                 Ok(report) => {
                                     if let Some(obj) = entries[*entry_idx].as_object_mut() {
@@ -12972,6 +15248,61 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                                     }
                                 }
                             }
+                        }
+                        // Each ingest replaced what its own project had in
+                        // the graph. What remains of projects that are gone
+                        // has no ingest to do that, nor have the edges of
+                        // older versions, which don't tell their project,
+                        // unless every project of the language has just been
+                        // ingested, from an index that had something in it.
+                        // After a dry run none has, and all edges would pass
+                        // for leftovers.
+                        let all_ingested = |language: Option<&str>| {
+                            let mut of_it = entries
+                                .iter()
+                                .filter(|e| language.is_none_or(|l| e["language"] == l))
+                                .peekable();
+                            !dry_run
+                                && of_it.peek().is_some()
+                                && of_it.all(|e| {
+                                    let documents = e.pointer("/ingest/document_count");
+                                    documents.and_then(Value::as_u64).unwrap_or(0) > 0
+                                })
+                        };
+                        let removed = if root_override.is_some() {
+                            // The projects are somewhere else, so it can't be
+                            // told which are gone.
+                            Ok(axil_scip::RemovedSources::default())
+                        } else {
+                            axil_scip::missing_projects(&db).and_then(|missing| {
+                                use axil_scip::EdgeSource;
+                                let gone = |source: EdgeSource| match source {
+                                    EdgeSource::Project(name) => missing.contains(name),
+                                    EdgeSource::Unrecorded(None) => {
+                                        !explicit && all_ingested(None)
+                                    }
+                                    EdgeSource::Unrecorded(language) => all_ingested(language),
+                                };
+                                axil_scip::remove_sources(&db, &gone, dry_run)
+                            })
+                        };
+                        match removed {
+                            Ok(removed) => {
+                                if !dry_run {
+                                    // Should the project come back, with a
+                                    // change of branch, its index must not
+                                    // pass for one that is in the graph.
+                                    for file in &leftovers {
+                                        let _ = std::fs::remove_file(file);
+                                    }
+                                }
+                                if removed.edges_removed + removed.entities_removed > 0 {
+                                    removed_projects = serde_json::to_value(&removed).ok();
+                                }
+                            }
+                            // The graph is right but for some leftovers, which
+                            // the next refresh finds as well.
+                            Err(e) => errln!("axil scip refresh: cleanup failed: {e}"),
                         }
                         // Match `IngestScip`'s post-ingest backfill so
                         // `scip refresh` and `ingest-scip` produce
@@ -13015,13 +15346,12 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     // --language, failed run, missing indexer) — retire it
                     // only when the per-language set fully covers every
                     // detected project.
-                    let fully_covered = !explicit
-                        && entries.iter().all(|e| {
-                            let status = e.get("status").and_then(Value::as_str);
-                            (status == Some("refreshed") && e.get("ingest_error").is_none())
-                                || (status == Some("skipped")
-                                    && e.get("reason").and_then(Value::as_str) == Some("fresh"))
-                        });
+                    let all_current = entries.iter().all(|e| {
+                        let status = e.get("status").and_then(Value::as_str);
+                        (status == Some("refreshed") && e.get("ingest_error").is_none())
+                            || (status == Some("skipped")
+                                && e.get("reason").and_then(Value::as_str) == Some("fresh"))
+                    });
 
                     let failed = failure_msgs.len();
                     let flat = (entries.len() == 1).then(|| entries[0].clone());
@@ -13035,13 +15365,13 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     });
                     flat_merge_single(&mut result, flat);
 
-                    if polyglot
-                        && !output_is_custom
-                        && !dry_run
-                        && !produced.is_empty()
-                        && fully_covered
+                    // The other way round, the index the one project had when
+                    // it was one of several is out of date from now on, and
+                    // would pass for fresh as soon as there are several again.
+                    let legacy = of_other_layout.filter(|_| !(polyglot && explicit));
+                    if let Some(legacy) =
+                        legacy.filter(|_| !dry_run && !produced.is_empty() && all_current)
                     {
-                        let legacy = axil_dir_abs.join("index.scip");
                         if legacy.is_file() && std::fs::remove_file(&legacy).is_ok() {
                             if let Some(obj) = result.as_object_mut() {
                                 obj.insert(
@@ -13056,6 +15386,11 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             obj.insert("proxy_backfill".into(), bf);
                         }
                     }
+                    if let Some(removed) = removed_projects {
+                        if let Some(obj) = result.as_object_mut() {
+                            obj.insert("removed_projects".into(), removed);
+                        }
+                    }
 
                     out.print(&result);
                     Ok(EXIT_OK)
@@ -13067,21 +15402,18 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         Command::EntityResolveScoped { name, scopes } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-            // Always append "global" as the last-resort scope if not given.
-            let mut walked: Vec<&str> = refs.clone();
-            if !walked.iter().any(|s| *s == "global") {
-                walked.push("global");
-            }
-            let resolved = db.resolve_entity_alias(&name, &walked)?;
-            let canonical =
-                resolved.unwrap_or_else(|| axil_core::entity::natural_canonical_id(&name));
-            out.print(&json!({
+            let entities = db.list("_entities")?;
+            let resolved = resolve_entity(&db, &entities, &name, &scopes)?;
+            let mut result = json!({
                 "ok": true,
                 "name": name,
-                "canonical_id": canonical,
-                "scopes_walked": walked,
-            }));
+                "canonical_id": resolved.canonical_id,
+                "scopes_walked": scopes_to_walk(&scopes),
+            });
+            if !resolved.candidates.is_empty() {
+                result["candidates"] = json!(resolved.candidates);
+            }
+            out.print(&result);
             Ok(EXIT_OK)
         }
 
@@ -13102,10 +15434,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         // ── Extract Entities ────────────────────────────────
         Command::ExtractEntities { text } => {
             let input = if text == "-" {
-                let mut buf = String::new();
-                io::stdin()
-                    .take(MAX_STDIN_BYTES + 1)
-                    .read_to_string(&mut buf)?;
+                let buf = cli_io::read_stdin(MAX_STDIN_BYTES + 1)?;
                 if buf.len() as u64 > MAX_STDIN_BYTES {
                     return Err(anyhow::anyhow!(
                         "stdin exceeds {} MB cap",
@@ -13142,13 +15471,28 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             schema,
         } => {
             let db_path = require_db(&db_opt)?;
-            let db = std::sync::Arc::new(open_read_command(&db_path)?);
-            // Register installed WASM plugins so their boot_block contributions
-            // render in `axil boot`, like a native Extension's.
-            register_installed_plugins(&db, &db_path);
+            let db = match cli_io::warm_db(&db_path) {
+                // Opening it registered the installed plugins (`WarmDb::open`).
+                Some(db) => db,
+                None => {
+                    let db = std::sync::Arc::new(open_read_command(&db_path)?);
+                    // Register installed WASM plugins so their boot_block
+                    // contributions render in `axil boot`, like a native
+                    // Extension's.
+                    register_installed_plugins(&db, &db_path);
+                    db
+                }
+            };
 
-            // Opt-in stable schema; legacy flat JSON below stays the default.
+            // Opt-in structured schema; the flat JSON below stays the default.
             if schema.as_deref() == Some("v1") {
+                anyhow::bail!(
+                    "boot schema v1 (a whole record per row) is no longer produced; \
+                     `axil boot --schema v2` returns the current BootContext, whose rows \
+                     are one-line strings (`id · age · status · summary`)"
+                );
+            }
+            if schema.is_some() {
                 let opts = axil_core::BootOptions {
                     token_budget: budget,
                     topic: topic.clone(),
@@ -13159,77 +15503,84 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 return Ok(EXIT_OK);
             }
 
+            let budget_tokens = budget
+                .filter(|&b| b > 0)
+                .unwrap_or(axil_core::DEFAULT_TOKEN_BUDGET);
             let mut sections = serde_json::Map::new();
+            // Every record-backed section below is one row per item,
+            // `id · age · status · summary`; `axil get <id>` expands a row.
+            let now = chrono::Utc::now();
+            let row = |r: &axil_core::Record| json!(axil_core::boot::record_row(r, now));
 
-            // Pinned rules + high-importance constraints. These are loaded
-            // FIRST so the agent sees them before any other context. The
-            // narrative renderer prints them at the top, never dropped.
+            // Pinned rules + high-importance constraints. They fill right
+            // after the resume block, before any other context.
             let mut rules = db.list("rules").unwrap_or_default();
             rules.retain(|r| {
                 axil_core::importance::is_pinned(&r.data)
                     || axil_core::importance::get_importance(&r.data) >= 0.9
             });
             if !rules.is_empty() {
-                let rule_vals: Vec<Value> = rules
-                    .iter()
-                    .map(|r| {
-                        json!({
-                            "id": r.id.to_string(),
-                            "rule": r.data.get("rule").cloned().unwrap_or(Value::Null),
-                        })
-                    })
-                    .collect();
+                let rule_vals: Vec<Value> = rules.iter().map(row).collect();
                 sections.insert("rules".into(), json!(rule_vals));
             }
 
-            // Last 3 sessions
-            let sessions = db.storage().list("_sessions", 3, 0).unwrap_or_default();
-            if !sessions.is_empty() {
-                let session_vals: Vec<Value> = sessions
-                    .iter()
-                    .map(|r| {
-                        let mut v = json!({"id": r.id.to_string()});
-                        if let Some(obj) = r.data.as_object() {
-                            for (k, val) in obj {
-                                v[k] = Value::clone(val);
-                            }
-                        }
-                        v
-                    })
-                    .collect();
+            // The newest sessions, one line each: the full file and entity
+            // lists cost tokens, and `axil get <id>` has them.
+            let session_vals: Vec<Value> = db
+                .storage()
+                .list_newest("_sessions", 3)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|r| boot_session_line(r, now))
+                .map(Value::String)
+                .collect();
+            if !session_vals.is_empty() {
                 sections.insert("recent_sessions".into(), json!(session_vals));
             }
 
-            // Top 5 decisions by importance (not just recency)
+            // Decisions and errors rank by importance decayed with age, the
+            // same order `--schema v2` and the MCP boot use, so an old but
+            // once-important record does not outrank this week's work.
+            let decay = load_config(&db_path).map(|c| c.decay).unwrap_or_default();
             let mut decisions = db.list("decisions").unwrap_or_default();
-            decisions.sort_by(|a, b| {
-                let ia = axil_core::importance::get_importance(&a.data);
-                let ib = axil_core::importance::get_importance(&b.data);
-                ib.partial_cmp(&ia).unwrap_or(std::cmp::Ordering::Equal)
-            });
+            axil_core::boot::sort_by_effective_importance(
+                &mut decisions,
+                decay.half_life_for("decisions"),
+                now,
+            );
             decisions.truncate(5);
             if !decisions.is_empty() {
-                let dec_vals: Vec<Value> = decisions
-                    .iter()
-                    .map(|r| truncate_record_json(r, 200))
-                    .collect();
+                let dec_vals: Vec<Value> = decisions.iter().map(row).collect();
                 sections.insert("decisions".into(), json!(dec_vals));
             }
 
-            // Top 5 errors by importance
+            // Errors split by lifecycle: the top open ones (MAX_OPEN_ERRORS)
+            // are things to act on and fill early; the top 3 resolved ones are
+            // lessons (the error with its fix) and fill with the rest.
             let mut errors = db.list("errors").unwrap_or_default();
-            errors.sort_by(|a, b| {
-                let ia = axil_core::importance::get_importance(&a.data);
-                let ib = axil_core::importance::get_importance(&b.data);
-                ib.partial_cmp(&ia).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            errors.truncate(5);
-            if !errors.is_empty() {
-                let err_vals: Vec<Value> = errors
-                    .iter()
-                    .map(|r| truncate_record_json(r, 200))
+            axil_core::boot::sort_by_effective_importance(
+                &mut errors,
+                decay.half_life_for("errors"),
+                now,
+            );
+            let (open_errors, resolved_errors): (Vec<_>, Vec<_>) = errors
+                .iter()
+                .partition(|r| axil_core::boot::is_open_error(&r.data));
+            if !open_errors.is_empty() {
+                let err_vals: Vec<Value> = open_errors
+                    .into_iter()
+                    .take(axil_core::boot::MAX_OPEN_ERRORS)
+                    .map(row)
                     .collect();
                 sections.insert("errors".into(), json!(err_vals));
+            }
+            if !resolved_errors.is_empty() {
+                let lesson_vals: Vec<Value> = resolved_errors
+                    .into_iter()
+                    .take(3)
+                    .map(|r| json!(boot_error_row(r, now)))
+                    .collect();
+                sections.insert("lessons".into(), json!(lesson_vals));
             }
 
             // Current beliefs (top 5, non-doubted)
@@ -13240,10 +15591,13 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         .iter()
                         .take(5)
                         .map(|b| {
-                            json!({
-                                "statement": b.statement,
-                                "confidence": b.confidence,
-                            })
+                            json!(axil_core::boot::boot_row(
+                                &b.id,
+                                &boot_age_of(&b.created_at, now),
+                                &format!("conf {:.2}", b.confidence),
+                                &b.statement,
+                                axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+                            ))
                         })
                         .collect();
                     sections.insert("beliefs".into(), json!(belief_vals));
@@ -13267,10 +15621,14 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     })
                     .take(5)
                     .map(|r| {
-                        json!({
-                            "name": r.data.get("name").cloned().unwrap_or(Value::Null),
-                            "confidence": r.data.get("confidence").cloned().unwrap_or(Value::Null),
-                        })
+                        let confidence = r.data.get("confidence").and_then(Value::as_f64);
+                        json!(axil_core::boot::boot_row(
+                            &r.id.to_string(),
+                            &axil_core::boot::boot_age(r.created_at, now),
+                            &format!("conf {:.2}", confidence.unwrap_or(0.0)),
+                            &axil_core::boot::record_headline(r),
+                            axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+                        ))
                     })
                     .collect();
                 if !high_conf.is_empty() {
@@ -13298,11 +15656,14 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             let summary = knowledge
                                 .consolidated_summary()
                                 .unwrap_or_else(|| format!("{count} facts"));
-                            Some(json!({
-                                "entity": name,
-                                "facts": count,
-                                "consolidated": summary,
-                            }))
+                            Some(json!(format!(
+                                "{name}{sep}{count} facts{sep}{}",
+                                axil_core::boot::clip_one_line(
+                                    &summary,
+                                    axil_core::boot::BOOT_ROW_SUMMARY_CHARS
+                                ),
+                                sep = axil_core::boot::BOOT_ROW_SEP,
+                            )))
                         })
                         .collect();
                     if !entity_vals.is_empty() {
@@ -13316,12 +15677,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     let pref_vals: Vec<Value> = prefs
                         .iter()
                         .take(5)
-                        .map(|r| {
-                            json!({
-                                "key": r.data.get("key").cloned().unwrap_or(Value::Null),
-                                "value": r.data.get("value").cloned().unwrap_or(Value::Null),
-                            })
-                        })
+                        .map(|r| json!(axil_core::boot::preference_row(r, now)))
                         .collect();
                     sections.insert("preferences".into(), json!(pref_vals));
                 }
@@ -13334,8 +15690,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 .filter(|r| r.data.get("type").and_then(Value::as_str) == Some("architecture"))
                 .collect();
             if !arch.is_empty() {
-                let arch_vals: Vec<Value> =
-                    arch.iter().map(|r| truncate_record_json(r, 200)).collect();
+                let arch_vals: Vec<Value> = arch.iter().map(|r| row(r)).collect();
                 sections.insert("architecture".into(), json!(arch_vals));
             }
 
@@ -13346,23 +15701,17 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             if let Some(ref topic_query) = topic {
                 #[cfg(feature = "embed")]
                 {
-                    let db_embed = open_with_embedder(&db_path)?;
+                    // `db` already has the vector engine attached; a second
+                    // open from this process would find its own lock and fail.
                     let mut cfg = axil_core::RecallConfig::default();
                     cfg.qtc = Some(axil_core::scoring::QtcConfig::default());
-                    if let Ok(results) = db_embed.recall(topic_query, 5, Some(cfg)) {
+                    cfg.keep_vectors = cli_io::reads_may_write();
+                    if let Ok(results) = db.recall(topic_query, 5, Some(cfg)) {
+                        // Mixed tables, so the status slot names the table;
+                        // rows stay in recall's rank order.
                         let topic_vals: Vec<Value> = results
                             .iter()
-                            .map(|rr| {
-                                json!({
-                                    "id": rr.record.id.to_string(),
-                                    "score": round4(rr.score),
-                                    "table": rr.record.table,
-                                    "summary": rr.record.data.get("summary")
-                                        .or_else(|| rr.record.data.get("description"))
-                                        .cloned()
-                                        .unwrap_or_else(|| truncate_value(&rr.record.data, 200)),
-                                })
-                            })
+                            .map(|rr| json!(boot_table_row(&rr.record, now)))
                             .collect();
                         sections.insert("topic_recall".into(), json!(topic_vals));
                     }
@@ -13387,12 +15736,17 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             .iter()
                             .take(3)
                             .map(|p| {
-                                json!({
-                                    "name": p.name,
-                                    "type": p.pattern_type.as_str(),
-                                    "description": p.description,
-                                    "frequency": p.frequency,
-                                })
+                                json!(format!(
+                                    "{}{sep}{}{sep}seen {}x{sep}{}",
+                                    p.name,
+                                    p.pattern_type.as_str(),
+                                    p.frequency,
+                                    axil_core::boot::clip_one_line(
+                                        &p.description,
+                                        axil_core::boot::BOOT_ROW_SUMMARY_CHARS
+                                    ),
+                                    sep = axil_core::boot::BOOT_ROW_SEP,
+                                ))
                             })
                             .collect();
                         sections.insert("active_patterns".into(), json!(pat_vals));
@@ -13422,10 +15776,10 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         if stale > 0 {
                             sections.insert(
                                 "dep_docs_freshness".into(),
-                                json!({
-                                    "stale_manifests": stale,
-                                    "recommendation": "run `axil deps refresh --if-stale`",
-                                }),
+                                json!(format!(
+                                    "{stale} stale manifests{}run `axil deps refresh --if-stale`",
+                                    axil_core::boot::BOOT_ROW_SEP
+                                )),
                             );
                         }
                     }
@@ -13436,7 +15790,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             #[cfg(feature = "indexer")]
             {
                 // Freshness check
-                let project_root = detect_project_root(&db_path);
+                let project_root = freshness_root(&db, &db_path);
                 if let Some(ref root) = project_root {
                     let idx_config = load_config(&db_path).map(|c| c.index).unwrap_or_default();
                     let freshness =
@@ -13444,12 +15798,14 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     if freshness.status != axil_indexer::freshness::FreshnessStatus::Fresh {
                         sections.insert(
                             "index_freshness".into(),
-                            json!({
-                                "status": freshness.status.as_str(),
-                                "changed_files": freshness.changed_files,
-                                "new_files": freshness.new_files,
-                                "recommendation": freshness.recommendation,
-                            }),
+                            json!(format!(
+                                "{}{sep}{} changed, {} new{sep}{}",
+                                freshness.status.as_str(),
+                                freshness.changed_files,
+                                freshness.new_files,
+                                freshness.recommendation,
+                                sep = axil_core::boot::BOOT_ROW_SEP,
+                            )),
                         );
                     }
                 }
@@ -13457,36 +15813,53 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 let project = db.list("_idx_project").unwrap_or_default();
                 if !project.is_empty() {
                     let proj = &project[0];
-                    sections.insert("project".into(), json!({
-                        "name": proj.data.get("name").cloned().unwrap_or(Value::Null),
-                        "type": proj.data.get("project_type").cloned().unwrap_or(Value::Null),
-                        "files": proj.data.get("file_count").cloned().unwrap_or(Value::Null),
-                        "modules": proj.data.get("module_count").cloned().unwrap_or(Value::Null),
-                    }));
+                    let field = |k: &str| match proj.data.get(k) {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(Value::Null) | None => "?".to_string(),
+                        Some(other) => other.to_string(),
+                    };
+                    sections.insert(
+                        "project".into(),
+                        json!(format!(
+                            "{}{sep}{}{sep}{} files{sep}{} modules",
+                            field("name"),
+                            field("project_type"),
+                            field("file_count"),
+                            field("module_count"),
+                            sep = axil_core::boot::BOOT_ROW_SEP,
+                        )),
+                    );
 
-                    // Top modules by file count
+                    // Top modules by file count, one line each. A module
+                    // whose summary is only parser fallback ("N lines of
+                    // Rust code", a first comment) says nothing worth a
+                    // boot line, so it is skipped.
+                    let file_count = |m: &axil_core::Record| {
+                        m.data
+                            .get("files")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len)
+                    };
                     let mut modules = db.list("_idx_modules").unwrap_or_default();
-                    modules.sort_by(|a, b| {
-                        let ca = a
-                            .data
-                            .get("file_count")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        let cb = b
-                            .data
-                            .get("file_count")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        cb.cmp(&ca)
-                    });
-                    if !modules.is_empty() {
-                        let mod_vals: Vec<Value> = modules.iter().take(5).map(|m| {
-                            json!({
-                                "path": m.data.get("path").cloned().unwrap_or(Value::Null),
-                                "files": m.data.get("file_count").cloned().unwrap_or(Value::Null),
-                                "summary": m.data.get("summary").cloned().unwrap_or(Value::Null),
-                            })
-                        }).collect();
+                    modules.sort_by_key(|m| std::cmp::Reverse(file_count(m)));
+                    let mod_vals: Vec<Value> = modules
+                        .iter()
+                        .filter_map(|m| {
+                            let summary = axil_indexer::parser::confident_summary(&m.data)?;
+                            let path = m.data.get("path").and_then(Value::as_str).unwrap_or("?");
+                            let files = file_count(m);
+                            Some(json!(format!(
+                                "{path}{sep}{files} files{sep}{}",
+                                axil_core::boot::clip_one_line(
+                                    &summary,
+                                    axil_core::boot::BOOT_ROW_SUMMARY_CHARS
+                                ),
+                                sep = axil_core::boot::BOOT_ROW_SEP,
+                            )))
+                        })
+                        .take(5)
+                        .collect();
+                    if !mod_vals.is_empty() {
                         sections.insert("modules".into(), json!(mod_vals));
                     }
                 }
@@ -13515,16 +15888,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                                     .to_lowercase();
                                 if text.contains(&needle) || text.contains(&short) {
                                     seen_ids.insert(record.id.to_string());
-                                    context_hits.push(json!({
-                                        "source": "file_context",
-                                        "file": file_name,
-                                        "table": record.table,
-                                        "id": record.id.to_string(),
-                                        "summary": record.data.get("summary")
-                                            .or_else(|| record.data.get("error"))
-                                            .cloned()
-                                            .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                                    }));
+                                    context_hits.push(json!(boot_table_row(&record, now)));
                                     break;
                                 }
                             }
@@ -13555,18 +15919,8 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                                     if seen_ids.contains(&id_str) {
                                         continue;
                                     }
-                                    seen_ids.insert(id_str.clone());
-                                    context_hits.push(json!({
-                                        "source": "file_context_semantic",
-                                        "file": file_name,
-                                        "table": record.table,
-                                        "id": id_str,
-                                        "summary": record.data.get("summary")
-                                            .or_else(|| record.data.get("error"))
-                                            .cloned()
-                                            .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                                        "similarity": round4(*score),
-                                    }));
+                                    seen_ids.insert(id_str);
+                                    context_hits.push(json!(boot_table_row(record, now)));
                                 }
                             }
                         }
@@ -13583,12 +15937,15 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         for entity in &entity_names {
                             if let Ok(knowledge) = mem.semantic().about(entity) {
                                 for fact in knowledge.facts.iter().take(3) {
-                                    context_hits.push(json!({
-                                        "source": "entity_context",
-                                        "entity": entity,
-                                        "fact": fact.data.get("fact").cloned().unwrap_or(Value::Null),
-                                        "id": fact.id.to_string(),
-                                    }));
+                                    let text =
+                                        fact.data.get("fact").and_then(Value::as_str).unwrap_or("");
+                                    context_hits.push(json!(axil_core::boot::boot_row(
+                                        &fact.id.to_string(),
+                                        &axil_core::boot::boot_age(fact.created_at, now),
+                                        "fact",
+                                        &format!("{entity}: {text}"),
+                                        axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+                                    )));
                                 }
                             }
                         }
@@ -13608,12 +15965,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             .to_lowercase();
                         let matching = error_words.iter().filter(|w| text.contains(**w)).count();
                         if matching >= 2 || (error_words.len() == 1 && matching == 1) {
-                            context_hits.push(json!({
-                                "source": "error_context",
-                                "id": record.id.to_string(),
-                                "error": record.data.get("error").cloned().unwrap_or(Value::Null),
-                                "fix": record.data.get("fix").cloned().unwrap_or(Value::Null),
-                            }));
+                            context_hits.push(json!(boot_error_row(&record, now)));
                         }
                     }
                 }
@@ -13633,16 +15985,23 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             if db.event_log_enabled() {
                 if let Ok(events) = db.recall_delta(None, None, 10) {
                     if !events.is_empty() {
+                        // `record id · kind · op table (by agent)`: the id
+                        // leads, like every other row, so `axil get` expands it.
                         let change_vals: Vec<Value> = events
                             .iter()
                             .map(|e| {
-                                json!({
-                                    "cursor": e.cursor,
-                                    "kind": e.kind,
-                                    "table": e.table,
-                                    "record_id": e.record_id,
-                                    "agent_id": e.agent_id,
-                                })
+                                let by = e
+                                    .agent_id
+                                    .as_deref()
+                                    .map_or_else(String::new, |a| format!(" (by {a})"));
+                                json!(format!(
+                                    "{}{sep}{}{sep}{} {}{by}",
+                                    e.record_id,
+                                    e.kind,
+                                    e.op,
+                                    e.table,
+                                    sep = axil_core::boot::BOOT_ROW_SEP,
+                                ))
                             })
                             .collect();
                         sections.insert("recent_changes".into(), json!(change_vals));
@@ -13664,31 +16023,27 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 sections.insert("extension_blocks".into(), Value::Array(blocks_arr));
             }
 
+            dedupe_boot_rows(&mut sections);
             let boot_data = Value::Object(sections);
 
+            // Degraded-Engine warnings are never cut, so every format fits
+            // them inside the budget rather than adding them on top.
+            let warnings = degraded_warnings(&db);
             match boot_format {
                 BootFormat::Narrative => {
-                    let narrative = boot_to_narrative(&boot_data);
-                    let output = if let Some(max_tokens) = budget {
-                        let max_bytes = max_tokens * 4;
-                        if narrative.len() > max_bytes {
-                            format!("{}...", &narrative[..max_bytes])
-                        } else {
-                            narrative
-                        }
-                    } else {
-                        narrative
-                    };
-                    println!("{output}");
+                    let narrative = boot_to_narrative(&boot_data, &warnings, budget_tokens);
+                    // The fill already fits the budget; the byte cut only
+                    // bites when the header and warnings alone exceed it.
+                    // `print!`: the text ends in its own newline, and one
+                    // more would be a byte past the budget.
+                    outp!("{}", cut_narrative_to_budget(narrative, budget_tokens));
                 }
                 BootFormat::Compact => {
                     let compact = compact_boot_json(&boot_data);
-                    let output = apply_token_budget(&compact, budget);
-                    out.print(&output);
+                    out.print(&apply_token_budget(&compact, budget_tokens, &warnings));
                 }
                 BootFormat::Json => {
-                    let output = apply_token_budget(&boot_data, budget);
-                    out.print(&output);
+                    out.print(&apply_token_budget(&boot_data, budget_tokens, &warnings));
                 }
             }
             Ok(EXIT_OK)
@@ -13803,7 +16158,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             generate,
         } => {
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &needs, || open_with_all_detected(&db_path))?;
             let bs = axil_core::beliefs::BeliefSystem::new(&db);
 
             if generate {
@@ -13861,6 +16216,37 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             Ok(EXIT_OK)
         }
 
+        Command::Resolve {
+            id,
+            by,
+            note,
+            reopen,
+        } => {
+            let db_path = require_db(&db_opt)?;
+            let db = open_with_all_detected(&db_path)?;
+            let error_id = RecordId::from_string(&id).context("invalid error record ID")?;
+            let by_id = by
+                .as_deref()
+                .map(RecordId::from_string)
+                .transpose()
+                .context("invalid --by record ID")?;
+            let result = db
+                .resolve_error(axil_core::ResolveInput {
+                    error_id: &error_id,
+                    by: by_id.as_ref(),
+                    note: note.as_deref(),
+                    reopen,
+                })
+                .context("failed to resolve error")?;
+            out.print(&json!({
+                "id": id,
+                "resolved": result.resolved,
+                "changed": result.changed,
+                "resolved_by": result.resolved_by,
+            }));
+            Ok(EXIT_OK)
+        }
+
         // ── Auto-capture ──────────────────────────────────────────
         Command::AutoCapture {
             text,
@@ -13869,12 +16255,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             source,
         } => {
             let input = if text == "-" {
-                let mut buf = String::new();
-                io::stdin()
-                    .take(MAX_STDIN_BYTES + 1)
-                    .read_to_string(&mut buf)
-                    .context("failed to read from stdin")?;
-                buf
+                cli_io::read_stdin(MAX_STDIN_BYTES + 1).context("failed to read from stdin")?
             } else {
                 text
             };
@@ -13904,7 +16285,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 }));
             } else {
                 let db_path = require_db(&db_opt)?;
-                let db = open_with_all_detected(&db_path)?;
+                let db = cli_io::hot_db(&db_path, &needs, || open_with_all_detected(&db_path))?;
                 let mut stored = Vec::new();
                 for cap in &actionable {
                     let (table, data) = axil_core::auto_capture::capture_to_record(cap);
@@ -13915,7 +16296,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                             "type": cap.capture_type,
                             "summary": cap.summary,
                         })),
-                        Err(e) => eprintln!("  [skip] failed to store: {e}"),
+                        Err(e) => errln!("  [skip] failed to store: {e}"),
                     }
                 }
                 out.print(&json!({
@@ -13972,7 +16353,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 ),
             };
 
-            eprintln!("{banner}");
+            errln!("{banner}");
             Ok(EXIT_OK)
         }
 
@@ -13989,28 +16370,34 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
 
-            // Resolve the entity input. If it already looks like a SCIP
-            // symbol (contains spaces — SCIP symbols have them by design)
-            // or a `provisional:` id, treat as canonical. Otherwise resolve
-            // via the alias table.
-            let looks_canonical = entity.contains(' ') || entity.starts_with("provisional:");
-            let canonical_id = if looks_canonical {
-                entity.clone()
-            } else {
-                let mut walked: Vec<&str> = scopes.iter().map(String::as_str).collect();
-                if !walked.iter().any(|s| *s == "global") {
-                    walked.push("global");
-                }
-                db.resolve_entity_alias(&entity, &walked)?
-                    .unwrap_or_else(|| axil_core::entity::natural_canonical_id(&entity))
-            };
+            let entities = db.list("_entities")?;
+            let ResolvedEntity {
+                canonical_id,
+                candidates,
+            } = resolve_entity(&db, &entities, &entity, &scopes)?;
 
-            // Locate the `_entities` row.
-            let entities = db.list("_entities").unwrap_or_default();
-            let entity_row = entities.into_iter().find(|r| {
-                r.data.get("canonical_id").and_then(|v| v.as_str()) == Some(canonical_id.as_str())
-            });
-            let Some(entity_row) = entity_row else {
+            // Its `_entities` row, and those of memories that write the name
+            // just as it was asked for. Where several symbols have it, they
+            // are linked to none of them.
+            let text = |row: &axil_core::Record, field: &str| {
+                let value = row.data.get(field).and_then(Value::as_str);
+                value.map(str::to_string)
+            };
+            let entity_row = entities
+                .iter()
+                .find(|row| text(row, "canonical_id").as_ref() == Some(&canonical_id));
+            let is_asked_for = |row: &&axil_core::Record| {
+                text(row, "source_text").as_ref() == Some(&entity)
+                    || (text(row, "name").as_ref() == Some(&entity)
+                        && text(row, "source_text").as_deref() != Some("scip"))
+            };
+            let names = entities.iter().filter(is_asked_for);
+            let starts: Vec<axil_core::RecordId> = entity_row
+                .into_iter()
+                .chain(names)
+                .map(|row| row.id.clone())
+                .collect();
+            if starts.is_empty() {
                 out.print(&json!({
                     "ok": true,
                     "entity": entity,
@@ -14032,86 +16419,34 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 ],
             };
 
-            let Some(gi) = db.graph_index_ref() else {
+            if !db.has_graph_index() {
                 out.print(&json!({
                     "ok": false,
                     "error": "graph index not available — enable the `graph` feature",
                 }));
                 return Ok(EXIT_OK);
-            };
-
-            // BFS out to `depth` hops, collecting visited entity ids +
-            // per-hop trace when requested.
-            let mut frontier: Vec<(axil_core::RecordId, usize, String, String)> = vec![(
-                entity_row.id.clone(),
-                0,
-                "seed".to_string(),
-                "direct".to_string(),
-            )];
-            let mut visited: std::collections::HashSet<axil_core::RecordId> =
-                [entity_row.id.clone()].into_iter().collect();
-            let mut trace: Vec<Value> = Vec::new();
-            let mut collected: Vec<axil_core::RecordId> = vec![entity_row.id.clone()];
-
-            while let Some((nid, d, via_edge, confidence)) = frontier.pop() {
-                if trace_graph {
-                    trace.push(json!({
-                        "entity_id": nid.to_string(),
-                        "depth": d,
-                        "via": via_edge,
-                        "confidence": confidence,
-                        "layer": "_entities",
-                    }));
-                }
-                if d >= depth {
-                    continue;
-                }
-                for etype in &traversal_types {
-                    if let Ok(edges) =
-                        gi.edges(nid.clone(), Some(*etype), axil_core::Direction::Both)
-                    {
-                        for e in edges {
-                            let other = if e.from == nid {
-                                e.to.clone()
-                            } else {
-                                e.from.clone()
-                            };
-                            if visited.insert(other.clone()) {
-                                let conf = e
-                                    .properties
-                                    .get("confidence")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("direct")
-                                    .to_string();
-                                frontier.push((other.clone(), d + 1, etype.to_string(), conf));
-                                collected.push(other);
-                            }
-                        }
-                    }
-                }
             }
 
-            // For every collected entity, follow `mentions` inbound to
-            // real memory records.
+            // The nearest first, so that `top_k` cuts off the farthest.
+            let collected = axil_scip::neighborhood(&db, &starts, &traversal_types, depth)?;
+            let mut trace: Vec<Value> = Vec::new();
+            for node in collected.iter().filter(|_| trace_graph) {
+                trace.push(json!({
+                    "entity_id": node.id.to_string(),
+                    "depth": node.depth,
+                    "via": node.via.as_deref().unwrap_or("seed"),
+                    "confidence": node.confidence,
+                    "layer": db.get(&node.id)?.map(|row| row.table),
+                }));
+            }
+
+            // For every collected entity, the memories that mention it.
             let mut hits: Vec<Value> = Vec::new();
             let mut seen_records = std::collections::HashSet::new();
-            for eid in &collected {
-                let Ok(mentions) = gi.edges(
-                    eid.clone(),
-                    Some(axil_core::util::edge_types::MENTIONS),
-                    axil_core::Direction::In,
-                ) else {
-                    continue;
-                };
-                for edge in mentions {
-                    let rid_str = edge.from.to_string();
+            for node in &collected {
+                for (_, record) in memories_about(&db, &node.id)? {
+                    let rid_str = record.id.to_string();
                     if !seen_records.insert(rid_str.clone()) {
-                        continue;
-                    }
-                    let Ok(Some(record)) = db.get(&edge.from) else {
-                        continue;
-                    };
-                    if record.table.starts_with('_') {
                         continue;
                     }
                     hits.push(json!({
@@ -14125,14 +16460,12 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         "importance": axil_core::importance::get_importance(&record.data),
                         "source": "entity_graph",
                     }));
-                    if hits.len() >= top_k {
-                        break;
-                    }
                 }
                 if hits.len() >= top_k {
                     break;
                 }
             }
+            hits.truncate(top_k);
 
             // Pass-4: follow `_entity_bridges` to sibling
             // members where the bridge confidence clears the workspace's
@@ -14165,7 +16498,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         }
                         bridged_hops = hops;
                     }
-                    Err(e) => eprintln!("bridge traversal skipped: {e}"),
+                    Err(e) => errln!("bridge traversal skipped: {e}"),
                 }
             }
 
@@ -14178,6 +16511,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 "entities_walked": collected.len(),
                 "edge_types": traversal_types,
             });
+            if !candidates.is_empty() {
+                result["candidates"] = json!(candidates);
+            }
             if trace_graph {
                 if let Some(obj) = result.as_object_mut() {
                     obj.insert("trace".to_string(), Value::Array(trace));
@@ -14191,9 +16527,16 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         }
 
         // ── Recall for file ────────────────────────────────────────
-        Command::RecallForFile { file, top_k } => {
+        Command::RecallForFile {
+            file,
+            top_k,
+            symbols,
+            only_symbols,
+        } => {
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            // A hook runs this before every edit: ride out a short writer, and
+            // fall back to a read-only open rather than fail.
+            let db = cli_io::hot_db(&db_path, &needs, || open_read_command(&db_path))?;
 
             let file_lower = file.to_lowercase();
             let short_name = std::path::Path::new(&file)
@@ -14202,32 +16545,66 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 .unwrap_or(&file)
                 .to_lowercase();
 
-            let mut seen_ids = std::collections::HashSet::new();
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = db.list("_idx_files").unwrap_or_default();
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = file_lookup::indexed_file(&file_rows, &db_path, &file);
+
+            // What is about to change, before all that the file is about.
+            #[cfg(feature = "scip")]
+            let about_symbols = match graph_out_of_reach(&db, &db_path) {
+                Some(why) if !symbols.is_empty() => Err(why),
+                _ => symbol_pass(&db, &file_rows, &symbols, top_k).map_err(|e| e.to_string()),
+            };
+            #[cfg(not(feature = "scip"))]
+            let about_symbols = {
+                let _ = symbols;
+                Ok::<Vec<Value>, String>(Vec::new())
+            };
+            // Not the same as knowing nothing about them: a hook asks again.
+            let (about_symbols, symbols_skipped) = match about_symbols {
+                Ok(found) => (found, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
+            let print = |hits: Vec<Value>| {
+                let mut result = json!({
+                    "file": file,
+                    "matches": hits.len(),
+                    "results": hits,
+                });
+                if let Some(why) = &symbols_skipped {
+                    result["symbols_skipped"] = json!(why);
+                }
+                out.print(&result);
+            };
+            if only_symbols {
+                print(about_symbols);
+                return Ok(EXIT_OK);
+            }
+
+            let mut seen_ids: std::collections::HashSet<String> = about_symbols
+                .iter()
+                .filter_map(|hit| hit["id"].as_str().map(String::from))
+                .collect();
             let mut hits: Vec<Value> = Vec::new();
 
             // Pass 1: exact text matches (fast, precise)
             for table in &["decisions", "errors", "context"] {
                 for record in db.list(table).unwrap_or_default() {
                     let text = axil_core::util::value_text(&record.data).to_lowercase();
-                    if text.contains(&file_lower) || text.contains(&short_name) {
-                        seen_ids.insert(record.id.to_string());
-                        hits.push(json!({
-                            "table": record.table,
-                            "id": record.id.to_string(),
-                            "summary": record.data.get("summary")
-                                .or_else(|| record.data.get("error"))
-                                .or_else(|| record.data.get("fact"))
-                                .cloned()
-                                .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                            "importance": axil_core::importance::get_importance(&record.data),
-                            "match": "exact",
-                        }));
+                    if (text.contains(&file_lower) || text.contains(&short_name))
+                        && seen_ids.insert(record.id.to_string())
+                    {
+                        hits.push(file_hit(&record, "exact"));
                     }
                 }
             }
 
             // Pass 2: vector similarity (semantic, finds related memories)
-            if hits.len() < top_k && db.has_vector_index() && db.has_embedder() {
+            if about_symbols.len() + hits.len() < top_k
+                && db.has_vector_index()
+                && db.has_embedder()
+            {
                 let query = format!(
                     "file {} {}",
                     short_name,
@@ -14245,24 +16622,15 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         if *score < 0.3 {
                             continue;
                         }
-                        seen_ids.insert(id_str.clone());
-                        hits.push(json!({
-                            "table": record.table,
-                            "id": id_str,
-                            "summary": record.data.get("summary")
-                                .or_else(|| record.data.get("error"))
-                                .or_else(|| record.data.get("fact"))
-                                .cloned()
-                                .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                            "importance": axil_core::importance::get_importance(&record.data),
-                            "match": "semantic",
-                            "similarity": round4(*score),
-                        }));
+                        seen_ids.insert(id_str);
+                        let mut hit = file_hit(record, "semantic");
+                        hit["similarity"] = json!(round4(*score));
+                        hits.push(hit);
                     }
                 }
             }
 
-            // Sort: exact matches first, then by importance
+            // Sort: exact matches first, then by importance, then by id
             hits.sort_by(|a, b| {
                 let a_exact = a["match"].as_str() == Some("exact");
                 let b_exact = b["match"].as_str() == Some("exact");
@@ -14271,49 +16639,53 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 }
                 let ia = a["importance"].as_f64().unwrap_or(0.0);
                 let ib = b["importance"].as_f64().unwrap_or(0.0);
-                ib.partial_cmp(&ia).unwrap_or(std::cmp::Ordering::Equal)
+                ib.partial_cmp(&ia)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
             });
+            hits.splice(0..0, about_symbols);
+
             // Pass 3: related files from index graph (imports, same module)
             #[cfg(feature = "indexer")]
             {
-                let idx_files = db.list("_idx_files").unwrap_or_default();
-                // Find the indexed file record matching this path
-                let idx_match = idx_files.iter().find(|r| {
-                    r.data
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .map(|p| p == file || p.ends_with(&short_name))
-                        .unwrap_or(false)
-                });
-                if let Some(idx_record) = idx_match {
-                    // Get graph neighbors (files that import/are imported by this file)
+                if let Some(idx_record) = file_rows.first() {
+                    // Graph neighbors: files that import or are imported by
+                    // this one, whichever of its rows they are linked to.
                     if db.has_graph_index() {
-                        if let Ok(neighbors) =
-                            db.neighbors(&idx_record.id, None, axil_core::Direction::Both)
-                        {
-                            let related: Vec<Value> = neighbors.iter()
-                                .filter(|n| n.table == "_idx_files")
-                                .take(5)
-                                .map(|n| json!({
+                        let mut seen: std::collections::HashSet<axil_core::RecordId> =
+                            file_rows.iter().map(|row| row.id.clone()).collect();
+                        let related: Vec<Value> = file_rows
+                            .iter()
+                            .filter_map(|row| {
+                                db.neighbors(&row.id, None, axil_core::Direction::Both).ok()
+                            })
+                            .flatten()
+                            .filter(|n| n.table == "_idx_files" && seen.insert(n.id.clone()))
+                            .take(5)
+                            .map(|n| {
+                                json!({
                                     "path": n.data.get("path").cloned().unwrap_or(Value::Null),
                                     "language": n.data.get("language").cloned().unwrap_or(Value::Null),
                                     "summary": n.data.get("summary").cloned().unwrap_or(Value::Null),
-                                }))
-                                .collect();
-                            if !related.is_empty() {
-                                hits.push(json!({
-                                    "match": "related_files",
-                                    "file": file,
-                                    "related": related,
-                                }));
-                            }
+                                })
+                            })
+                            .collect();
+                        if !related.is_empty() {
+                            hits.push(json!({
+                                "match": "related_files",
+                                "file": file,
+                                "related": related,
+                            }));
                         }
                     }
-                    // Include the file's own summary from the index
+                    // Include the file's own summary from the index, with the
+                    // index record's id so a hook can dedup it and `axil get`
+                    // can expand it.
                     if let Some(summary) = idx_record.data.get("summary").and_then(|v| v.as_str()) {
                         if !summary.is_empty() {
                             hits.push(json!({
                                 "match": "file_index",
+                                "id": idx_record.id.to_string(),
                                 "file": file,
                                 "summary": summary,
                                 "imports": idx_record.data.get("imports").cloned().unwrap_or(json!([])),
@@ -14324,8 +16696,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 }
 
                 // Impact analysis: what breaks if this file changes
-                let impact = axil_indexer::impact::impact(&db, &file);
-                if let Ok(report) = impact {
+                let path = file_rows.first().and_then(|row| row.data["path"].as_str());
+                let impact = path.map(|path| axil_indexer::impact::impact(&db, path));
+                if let Some(Ok(report)) = impact {
                     if !report.direct_dependents.is_empty() {
                         hits.push(json!({
                             "match": "impact_analysis",
@@ -14342,9 +16715,10 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             // For each entity whose `defined_in` edge points at this file,
             // surface memories attached to callers/callees/references.
             #[cfg(feature = "scip")]
-            if db.has_graph_index() {
-                let mut pass4 = scip_entity_pass(&db, &file, &short_name, &mut seen_ids, top_k);
-                hits.append(&mut pass4);
+            {
+                // What comes after `top_k` is cut off below.
+                let limit = top_k.saturating_sub(hits.len());
+                hits.extend(scip_entity_pass(&db, &file_rows, &mut seen_ids, limit));
             }
 
             // Pass 5: dependency docs for the file's imports.
@@ -14390,12 +16764,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             hits.truncate(top_k);
-
-            out.print(&json!({
-                "file": file,
-                "matches": hits.len(),
-                "results": hits,
-            }));
+            print(hits);
             Ok(EXIT_OK)
         }
 
@@ -14418,11 +16787,8 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             // Read text from the appropriate input.
             let obs_text = if stdin {
-                let mut buf = String::new();
-                io::stdin()
-                    .take(MAX_STDIN_BYTES + 1)
-                    .read_to_string(&mut buf)
-                    .context("failed to read from stdin")?;
+                let buf =
+                    cli_io::read_stdin(MAX_STDIN_BYTES + 1).context("failed to read from stdin")?;
                 if buf.len() as u64 > MAX_STDIN_BYTES {
                     return Err(anyhow::anyhow!(
                         "stdin exceeds {} MB cap",
@@ -14480,19 +16846,19 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     match &outcome.action {
                         axil_core::PipelineAction::Stored => {
                             if let Some(ref r) = outcome.record {
-                                println!("{}", r.id);
+                                outln!("{}", r.id);
                             }
                         }
                         axil_core::PipelineAction::Updated { existing_id } => {
-                            println!("updated:{existing_id}");
+                            outln!("updated:{existing_id}");
                         }
                         axil_core::PipelineAction::Superseded { old_id } => {
                             if let Some(ref r) = outcome.record {
-                                println!("superseded:{old_id}->{}", r.id);
+                                outln!("superseded:{old_id}->{}", r.id);
                             }
                         }
                         axil_core::PipelineAction::Ignored => {
-                            eprintln!("ignored: {}", outcome.reason);
+                            errln!("ignored: {}", outcome.reason);
                         }
                     }
                 }
@@ -15040,13 +17406,25 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         // ── MCP server ─────────────────────────────────────────────
         #[cfg(feature = "mcp")]
         Command::Mcp {
-            command: Some(McpCommand::Install { target, dry_run }),
+            command:
+                Some(McpCommand::Install {
+                    target,
+                    dry_run,
+                    tools,
+                }),
             ..
-        } => mcp_install(&std::env::current_dir()?, &target, dry_run, out),
+        } => mcp_install(
+            &std::env::current_dir()?,
+            &target,
+            dry_run,
+            tools.as_deref(),
+            out,
+        ),
         #[cfg(feature = "mcp")]
         Command::Mcp {
             command: None,
             otel_endpoint,
+            tools,
         } => {
             // Fail loudly if --otel-endpoint is used without the otel feature.
             #[cfg(not(feature = "otel"))]
@@ -15068,7 +17446,13 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                 None
             };
 
+            let profile: axil_mcp::ToolProfile =
+                tools.parse().map_err(|e: String| anyhow::anyhow!(e))?;
             let db_path = require_db(&db_opt)?;
+            // The server keeps the database open for its whole life, so it
+            // holds the daemon's lease on it as long.
+            #[cfg(unix)]
+            daemon::lease::hold(&db_path);
             // Use embedder so recall/similar_to works over MCP.
             #[cfg(feature = "embed")]
             let db = open_with_best_effort(&db_path)?;
@@ -15083,7 +17467,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
             // shared Axil, then run the blocking serve loop (it owns the tokio
             // runtime internally).
             use axil_core::Adapter as _;
-            let mut adapter = axil_mcp::McpAdapter::new();
+            let mut adapter = axil_mcp::McpAdapter::new().with_tool_profile(profile);
             adapter
                 .bind(db)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -15092,9 +17476,12 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         }
 
         // ── Worker ─────────────────────────────────────────────────
+        #[cfg(unix)]
+        Command::Daemon { command } => daemon::control::dispatch(&db_opt, command, out),
+
         Command::Worker { command } => {
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &needs, || open_with_all_detected(&db_path))?;
             match command {
                 WorkerCommand::Run { brain } => {
                     let worker = if brain {
@@ -15103,7 +17490,15 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         axil_core::AxilWorker::new(&db)
                     };
                     let report = worker.run().context("worker run failed")?;
-                    out.print(&serde_json::to_value(&report).unwrap());
+                    #[allow(unused_mut)]
+                    let mut report = serde_json::to_value(&report).unwrap();
+                    // The model loads here, in the worker's own process (the
+                    // hook drainer's at session close), never in a hook.
+                    #[cfg(feature = "decide")]
+                    if let Some(review) = contradictions::worker_review(&db, &db_path, out) {
+                        report["contradiction_review"] = review;
+                    }
+                    out.print(&report);
                     Ok(EXIT_OK)
                 }
                 WorkerCommand::Status => {
@@ -15120,7 +17515,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     }
                 }
                 WorkerCommand::Daemon { interval, duration } => {
-                    let db_arc = std::sync::Arc::new(db);
+                    let db_arc = db;
                     let iv = std::time::Duration::from_secs(interval);
 
                     if duration == 0 {
@@ -15130,9 +17525,10 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                         out.print(&serde_json::to_value(&report).unwrap());
                     } else {
                         let mt = axil_core::MaintenanceThread::start(db_arc, iv);
-                        eprintln!(
+                        errln!(
                             "Maintenance daemon started (interval={}s, duration={}s)",
-                            interval, duration
+                            interval,
+                            duration
                         );
                         std::thread::sleep(std::time::Duration::from_secs(duration));
                         let reports = mt.stop();
@@ -15205,7 +17601,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
                     let report = axil_core::branch_merge(&db_path, &name, merge_strategy)
                         .context("failed to merge branch")?;
                     if report.indexes_need_rebuild {
-                        eprintln!("Note: merged records are not yet indexed. Run `axil heal` to rebuild vector/graph/FTS indexes.");
+                        errln!("Note: merged records are not yet indexed. Run `axil heal` to rebuild vector/graph/FTS indexes.");
                     }
                     out.print(&serde_json::to_value(&report).unwrap());
 
@@ -15222,6 +17618,9 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
         #[cfg(feature = "http")]
         Command::Serve { host, port } => {
             let db_path = require_db(&db_opt)?;
+            // As `mcp`: held for the server's whole life.
+            #[cfg(unix)]
+            daemon::lease::hold(&db_path);
             #[cfg(feature = "embed")]
             let db = open_with_best_effort(&db_path)?;
             #[cfg(not(feature = "embed"))]
@@ -15253,7 +17652,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
             let llm_enhanced = llm && db.has_llm();
             if llm && !db.has_llm() {
-                eprintln!("warning: --llm requested but no LLM configured in axil.toml — using heuristic mode only");
+                errln!("warning: --llm requested but no LLM configured in axil.toml — using heuristic mode only");
             }
             if llm_enhanced && !report.insights.is_empty() {
                 let context = format!(
@@ -15489,6 +17888,7 @@ fn run(cli: Cli, out: &Output) -> Result<i32> {
 
         // ── ──────────────────────────────────────────────────
         Command::Workspace { op } => workspace::handle_workspace(op, &db_opt, out),
+        Command::Contradictions { command } => contradictions::handle(command, &db_opt, out),
         Command::Consent { op } => workspace::handle_consent(op, &db_opt, out),
         Command::Bridge { op } => workspace::handle_bridge(op, &db_opt, out),
         #[cfg(feature = "embed")]
@@ -15539,9 +17939,23 @@ fn run_worker_and_report(db: &axil_core::Axil, out: &Output) {
 /// Walk up from the database path to find the project root.
 /// Looks for Cargo.toml, package.json, pyproject.toml, go.mod, etc.
 ///
+/// `None` when no directory above holds a marker, and when the nearest one
+/// that does is the home directory or the filesystem root (a dotfiles repo
+/// puts `.git` in `$HOME`). Callers walk the root they get, and walking a
+/// home directory on every read is never what a marker meant.
+///
 /// Not feature-gated: pure `std::path` walking with no indexer dependency,
 /// called from ungated handlers (`memory-pressure`, `decay`).
 fn detect_project_root(db_path: &Path) -> Option<PathBuf> {
+    detect_project_root_under(db_path, axil_core::home_dir().as_deref())
+}
+
+/// [`detect_project_root`] with the home directory passed in.
+fn detect_project_root_under(db_path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    // Walk the absolute path, so a relative `--db .axil/memory.axil` (or
+    // `../shared/.axil/memory.axil`) finds the root its absolute form finds
+    // and names it the same way.
+    let db_path = axil_core::absolute_path(db_path);
     let mut dir = db_path.parent()?.to_path_buf();
     let markers = [
         "Cargo.toml",
@@ -15553,17 +17967,55 @@ fn detect_project_root(db_path: &Path) -> Option<PathBuf> {
         ".git",
     ];
     loop {
-        for marker in &markers {
-            if dir.join(marker).exists() {
-                return Some(dir);
+        if markers.iter().any(|marker| dir.join(marker).exists()) {
+            if dir.as_os_str().is_empty() {
+                dir = PathBuf::from(".");
             }
+            return (!is_home_or_filesystem_root(&dir, home)).then_some(dir);
         }
         if !dir.pop() {
-            break;
+            return None;
         }
     }
-    // Fallback: db parent directory
-    db_path.parent().map(|p| p.to_path_buf())
+}
+
+/// Whether `dir` is the home directory or the filesystem root.
+fn is_home_or_filesystem_root(dir: &Path, home: Option<&Path>) -> bool {
+    let Ok(dir) = std::fs::canonicalize(dir) else {
+        return false;
+    };
+    dir.parent().is_none()
+        || home
+            .and_then(|home| std::fs::canonicalize(home).ok())
+            .is_some_and(|home| home == dir)
+}
+
+/// The directory a read may walk to check the code index's freshness, or
+/// `None` when no walk is safe.
+///
+/// That is the project root a marker shows ([`detect_project_root`]), or else
+/// the directory the index was last built from: someone ran `axil index` on
+/// it. With neither, the read skips the check. An unmarked directory can be a
+/// whole home directory, and recall and boot would walk and hash all of it
+/// on every call.
+#[cfg(feature = "indexer")]
+fn freshness_root(db: &Axil, db_path: &Path) -> Option<PathBuf> {
+    detect_project_root(db_path).or_else(|| axil_indexer::freshness::indexed_root(db))
+}
+
+/// Warn, on stderr, about the source files an index run left out for size:
+/// their symbols are missing from code-search and fts, and nothing else says
+/// why. Commands run to index call this. The re-index that `recall` and
+/// `code-context` start on their own stays quiet: its stderr reaches agent
+/// hooks on every stale read, and the index records the files for
+/// `axil index-stats` instead.
+#[cfg(feature = "indexer")]
+fn warn_skipped_large(result: &axil_indexer::IndexResult, max_file_size_kb: u64) {
+    if let Some(warning) =
+        axil_indexer::scanner::skipped_large_warning(&result.skipped_large, max_file_size_kb)
+    {
+        errln!("{warning}");
+    }
 }
 
 // ─── dependency documentation memory ──────────────────────────────
@@ -15759,19 +18211,14 @@ fn try_deps_extension_dispatch(
             // pre-migration `run_deps` `DepsCommand::Ingest` behavior.
             // Cap at MAX_STDIN_BYTES to prevent OOM on a piped giant.
             let stdin = if file.is_none() && !*from_web {
-                use std::io::Read;
-                let mut buf = String::new();
-                match std::io::stdin()
-                    .take(MAX_STDIN_BYTES + 1)
-                    .read_to_string(&mut buf)
-                {
-                    Ok(_) if buf.len() as u64 > MAX_STDIN_BYTES => {
+                match cli_io::read_stdin(MAX_STDIN_BYTES + 1) {
+                    Ok(buf) if buf.len() as u64 > MAX_STDIN_BYTES => {
                         return Err(anyhow::anyhow!(
                             "stdin exceeds {} MB cap",
                             MAX_STDIN_BYTES / (1024 * 1024)
                         ));
                     }
-                    Ok(_) => Some(buf),
+                    Ok(buf) => Some(buf),
                     Err(_) => None,
                 }
             } else {
@@ -15829,7 +18276,7 @@ fn try_deps_extension_dispatch(
         (None, DepsCommand::List { .. }) => return Ok(None),
         (None, _) => require_db(db_opt)?,
     };
-    let db = open_with_all_detected(&db_path)?;
+    let db = cli_io::hot_db(&db_path, &[], || open_with_all_detected(&db_path))?;
     let consumed_stdin = invocation.stdin.is_some();
     match axil_core::dispatch_cli(&db, &db.extensions(), &invocation)? {
         axil_core::Dispatch::Handled(output) => {
@@ -15840,11 +18287,11 @@ fn try_deps_extension_dispatch(
             if !output.stdout.is_empty() {
                 match serde_json::from_str::<Value>(&output.stdout) {
                     Ok(v) => out.print(&v),
-                    Err(_) => println!("{}", output.stdout),
+                    Err(_) => outln!("{}", output.stdout),
                 }
             }
             if !output.stderr.is_empty() {
-                eprint!("{}", output.stderr);
+                errp!("{}", output.stderr);
             }
             Ok(Some(output.exit_code))
         }
@@ -15887,8 +18334,6 @@ fn run_checkpoint_extension(
     db_opt: &Option<PathBuf>,
     out: &Output,
 ) -> Result<i32> {
-    use std::io::Read;
-
     // Build command_path: `checkpoint show` is the read sub; anything
     // else (including no positional) is the write sub.
     let (command_path, positional): (Vec<String>, Option<String>) = match arg.as_deref() {
@@ -15917,22 +18362,13 @@ fn run_checkpoint_extension(
     let stdin = if positional.as_deref() == Some("-")
         || (positional.is_none() && command_path.len() == 1)
     {
-        use std::io::IsTerminal;
-        if std::io::stdin().is_terminal() {
+        if cli_io::stdin_is_terminal() {
             None
         } else {
-            let mut buf = String::new();
             const MAX: u64 = 4 * 1024 * 1024;
-            if std::io::stdin()
-                .take(MAX + 1)
-                .read_to_string(&mut buf)
-                .is_ok()
-                && (buf.len() as u64) <= MAX
-                && !buf.trim().is_empty()
-            {
-                Some(buf)
-            } else {
-                None
+            match cli_io::read_stdin(MAX + 1) {
+                Ok(buf) if (buf.len() as u64) <= MAX && !buf.trim().is_empty() => Some(buf),
+                _ => None,
             }
         }
     } else {
@@ -15946,17 +18382,19 @@ fn run_checkpoint_extension(
     };
 
     let db_path = require_db(db_opt)?;
-    let db = open_with_all_detected(&db_path)?;
+    let db = cli_io::hot_db(&db_path, &[], || {
+        open_waiting_for_writer(|| open_with_all_detected(&db_path))
+    })?;
     match axil_core::dispatch_cli(&db, &db.extensions(), &invocation)? {
         axil_core::Dispatch::Handled(output) => {
             if !output.stdout.is_empty() {
                 match serde_json::from_str::<Value>(&output.stdout) {
                     Ok(v) => out.print(&v),
-                    Err(_) => println!("{}", output.stdout),
+                    Err(_) => outln!("{}", output.stdout),
                 }
             }
             if !output.stderr.is_empty() {
-                eprint!("{}", output.stderr);
+                errp!("{}", output.stderr);
             }
             Ok(output.exit_code)
         }
@@ -16027,11 +18465,11 @@ fn run_cache_extension(cmd: CacheCommand, db_opt: &Option<PathBuf>, out: &Output
             if !output.stdout.is_empty() {
                 match serde_json::from_str::<Value>(&output.stdout) {
                     Ok(v) => out.print(&v),
-                    Err(_) => println!("{}", output.stdout),
+                    Err(_) => outln!("{}", output.stdout),
                 }
             }
             if !output.stderr.is_empty() {
-                eprint!("{}", output.stderr);
+                errp!("{}", output.stderr);
             }
             Ok(output.exit_code)
         }
@@ -16088,7 +18526,7 @@ fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<
             transitive,
         } => {
             let db_path = require_db(db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = cli_io::hot_db(&db_path, &[], || open_with_all_detected(&db_path))?;
             let all = axil_docs::detect_manifests(&path);
 
             let mut drift_report: Vec<Value> = Vec::new();
@@ -16163,11 +18601,7 @@ fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<
                     Some(p) => std::fs::read_to_string(p)
                         .with_context(|| format!("reading {}", p.display()))?,
                     None => {
-                        use std::io::Read;
-                        let mut buf = String::new();
-                        std::io::stdin()
-                            .take(MAX_STDIN_BYTES + 1)
-                            .read_to_string(&mut buf)
+                        let buf = cli_io::read_stdin(MAX_STDIN_BYTES + 1)
                             .context("reading doc text from stdin")?;
                         if buf.len() as u64 > MAX_STDIN_BYTES {
                             return Err(anyhow::anyhow!(
@@ -16495,13 +18929,11 @@ fn build_extension_invocation(
 /// Read piped stdin if present (non-TTY), so Extensions supporting the `-`
 /// convention work over the generic dispatch path. Returns `None` at a TTY.
 fn read_piped_stdin() -> Option<String> {
-    use std::io::{IsTerminal, Read};
-    if std::io::stdin().is_terminal() {
+    if cli_io::stdin_is_terminal() {
         return None;
     }
-    let mut buf = String::new();
-    match std::io::stdin().read_to_string(&mut buf) {
-        Ok(n) if n > 0 => Some(buf),
+    match cli_io::read_stdin(u64::MAX) {
+        Ok(buf) if !buf.is_empty() => Some(buf),
         _ => None,
     }
 }
@@ -16603,15 +19035,15 @@ fn run_extension_dispatch(
     {
         axil_core::Dispatch::Handled(output) => {
             if !output.stdout.is_empty() {
-                print!("{}", output.stdout);
+                outp!("{}", output.stdout);
                 if !output.stdout.ends_with('\n') {
-                    println!();
+                    outln!();
                 }
             }
             if !output.stderr.is_empty() {
-                eprint!("{}", output.stderr);
+                errp!("{}", output.stderr);
                 if !output.stderr.ends_with('\n') {
-                    eprintln!();
+                    errln!();
                 }
             }
             Ok(output.exit_code)
@@ -17356,7 +19788,7 @@ fn run_config(cmd: ConfigCommand, out: &Output) -> Result<i32> {
                     Ok(EXIT_OK)
                 }
                 None => {
-                    eprintln!("{{\"error\":\"key not found\",\"key\":{}}}", json!(key));
+                    errln!("{{\"error\":\"key not found\",\"key\":{}}}", json!(key));
                     Ok(EXIT_NOT_FOUND)
                 }
             }
@@ -17574,29 +20006,27 @@ fn format_recall_results(
 
     let formatted: Vec<Value> = match format {
         RecallFormat::Full | RecallFormat::ContextBlock => values.to_vec(),
+        // A hit with nothing to show costs a slot and tells the agent
+        // nothing, so the summary formats leave it out.
         RecallFormat::Compact => values
             .iter()
-            .map(|v| {
-                let summary = pick_summary(v.get("data"))
-                    .map(|s| truncate_str(s, 200))
-                    .unwrap_or_default();
-                json!({
+            .filter_map(|v| {
+                let summary = truncate_str(pick_summary(v.get("data"))?, 200);
+                Some(json!({
                     "id": v.get("id"),
                     "score": v.get("score"),
                     "table": v.get("table"),
                     "summary": summary,
-                })
+                }))
             })
             .collect(),
         RecallFormat::Oneline => values
             .iter()
-            .map(|v| {
+            .filter_map(|v| {
                 let score = v.get("score").and_then(|s| s.as_f64()).unwrap_or(0.0);
-                let summary = pick_summary(v.get("data"))
-                    .map(|s| truncate_str(s, 120))
-                    .unwrap_or_else(|| "?".into());
+                let summary = truncate_str(pick_summary(v.get("data"))?, 120);
                 let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("?");
-                json!(format!("{:.3} | {} | {}", score, summary, id))
+                Some(json!(format!("{:.3} | {} | {}", score, summary, id)))
             })
             .collect(),
     };
@@ -17631,11 +20061,16 @@ fn pick_summary(data: Option<&Value>) -> Option<&str> {
     let d = data?;
     for key in [
         "summary",
+        "subject",
         "description",
         "statement",
         "error",
         "fix",
+        "fact",
+        "rule",
+        "goal",
         "content",
+        "text",
         "path",
     ] {
         if let Some(s) = d.get(key).and_then(|v| v.as_str()) {
@@ -17645,6 +20080,118 @@ fn pick_summary(data: Option<&Value>) -> Option<&str> {
         }
     }
     None
+}
+
+/// Bytes of record text one injected context line may carry, across all of
+/// its parts. The packers count bytes / 4 as tokens, so this is roughly 60
+/// tokens per hit by that heuristic.
+const CONTEXT_LINE_MAX_BYTES: usize = 240;
+
+/// One hit's text in an injected context block (the prompt hook's
+/// `<context>` block and the pre-edit `recall-for-file` lines): the fields
+/// that carry the record's "why", cut to fit [`CONTEXT_LINE_MAX_BYTES`]
+/// together.
+///
+/// - `errors`: `error → fix (root cause)`. A question about an error usually
+///   names what broke; what it needs back is the fix and the cause, which
+///   the first field alone never reaches.
+/// - `decisions`: `summary — reason`.
+/// - `commits`: the subject line.
+/// - anything else: [`pick_summary`].
+///
+/// Kept apart from `pick_summary` on purpose: the LLM reranker and the
+/// compact/oneline recall formats want one field, not a composed line.
+/// Whitespace runs collapse to one space so a hit stays one line. `None`
+/// when the record has nothing to show.
+fn context_line(table: &str, data: Option<&Value>) -> Option<String> {
+    let d = data?;
+    let field = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .filter_map(|k| d.get(*k).and_then(Value::as_str))
+            .map(collapse_whitespace)
+            .find(|s| !s.is_empty())
+    };
+    // (text, separator before it, closer after it)
+    let segments: Vec<(Option<String>, &str, &str)> = match table {
+        "errors" => {
+            let cause = field(&["root_cause", "cause"]);
+            // A cause that opens with its own parenthesis, such as an
+            // enumerated "(1) ...", would read "((1) ..."; label it instead.
+            let open = if cause.as_deref().is_some_and(|c| c.starts_with('(')) {
+                " (cause: "
+            } else {
+                " ("
+            };
+            vec![
+                (field(&["error", "summary", "description"]), "", ""),
+                (field(&["fix", "resolution"]), " → ", ""),
+                (cause, open, ")"),
+            ]
+        }
+        "decisions" => vec![
+            (field(&["summary", "decision", "description"]), "", ""),
+            (field(&["reason", "rationale"]), " — ", ""),
+        ],
+        "commits" => vec![(field(&["subject", "summary"]), "", "")],
+        _ => vec![(pick_summary(Some(d)).map(collapse_whitespace), "", "")],
+    };
+
+    let mut kept: Vec<(String, &str, &str)> = Vec::with_capacity(segments.len());
+    for (text, before, after) in segments {
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        // A field that repeats an earlier one adds nothing.
+        if kept.iter().any(|(k, _, _)| *k == text) {
+            continue;
+        }
+        // Decorations only make sense after a head: with the first field
+        // missing, the next one leads the line bare.
+        if kept.is_empty() {
+            kept.push((text, "", ""));
+        } else {
+            kept.push((text, before, after));
+        }
+    }
+    if kept.is_empty() {
+        return None;
+    }
+
+    let decoration: usize = kept.iter().map(|(_, b, a)| b.len() + a.len()).sum();
+    let texts: Vec<&str> = kept.iter().map(|(t, _, _)| t.as_str()).collect();
+    let cut = fair_cut(&texts, CONTEXT_LINE_MAX_BYTES.saturating_sub(decoration));
+    let mut line = String::new();
+    for ((_, before, after), text) in kept.iter().zip(cut) {
+        line.push_str(before);
+        line.push_str(&text);
+        line.push_str(after);
+    }
+    Some(line)
+}
+
+/// Collapse every whitespace run (newlines included) to one space and trim.
+fn collapse_whitespace(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Cut `parts` to fit `budget` bytes together, max-min fairly: a part
+/// shorter than an equal share keeps all of itself, and what it leaves goes
+/// to the longer parts. Each cut part ends in `...` (see [`truncate_str`]).
+fn fair_cut(parts: &[&str], budget: usize) -> Vec<String> {
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&i| parts[i].len());
+    let mut caps = vec![0usize; parts.len()];
+    let mut left = budget;
+    for (n, &i) in order.iter().enumerate() {
+        let share = left / (parts.len() - n);
+        caps[i] = parts[i].len().min(share);
+        left -= caps[i];
+    }
+    parts
+        .iter()
+        .zip(caps)
+        .map(|(part, cap)| truncate_str(part, cap))
+        .collect()
 }
 
 // ── Query expansion (12.5) ──────────────────────────────────────────────────
@@ -17740,7 +20287,7 @@ fn expand_query(db: &axil_core::Axil, query: &str, neighbors: usize) -> String {
         return query.to_string();
     }
     let extras: Vec<String> = extra_terms.into_iter().collect();
-    eprintln!(
+    errln!(
         "[expand] +{} terms: {}",
         extras.len(),
         extras
@@ -17891,7 +20438,11 @@ fn generate_brief(
         .chain(context_records.iter())
         .map(|r| (r.clone(), axil_core::importance::get_importance(&r.data)))
         .collect();
-    important.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    important.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
     important.truncate(5);
 
     // Narrative string used as a record summary if saved.
@@ -18021,7 +20572,7 @@ fn render_brief_markdown(report: &Value, is_retro: bool) -> String {
 fn emit_brief(report: &Value, format: &BriefFormat, out: &Output) {
     match format {
         BriefFormat::Json => out.print(report),
-        BriefFormat::Markdown => print!("{}", render_brief_markdown(report, false)),
+        BriefFormat::Markdown => outp!("{}", render_brief_markdown(report, false)),
     }
 }
 
@@ -18880,17 +21431,22 @@ fn chunk_text(text: &str, max_bytes: usize) -> Vec<String> {
 /// Output shape:
 /// ```xml
 /// <context source="axil">
-///   [decisions] Short summary (id=01KP...)
-///   [errors] Short summary (id=01KP...)
+///   [decisions] Summary — reason (id=01KP...)
+///   [errors] What broke → fix (root cause) (id=01KP...)
 /// </context>
 /// ```
-/// Returns an empty string when there are no results so hooks can stay silent.
+/// Each memory line is [`context_line`]. Returns an empty string when there
+/// are no results so hooks can stay silent.
 ///
 /// Escapes XML-special characters (`<`, `>`, `&`) in recalled text so a stored
 /// memory containing `</context>` or XML-like instructions cannot break out of
 /// the wrapper and act as injected instructions on the next turn.
-fn format_context_block(values: &[Value], budget: Option<usize>) -> String {
-    if values.is_empty() {
+///
+/// `warnings` (see [`degraded_warnings`]) lead the block, outside the budget,
+/// and keep it from being empty: a recall that ran without an Engine must say
+/// so even when it found nothing.
+fn format_context_block(values: &[Value], budget: Option<usize>, warnings: &[String]) -> String {
+    if values.is_empty() && warnings.is_empty() {
         return String::new();
     }
     // Split proxy hits into a "Relevant code" section so the pointer-first
@@ -18908,9 +21464,10 @@ fn format_context_block(values: &[Value], budget: Option<usize>) -> String {
             code_lines.push(format_code_proxy_line(v));
             continue;
         }
-        let summary = pick_summary(v.get("data"))
-            .map(|s| truncate_str(s, 240))
-            .unwrap_or_else(|| "(no summary)".into());
+        // Nothing displayable: skip rather than inject a "(no summary)" line.
+        let Some(summary) = context_line(table, v.get("data")) else {
+            continue;
+        };
         other_lines.push(format!(
             "  [{}] {} (id={})",
             xml_escape_for_context(table),
@@ -18918,21 +21475,30 @@ fn format_context_block(values: &[Value], budget: Option<usize>) -> String {
             xml_escape_for_context(id),
         ));
     }
-    // Build the combined `lines` list: code first, then memories — so the
-    // first thing the agent sees is the actionable pointer.
-    let mut lines: Vec<String> = Vec::with_capacity(code_lines.len() + other_lines.len() + 2);
-    if !code_lines.is_empty() {
-        lines.push("  # Relevant code".to_string());
+    // Build the combined list: code first, then memories — so the first
+    // thing the agent sees is the actionable pointer. Each entry is one unit
+    // for the budget below, and a section heading shares a unit with the
+    // section's first hit: packing them separately could keep a heading and
+    // drop every hit under it.
+    let mut lines: Vec<String> = Vec::with_capacity(code_lines.len() + other_lines.len());
+    let mut code_lines = code_lines.into_iter();
+    if let Some(first) = code_lines.next() {
+        lines.push(format!("  # Relevant code\n{first}"));
         lines.extend(code_lines);
     }
-    if !other_lines.is_empty() {
-        if !lines.is_empty() {
-            lines.push("  # Related memories".to_string());
+    let mut other_lines = other_lines.into_iter();
+    if let Some(first) = other_lines.next() {
+        if lines.is_empty() {
+            lines.push(first);
+        } else {
+            lines.push(format!("  # Related memories\n{first}"));
         }
         lines.extend(other_lines);
     }
 
     // Apply token budget (bytes/4 ≈ tokens) packing highest-ranked first.
+    // The first unit is always kept, so a block never comes out empty when
+    // there was a hit to show.
     if let Some(max_tokens) = budget {
         let max_bytes = max_tokens.saturating_mul(4);
         let opener = "<context source=\"axil\">\n";
@@ -18950,10 +21516,15 @@ fn format_context_block(values: &[Value], budget: Option<usize>) -> String {
         lines = kept;
     }
 
-    if lines.is_empty() {
+    if lines.is_empty() && warnings.is_empty() {
         return String::new();
     }
     let mut out = String::from("<context source=\"axil\">\n");
+    for warning in warnings {
+        out.push_str("  # Warning: ");
+        out.push_str(&xml_escape_for_context(warning));
+        out.push('\n');
+    }
     for line in &lines {
         out.push_str(line);
         out.push('\n');
@@ -19120,6 +21691,26 @@ fn format_code_proxy_line(v: &Value) -> String {
     )
 }
 
+/// One code-search hit as `axil code-search` prints it:
+/// `path:line symbol — why`, falling back to the record id when the hit has
+/// no path. The pre-tool hook renders the same lines from `--json` output.
+fn code_hit_line(
+    path: Option<&str>,
+    line: Option<u64>,
+    symbol: Option<&str>,
+    id: &str,
+    why: Option<&str>,
+) -> String {
+    let pointer = match (path, line, symbol) {
+        (Some(p), Some(l), Some(s)) => format!("{p}:{l} {s}"),
+        (Some(p), Some(l), None) => format!("{p}:{l}"),
+        (Some(p), None, Some(s)) => format!("{p} {s}"),
+        (Some(p), None, None) => p.to_string(),
+        _ => id.to_string(),
+    };
+    format!("{pointer} — {}", why.unwrap_or("matched code proxy"))
+}
+
 /// Escape XML-special characters so untrusted recalled text cannot
 /// break out of the enclosing `<context>...</context>` wrapper when the
 /// hook output is injected into the next prompt. Only `<`, `>`, `&`
@@ -19264,163 +21855,494 @@ fn truncate_value(v: &Value, max_len: usize) -> Value {
     }
 }
 
-/// Create a truncated JSON representation of a record.
-fn truncate_record_json(record: &axil_core::Record, max_field_len: usize) -> Value {
-    let mut v = json!({
-        "id": record.id.to_string(),
-        "table": record.table,
-    });
-    if let Some(obj) = record.data.as_object() {
-        for (k, val) in obj {
-            if k.starts_with('_') {
-                continue;
-            }
-            v[k] = truncate_value(val, max_field_len);
-        }
-    }
-    v
+/// [`axil_core::boot::boot_age`] of an RFC 3339 timestamp stored as text,
+/// or `?` when it does not parse.
+fn boot_age_of(timestamp: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    chrono::DateTime::parse_from_rfc3339(timestamp).map_or_else(
+        |_| "?".to_string(),
+        |t| axil_core::boot::boot_age(t.with_timezone(&chrono::Utc), now),
+    )
 }
 
-/// Apply a token budget to a JSON value by serializing and truncating.
-fn apply_token_budget(v: &Value, budget: Option<usize>) -> Value {
-    if let Some(max_tokens) = budget {
-        let serialized = serde_json::to_string(v).unwrap_or_default();
-        let max_bytes = max_tokens * 4;
-        if serialized.len() > max_bytes {
-            // Try to truncate array elements
-            if let Some(obj) = v.as_object() {
-                let mut result = serde_json::Map::new();
-                let mut used = 2;
-                for (k, val) in obj {
-                    let entry = serde_json::to_string(val).unwrap_or_default();
-                    if used + entry.len() + k.len() + 4 > max_bytes && !result.is_empty() {
-                        break;
-                    }
-                    used += entry.len() + k.len() + 4;
-                    result.insert(k.clone(), val.clone());
+/// Sessions older than this are left out of boot.
+const BOOT_SESSION_MAX_AGE_DAYS: i64 = 90;
+/// Sessions older than this are labelled stale in boot.
+const BOOT_SESSION_STALE_DAYS: i64 = 7;
+
+/// Boot's one-line view of a `_sessions` record — `id · age · recent|stale ·
+/// summary`, aged from when it ended — or `None` when it is too old to be
+/// worth showing.
+fn boot_session_line(r: &axil_core::Record, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+    let ended = r
+        .data
+        .get("ended_at")
+        .and_then(Value::as_str)
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.with_timezone(&chrono::Utc))
+        .unwrap_or(r.created_at);
+    let age_days = (now - ended).num_days();
+    if age_days > BOOT_SESSION_MAX_AGE_DAYS {
+        return None;
+    }
+    let files: Vec<&str> = r
+        .data
+        .get("files_changed")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let file_count = r
+        .data
+        .get("file_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(files.len() as u64);
+    let summary = match r.data.get("summary").and_then(Value::as_str) {
+        Some(s) if !s.trim().is_empty() => s.to_string(),
+        _ => {
+            let names: Vec<&str> = files
+                .iter()
+                .take(3)
+                .map(|f| f.rsplit('/').next().unwrap_or(f))
+                .collect();
+            let more = if files.len() > names.len() {
+                ", …"
+            } else {
+                ""
+            };
+            format!("{file_count} files: {}{more}", names.join(", "))
+        }
+    };
+    let status = if age_days > BOOT_SESSION_STALE_DAYS {
+        "stale"
+    } else {
+        "recent"
+    };
+    Some(axil_core::boot::boot_row(
+        &r.id.to_string(),
+        &axil_core::boot::boot_age(ended, now),
+        status,
+        &summary,
+        axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+    ))
+}
+
+/// An `errors` record as a boot row whose summary carries the fix too
+/// (`error → fix`): for a lesson or a pushed match, the fix is the point.
+fn boot_error_row(r: &axil_core::Record, now: chrono::DateTime<chrono::Utc>) -> String {
+    let field = |k: &str| {
+        r.data
+            .get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let error = field("error").map_or_else(|| axil_core::boot::record_headline(r), String::from);
+    let summary = match field("resolution").or_else(|| field("fix")) {
+        Some(fix) => format!("{error} → {fix}"),
+        None => error,
+    };
+    axil_core::boot::boot_row(
+        &r.id.to_string(),
+        &axil_core::boot::boot_age(r.created_at, now),
+        &axil_core::boot::record_status(r),
+        &summary,
+        axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+    )
+}
+
+/// A boot row for a list that mixes tables (topic recall, pushed context):
+/// the status slot names the table, since "active" alone would not say
+/// whether the row is a decision, a note or a commit.
+fn boot_table_row(r: &axil_core::Record, now: chrono::DateTime<chrono::Utc>) -> String {
+    let status = match axil_core::boot::record_status(r).as_str() {
+        "active" => r.table.clone(),
+        lifecycle => format!("{} {lifecycle}", r.table),
+    };
+    axil_core::boot::boot_row(
+        &r.id.to_string(),
+        &axil_core::boot::boot_age(r.created_at, now),
+        &status,
+        &axil_core::boot::record_headline(r),
+        axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+    )
+}
+
+/// One line per Engine this open could not attach, for agent-facing output.
+/// Empty when every Engine found on disk is attached.
+fn degraded_warnings(db: &Axil) -> Vec<String> {
+    db.degraded_engines()
+        .iter()
+        .map(|d| format!("{}. Fix: {}", d.summary(), d.fix))
+        .collect()
+}
+
+/// Add `degraded` warnings to a JSON object output. Applied after any token
+/// budget so trimming can never drop them.
+fn insert_degraded(output: &mut Value, db: &Axil) {
+    let warnings = degraded_warnings(db);
+    if let (false, Some(obj)) = (warnings.is_empty(), output.as_object_mut()) {
+        obj.insert("degraded".into(), json!(warnings));
+    }
+}
+
+/// Boot sections in fill order, highest priority first: the resume block,
+/// pinned rules, open errors and decisions lead, then everything else. A
+/// section missing from this list fills last.
+const BOOT_FILL_ORDER: &[&str] = &[
+    "extension_blocks",
+    "rules",
+    "errors",
+    "decisions",
+    "topic_recall",
+    "context_push",
+    "recent_changes",
+    "recent_sessions",
+    "lessons",
+    "architecture",
+    "index_freshness",
+    "dep_docs_freshness",
+    "beliefs",
+    "procedures",
+    "key_entities",
+    "preferences",
+    "active_patterns",
+    "project",
+    "modules",
+];
+
+/// Keys of a boot object in [`BOOT_FILL_ORDER`], unlisted keys last.
+fn boot_fill_keys(obj: &serde_json::Map<String, Value>) -> Vec<&String> {
+    let rank = |k: &str| {
+        BOOT_FILL_ORDER
+            .iter()
+            .position(|o| *o == k)
+            .unwrap_or(BOOT_FILL_ORDER.len())
+    };
+    let mut keys: Vec<&String> = obj.keys().collect();
+    keys.sort_by_key(|k| rank(k));
+    keys
+}
+
+/// Sections whose rows are records, in fill order. A record shows once, in
+/// the first of these that lists it (see [`dedupe_boot_rows`]).
+const BOOT_RECORD_SECTIONS: &[&str] = &[
+    "rules",
+    "errors",
+    "decisions",
+    "topic_recall",
+    "context_push",
+    "lessons",
+    "architecture",
+];
+
+/// Drop a record row that a higher-priority section already shows, so
+/// pushed context or a lesson does not repeat an open error or a decision
+/// and spend the budget twice. Topic recall keeps its list whole — it is
+/// the answer to `--for` — but its ids count for the sections after it. A
+/// section left empty by this goes too.
+fn dedupe_boot_rows(sections: &mut serde_json::Map<String, Value>) {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let id_of = |v: &Value| {
+        v.as_str()
+            .and_then(|row| row.split(axil_core::boot::BOOT_ROW_SEP).next())
+            .map(String::from)
+    };
+    for key in BOOT_RECORD_SECTIONS {
+        let Some(Value::Array(rows)) = sections.get_mut(*key) else {
+            continue;
+        };
+        if *key != "topic_recall" && !rows.is_empty() {
+            rows.retain(|row| id_of(row).is_none_or(|id| !seen.contains(&id)));
+            if rows.is_empty() {
+                sections.remove(*key);
+                continue;
+            }
+        }
+        seen.extend(rows.iter().filter_map(id_of));
+    }
+}
+
+/// How a fill slot of a flat boot payload goes back into it.
+enum BootSlotKind {
+    /// The lines of an `extension_blocks` entry, rendered verbatim.
+    Block(Value),
+    /// The array under `key`; `items` are the original values, so an item
+    /// that is not a string goes back as it was.
+    Rows { key: String, items: Vec<Value> },
+    /// The single value under `key`, shown as one row.
+    Single { key: String, value: Value },
+}
+
+/// A flat boot payload as fill slots in [`BOOT_FILL_ORDER`] (every
+/// extension block its own slot, named by its id), each with how it goes
+/// back into the payload.
+fn boot_slots(
+    obj: &serde_json::Map<String, Value>,
+) -> (Vec<BootSlotKind>, Vec<axil_core::boot::FillSlot>) {
+    use axil_core::boot::FillSlot;
+    let as_row = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+    let mut kinds = Vec::new();
+    let mut slots = Vec::new();
+    for key in boot_fill_keys(obj) {
+        match (key.as_str(), &obj[key]) {
+            ("extension_blocks", Value::Array(blocks)) => {
+                for entry in blocks {
+                    let id = entry
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("extension");
+                    let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
+                    let lines = text.trim_end().lines().map(String::from).collect();
+                    kinds.push(BootSlotKind::Block(entry.clone()));
+                    slots.push(FillSlot::new(id, lines));
                 }
-                return Value::Object(result);
+            }
+            (_, Value::Array(items)) => {
+                kinds.push(BootSlotKind::Rows {
+                    key: key.clone(),
+                    items: items.clone(),
+                });
+                slots.push(FillSlot {
+                    clippable: items.iter().all(Value::is_string),
+                    ..FillSlot::new(key.as_str(), items.iter().map(as_row).collect())
+                });
+            }
+            (_, value) => {
+                kinds.push(BootSlotKind::Single {
+                    key: key.clone(),
+                    value: value.clone(),
+                });
+                slots.push(FillSlot {
+                    clippable: value.is_string(),
+                    ..FillSlot::new(key.as_str(), vec![as_row(value)])
+                });
             }
         }
     }
-    v.clone()
+    (kinds, slots)
+}
+
+/// Rows left out per section, summed by name (two blocks could share an id).
+fn boot_omitted(
+    slots: &[axil_core::boot::FillSlot],
+    sel: &[Option<Vec<String>>],
+) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for (name, n) in axil_core::boot::omitted_by_slot(slots, sel) {
+        match out.iter_mut().find(|(m, _)| *m == name) {
+            Some((_, total)) => *total += n,
+            None => out.push((name, n)),
+        }
+    }
+    out
+}
+
+/// The flat boot JSON showing `sel` of `slots`, with `omitted_items` and
+/// `omitted_by_section` when anything was left out and `degraded` when an
+/// Engine is.
+fn render_boot_json(
+    kinds: &[BootSlotKind],
+    slots: &[axil_core::boot::FillSlot],
+    sel: &[Option<Vec<String>>],
+    degraded: &[String],
+) -> Value {
+    let mut out = serde_json::Map::new();
+    let mut blocks: Vec<Value> = Vec::new();
+    for ((kind, slot), kept) in kinds.iter().zip(slots).zip(sel) {
+        let Some(kept) = kept else { continue };
+        match kind {
+            BootSlotKind::Block(entry) => {
+                let mut entry = entry.clone();
+                if *kept != slot.rows {
+                    entry["text"] = json!(kept.join("\n"));
+                }
+                blocks.push(entry);
+            }
+            BootSlotKind::Rows { key, items } => {
+                let rows = kept
+                    .iter()
+                    .zip(items)
+                    .map(|(row, item)| match item {
+                        Value::String(_) => json!(row),
+                        other => other.clone(),
+                    })
+                    .collect();
+                out.insert(key.clone(), Value::Array(rows));
+            }
+            BootSlotKind::Single { key, value } => {
+                let value = match (value, kept.first()) {
+                    (Value::String(_), Some(row)) => json!(row),
+                    (other, _) => other.clone(),
+                };
+                out.insert(key.clone(), value);
+            }
+        }
+    }
+    if !blocks.is_empty() {
+        out.insert("extension_blocks".into(), Value::Array(blocks));
+    }
+    let omitted = boot_omitted(slots, sel);
+    if !omitted.is_empty() {
+        let total: usize = omitted.iter().map(|(_, n)| n).sum();
+        out.insert("omitted_items".into(), json!(total));
+        let by_section: serde_json::Map<String, Value> =
+            omitted.into_iter().map(|(k, n)| (k, json!(n))).collect();
+        out.insert("omitted_by_section".into(), Value::Object(by_section));
+    }
+    if !degraded.is_empty() {
+        out.insert("degraded".into(), json!(degraded));
+    }
+    Value::Object(out)
+}
+
+/// Fit boot JSON into `budget_tokens`, estimated as `ceil(bytes / 4)` of
+/// the compact serialization. Rows fill by
+/// [`axil_core::boot::fill_by_priority`] in strict [`BOOT_FILL_ORDER`]:
+/// the first row that misses is clipped and ends the fill, so no row shows
+/// while a higher-priority one is cut. `degraded` warnings are always
+/// included and count against the budget. When anything was left out,
+/// `omitted_items` and `omitted_by_section` say what.
+fn apply_token_budget(v: &Value, budget_tokens: usize, degraded: &[String]) -> Value {
+    let Some(obj) = v.as_object() else {
+        return v.clone();
+    };
+    let (kinds, slots) = boot_slots(obj);
+    let limit = budget_tokens.saturating_mul(4);
+    let json_len = |v: &Value| serde_json::to_string(v).map_or(0, |s| s.len());
+    let sel = axil_core::boot::fill_by_priority(&slots, |sel| {
+        json_len(&render_boot_json(&kinds, &slots, sel, degraded)) <= limit
+    });
+    render_boot_json(&kinds, &slots, &sel, degraded)
 }
 
 // ─── Boot context helpers ──────────────────────────────────────────
 
-/// Convert boot JSON to a human-readable narrative format.
-fn boot_to_narrative(data: &Value) -> String {
-    let mut out = String::new();
-    out.push_str("=== Axil Boot Context ===\n");
-    out.push_str("INSTRUCTION: This database is your memory. Use `axil recall \"<topic>\"` for project questions. Do NOT read files or grep for status — query the DB first.\n\n");
-
-    // Extension blocks render before rules/sessions/decisions. Each
-    // block is a self-contained markdown fragment (Extensions own
-    // their own headers); emit in registration order, blank-line separated.
-    if let Some(blocks) = data.get("extension_blocks").and_then(|v| v.as_array()) {
-        for entry in blocks {
-            let text = entry.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let trimmed = text.trim_end();
-            if !trimmed.is_empty() {
-                out.push_str(trimmed);
-                out.push_str("\n\n");
-            }
-        }
+/// Cut a boot narrative to a `max_tokens * 4` byte budget, ending it in
+/// "...\n" when anything was dropped; the marker counts against the budget
+/// (and is left off when it alone would not fit). The cut floors to a char
+/// boundary: boot text carries arrows, em dashes and user-stored non-ASCII,
+/// and a raw byte slice through one of those panics the whole boot.
+fn cut_narrative_to_budget(narrative: String, max_tokens: usize) -> String {
+    let max_bytes = max_tokens.saturating_mul(4);
+    if narrative.len() <= max_bytes {
+        return narrative;
     }
+    let marker = if max_bytes >= 4 { "...\n" } else { "" };
+    let mut cut = max_bytes - marker.len();
+    while !narrative.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{marker}", &narrative[..cut])
+}
 
-    // Cross-agent delta from the semantic event log (present only when the
-    // `event-log` feature is enabled and the log is on; absent otherwise, so
-    // this renders nothing by default).
-    if let Some(changes) = data.get("recent_changes").and_then(|v| v.as_array()) {
-        if !changes.is_empty() {
-            out.push_str("## Recent Changes (since last session)\n");
-            for c in changes {
-                let kind = c.get("kind").and_then(|v| v.as_str()).unwrap_or("?");
-                let table = c.get("table").and_then(|v| v.as_str()).unwrap_or("");
-                let rec = c.get("record_id").and_then(|v| v.as_str()).unwrap_or("");
-                match c.get("agent_id").and_then(|v| v.as_str()) {
-                    Some(agent) => {
-                        out.push_str(&format!("- {kind} [{table}] {rec} (by {agent})\n"))
-                    }
-                    None => out.push_str(&format!("- {kind} [{table}] {rec}\n")),
+/// The fixed opening of a narrative boot; never cut by the budget.
+const BOOT_NARRATIVE_HEADER: &str = "=== Axil Boot Context ===\nINSTRUCTION: This database is your memory. Use `axil recall \"<topic>\"` for project questions. Do NOT read files or grep for status — query the DB first.\nRows read `id · age · status · summary`; `axil get <id>` expands one.\n\n";
+
+/// The sections a narrative boot renders, each with its heading, in
+/// [`BOOT_FILL_ORDER`]. The flat JSON carries more (beliefs, project,
+/// modules, ...); the narrative, which the SessionStart hook injects,
+/// keeps to these.
+const BOOT_NARRATIVE_SECTIONS: &[(&str, &str)] = &[
+    ("extension_blocks", ""),
+    ("rules", "Rules (pinned — always apply)"),
+    ("errors", "Open Errors"),
+    ("decisions", "Decisions"),
+    ("topic_recall", "Related Context"),
+    ("context_push", "Pushed Context"),
+    ("recent_changes", "Recent Changes (since last session)"),
+    ("recent_sessions", "Recent Sessions"),
+    ("lessons", "Lessons (resolved errors)"),
+    ("architecture", "Architecture Notes"),
+];
+
+/// The narrative heading of a boot section.
+fn boot_section_title(key: &str) -> String {
+    let title = BOOT_NARRATIVE_SECTIONS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or(key, |(_, title)| title);
+    format!("## {title}")
+}
+
+/// The note that ends a narrative boot when the budget left rows out,
+/// naming the sections that lost them.
+fn boot_omitted_note(omitted: &[(String, usize)], budget_tokens: usize) -> String {
+    let total: usize = omitted.iter().map(|(_, n)| n).sum();
+    let by_section: Vec<String> = omitted.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    format!(
+        "({total} more left out to fit the ~{budget_tokens}-token boot budget, estimated as bytes/4: {}; raise --budget to see them.)\n",
+        by_section.join(", ")
+    )
+}
+
+/// The narrative showing `sel` of `slots`: the header, `warnings`, each
+/// shown section in fill order, and a closing note naming what was left
+/// out.
+fn render_boot_narrative(
+    kinds: &[BootSlotKind],
+    slots: &[axil_core::boot::FillSlot],
+    sel: &[Option<Vec<String>>],
+    warnings: &[String],
+    budget_tokens: usize,
+) -> String {
+    let mut out = String::from(BOOT_NARRATIVE_HEADER);
+    for w in warnings {
+        out.push_str(&format!("WARNING: {w}\n"));
+    }
+    if !warnings.is_empty() {
+        out.push('\n');
+    }
+    for (kind, kept) in kinds.iter().zip(sel) {
+        let Some(kept) = kept else { continue };
+        match kind {
+            // A block is a self-contained markdown fragment whose first
+            // line is its own heading.
+            BootSlotKind::Block(_) => {
+                for line in kept {
+                    out.push_str(line);
+                    out.push('\n');
                 }
             }
-            out.push('\n');
-        }
-    }
-
-    if let Some(rules) = data.get("rules").and_then(|v| v.as_array()) {
-        if !rules.is_empty() {
-            out.push_str("## Rules (pinned — always apply)\n");
-            for r in rules {
-                let rule = r.get("rule").and_then(|v| v.as_str()).unwrap_or("?");
-                out.push_str(&format!("- {}\n", rule));
-            }
-            out.push('\n');
-        }
-    }
-
-    if let Some(sessions) = data.get("recent_sessions").and_then(|v| v.as_array()) {
-        out.push_str("## Recent Sessions\n");
-        for s in sessions {
-            if let Some(summary) = s
-                .get("summary")
-                .or_else(|| s.get("files_changed"))
-                .and_then(|v| v.as_str())
-            {
-                out.push_str(&format!("- {}\n", summary));
-            } else {
-                let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                let file_count = s.get("file_count").and_then(|v| v.as_u64()).unwrap_or(0);
-                out.push_str(&format!("- Session {} ({} files)\n", id, file_count));
+            // A section with no rows (an empty `topic_recall`) says nothing
+            // in prose; the JSON keeps its `[]`.
+            BootSlotKind::Rows { .. } | BootSlotKind::Single { .. } if kept.is_empty() => continue,
+            BootSlotKind::Rows { key, .. } | BootSlotKind::Single { key, .. } => {
+                out.push_str(&boot_section_title(key));
+                out.push('\n');
+                for row in kept {
+                    out.push_str("- ");
+                    out.push_str(row);
+                    out.push('\n');
+                }
             }
         }
         out.push('\n');
     }
-
-    if let Some(decisions) = data.get("decisions").and_then(|v| v.as_array()) {
-        out.push_str("## Decisions\n");
-        for d in decisions {
-            let summary = d.get("summary").and_then(|v| v.as_str()).unwrap_or("?");
-            out.push_str(&format!("- {}\n", summary));
-        }
-        out.push('\n');
+    let omitted = boot_omitted(slots, sel);
+    if !omitted.is_empty() {
+        out.push_str(&boot_omitted_note(&omitted, budget_tokens));
     }
-
-    if let Some(errors) = data.get("errors").and_then(|v| v.as_array()) {
-        out.push_str("## Known Issues\n");
-        for e in errors {
-            let error = e.get("error").and_then(|v| v.as_str()).unwrap_or("?");
-            let fix = e.get("fix").and_then(|v| v.as_str()).unwrap_or("");
-            if fix.is_empty() {
-                out.push_str(&format!("- {}\n", error));
-            } else {
-                out.push_str(&format!("- {}: {}\n", error, fix));
-            }
-        }
-        out.push('\n');
-    }
-
-    if let Some(arch) = data.get("architecture").and_then(|v| v.as_array()) {
-        out.push_str("## Architecture Notes\n");
-        for a in arch {
-            let summary = a.get("summary").and_then(|v| v.as_str()).unwrap_or("?");
-            out.push_str(&format!("- {}\n", summary));
-        }
-        out.push('\n');
-    }
-
-    if let Some(topic) = data.get("topic_recall").and_then(|v| v.as_array()) {
-        out.push_str("## Related Context\n");
-        for t in topic {
-            let summary = t.get("summary").and_then(|v| v.as_str()).unwrap_or("?");
-            let score = t.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            out.push_str(&format!("- [{:.2}] {}\n", score, summary));
-        }
-        out.push('\n');
-    }
-
     out
+}
+
+/// Render boot JSON as plain-text narrative within `budget_tokens`
+/// (estimated as `ceil(bytes / 4)`). The header and `warnings` always
+/// appear; rows of the [`BOOT_NARRATIVE_SECTIONS`] then fill by
+/// [`axil_core::boot::fill_by_priority`] in strict [`BOOT_FILL_ORDER`],
+/// and a closing note names the sections that lost rows.
+fn boot_to_narrative(data: &Value, warnings: &[String], budget_tokens: usize) -> String {
+    let shown: serde_json::Map<String, Value> = data
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| BOOT_NARRATIVE_SECTIONS.iter().any(|(s, _)| s == k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let (kinds, slots) = boot_slots(&shown);
+    let limit = budget_tokens.saturating_mul(4);
+    let sel = axil_core::boot::fill_by_priority(&slots, |sel| {
+        render_boot_narrative(&kinds, &slots, sel, warnings, budget_tokens).len() <= limit
+    });
+    render_boot_narrative(&kinds, &slots, &sel, warnings, budget_tokens)
 }
 
 /// Create a compact boot JSON (strip whitespace, abbreviate keys).
@@ -19435,12 +22357,15 @@ fn compact_boot_json(data: &Value) -> Value {
                         if let Some(obj) = item.as_object() {
                             let mut slim = serde_json::Map::new();
                             for (ik, iv) in obj {
+                                // `text` is an extension block's body (the
+                                // Resume Here block leads the fill order).
                                 if ik == "id"
                                     || ik == "score"
                                     || ik == "summary"
                                     || ik == "error"
                                     || ik == "fix"
                                     || ik == "type"
+                                    || ik == "text"
                                 {
                                     slim.insert(ik.clone(), truncate_value(iv, 150));
                                 }
@@ -19473,9 +22398,20 @@ const AXIL_COMMANDS: &str = r#"- `axil boot` — load previous session context
 - `axil store errors '{"error":"<what>","fix":"<how>"}'` — save gotchas
 - `axil checkpoint '{"state":"<where things stand>","next_steps":["<remaining work>"]}'` — write a resume-able checkpoint at end of work"#;
 
+/// What Axil keeps and what it leaves to the harness's own user memory,
+/// shared by every agent instruction template so installs for different
+/// agents from one build say the same thing. Worded for any harness: some
+/// keep their own notes about the user (Claude Code's auto-memory, for one),
+/// and a note kept in both places drifts.
+/// How to store dated events and facts so time questions find them, shared
+/// by the agent instruction templates.
+const AXIL_DATED_FACTS: &str = "When a record is about something that happened at a known time other than now (a release, a meeting, an incident), give it an `event_time` (a date or RFC 3339), e.g. `axil store context '{\"summary\":\"Shipped v2.3\",\"event_time\":\"2026-03-12\"}'`: time questions read it before the time the record was stored. Store one fact per record.";
+
+const AXIL_MEMORY_SPLIT: &str = "Axil holds project knowledge: architecture, gotchas, file- and symbol-anchored facts, errors with their cause and fix, decisions with their reason, and the code graph. Notes about how the user likes you to work belong to your harness's own memory where it has one (such as Claude Code's auto-memory); don't mirror them into Axil.";
+
 fn agent_instructions_cursor(db_path: &Path) -> String {
-    format!("# Axil Agent Memory\n\nThis project uses Axil for persistent agent memory at `{db}`.\n\n## Commands\n{cmds}\n\n## Search/Query Gate\nBefore `rg`, `grep`, `git grep`, `find`, `fd`, `ls`, `tree`, or any broad project query, run `axil recall`, `axil code-search`, or `axil fts` first. Then open the files Axil returns and verify current code.\n\n## Workflow\n1. Start: run `axil boot`\n2. Work: store decisions and errors as you go\n3. End: write a checkpoint (run `axil checkpoint`)\n",
-        db = db_path.display(), cmds = AXIL_COMMANDS)
+    format!("# Axil Agent Memory\n\nThis project uses Axil for persistent agent memory at `{db}`.\n\n## Commands\n{cmds}\n\n## Search/Query Gate\nBefore `rg`, `grep`, `git grep`, `find`, `fd`, `ls`, `tree`, or any broad project query, run `axil recall`, `axil code-search`, or `axil fts` first. Then open the files Axil returns and verify current code.\n\n## Workflow\n1. Start: run `axil boot`\n2. Work: store decisions and errors as you go\n3. End: write a checkpoint (run `axil checkpoint`)\n\n{dated}\n\n{split}\n",
+        db = db_path.display(), cmds = AXIL_COMMANDS, dated = AXIL_DATED_FACTS, split = AXIL_MEMORY_SPLIT)
 }
 
 fn agent_instructions_windsurf(db_path: &Path) -> String {
@@ -19505,10 +22441,15 @@ Bypass Axil only for a user-named exact file/line, a command/test output you jus
 
 - Store design choices immediately: `axil store decisions '{{"summary":"<what>","reason":"<why>","files":["<path>"]}}'`
 - Store bugs/gotchas immediately: `axil store errors '{{"error":"<what>","root_cause":"<why>","fix":"<how>"}}'`
+- Close an error once it is fixed: `axil resolve <error-id> --by <fix-record-id>`
 - Store architecture learned while reading: `axil store context '{{"type":"architecture","summary":"<what you learned>","files":["<path>"]}}'`
+- {dated}
 - Before a final response after substantive work, write a checkpoint: `axil checkpoint '{{"state":"<where things stand>","next_steps":["<remaining work>"],"references":[{{"kind":"file","ref":"<path>"}}]}}'`
+- {split}
 "#,
-        db = db_path.display()
+        db = db_path.display(),
+        dated = AXIL_DATED_FACTS,
+        split = AXIL_MEMORY_SPLIT
     )
 }
 
@@ -19591,7 +22532,7 @@ fn install_aider_files(cwd: &Path, db_path: &Path) -> Result<()> {
         {
             // A read: key we didn't write — don't textually edit unknown
             // YAML; tell the user what to add instead.
-            eprintln!(
+            errln!(
                 "[install] note: add CONVENTIONS.md to the `read:` list in {} so aider loads the Axil memory contract",
                 conf_path.display()
             );
@@ -19626,16 +22567,25 @@ struct McpTarget {
 
 /// CLI wrapper around [`mcp_register`].
 #[cfg(feature = "mcp")]
-fn mcp_install(cwd: &Path, target: &str, dry_run: bool, out: &Output) -> Result<i32> {
-    let result = mcp_register(cwd, target, dry_run)?;
+fn mcp_install(
+    cwd: &Path,
+    target: &str,
+    dry_run: bool,
+    tools: Option<&str>,
+    out: &Output,
+) -> Result<i32> {
+    let result = mcp_register(cwd, target, dry_run, tools)?;
     out.print(&result);
     Ok(EXIT_OK)
 }
 
 /// Register the Axil MCP server in an agent's config. Only the `axil`
 /// entry is written; everything else in the file is preserved.
+///
+/// `tools` pins the server's tool profile in the entry's arguments; `None`
+/// leaves the server on its default profile.
 #[cfg(feature = "mcp")]
-fn mcp_register(cwd: &Path, target: &str, dry_run: bool) -> Result<Value> {
+fn mcp_register(cwd: &Path, target: &str, dry_run: bool, tools: Option<&str>) -> Result<Value> {
     let db_rel = "./.axil/memory.axil";
     let db_abs = cwd.join(".axil").join("memory.axil");
     if !db_abs.is_file() {
@@ -19713,11 +22663,14 @@ fn mcp_register(cwd: &Path, target: &str, dry_run: bool) -> Result<Value> {
     // the server's launch cwd, so one global entry serves every project.
     // Project-scoped configs live in the project, so a relative path is safe.
     let db_arg = db_rel.to_string();
-    let args = if t.global {
+    let mut args = if t.global {
         vec!["mcp".to_string()]
     } else {
         vec!["--db".to_string(), db_arg.clone(), "mcp".to_string()]
     };
+    if let Some(profile) = tools {
+        args.extend(["--tools".to_string(), profile.to_string()]);
+    }
 
     // Per-target entry shape.
     let entry_desc: Value;
@@ -20120,6 +23073,381 @@ mod agents_md_drift {
              regenerate AGENTS.md (re-run the Codex integration installer) and commit it."
         );
     }
+
+    // Cursor, Windsurf, Aider and Antigravity get agent_instructions_cursor;
+    // Codex and AGENTS.md readers get agent_instructions_codex. Two installs
+    // from one build must not disagree on what belongs in Axil.
+    #[test]
+    fn every_instruction_template_states_the_memory_split() {
+        let db = Path::new("/PLACEHOLDER");
+        for (name, body) in [
+            ("cursor", agent_instructions_cursor(db)),
+            ("windsurf", agent_instructions_windsurf(db)),
+            ("codex", agent_instructions_codex(db)),
+        ] {
+            assert!(
+                body.contains(AXIL_MEMORY_SPLIT),
+                "{name} instructions lack the Axil / harness-memory split"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod boot_narrative_budget {
+    use super::cut_narrative_to_budget;
+
+    #[test]
+    fn under_budget_is_untouched() {
+        let s = "short → text".to_string();
+        assert_eq!(cut_narrative_to_budget(s.clone(), 100), s);
+    }
+
+    #[test]
+    fn ascii_cut_fits_the_byte_budget_marker_included() {
+        let s = "a".repeat(20);
+        assert_eq!(
+            cut_narrative_to_budget(s, 2),
+            format!("{}...\n", "a".repeat(4))
+        );
+    }
+
+    // A budget of 2 tokens is 8 bytes, 4 of them for the marker; "aaa→"
+    // puts byte 4 inside the 3-byte arrow, which a raw slice panics on.
+    #[test]
+    fn multibyte_boundary_floors_instead_of_panicking() {
+        let s = "aaa→bbbbbbbbbb".to_string();
+        assert!(!s.is_char_boundary(4));
+        assert_eq!(cut_narrative_to_budget(s, 2), "aaa...\n");
+    }
+
+    #[test]
+    fn every_budget_over_multibyte_text_is_valid() {
+        let s = "Résumé — naïve 日本語 🎉 text ".repeat(8);
+        for tokens in 0..s.len() {
+            let out = cut_narrative_to_budget(s.clone(), tokens);
+            let body = out.strip_suffix("...\n").unwrap_or(&out);
+            assert!(s.starts_with(body));
+            assert!(out.len() <= tokens * 4, "{tokens}: {} bytes", out.len());
+        }
+    }
+}
+
+#[cfg(test)]
+mod boot_budget_fill {
+    use super::{apply_token_budget, boot_error_row, boot_to_narrative, dedupe_boot_rows};
+    use serde_json::{json, Value};
+
+    fn row(id: usize, status: &str, text: &str) -> Value {
+        json!(format!("ID{id:024} · 2d · {status} · {text}"))
+    }
+
+    /// A payload whose every section is far bigger than a small budget.
+    fn big_boot() -> Value {
+        let long = "words that cost tokens — with non-ASCII → text ".repeat(3);
+        let rows = |status: &str, n: usize| -> Vec<Value> {
+            (0..n)
+                .map(|i| row(i, status, &format!("{status} {i} {long}")))
+                .collect()
+        };
+        let mut resume = String::from("## Resume Here\n");
+        for i in 0..40 {
+            resume.push_str(&format!("- step {i} of the resume block\n"));
+        }
+        json!({
+            "extension_blocks": [{"id": "checkpoint", "text": resume}],
+            "rules": rows("pinned", 2),
+            "errors": rows("open", 5),
+            "decisions": rows("active", 5),
+            "recent_sessions": rows("recent", 3),
+            "lessons": rows("resolved", 3),
+            "architecture": rows("architecture", 2),
+        })
+    }
+
+    #[test]
+    fn narrative_fills_in_priority_order_within_budget() {
+        let data = big_boot();
+        let out = boot_to_narrative(&data, &[], 1000);
+        assert!(out.len() <= 4000, "{} bytes", out.len());
+        let pos = |needle: &str| out.find(needle);
+        let resume = pos("## Resume Here").expect("resume block first");
+        let rules = pos("## Rules").expect("rules kept");
+        let errors = pos("## Open Errors").expect("open errors kept");
+        let decisions = pos("## Decisions").expect("decisions kept");
+        assert!(resume < rules && rules < errors && errors < decisions);
+        assert!(
+            !out.contains("## Lessons"),
+            "low priority is cut first:\n{out}"
+        );
+        assert!(out.contains("more left out to fit the ~1000-token boot budget"));
+        // Every row keeps its `id · age · status · summary` shape, a clipped
+        // one included.
+        for line in out.lines().filter(|l| l.starts_with("- ID")) {
+            assert_eq!(line.splitn(4, " · ").count(), 4, "{line}");
+        }
+    }
+
+    #[test]
+    fn narrative_resume_block_is_cut_to_a_prefix() {
+        let data = big_boot();
+        let out = boot_to_narrative(&data, &["vector engine unavailable".into()], 150);
+        assert!(out.len() <= 600, "{} bytes:\n{out}", out.len());
+        assert!(out.contains("WARNING: vector engine unavailable"));
+        assert!(out.contains("## Resume Here\n- step 0 "));
+        assert!(!out.contains("step 39"));
+    }
+
+    #[test]
+    fn narrative_without_a_cut_has_no_omitted_note() {
+        let data = json!({"decisions": [row(1, "active", "small")]});
+        let out = boot_to_narrative(&data, &[], 1000);
+        assert!(out.contains("## Decisions\n- ID"));
+        assert!(!out.contains("left out"));
+    }
+
+    #[test]
+    fn the_omitted_note_names_the_sections_that_lost_rows() {
+        let out = boot_to_narrative(&big_boot(), &[], 600);
+        let note = out.lines().last().unwrap();
+        assert!(note.contains("left out"), "{out}");
+        for section in ["lessons 3", "architecture 2", "recent_sessions 3"] {
+            assert!(note.contains(section), "{note}");
+        }
+    }
+
+    /// Two long pinned rules, three long open errors, six short decisions
+    /// and three sessions: enough rows in every load-bearing slot that a
+    /// fill letting a lower section in ahead of a higher one would show.
+    fn rules_errors_decisions() -> Value {
+        let rules: Vec<Value> = (0..2)
+            .map(|i| {
+                row(
+                    i,
+                    "pinned",
+                    &format!("Rule {i}: always check the rule text. ").repeat(9),
+                )
+            })
+            .collect();
+        let errors: Vec<Value> = (0..3)
+            .map(|i| {
+                row(
+                    10 + i,
+                    "open",
+                    &format!("Open error {i} keeps happening. ").repeat(4),
+                )
+            })
+            .collect();
+        let decisions: Vec<Value> = (0..6)
+            .map(|i| row(20 + i, "active", &format!("decision {i}")))
+            .collect();
+        let sessions: Vec<Value> = (0..3)
+            .map(|i| row(30 + i, "recent", "2 files: a.rs, b.rs"))
+            .collect();
+        json!({
+            "rules": rules,
+            "errors": errors,
+            "decisions": decisions,
+            "recent_sessions": sessions,
+        })
+    }
+
+    /// `shown` is a prefix of `all`: every row whole except the last, which
+    /// may be clipped (a prefix of its original, ending in `…`).
+    fn assert_strict_prefix(shown: &[String], all: &[String], budget: usize) {
+        assert!(shown.len() <= all.len(), "budget {budget}: {shown:?}");
+        for (k, row) in shown.iter().enumerate() {
+            if *row == all[k] {
+                continue;
+            }
+            assert_eq!(
+                k + 1,
+                shown.len(),
+                "budget {budget}: row {k} out of order or cut: {row}"
+            );
+            let kept = row.strip_suffix('…').expect("a clipped row ends in …");
+            assert!(
+                all[k].starts_with(kept.trim_end()),
+                "budget {budget}: {row}"
+            );
+        }
+    }
+
+    /// Every `- ` row line of a narrative, with the heading above it.
+    fn narrative_rows(out: &str) -> Vec<String> {
+        let mut heading = "";
+        let mut rows = Vec::new();
+        for line in out.lines() {
+            if line.starts_with("## ") {
+                heading = line;
+            } else if line.starts_with("- ") {
+                rows.push(format!("{heading} {line}"));
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn narrative_rows_fill_in_strict_priority_order() {
+        let data = rules_errors_decisions();
+        let all = narrative_rows(&boot_to_narrative(&data, &[], 100_000));
+        assert_eq!(all.len(), 2 + 3 + 6 + 3);
+        for budget in (60..800).step_by(3) {
+            let out = boot_to_narrative(&data, &[], budget);
+            assert_strict_prefix(&narrative_rows(&out), &all, budget);
+        }
+    }
+
+    #[test]
+    fn json_rows_fill_in_strict_priority_order() {
+        let data = rules_errors_decisions();
+        let keys = ["rules", "errors", "decisions", "recent_sessions"];
+        let rows = |v: &Value| -> Vec<String> {
+            keys.iter()
+                .flat_map(|k| {
+                    v.get(*k)
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .map(|r| r.as_str().unwrap().to_string())
+                .collect()
+        };
+        let all = rows(&data);
+        for budget in (30..800).step_by(3) {
+            let out = apply_token_budget(&data, budget, &[]);
+            assert_strict_prefix(&rows(&out), &all, budget);
+            assert!(
+                serde_json::to_string(&out).unwrap().len() <= budget * 4 || rows(&out).is_empty()
+            );
+        }
+    }
+
+    /// The SessionStart hook's boot is `--boot-format narrative --budget
+    /// 800`. On a payload shaped like the dogfood DB's (a ~1 KB resume
+    /// block, a long pinned rule, five open errors), the budget reaches
+    /// Decisions, and Recent Sessions (lower priority) stays out while any
+    /// decision is cut.
+    #[test]
+    fn the_hook_budget_reaches_decisions_before_sessions() {
+        let mut resume = String::from("## Resume Here\n");
+        resume.push_str(&format!("- {}\n", "headline of the checkpoint ".repeat(8)));
+        resume.push_str(&format!(
+            "- **Goal:** {}\n",
+            "the goal of the work ".repeat(4)
+        ));
+        resume.push_str(&format!(
+            "- **State:** {}\n",
+            "where things stand now ".repeat(8)
+        ));
+        resume.push_str("- **Next:**\n");
+        for i in 0..3 {
+            resume.push_str(&format!("  - next step {i} {}\n", "to do ".repeat(20)));
+        }
+        let long = "an error summary long enough to be clipped at the row limit ".repeat(2);
+        let data = json!({
+            "extension_blocks": [{"id": "checkpoint", "text": resume}],
+            "rules": [row(1, "pinned", &"Always consult Axil first before any search. ".repeat(10))],
+            "errors": (0..5).map(|i| row(10 + i, "open", &long)).collect::<Vec<_>>(),
+            "decisions": (0..5).map(|i| row(20 + i, "active", &long)).collect::<Vec<_>>(),
+            "recent_sessions": (0..3).map(|i| row(30 + i, "recent", "2 files: a.rs, b.rs")).collect::<Vec<_>>(),
+        });
+        let out = boot_to_narrative(&data, &[], 800);
+        assert!(out.len() <= 3200, "{} bytes", out.len());
+        let decisions = out.find("## Decisions").expect(&out);
+        assert!(
+            out[decisions..]
+                .lines()
+                .nth(1)
+                .is_some_and(|l| l.starts_with("- ID")),
+            "{out}"
+        );
+        assert!(out.contains("## Rules") && out.contains("## Open Errors"));
+        assert!(!out.contains("## Recent Sessions"), "{out}");
+        let note = out.lines().last().unwrap();
+        assert!(note.contains("recent_sessions 3"), "{note}");
+    }
+
+    #[test]
+    fn json_budget_trims_array_items_not_whole_keys() {
+        let data = big_boot();
+        let out = apply_token_budget(&data, 600, &[]);
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(text.len() <= 2400, "{} bytes", text.len());
+        assert!(out["omitted_items"].as_u64().unwrap() > 0);
+        assert_eq!(out["omitted_by_section"]["lessons"], 3);
+        // The resume block and the rules fill first; later sections keep
+        // whatever rows still fit rather than vanishing as whole keys.
+        assert!(out["extension_blocks"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("## Resume Here"));
+        assert_eq!(out["rules"].as_array().unwrap().len(), 2);
+        let errors = out["errors"].as_array().map_or(0, Vec::len);
+        assert!(errors > 0 && errors < 5, "errors trimmed to {errors}");
+        assert!(out.get("lessons").is_none());
+    }
+
+    #[test]
+    fn json_budget_cuts_an_oversized_block_to_leading_lines() {
+        let data = big_boot();
+        let out = apply_token_budget(&data, 100, &[]);
+        let text = out["extension_blocks"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("## Resume Here\n- step 0 "), "{text}");
+        assert!(!text.contains("step 39"));
+        assert!(serde_json::to_string(&out).unwrap().len() <= 400);
+    }
+
+    #[test]
+    fn json_within_budget_is_unchanged() {
+        let data = json!({"decisions": [row(1, "active", "small")], "topic_recall": []});
+        assert_eq!(apply_token_budget(&data, 1000, &[]), data);
+    }
+
+    #[test]
+    fn degraded_warnings_count_against_the_json_budget() {
+        let warning = "vector engine could not attach. Fix: run `axil heal`".to_string();
+        let out = apply_token_budget(&big_boot(), 300, std::slice::from_ref(&warning));
+        assert_eq!(out["degraded"][0], json!(warning));
+        assert!(serde_json::to_string(&out).unwrap().len() <= 1200);
+    }
+
+    #[test]
+    fn pushed_context_does_not_repeat_rows_shown_above() {
+        let error = row(1, "open", "boot panicked");
+        let decision = row(2, "active", "use redb");
+        let mut sections = json!({
+            "errors": [error.clone()],
+            "topic_recall": [decision.clone()],
+            "decisions": [decision.clone()],
+            "context_push": [row(1, "errors open", "boot panicked"), row(3, "context", "new")],
+            "architecture": [row(3, "architecture", "new")],
+        });
+        dedupe_boot_rows(sections.as_object_mut().unwrap());
+        // Topic recall keeps its list whole; pushed context loses the open
+        // error, and the architecture row pushed context already shows goes
+        // with its now-empty section.
+        assert_eq!(sections["topic_recall"], json!([decision]));
+        assert_eq!(sections["context_push"], json!([row(3, "context", "new")]));
+        assert!(sections.get("architecture").is_none(), "{sections}");
+    }
+
+    #[test]
+    fn error_rows_carry_the_fix() {
+        let now = chrono::Utc::now();
+        let mut record = axil_core::Record::new(
+            "errors",
+            json!({"error": "boot panicked", "fix": "cut on a char boundary", "resolved": true}),
+        );
+        record.created_at = now - chrono::Duration::days(2);
+        assert_eq!(
+            boot_error_row(&record, now),
+            format!(
+                "{} · 2d · resolved · boot panicked → cut on a char boundary",
+                record.id
+            )
+        );
+    }
 }
 
 #[cfg(test)]
@@ -20305,9 +23633,536 @@ mod upgrade_helper_tests {
     }
 }
 
+/// The repo-root `skills/` folder mirrors the skills embedded in the binary
+/// for readers browsing the repo. The embedded copies are the source; this
+/// keeps the mirror from drifting (it had, missing four skills and the
+/// `axil resolve` guidance).
+#[cfg(test)]
+mod skills_mirror_drift {
+    #[test]
+    fn root_skills_match_the_embedded_copies() {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let embedded = crate_dir.join("src/skills");
+        let mirror = crate_dir.join("../../../skills");
+        let mut names: Vec<_> = std::fs::read_dir(&embedded)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        names.sort();
+        for name in names {
+            let source = std::fs::read_to_string(embedded.join(&name)).unwrap();
+            let copy = std::fs::read_to_string(mirror.join(&name)).unwrap_or_default();
+            assert!(
+                source == copy,
+                "skills/{} differs from crates/adapters/axil-cli/src/skills/{0}; \
+                 copy the embedded file over it",
+                name.to_string_lossy()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod recall_summary_tests {
+    use super::*;
+
+    #[test]
+    fn commits_rules_and_checkpoints_have_a_summary() {
+        let commit = json!({"sha": "abc", "subject": "fix the probe", "author": "a"});
+        assert_eq!(pick_summary(Some(&commit)), Some("fix the probe"));
+        let rule = json!({"rule": "consult Axil first"});
+        assert_eq!(pick_summary(Some(&rule)), Some("consult Axil first"));
+        let checkpoint = json!({"goal": "finish phase 28", "state": "step 3"});
+        assert_eq!(pick_summary(Some(&checkpoint)), Some("finish phase 28"));
+        assert_eq!(pick_summary(Some(&json!({"sha": "abc"}))), None);
+    }
+
+    #[test]
+    fn hits_with_nothing_to_show_are_left_out() {
+        let hits = vec![
+            json!({"id": "A", "table": "commits", "score": 0.9, "data": {"sha": "abc"}}),
+            json!({"id": "B", "table": "decisions", "score": 0.8, "data": {"summary": "use redb"}}),
+        ];
+        let block = format_context_block(&hits, None, &[]);
+        assert!(block.contains("use redb"), "{block}");
+        assert!(
+            !block.contains("no summary") && !block.contains("id=A"),
+            "{block}"
+        );
+
+        let compact = format_recall_results(&hits, &RecallFormat::Compact, None);
+        assert_eq!(compact.len(), 1);
+        assert_eq!(compact[0]["id"], "B");
+
+        // Nothing displayable at all: no block, so the hook stays silent.
+        assert!(format_context_block(&hits[..1], None, &[]).is_empty());
+    }
+
+    #[test]
+    fn context_lines_carry_the_why_per_table() {
+        let error = json!({"error": "build broke", "root_cause": "stale lockfile", "fix": "cargo update"});
+        assert_eq!(
+            context_line("errors", Some(&error)).as_deref(),
+            Some("build broke → cargo update (stale lockfile)")
+        );
+        let decision = json!({"summary": "use redb", "reason": "embedded and ACID"});
+        assert_eq!(
+            context_line("decisions", Some(&decision)).as_deref(),
+            Some("use redb — embedded and ACID")
+        );
+        // A commit shows its subject, never its body.
+        let commit = json!({"subject": "fix the probe", "body": "a long body", "sha": "abc"});
+        assert_eq!(context_line("commits", Some(&commit)).as_deref(), Some("fix the probe"));
+        // Every other table is pick_summary's field.
+        let rule = json!({"rule": "consult Axil first", "reason": "not shown"});
+        assert_eq!(context_line("rules", Some(&rule)).as_deref(), Some("consult Axil first"));
+        let note = json!({"type": "gotcha", "summary": "rustfmt\n  rewrites   everything"});
+        assert_eq!(
+            context_line("context", Some(&note)).as_deref(),
+            Some("rustfmt rewrites everything")
+        );
+        assert_eq!(context_line("errors", Some(&json!({"files": ["a.rs"]}))), None);
+        assert_eq!(context_line("errors", None), None);
+    }
+
+    #[test]
+    fn context_lines_without_a_head_or_with_repeats_stay_readable() {
+        let no_error = json!({"fix": "pin the version", "root_cause": "a yanked crate"});
+        assert_eq!(
+            context_line("errors", Some(&no_error)).as_deref(),
+            Some("pin the version (a yanked crate)")
+        );
+        let cause_only = json!({"error": "", "root_cause": "a yanked crate"});
+        assert_eq!(context_line("errors", Some(&cause_only)).as_deref(), Some("a yanked crate"));
+        let fix_only = json!({"error": "tests hang", "resolution": "raise the timeout"});
+        assert_eq!(
+            context_line("errors", Some(&fix_only)).as_deref(),
+            Some("tests hang → raise the timeout")
+        );
+        let same = json!({"summary": "ship it", "reason": "ship it"});
+        assert_eq!(context_line("decisions", Some(&same)).as_deref(), Some("ship it"));
+        // A cause that opens with its own parenthesis gets a label, not "((".
+        let listed = json!({"error": "open wrote", "fix": "skip it", "root_cause": "(1) a commit (2) a flush"});
+        assert_eq!(
+            context_line("errors", Some(&listed)).as_deref(),
+            Some("open wrote → skip it (cause: (1) a commit (2) a flush)")
+        );
+        let long_listed = json!({"error": "e".repeat(300), "root_cause": format!("(1) {}", "c".repeat(300))});
+        let line = context_line("errors", Some(&long_listed)).unwrap();
+        assert!(line.len() <= CONTEXT_LINE_MAX_BYTES, "{} bytes", line.len());
+        assert!(line.contains(" (cause: (1) "), "{line}");
+    }
+
+    #[test]
+    fn context_lines_split_one_bound_across_their_parts() {
+        let long = |c: char| c.to_string().repeat(500);
+        let error = json!({"error": long('e'), "fix": long('f'), "root_cause": long('c')});
+        let line = context_line("errors", Some(&error)).unwrap();
+        assert!(line.len() <= CONTEXT_LINE_MAX_BYTES, "{} bytes: {line}", line.len());
+        // Every part keeps a share: no field is starved by the one before it.
+        for c in ['e', 'f', 'c'] {
+            let kept = line.chars().filter(|&x| x == c).count();
+            assert!(kept >= 60, "{c}: {kept} in {line}");
+        }
+        assert!(line.contains(" → ") && line.ends_with("...)"), "{line}");
+
+        // A short part keeps all of itself; the long one gets what it leaves.
+        let decision = json!({"summary": "short head", "reason": long('r')});
+        let line = context_line("decisions", Some(&decision)).unwrap();
+        assert!(line.starts_with("short head — rrr"), "{line}");
+        assert!(line.len() <= CONTEXT_LINE_MAX_BYTES, "{} bytes", line.len());
+        assert!(line.len() >= CONTEXT_LINE_MAX_BYTES - 4, "{} bytes", line.len());
+
+        // Cuts land on char boundaries.
+        let wide = json!({"summary": "漢".repeat(200), "reason": "字".repeat(200)});
+        let line = context_line("decisions", Some(&wide)).unwrap();
+        assert!(line.len() <= CONTEXT_LINE_MAX_BYTES, "{} bytes", line.len());
+        assert!(line.contains('漢') && line.contains('字'), "{line}");
+    }
+
+    #[test]
+    fn context_block_lines_use_the_per_table_shape() {
+        let hits = vec![
+            json!({"id": "E", "table": "errors", "data": {
+                "error": "hook counters reset", "root_cause": "state lived per turn",
+                "fix": "keep it per session"}}),
+            json!({"id": "D", "table": "decisions", "data": {
+                "summary": "one hook binary", "reason": "the <bash> copy drifted"}}),
+        ];
+        let block = format_context_block(&hits, Some(2000), &[]);
+        assert!(
+            block.contains(
+                "  [errors] hook counters reset → keep it per session (state lived per turn) (id=E)"
+            ),
+            "{block}"
+        );
+        assert!(
+            block.contains("  [decisions] one hook binary — the &lt;bash&gt; copy drifted (id=D)"),
+            "{block}"
+        );
+    }
+
+    #[cfg(feature = "indexer")]
+    #[test]
+    fn a_budget_never_keeps_a_section_heading_without_its_first_hit() {
+        let hits = vec![
+            json!({"id": "C", "table": axil_indexer::TABLE_CODE_PROXIES, "data": {
+                "path": "src/auth.rs", "line_start": 42, "symbol": "login"}}),
+            json!({"id": "D", "table": "decisions", "data": {"summary": "use redb"}}),
+        ];
+
+        // A budget too small for anything still shows the first hit, with its
+        // heading.
+        let block = format_context_block(&hits, Some(0), &[]);
+        assert!(
+            block.contains("  # Relevant code\n  [code] src/auth.rs:42 login"),
+            "{block}"
+        );
+        assert!(!block.contains("Related memories"), "{block}");
+
+        // Room for the memories heading but not for its hit: neither prints.
+        let code_only = format_context_block(&hits[..1], None, &[]);
+        let tools = code_only
+            .lines()
+            .find(|l| l.starts_with("  # Tools"))
+            .map_or(0, |l| l.len() + 1);
+        let budget = (code_only.len() - tools + "  # Related memories\n".len()).div_ceil(4);
+        let block = format_context_block(&hits, Some(budget), &[]);
+        assert!(block.contains("(id=C)"), "{block}");
+        assert!(!block.contains("Related memories"), "{block}");
+
+        // With room for both, both sections print.
+        let block = format_context_block(&hits, Some(2000), &[]);
+        assert!(
+            block.contains("  # Related memories\n  [decisions] use redb (id=D)"),
+            "{block}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod installer_tests {
     use super::*;
+
+    /// Each `axil hook run` command names its executable by its first word
+    /// or a quoted path, or by a path with a space in it the command leaves
+    /// unquoted; other hooks are passed over.
+    #[test]
+    fn hook_run_exes_reads_the_executable_of_each_axil_hook() {
+        let settings = json!({
+            "hooks": {
+                "SessionStart": [{ "hooks": [
+                    { "type": "command", "command": "axil hook run --dialect claude" },
+                    { "type": "command", "command": "my-own-hook --flag" },
+                ]}],
+                "Stop": [{ "hooks": [
+                    { "type": "command", "command": "\"/opt/my tools/axil\" hook run --dialect claude" },
+                    { "type": "command", "command": "axil hook run --dialect claude" },
+                    { "type": "command", "command": "/opt/my tools/axil hook run --dialect claude" },
+                    { "type": "command", "command": "/opt/axil --db x hook run --dialect claude" },
+                ]}],
+            }
+        });
+        let mut exes = Vec::new();
+        hook_run_exes(&settings, &mut exes);
+        let exe = |exe: &str, unquoted_spaces| HookExe {
+            exe: exe.to_string(),
+            unquoted_spaces,
+        };
+        assert_eq!(
+            exes,
+            [
+                exe("axil", false),
+                exe("/opt/my tools/axil", false),
+                exe("/opt/my tools/axil", true),
+                exe("/opt/axil", false),
+            ]
+        );
+    }
+
+    /// A stub `axil` (the name doctor runs) under `dir/<name>/`, running
+    /// `body`.
+    #[cfg(unix)]
+    fn stub_axil(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name).join("axil");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A project whose Claude hooks run `commands`.
+    #[cfg(unix)]
+    fn hooks_settings(project: &Path, commands: &[String]) {
+        let hooks: Vec<Value> = commands
+            .iter()
+            .map(|c| json!({ "type": "command", "command": c }))
+            .collect();
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::write(
+            project.join(".claude/settings.json"),
+            json!({ "hooks": { "Stop": [{ "hooks": hooks }] } }).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// A hook binary that has no `hook formats`, as builds from before the
+    /// keyed table index don't, is reported; one that lists every format
+    /// this build writes is not, and this binary itself is not asked.
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_a_hook_binary_that_cannot_open_the_database() {
+        use axil_core::diagnostics::Severity;
+        let project = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let older = stub_axil(
+            bin.path(),
+            "older",
+            "echo \"error: unrecognized subcommand\" >&2; exit 2",
+        );
+        let newer = stub_axil(bin.path(), "newer", "echo table-index-keyed");
+        let this = stub_axil(bin.path(), "this", "touch \"$0.ran\"; exit 2");
+        let run = |exe: &Path| format!("{} hook run --dialect claude", exe.display());
+
+        hooks_settings(project.path(), &[run(&older)]);
+        let checks = hook_binary_checks(&[project.path()], None, None);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, Severity::Warning, "{}", checks[0].detail);
+        assert!(checks[0].fix.is_some());
+
+        hooks_settings(project.path(), &[run(&newer)]);
+        let checks = hook_binary_checks(&[project.path()], None, None);
+        assert_eq!(checks[0].status, Severity::Ok, "{}", checks[0].detail);
+
+        hooks_settings(project.path(), &[run(&this)]);
+        let checks = hook_binary_checks(&[project.path()], None, Some(&this));
+        assert_eq!(checks[0].status, Severity::Ok, "{}", checks[0].detail);
+        assert!(
+            !bin.path().join("this/axil.ran").exists(),
+            "this binary is not asked"
+        );
+
+        // User-level hooks count too.
+        std::fs::remove_file(project.path().join(".claude/settings.json")).unwrap();
+        assert!(hook_binary_checks(&[project.path()], None, None).is_empty());
+        let home = tempfile::tempdir().unwrap();
+        hooks_settings(home.path(), &[run(&older)]);
+        let checks = hook_binary_checks(&[project.path()], Some(home.path()), None);
+        assert_eq!(checks[0].status, Severity::Warning, "{}", checks[0].detail);
+    }
+
+    /// Doctor runs only an executable named `axil` that is bare (found on
+    /// PATH) or an absolute path outside the project, so a repository's
+    /// hook config can't make it run the repository's code. One in the
+    /// repository is a warning, since whether it opens the database is
+    /// unknown; a wrapper is not taken for the axil it starts. One that hangs
+    /// is killed.
+    #[cfg(unix)]
+    #[test]
+    fn doctor_runs_no_hook_executable_a_repository_or_a_wrapper_names() {
+        use axil_core::diagnostics::Severity;
+        let project = tempfile::tempdir().unwrap();
+        let inside = stub_axil(
+            project.path(),
+            "tools",
+            "touch \"$(dirname \"$0\")/ran\"; echo table-index-keyed",
+        );
+        hooks_settings(
+            project.path(),
+            &[
+                "./tools/axil hook run --dialect claude".to_string(),
+                format!("{} hook run --dialect claude", inside.display()),
+                "bash -lc \"axil hook run --dialect claude\"".to_string(),
+                "npx axil hook run --dialect claude".to_string(),
+            ],
+        );
+        let checks = hook_binary_checks(&[project.path()], None, None);
+        let statuses: Vec<_> = checks.iter().map(|c| c.status).collect();
+        assert_eq!(
+            statuses,
+            [
+                Severity::Warning,
+                Severity::Warning,
+                Severity::Ok,
+                Severity::Ok
+            ],
+            "{checks:?}"
+        );
+        for check in &checks[..2] {
+            assert!(
+                check
+                    .detail
+                    .contains("can't verify which axil the hooks run"),
+                "{}",
+                check.detail
+            );
+        }
+        for check in &checks[2..] {
+            assert!(check.detail.ends_with("not checked"), "{}", check.detail);
+        }
+        assert!(!project.path().join("tools/ran").exists(), "nothing ran");
+
+        let bin = tempfile::tempdir().unwrap();
+        let hangs = stub_axil(bin.path(), "hangs", "exec sleep 30");
+        hooks_settings(
+            project.path(),
+            &[format!("{} hook run --dialect claude", hangs.display())],
+        );
+        let started = std::time::Instant::now();
+        let checks = hook_binary_checks(&[project.path()], None, None);
+        assert!(started.elapsed() < HOOK_PROBE_WAIT + std::time::Duration::from_secs(5));
+        assert_eq!(checks[0].status, Severity::Warning, "{}", checks[0].detail);
+        assert!(
+            checks[0].detail.contains("did not answer"),
+            "{}",
+            checks[0].detail
+        );
+    }
+
+    /// The executable each hook command starts, and what doctor makes of it,
+    /// for `commands` in a project's hook config.
+    fn classified(project: Option<&Path>, commands: &[&str]) -> Vec<(String, HookExeCheck)> {
+        let value = json!({ "hooks": commands });
+        let mut exes = Vec::new();
+        hook_run_exes(&value, &mut exes);
+        exes.iter()
+            .map(|exe| (exe.exe.clone(), classify_hook_exe(exe, project)))
+            .collect()
+    }
+
+    /// A hook command that looks like it starts axil but doesn't name one
+    /// doctor can run is unverifiable, whatever the reason: doctor warns
+    /// rather than take an `axil-old`, a shim, or a path the shell splits
+    /// at a space for an axil that opens the database.
+    #[test]
+    fn a_hook_axil_doctor_cant_run_is_unverifiable() {
+        let unverifiable = |why: &'static str| HookExeCheck::Unverifiable(why);
+        let checks = classified(
+            None,
+            &[
+                "/opt/older/axil-old hook run --dialect claude",
+                "axil2 hook run --dialect claude",
+                "axil.cmd hook run --dialect claude",
+                "/opt/bin/axil.ps1 hook run --dialect claude",
+                "C:\\Program Files\\axil\\axil.exe hook run --dialect claude",
+                "/opt/my tools/axil hook run --dialect claude",
+                "/no/such/dir/axil hook run --dialect claude",
+                "tools/axil hook run --dialect claude",
+                "/usr/bin/env axil hook run --dialect claude",
+                "npx axil hook run --dialect claude",
+            ],
+        );
+        let shim = unverifiable("is a script or shim, not the axil binary");
+        let spaced = unverifiable("is a path with a space in it that the command doesn't quote");
+        assert_eq!(
+            checks,
+            [
+                (
+                    "/opt/older/axil-old".into(),
+                    unverifiable("is not named `axil`")
+                ),
+                ("axil2".into(), unverifiable("is not named `axil`")),
+                ("axil.cmd".into(), shim.clone()),
+                ("/opt/bin/axil.ps1".into(), shim),
+                ("C:\\Program Files\\axil\\axil.exe".into(), spaced.clone()),
+                ("/opt/my tools/axil".into(), spaced),
+                (
+                    "/no/such/dir/axil".into(),
+                    // Without a drive, not absolute on Windows.
+                    unverifiable(if cfg!(windows) {
+                        "is a relative path, which doctor doesn't run"
+                    } else {
+                        "does not exist"
+                    })
+                ),
+                (
+                    "tools/axil".into(),
+                    unverifiable("is a relative path, which doctor doesn't run")
+                ),
+                ("/usr/bin/env".into(), HookExeCheck::Wrapper),
+                ("npx".into(), HookExeCheck::Wrapper),
+            ]
+        );
+    }
+
+    /// Doctor runs none of the hook axils it can't verify, and warns about
+    /// each.
+    #[cfg(unix)]
+    #[test]
+    fn doctor_warns_about_and_runs_no_unverifiable_hook_axil() {
+        use axil_core::diagnostics::Severity;
+        use std::os::unix::fs::PermissionsExt;
+        let project = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let ran = bin.path().join("ran");
+        let stub = |name: &str| {
+            let path = bin.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\ntouch {}\necho table-index-keyed\n",
+                    ran.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let old = stub("older/axil-old");
+        let shim = stub("shims/axil.sh");
+        let spaced = stub("my tools/axil");
+        hooks_settings(
+            project.path(),
+            &[
+                format!("{} hook run --dialect claude", old.display()),
+                format!("{} hook run --dialect claude", shim.display()),
+                format!("{} hook run --dialect claude", spaced.display()),
+            ],
+        );
+        let checks = hook_binary_checks(&[project.path()], None, None);
+        assert_eq!(checks.len(), 3, "{checks:?}");
+        for check in &checks {
+            assert_eq!(check.status, Severity::Warning, "{}", check.detail);
+            assert!(check.fix.is_some());
+        }
+        assert!(!ran.exists(), "nothing ran");
+    }
+
+    #[test]
+    fn claude_settings_route_the_whole_session_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // A user's own hook on an event Axil also uses must survive.
+        let user_stop = json!({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "notify-me"}
+        ]}]}});
+        std::fs::write(&path, user_stop.to_string()).unwrap();
+
+        install_hooks_to_settings(&path).unwrap();
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let hooks = &settings["hooks"];
+        for event in AXIL_HOOK_EVENTS {
+            assert!(
+                hooks[event].to_string().contains(" hook run"),
+                "{event} is not routed to the brain: {hooks}"
+            );
+        }
+        assert!(hooks["Stop"].to_string().contains("notify-me"));
+        // Stop's block decision is read from stdout, so it must not be async.
+        assert!(!hooks["Stop"].to_string().contains("async"));
+        let matchers: Vec<&str> = hooks["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|group| group["matcher"].as_str())
+            .collect();
+        assert!(matchers.contains(&"TodoWrite|TaskUpdate"), "{matchers:?}");
+        assert_eq!(hooks["PostToolUseFailure"][0]["matcher"], "Bash");
+    }
 
     // A stale released binary on PATH predates `hook run`; wiring bare `axil`
     // for it would exit clap's usage code 2 on every hook fire, which agents
@@ -20734,6 +24589,58 @@ mod where_clause_tests {
     }
 }
 
+#[cfg(test)]
+mod embed_ahead_tests {
+    use super::*;
+    use axil_core::TextEmbedder;
+
+    /// Takes no text with "bad" in it, and makes a vector of no use of one
+    /// with "odd".
+    #[derive(Clone)]
+    struct Picky;
+
+    impl TextEmbedder for Picky {
+        fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+            if text.contains("bad") {
+                return Err(axil_core::AxilError::plugin("no"));
+            }
+            let odd = text.contains("odd");
+            Ok(vec![if odd { f32::NAN } else { 1.0 }, 1.0])
+        }
+
+        fn model_identity(&self) -> Option<String> {
+            Some("picky".into())
+        }
+
+        fn detached(&self) -> Option<Arc<dyn TextEmbedder>> {
+            Some(Arc::new(self.clone()))
+        }
+    }
+
+    /// Texts the model can't take are left for the task's next turn. Not
+    /// done, the task would run again at every session start.
+    #[test]
+    fn what_can_not_be_embedded_does_not_keep_the_task_from_being_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.axil");
+        let open = || -> Result<Arc<Axil>> {
+            let db = Axil::open(&path).with_embedder(Box::new(Picky)).build()?;
+            Ok(Arc::new(db))
+        };
+        let db = Axil::open(&path).build().unwrap();
+        for i in 0..20 {
+            let word = ["good", "bad", "good", "odd"][i % 4];
+            db.insert("notes", json!({ "summary": format!("a {word} note, {i}") }))
+                .unwrap();
+        }
+        drop(db);
+        for left in [10, 10] {
+            assert!(embed_ahead_for_recall(open().unwrap(), false, open).unwrap());
+            assert_eq!(open().unwrap().unembedded_pieces(100).unwrap().len(), left);
+        }
+    }
+}
+
 /// `axil.toml` handle settings are applied by `AxilBuilder::build`, so every
 /// open helper gets them without doing anything itself; these tests exercise
 /// the helpers end to end so an open path that bypasses the builder (or
@@ -20793,5 +24700,400 @@ mod open_helper_tests {
             #[cfg(feature = "indexer")]
             check("open_with_best_effort", open_with_best_effort(&path));
         }
+    }
+}
+
+#[cfg(test)]
+mod project_root_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_marker_makes_a_project_root_and_never_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let proj = home.join("proj");
+        let db = proj.join(".axil").join("memory.axil");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let root = |db: &Path| detect_project_root_under(db, Some(&home));
+
+        // No marker anywhere above: no root, not the directory holding `.axil/`.
+        assert_eq!(root(&db), None);
+
+        // A marker in home (a dotfiles repo) does not make home the root.
+        std::fs::create_dir_all(home.join(".git")).unwrap();
+        assert_eq!(root(&db), None);
+        assert_eq!(root(&home.join(".axil").join("memory.axil")), None);
+
+        // A marker in the project does.
+        std::fs::write(proj.join("Cargo.toml"), "").unwrap();
+        assert_eq!(root(&db), Some(proj.clone()));
+
+        // A path through the project to a database beside it walks only
+        // the directories it names, as its absolute form does.
+        let shared = home.join("shared").join(".axil").join("memory.axil");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        let through_proj = proj.join("../shared/.axil/memory.axil");
+        assert_eq!(root(&through_proj), root(&shared));
+        assert_eq!(root(&through_proj), None);
+    }
+}
+
+#[cfg(test)]
+mod cli_tree_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// Run `f` on a 32 MiB thread: in debug builds, building the whole clap
+    /// tree overflows the default 2 MiB test-thread stack.
+    fn on_big_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// clap checks the tree (unique long and short names per command, valid
+    /// defaults, ...) only in debug builds and only for the subcommand being
+    /// parsed, so a clash on a command nobody ran in debug ships unnoticed.
+    #[test]
+    fn whole_clap_tree_passes_debug_asserts() {
+        on_big_stack(|| Cli::command().debug_assert());
+    }
+
+    /// Entity extraction recognizes `axil <subcommand>` in notes from a list
+    /// in axil-core, which cannot see the command tree; every command here
+    /// must be on it, and every command with subcommands of its own on the
+    /// group list.
+    #[test]
+    fn entity_command_lists_cover_the_clap_tree() {
+        let (commands, groups) = on_big_stack(|| {
+            let cli = Cli::command();
+            let mut commands = Vec::new();
+            let mut groups = Vec::new();
+            for sub in cli.get_subcommands() {
+                let names: Vec<String> = std::iter::once(sub.get_name())
+                    .chain(sub.get_all_aliases())
+                    .map(str::to_string)
+                    .collect();
+                if sub.get_subcommands().any(|s| s.get_name() != "help") {
+                    groups.extend(names.iter().cloned());
+                }
+                commands.extend(names);
+            }
+            (commands, groups)
+        });
+        let missing: Vec<&String> = commands
+            .iter()
+            .filter(|n| n.as_str() != "help")
+            .filter(|n| !axil_core::entity::AXIL_COMMANDS.contains(&n.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "missing from AXIL_COMMANDS: {missing:?}");
+        let missing: Vec<&String> = groups
+            .iter()
+            .filter(|n| !axil_core::entity::AXIL_COMMAND_GROUPS.contains(&n.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "missing from AXIL_COMMAND_GROUPS: {missing:?}");
+    }
+
+    /// The parse error clap reports for `args`, if any.
+    fn parse_error(args: &'static [&'static str]) -> Option<clap::error::ErrorKind> {
+        on_big_stack(move || Cli::try_parse_from(args).err().map(|e| e.kind()))
+    }
+
+    #[test]
+    fn global_format_still_rejects_report_formats_on_other_commands() {
+        use clap::error::ErrorKind;
+        assert_eq!(
+            parse_error(&["axil", "get", "x", "--format", "markdown"]),
+            Some(ErrorKind::InvalidValue)
+        );
+        assert_eq!(
+            parse_error(&["axil", "--format", "text", "get", "x"]),
+            Some(ErrorKind::InvalidValue)
+        );
+        assert_eq!(
+            parse_error(&["axil", "get", "x", "--format", "table"]),
+            None
+        );
+    }
+
+    #[cfg(feature = "indexer")]
+    #[test]
+    fn context_savings_takes_its_report_formats() {
+        use FormatFlag::{Output as Global, Savings};
+
+        /// The command's `--format` and the shared output's format for `args`.
+        fn parse(args: &'static [&'static str]) -> (FormatFlag, OutputFormat) {
+            on_big_stack(move || {
+                let cli = Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+                let output = Output::for_cli(&cli).format;
+                match cli.command {
+                    Command::ContextSavings { format, .. } => (format, output),
+                    _ => unreachable!(),
+                }
+            })
+        }
+
+        let (format, output) = parse(&["axil", "context-savings"]);
+        assert!(matches!(format, Savings(SavingsFormat::Text)));
+        assert!(matches!(output, OutputFormat::Json));
+
+        let (format, _) = parse(&["axil", "context-savings", "--format", "markdown"]);
+        assert!(matches!(format, Savings(SavingsFormat::Markdown)));
+        let (format, _) = parse(&["axil", "context-savings", "--format=md"]);
+        assert!(matches!(format, Savings(SavingsFormat::Markdown)));
+
+        let (format, output) = parse(&["axil", "context-savings", "--format", "json"]);
+        assert!(matches!(format, Savings(SavingsFormat::Json)));
+        assert!(matches!(output, OutputFormat::Json));
+
+        // The global values still parse here, and print the text table.
+        let (format, _) = parse(&["axil", "context-savings", "--format", "pretty"]);
+        assert!(matches!(format, Savings(SavingsFormat::Pretty)));
+
+        // A global `--format` before the subcommand reaches it unchanged...
+        let (format, output) = parse(&["axil", "--format", "pretty", "context-savings"]);
+        assert!(matches!(format, Global(OutputFormat::Pretty)));
+        assert!(matches!(output, OutputFormat::Pretty));
+        // ...unless the subcommand sets its own, which wins for both.
+        let (format, output) = parse(&[
+            "axil",
+            "--format",
+            "pretty",
+            "context-savings",
+            "--format",
+            "json",
+        ]);
+        assert!(matches!(format, Savings(SavingsFormat::Json)));
+        assert!(matches!(output, OutputFormat::Json));
+
+        // A report format is not a value of the global flag.
+        assert_eq!(
+            parse_error(&["axil", "--format", "markdown", "context-savings"]),
+            Some(clap::error::ErrorKind::InvalidValue)
+        );
+        assert_eq!(
+            parse_error(&["axil", "context-savings", "--format", "html"]),
+            Some(clap::error::ErrorKind::InvalidValue)
+        );
+    }
+}
+
+#[cfg(test)]
+mod rerank_pool_tests {
+    use super::{rerank_pool_size, RerankMode};
+
+    // Without --rerank the pool is --top-k, so recall keeps exactly what it
+    // kept before the pool existed and the output does not change.
+    #[test]
+    fn off_keeps_top_k() {
+        for k in [0, 1, 5, 10, 100] {
+            assert_eq!(rerank_pool_size(k, &RerankMode::Off), k);
+        }
+    }
+
+    #[test]
+    fn a_reranker_gets_four_per_result_and_at_least_twenty() {
+        for mode in [RerankMode::CrossEncoder, RerankMode::Llm] {
+            assert_eq!(rerank_pool_size(1, &mode), 20);
+            assert_eq!(rerank_pool_size(5, &mode), 20);
+            assert_eq!(rerank_pool_size(10, &mode), 40);
+            assert_eq!(rerank_pool_size(usize::MAX, &mode), usize::MAX);
+        }
+    }
+}
+
+/// `reembed` builds the replacement store beside the live one and moves it
+/// into place only when it is complete: whatever happens before that leaves
+/// the live store as it was.
+#[cfg(all(test, feature = "embed"))]
+mod rebuild_vector_store_tests {
+    use super::*;
+    use axil_core::plugin::VectorIndex;
+    use axil_vector::models::EmbeddingModel;
+
+    /// A read refused as busy is tried again until it goes through, and
+    /// given up on, with the refusal, once the wait runs out; other errors are
+    /// not retried.
+    #[test]
+    fn a_busy_read_is_retried_for_a_while() {
+        use std::time::Duration;
+        let mut calls = 0;
+        let read = super::retry_while_busy(Duration::from_secs(5), || {
+            calls += 1;
+            if calls < 3 {
+                Err(axil_core::AxilError::Busy)
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(read.unwrap(), 3);
+
+        let mut calls = 0;
+        let read: axil_core::Result<()> = super::retry_while_busy(Duration::ZERO, || {
+            calls += 1;
+            Err(axil_core::AxilError::Busy)
+        });
+        assert!(read.unwrap_err().is_busy());
+        assert_eq!(calls, 1);
+
+        let mut calls = 0;
+        let read: axil_core::Result<()> = super::retry_while_busy(Duration::from_secs(5), || {
+            calls += 1;
+            Err(axil_core::AxilError::NotFound("x".into()))
+        });
+        assert!(!read.unwrap_err().is_busy());
+        assert_eq!(calls, 1);
+    }
+
+    const BGE: &str = "bge-small-en-v1.5";
+    const GRANITE: &str = "granite-embedding-small-english-r2";
+
+    fn unit(i: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; 384];
+        v[i] = 1.0;
+        v
+    }
+
+    /// A database with one record whose bge-small vector is `unit(0)`.
+    fn live(dir: &Path) -> (PathBuf, RecordId) {
+        let db = dir.join("memory.axil");
+        let id = Axil::open(&db)
+            .build()
+            .unwrap()
+            .insert("decisions", json!({"summary": "use redb"}))
+            .unwrap()
+            .id;
+        let axil_vector::ModelStore::Open(store) =
+            axil_vector::open_store_for_model(&db, &EmbeddingModel::BgeSmall).unwrap()
+        else {
+            panic!("a new store is never refused");
+        };
+        store.add(id.clone(), &unit(0)).unwrap();
+        (db, id)
+    }
+
+    /// The live store's model and `id`'s vector in it.
+    fn live_state(db: &Path, id: &RecordId) -> (Option<String>, Option<Vec<f32>>) {
+        // Busy for a moment when another test's thread spawns a child just
+        // as this read or the rebuild lets go of the store.
+        super::retry_while_contended(|| -> axil_core::Result<_> {
+            let model = axil_vector::read_stored_model(db)?.unwrap().model;
+            let vector = axil_vector::VectorEngine::open(db, 384)?.get_vector(id)?;
+            Ok((model, vector))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failed_rebuild_leaves_the_live_store_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, id) = live(dir.path());
+        let lock = ReembedLock::acquire(&db).unwrap();
+        let err = rebuild_vector_store(&lock, &EmbeddingModel::GraniteSmallR2, |store| {
+            store.add(id.clone(), &unit(1)).unwrap();
+            Err::<(Axil, ()), _>(anyhow::anyhow!("a row failed to embed"))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("a row failed"), "{err:#}");
+        assert_eq!(live_state(&db, &id), (Some(BGE.into()), Some(unit(0))));
+        assert!(!rebuild_store_path(&db).exists());
+    }
+
+    #[test]
+    fn a_finished_rebuild_takes_the_live_stores_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, id) = live(dir.path());
+        let lock = ReembedLock::acquire(&db).unwrap();
+        let value = rebuild_vector_store(&lock, &EmbeddingModel::GraniteSmallR2, |store| {
+            store.add(id.clone(), &unit(1)).unwrap();
+            let handle = Axil::open(&db).with_vector_and_embedder(store).build()?;
+            Ok((handle, 7))
+        })
+        .unwrap();
+        assert_eq!(value, 7);
+        assert_eq!(live_state(&db, &id), (Some(GRANITE.into()), Some(unit(1))));
+        assert!(!rebuild_store_path(&db).exists());
+    }
+
+    #[test]
+    fn what_an_interrupted_run_left_is_dealt_with_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, id) = live(dir.path());
+
+        // An unfinished replacement is deleted, never used.
+        let stale = axil_vector::create_store_for_model_at(
+            &rebuild_store_path(&db),
+            &EmbeddingModel::GraniteSmallR2,
+        )
+        .unwrap();
+        stale.add(id.clone(), &unit(2)).unwrap();
+        drop(stale);
+        let lock = ReembedLock::acquire(&db).unwrap();
+        rebuild_vector_store(&lock, &EmbeddingModel::GraniteSmallR2, |store| {
+            assert_eq!(store.count(), 0, "a fresh store, not the stale one");
+            store.add(id.clone(), &unit(1)).unwrap();
+            let handle = Axil::open(&db).with_vector_and_embedder(store).build()?;
+            Ok((handle, ()))
+        })
+        .unwrap();
+        assert_eq!(live_state(&db, &id), (Some(GRANITE.into()), Some(unit(1))));
+
+        // A copy an earlier version set aside stops the rebuild before it
+        // starts.
+        let vec_path = axil_vector::vector_db_path(&db);
+        std::fs::copy(&vec_path, vec_path.with_extension("reembed-bak")).unwrap();
+        let err = rebuild_vector_store(&lock, &EmbeddingModel::BgeSmall, |_| {
+            panic!("must not start")
+        })
+        .map(|()| ())
+        .unwrap_err();
+        assert!(err.to_string().contains("earlier version"), "{err:#}");
+        assert_eq!(live_state(&db, &id), (Some(GRANITE.into()), Some(unit(1))));
+        assert!(!rebuild_store_path(&db).exists());
+    }
+
+    #[test]
+    fn one_reembed_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("memory.axil");
+        let lock_path = axil_core::companion_path(&db, ".reembed-lock");
+
+        let first = ReembedLock::acquire(&db).unwrap();
+        let err = ReembedLock::acquire(&db).map(|_| ()).unwrap_err();
+        assert!(
+            err.to_string().contains("another `axil reembed`"),
+            "{err:#}"
+        );
+        drop(first);
+        assert!(!lock_path.exists(), "released with the lock");
+
+        // A run that crashed leaves the file, but not its OS lock.
+        std::fs::write(&lock_path, "4242").unwrap();
+        drop(ReembedLock::acquire(&db).expect("a crashed run's file is free"));
+        assert!(!lock_path.exists());
+    }
+
+    #[test]
+    fn without_os_locks_the_file_is_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("memory.axil");
+        let lock_path = axil_core::companion_path(&db, ".reembed-lock");
+        let refuse = |_: &std::fs::File| {
+            Err(std::fs::TryLockError::Error(std::io::Error::other(
+                "locks unsupported",
+            )))
+        };
+
+        let first = ReembedLock::acquire_with(&db, refuse).unwrap();
+        let err = ReembedLock::acquire_with(&db, refuse)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.to_string().contains("remove it"), "{err:#}");
+        drop(first);
+        assert!(!lock_path.exists(), "released with the lock");
+        drop(ReembedLock::acquire_with(&db, refuse).unwrap());
     }
 }

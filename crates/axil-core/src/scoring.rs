@@ -75,6 +75,23 @@ impl Default for ScoreWeights {
     }
 }
 
+impl ScoreWeights {
+    /// Defaults with the vector/recency balance set by one `alpha` (the CLI's
+    /// `--alpha`): `alpha` splits the default vector + recency share between
+    /// the two, the other signals keep their default weights, and the weights
+    /// still sum to 1.
+    pub fn with_vector_recency_split(alpha: f32) -> Self {
+        let defaults = Self::default();
+        let share = defaults.vector + defaults.recency;
+        let alpha = alpha.clamp(0.0, 1.0);
+        Self {
+            vector: share * alpha,
+            recency: share * (1.0 - alpha),
+            ..defaults
+        }
+    }
+}
+
 /// Breakdown of individual scoring signals for a single result.
 ///
 /// `#[non_exhaustive]`: construct it with [`ScoreExplanation::new`] rather than a
@@ -94,6 +111,20 @@ pub struct ScoreExplanation {
     /// serialization when absent so existing JSON output is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_class: Option<String>,
+    /// The piece of a long record's text that matched the query best: the
+    /// recall unit (or query-time chunk) the rerank scored it by. `Some`
+    /// only when the rerank saw the record as more than one piece. Skipped
+    /// from serialization when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_chunk: Option<String>,
+    /// The score without its recency term, summed the same way for every
+    /// record: two records that differ only in age get exactly the same
+    /// value. Taking recency back out of the final score instead left a
+    /// rounding residue that changed with the clock, so which of two such
+    /// records made the query-time chunk window changed from call to call.
+    /// `None` outside recall's scoring.
+    #[serde(skip)]
+    pub(crate) relevance: Option<f32>,
 }
 
 impl ScoreExplanation {
@@ -106,6 +137,8 @@ impl ScoreExplanation {
             signals,
             summary,
             query_class: None,
+            best_chunk: None,
+            relevance: None,
         }
     }
 }
@@ -119,6 +152,25 @@ pub struct RecallResult {
     pub score: f32,
     /// Scoring breakdown showing each signal's contribution.
     pub explanation: ScoreExplanation,
+}
+
+impl RecallResult {
+    /// Recall's result order: highest score first, equal scores newest
+    /// record first (record ids are ULIDs, so the higher id is the newer
+    /// record).
+    ///
+    /// The order candidates are gathered in (hash-map iteration, the FTS
+    /// index's segment layout) differs between processes, so ties settled by
+    /// it came back in a different order on every run. Newest first, not
+    /// oldest: the recency term only ever lifts the newer of two records, so
+    /// when two scores differ by nothing but a rounding step that depends on
+    /// the clock, a tie and that step put the two in the same order.
+    pub fn rank_order(a: &Self, b: &Self) -> std::cmp::Ordering {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.record.id.cmp(&a.record.id))
+    }
 }
 
 /// Configuration for the recall scoring engine.
@@ -143,15 +195,26 @@ pub struct RecallConfig {
     pub min_confidence: Option<f32>,
     /// Minimum importance threshold (0.0–1.0). Records below this are excluded.
     pub min_importance: Option<f32>,
-    /// Query-Time Chunk reranking. When `Some(top_k)`, after session-level
-    /// candidates are scored the top-K are re-scored by embedding their text
-    /// in overlapping windows at query time and blending the best-chunk
-    /// cosine with the fused score. Lifts recall on long documents where the
-    /// answer sits beyond the indexed embedding window, without the shared-
-    /// timestamp pitfall of index-time chunking. `None` disables QTC.
+    /// Query-Time Chunk reranking. When `Some`, the most relevant candidates
+    /// (by fused score without recency) have their best chunk-level cosine
+    /// against the query blended with their fused score. Lifts recall on long
+    /// documents where the answer sits beyond the indexed embedding window,
+    /// without the shared-timestamp pitfall of ranking index-time chunks as
+    /// results. `None` disables QTC.
     pub qtc: Option<QtcConfig>,
     /// Near-duplicate collapse before truncation to `top_k`.
     pub dedup: DedupConfig,
+    /// When the caller needs its answer by. Rescoring (`qtc`) is the one step
+    /// that can take seconds, so recall leaves it out when it can't finish in
+    /// time and returns the ranking it had before. `None`: no limit.
+    pub deadline: Option<std::time::Instant>,
+    /// Whether recall itself keeps the vectors it makes while rescoring, so
+    /// that later recalls don't make them again. Keeping them is a write.
+    /// `false` leaves it to
+    /// [`Axil::keep_new_piece_vectors`](crate::db::Axil::keep_new_piece_vectors),
+    /// for a caller that wants its answer first or whose reads must not
+    /// write. Default `true`.
+    pub keep_vectors: bool,
 }
 
 /// Near-duplicate collapse configuration for recall.
@@ -207,7 +270,8 @@ impl Default for DedupConfig {
 /// Parameters for Query-Time Chunk reranking.
 #[derive(Debug, Clone)]
 pub struct QtcConfig {
-    /// Number of top candidates to rescore with chunk-level embeddings.
+    /// How many candidates get the chunk blend: the most relevant ones by
+    /// fused score with the recency term taken out.
     pub top_k: usize,
     /// Max characters per chunk window.
     pub chunk_chars: usize,
@@ -245,6 +309,8 @@ impl Default for RecallConfig {
             min_importance: None,
             qtc: None,
             dedup: DedupConfig::default(),
+            deadline: None,
+            keep_vectors: true,
         }
     }
 }
@@ -346,11 +412,14 @@ pub fn fuse_signals(
         config.recency_half_life_hours,
     );
 
-    // Compute temporal proximity boost
+    // Compute temporal proximity boost, against when the record's event
+    // happened (`event_time`) where it says so
     let temporal = config
         .temporal_target
         .as_ref()
-        .map(|t| crate::temporal::temporal_boost(&record.created_at, t))
+        .map(|t| {
+            crate::temporal::temporal_boost(&crate::temporal::record_time(record), t)
+        })
         .unwrap_or(0.0);
 
     // Compute keyword overlap from record text
@@ -392,6 +461,15 @@ pub fn fuse_signals(
     // one-shot pre-computation if ever re-attempted, not per-record.
     let final_score = w.vector * signals.vector_similarity
         + w.recency * recency
+        + w.graph * signals.graph_proximity
+        + w.keyword * keyword_score
+        + w.feedback * signals.feedback_boost
+        + w.temporal * temporal
+        + w.preference * signals.preference_match
+        + w.activation * activation_score
+        + w.importance * importance_score
+        + w.rrf * signals.rrf;
+    let relevance = w.vector * signals.vector_similarity
         + w.graph * signals.graph_proximity
         + w.keyword * keyword_score
         + w.feedback * signals.feedback_boost
@@ -464,6 +542,8 @@ pub fn fuse_signals(
         // Set by the caller (recall) once the query is classified; fuse_signals
         // itself is query-class agnostic.
         query_class: None,
+        best_chunk: None,
+        relevance: Some(relevance),
     };
 
     (final_score, explanation)
@@ -481,6 +561,18 @@ mod tests {
             w.vector + w.recency + w.graph + w.keyword + w.feedback + w.temporal + w.preference;
         // rrf defaults to 0 and is excluded from the normalization invariant.
         assert!((sum - 1.0).abs() < 0.001, "weights sum to {sum}");
+    }
+
+    #[test]
+    fn vector_recency_split_keeps_the_sum_at_one() {
+        for alpha in [0.0, 0.3, 0.7, 1.0, 1.5] {
+            let w = ScoreWeights::with_vector_recency_split(alpha);
+            let sum =
+                w.vector + w.recency + w.graph + w.keyword + w.feedback + w.temporal + w.preference;
+            assert!((sum - 1.0).abs() < 0.001, "alpha {alpha}: weights sum to {sum}");
+        }
+        let w = ScoreWeights::with_vector_recency_split(0.7);
+        assert!((w.vector / (w.vector + w.recency) - 0.7).abs() < 0.001);
     }
 
     #[test]

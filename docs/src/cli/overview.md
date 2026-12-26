@@ -13,18 +13,18 @@ axil [OPTIONS] <COMMAND> [ARGS]
 | Option | Description |
 |--------|-------------|
 | `--db <PATH>` | Database path (or set `AXIL_DB`) |
-| `--format <FMT>` | Output format: `json` (default), `pretty`, `table` |
+| `--format <FMT>` | Output format: `json` (default), `pretty`, `table`. `context-savings --format` (after the command name) takes the report format instead: `text` (default), `markdown`, `json` |
 
 ## Command groups
 
 | Group | Commands | Description |
 |-------|----------|-------------|
 | **Data** | `insert`, `get`, `list`, `delete`, `update`, `query`, `agg` | CRUD, predicate filters, aggregations |
-| **Search** | `recall`, `search`, `embed`, `similar`, `add-vector` | Vector + FTS search, raw-vector similarity |
+| **Search** | `recall`, `search`, `embed`, `reembed`, `similar`, `add-vector` | Vector + FTS search, raw-vector similarity; `reembed` rebuilds the vector store under the configured embedding model |
 | **Graph** | `link`, `neighbors`, `traverse`, `edges`, `lineage` | Graph operations, derivation chains |
 | **Memory** | `know`, `about`, `session`, `believe`, `checkpoint` | Agent memory |
 | **Rules** | `rule set/get/list/delete`, `rule extract`, `rule distill` | Agent directives & conventions. `extract` reads them *from* `CLAUDE.md` into memory; `distill` distills recurring failures *back out* into corrective directives (`rules` is an accepted alias) |
-| **Diagnostics** (read-only) | `doctor`, `health-report`, `snapshot`, `trends`, `detect`, `stats` | *Watch* the DB — never change memories |
+| **Diagnostics** | `doctor`, `health-report`, `snapshot`, `trends`, `detect`, `stats` | *Watch* the DB — never change memories (opening it may still repair the file or convert its table index; see [Builds from before the keyed table index](../getting-started/installation.md#builds-from-before-the-keyed-table-index)) |
 | **Memory lifecycle** | `compact`, `heal`, `worker`, `decay` | *Change or forget* memories (reclaim / consolidate / downsample) |
 | **Automation** | `maintain` | Run the additive diagnostics on a cadence |
 | **Branch** | `branch create/list/delete/diff/switch/merge` | Database branching |
@@ -56,3 +56,13 @@ These three families overlap by name, which is the usual source of confusion. Th
 ## JSON output
 
 All commands output JSON by default, making them easy to parse programmatically. Use `--format pretty` for human-readable output.
+
+## Piping
+
+A reader that stops early, as in `axil recall "auth" | head -1`, ends `axil`
+cleanly: the rest of the output is discarded, the command finishes and closes
+the database normally, and the exit code is the command's own (0 when it
+succeeded), the same convention `rg` and `fd` follow. `stats --watch` and
+`ingest-scip --watch` stop at their next report once their reader has gone
+away. `ingest --watch` reports on stderr only, so a closed stdout does not stop
+it.

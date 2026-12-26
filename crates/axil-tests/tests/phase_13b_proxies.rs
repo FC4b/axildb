@@ -14,6 +14,7 @@ use std::fs;
 use serde_json::{json, Value};
 
 use axil_core::Axil;
+use axil_fts::AxilBuilderFtsExt;
 use axil_indexer::recall::{recall_with_related, related_memories_for_proxies, RecallResult};
 use axil_indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES, TABLE_CODE_REFS_INDEX};
 
@@ -290,6 +291,38 @@ fn pointer_attached_memories_match_by_proxy_id() {
 }
 
 #[test]
+fn scip_backfill_reaches_the_text_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Axil::open(dir.path().join("test.axil"))
+        .with_fts_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    write_rust_fixture(dir.path());
+    ProjectIndexer::new(&db, IndexConfig::default())
+        .index_full(dir.path())
+        .unwrap();
+    let find = |word| db.search_field(word, "canonical_id", 10).unwrap().len();
+    let mut alias = json!({"alias": "recall", "scope": "file:src/lib.rs"});
+    alias["canonical_id"] = json!("scip cargo fixture alpha recall().");
+    let row = db
+        .insert(axil_core::SCIP_ALIAS_TABLE, alias.clone())
+        .unwrap();
+    axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    assert_eq!((find("alpha"), find("beta")), (1, 0));
+    alias["canonical_id"] = json!("scip cargo fixture beta recall().");
+    db.update(&row.id, alias).unwrap();
+    axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    let of_a_proxy = |word| {
+        let found = db.search_field(word, "canonical_id", 10).unwrap();
+        let mut tables = found.into_iter().map(|(record, _)| record.table);
+        tables.any(|table| table == TABLE_CODE_PROXIES)
+    };
+    assert!(!of_a_proxy("alpha"));
+    assert!(of_a_proxy("beta"));
+}
+
+#[test]
 fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     // Index a Rust fixture (no SCIP), then synthesize a `_scip_aliases`
     // row that maps `(src/lib.rs, recall) -> canonical_id`. Run the
@@ -367,6 +400,36 @@ fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     assert_eq!(report2.upgraded, 0);
     // vector_search is still ambiguous and still unupgraded.
     assert_eq!(report2.ambiguous, 1);
+
+    // A release gives the symbol another version, so another id. The proxy
+    // follows, or nothing would lead from it to the graph any more.
+    let released = "rust-analyzer cargo fixture 0.2.0 src/lib.rs/recall().";
+    let alias = db
+        .list(axil_core::SCIP_ALIAS_TABLE)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.data["canonical_id"] == canonical)
+        .unwrap();
+    let mut data = alias.data.clone();
+    data["canonical_id"] = json!(released);
+    db.update(&alias.id, data).unwrap();
+    // The version before may still be known, for a project that calls it.
+    let before = json!({"alias": "recall", "scope": "global", "canonical_id": canonical});
+    db.insert(axil_core::SCIP_ALIAS_TABLE, before).unwrap();
+    let report3 = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    assert_eq!(report3.upgraded, 1);
+    let moved = db.get(&after.id).unwrap().unwrap();
+    assert_eq!(moved.data["canonical_id"].as_str(), Some(released));
+    assert_ne!(moved.data["proxy_id"].as_str(), Some(new_proxy_id));
+
+    // A symbol that is only known by where it is defined counts as well.
+    let entity = json!({"name": "x", "canonical_id": "by-place", "def_path": "src/lib.rs"});
+    db.insert("_entities", entity).unwrap();
+    let mut data = moved.data.clone();
+    data["canonical_id"] = json!("by-place");
+    db.update(&moved.id, data).unwrap();
+    let report4 = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    assert_eq!(report4.upgraded, 0);
 }
 
 #[test]
@@ -590,6 +653,69 @@ fn graph_neighbors_expand_via_scip_edges() {
         .as_deref()
         .unwrap_or("")
         .contains("graph neighbor"));
+
+    // Once a second file defines `recall`, the index doesn't tell any more
+    // which of the two calls it or is called by it.
+    let vector_hit = vec![RecallResult {
+        id: vector_proxy.id.to_string(),
+        source: "proxy".to_string(),
+        path: Some("src/lib.rs".to_string()),
+        symbol: Some("vector_search".to_string()),
+        canonical_id: Some(vector_cid.to_string()),
+        ..Default::default()
+    }];
+    db.relate(&vector_entity.id, "calls", &recall_entity.id, None)
+        .unwrap();
+    let define_in = |path: &str, entities: &[&axil_core::RecordId]| {
+        let file = db.insert("_idx_files", json!({ "path": path })).unwrap();
+        for entity in entities {
+            db.relate(entity, "defined_in", &file.id, None).unwrap();
+        }
+    };
+    let called_by = |hit: &[RecallResult]| -> Vec<Option<String>> {
+        let found = axil_indexer::recall::graph_neighbors_for_proxies(&db, hit, 5).unwrap();
+        let is_call = |n: &RecallResult| n.why.as_deref().unwrap_or("").contains("via calls");
+        found
+            .into_iter()
+            .filter(is_call)
+            .map(|n| n.symbol)
+            .collect()
+    };
+    define_in("src/lib.rs", &[&recall_entity.id, &vector_entity.id]);
+    assert_eq!(called_by(&direct), [Some("vector_search".to_string())]);
+    assert_eq!(called_by(&vector_hit), [Some("recall".to_string())]);
+    define_in("examples/recall.rs", &[&recall_entity.id]);
+    assert!(called_by(&direct).is_empty());
+    assert!(called_by(&vector_hit).is_empty());
+}
+
+#[test]
+fn files_are_not_connected_by_a_name_that_both_define() {
+    use axil_core::Axil;
+    use axil_graph::AxilBuilderGraphExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Axil::open(dir.path().join("graph.axil"))
+        .with_graph_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    let insert = |table: &str, data: Value| db.insert(table, data).unwrap().id;
+    let relate = |from, edge_type: &str, to| db.relate(from, edge_type, to, None).unwrap();
+    let login = insert("_idx_files", json!({ "path": "tests/login.rs" }));
+    let export = insert("_idx_files", json!({ "path": "tests/export.rs" }));
+    let temp_db = insert("_entities", json!({ "name": "temp_db" }));
+    relate(&temp_db, "defined_in", &login);
+    relate(&temp_db, "defined_in", &export);
+    let connected = || axil_indexer::why_connected(&db, "tests/login.rs", "tests/export.rs");
+    assert!(connected().unwrap().is_empty());
+
+    let checks_login = insert("_entities", json!({ "name": "checks_login" }));
+    let rows_of = insert("_entities", json!({ "name": "rows_of" }));
+    relate(&checks_login, "defined_in", &login);
+    relate(&rows_of, "defined_in", &export);
+    relate(&checks_login, "calls", &rows_of);
+    let chain = connected().unwrap();
+    assert!(chain[0].contains("->calls->"), "{chain:?}");
 }
 
 #[test]

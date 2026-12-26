@@ -39,7 +39,7 @@ mod extension;
 
 pub use extension::CheckpointExtension;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -368,11 +368,14 @@ pub fn latest_checkpoint(db: &Axil) -> Result<Option<Record>> {
         .max_by_key(|r| r.created_at))
 }
 
+/// Files listed from a hook's row, which can name hundreds.
+const DERIVED_FILES_MAX: usize = 10;
+
 /// Internal adapter — derive a best-effort checkpoint from the latest
 /// session record when no explicit checkpoint has been stored. Surfaces
-/// the existing `summary`, `decisions_made`, and `files_touched`
-/// fields that `axil-memory::end_session` already writes, plus a
-/// `next_steps` list mined from unresolved error / context rows.
+/// the `summary` and `files_touched` that `axil-memory::end_session`
+/// writes, or the `files_changed` of a hook's closing row, plus open
+/// questions mined from unresolved error rows.
 ///
 /// Returns `None` when there's nothing meaningful to show (empty DB,
 /// or a brand-new session with no fields populated).
@@ -389,12 +392,19 @@ pub fn derive_checkpoint_from_session(db: &Axil) -> Option<Checkpoint> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let state = data
+    let mut state = data
         .get("status")
         .and_then(|v| v.as_str())
         .map(|s| format!("last session {s}"));
 
-    let files = string_array(data, "files_touched");
+    let mut files = string_array(data, "files_touched");
+    if files.is_empty() {
+        files = string_array(data, "files_changed");
+        if !files.is_empty() {
+            state.get_or_insert(format!("last recorded work changed {} file(s)", files.len()));
+            files.truncate(DERIVED_FILES_MAX);
+        }
+    }
 
     // next_steps stays empty in the derived path — prior `decisions_made`
     // are *completed* actions, not pending ones. Surfacing them as
@@ -542,36 +552,47 @@ fn resolve_record_reference(db: &Axil, id: &str) -> Option<String> {
 /// fall back to a derived one. Used by [`CheckpointExtension::boot_block`]
 /// and any MCP/CLI read paths.
 ///
-/// **Freshness rule:** a stored checkpoint is stale once a session newer
-/// than the checkpoint itself exists — the next agent started fresh work
-/// without writing a checkpoint for it, so replaying the prior session's
-/// "Resume Here" would point at unrelated context. We compare
-/// `created_at` rather than session ids so two rows landing in the
-/// same second can't make freshness order-dependent.
+/// A stored checkpoint is never dropped for being old. Whether it still
+/// applies can't be told from which sessions ran after it, or when they
+/// started: sessions overlap and are resumed. It is shown with its age
+/// instead (see [`age_note`]), and the reader decides.
 pub fn current_checkpoint(db: &Axil) -> Option<(Checkpoint, Source)> {
-    let latest_session = latest_session_record(db);
     if let Ok(Some(row)) = latest_checkpoint(db) {
-        let stale = latest_session
-            .as_ref()
-            .map(|s| s.created_at > row.created_at)
-            .unwrap_or(false);
-        if !stale {
-            if let Ok(h) = serde_json::from_value::<Checkpoint>(row.data.clone()) {
-                if !h.is_empty() {
-                    return Some((h, Source::Stored));
-                }
+        if let Ok(h) = serde_json::from_value::<Checkpoint>(row.data.clone()) {
+            if !h.is_empty() {
+                return Some((h, Source::Stored));
             }
         }
     }
     derive_checkpoint_from_session(db).map(|h| (h, Source::Derived))
 }
 
-/// Fetch the most-recent session row, for staleness comparisons.
-fn latest_session_record(db: &Axil) -> Option<Record> {
-    db.list(TABLE_SESSIONS)
-        .ok()?
-        .into_iter()
-        .max_by_key(|r| r.created_at)
+/// The line under a stored checkpoint: when it was written, and whether a
+/// session has edited files since.
+pub(crate) fn age_note(db: &Axil) -> Option<String> {
+    let row = latest_checkpoint(db).ok()??;
+    let edited_since = db.list(TABLE_SESSIONS).is_ok_and(|sessions| {
+        sessions
+            .iter()
+            .any(|s| last_edit(s).is_some_and(|at| at > row.created_at))
+    });
+    let written = row.created_at.format("%Y-%m-%d %H:%M UTC");
+    Some(if edited_since {
+        format!(
+            "- _Written {written}. Files have been edited since: check the current code \
+             before following it._\n"
+        )
+    } else {
+        format!("- _Written {written}._\n")
+    })
+}
+
+/// When the session a `_sessions` row describes last edited a file, as its
+/// hook recorded it. When the row itself was written says nothing about
+/// that: it is written at the session's close.
+fn last_edit(row: &Record) -> Option<DateTime<Utc>> {
+    let at = row.data.get("last_edit_at")?.as_str()?;
+    Some(DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Utc))
 }
 
 /// How `current_checkpoint` produced the returned [`Checkpoint`] — explicit
@@ -708,6 +729,23 @@ mod tests {
         assert_eq!(h.references[0].kind, REF_KIND_FILE);
     }
 
+    /// A hook's closing row names the files it saw edited, and has no summary
+    /// or status of its own.
+    #[test]
+    fn derive_uses_the_files_a_hook_recorded() {
+        let (db, _dir) = temp_db();
+        let files: Vec<String> = (0..12).map(|i| format!("src/f{i:02}.rs")).collect();
+        db.insert(TABLE_SESSIONS, json!({"session": "s", "files_changed": files}))
+            .unwrap();
+        let h = derive_checkpoint_from_session(&db).expect("derive should produce a checkpoint");
+        assert_eq!(h.references.len(), 10, "boot stays short");
+        assert_eq!(h.references[0].reference, "src/f00.rs");
+        assert_eq!(
+            h.state.as_deref(),
+            Some("last recorded work changed 12 file(s)")
+        );
+    }
+
     #[test]
     fn render_resume_block_includes_each_field() {
         let (db, _dir) = temp_db();
@@ -754,25 +792,15 @@ mod tests {
         assert_eq!(got.goal.as_deref(), Some("explicit goal"));
     }
 
-    /// Regression for the cross-session staleness bug Codex caught
-    /// (/octo:review on the commit): writing a checkpoint in
-    /// session A, then later starting session B without writing a
-    /// new checkpoint, must NOT replay A's checkpoint at boot — B is the
-    /// current scope and its derive-from-state should win.
+    /// Later sessions never take a stored checkpoint away: which work it
+    /// still applies to is the reader's call, not something the row order
+    /// or a session's start time can tell.
     #[test]
-    fn stored_checkpoint_for_old_session_is_stale_when_newer_session_exists() {
-        use std::thread::sleep;
-        use std::time::Duration;
-
+    fn a_stored_checkpoint_is_shown_however_many_sessions_followed() {
         let (db, _dir) = temp_db();
-        // Session A + an explicit checkpoint against it.
         let h = Checkpoint::from_value(json!({"goal": "session A goal"})).unwrap();
         snapshot(&db, &h).unwrap();
-        // Force a clock tick so the next session's created_at is
-        // strictly greater than the checkpoint's.
-        sleep(Duration::from_millis(1100));
-        // Session B starts after the checkpoint — agent hasn't written one
-        // yet for B.
+        std::thread::sleep(std::time::Duration::from_millis(20));
         db.insert(
             TABLE_SESSIONS,
             json!({"status": "ended", "summary": "session B summary"}),
@@ -780,18 +808,40 @@ mod tests {
         .unwrap();
 
         let (got, src) = current_checkpoint(&db).expect("must have current checkpoint");
-        assert_eq!(
-            src,
-            Source::Derived,
-            "session B is newer than session A's checkpoint — boot must derive from B, \
-             not replay A's stale checkpoint",
-        );
-        assert_eq!(
-            got.summary.as_deref(),
-            Some("session B summary"),
-            "derived checkpoint must reflect the newer session's summary, \
-             not the stale checkpoint's text",
-        );
+        assert_eq!(src, Source::Stored);
+        assert_eq!(got.goal.as_deref(), Some("session A goal"));
+    }
+
+    /// The block warns only about edits made after the checkpoint. A
+    /// session's row is written when it closes, so the writing session's
+    /// own row is newer than the checkpoint while its edits are not.
+    #[test]
+    fn the_resume_block_says_when_files_were_edited_since() {
+        use axil_core::Extension;
+        let (db, _dir) = temp_db();
+        let block = |db: &Axil| CheckpointExtension.boot_block(db).expect("a block");
+        let session_edited_at = |at: DateTime<Utc>| {
+            db.insert(
+                TABLE_SESSIONS,
+                json!({"session": "s", "files_changed": ["a.rs"], "last_edit_at": at.to_rfc3339()}),
+            )
+            .unwrap();
+        };
+
+        let before = Utc::now();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let h = Checkpoint::from_value(json!({"goal": "replay me"})).unwrap();
+        snapshot(&db, &h).unwrap();
+        assert!(block(&db).contains("_Written "), "{}", block(&db));
+        assert!(!block(&db).contains("edited since"), "{}", block(&db));
+
+        session_edited_at(before);
+        assert!(!block(&db).contains("edited since"), "{}", block(&db));
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        session_edited_at(Utc::now());
+        assert!(block(&db).contains("replay me"), "{}", block(&db));
+        assert!(block(&db).contains("edited since"), "{}", block(&db));
     }
 
     #[test]

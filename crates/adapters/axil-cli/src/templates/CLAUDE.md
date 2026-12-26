@@ -41,7 +41,7 @@ When you need code or docs context:
 
 Bypass Axil only for a user-named exact file/line, command output from the current turn, or a tiny local edit that needs no project context.
 
-The PreToolUse hook runs `axil boot` automatically on your first tool call, injecting recent decisions, errors, and session history into your context.
+The SessionStart hook runs `axil boot` automatically when the session starts, injecting recent decisions, errors, and session history into your context. It fires again after a compaction (and after `/clear`), so the boot and the latest checkpoint come back without you re-running anything; recall anything specific the compaction summary dropped.
 
 ```bash
 # For deeper context on a specific topic:
@@ -69,6 +69,11 @@ axil store decisions '{"summary":"<what>","reason":"<why>","files":["<affected>"
 axil store errors '{"error":"<what broke>","root_cause":"<why>","fix":"<how>"}'
 ```
 
+**When a stored error is fixed** (so `axil boot` stops listing it as open):
+```bash
+axil resolve <error-id> --by <id-of-the-record-that-fixed-it>
+```
+
 **After learning how the codebase works:**
 ```bash
 axil store context '{"type":"architecture","summary":"<what you learned>","files":["<key files>"]}'
@@ -92,6 +97,15 @@ with `axil recall "<q>" --type architecture`. The vocabulary is a recommendation
 not enforced (any string is accepted). `decisions`/`errors` don't need a `type` —
 their field shape already encodes their function.
 
+### Dated events and single facts
+
+When a record is about something that happened at a known time other than now
+(a release, a meeting, an incident), give it an `event_time` (a date or
+RFC 3339): `axil store context '{"summary":"Shipped v2.3 to customers","event_time":"2026-03-12"}'`.
+Time questions ("what happened in March") read `event_time` before the time the
+record was stored. Store one fact per record: a question about one fact finds a
+record that states it, and can miss a long note that mentions it among others.
+
 ### Rules
 
 1. **Store immediately, not in batches.** Don't wait until the end of a session to dump 6 records. Store each decision/error/summary right after it happens.
@@ -110,4 +124,14 @@ their field shape already encodes their function.
 | Gotchas and non-obvious behavior | Trivial one-line fixes |
 | Architecture: how modules connect | Info already in CLAUDE.md |
 | Build/test errors and their fixes | Temporary debug output |
-| Implementation plans for multi-step work | Raw code snippets |
+| Facts tied to a file or symbol (`--code-ref <path:line>`) | Raw code snippets |
+| Implementation plans for multi-step work | The user's preferences and feedback on how you work (auto-memory's job) |
+
+### Axil and Claude Code auto-memory
+
+Claude Code keeps its own auto-memory: notes indexed by a `MEMORY.md` that is loaded into every conversation. The two hold different things, so nothing is written twice:
+
+- **Axil owns the project:** architecture, gotchas, facts anchored to a file or symbol, errors with their root cause and fix, decisions with their reason, and the code graph (`axil code-search`, SCIP edges).
+- **Auto-memory owns the user:** how they like to work, their corrections of your behavior, standing preferences. Leave those notes there and don't mirror them into Axil; don't copy Axil records into auto-memory either.
+
+A correction about the code ("that module is deprecated", "this test is flaky because…") is project knowledge: store it in Axil.

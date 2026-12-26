@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use axil_core::code_symbols::{defined_in, DefinedIn};
 use axil_core::Axil;
 
 use crate::indexer::{TABLE_DEPS, TABLE_FILES, TABLE_MODULES, TABLE_PROJECT, TABLE_SYMBOLS};
@@ -205,6 +206,10 @@ pub const WHY_GRAPH_NEIGHBOR: &str = "graph neighbor of matched proxy";
 ///    and emit it as a neighbor hit (deduped against the input set and
 ///    capped at `limit`).
 ///
+/// A symbol that several files define, such as `main` or a helper that each
+/// test file has for itself, is passed over at both ends: its edges are those
+/// of all that go by the name.
+///
 /// No-op when the graph plugin is missing or no SCIP canonical ids exist.
 /// Proxy hits without a canonical id pass through (they would otherwise
 /// require a per-symbol lookup that is not yet wired).
@@ -252,7 +257,11 @@ pub fn graph_neighbors_for_proxies(
     'outer: for hit in direct {
         // ── 1. SCIP entity edges (canonical_id bridge) ─────
         if let Some(canonical) = &hit.canonical_id {
-            if let Some(entity_id) = canonical_to_entity.get(canonical).cloned() {
+            let entity_id = match canonical_to_entity.get(canonical) {
+                Some(id) if defined_in(db, id)? != DefinedIn::SeveralFiles => Some(id.clone()),
+                _ => None,
+            };
+            if let Some(entity_id) = entity_id {
                 for edge_kind in &entity_edge_kinds {
                     let edges =
                         match db.edges(&entity_id, Some(edge_kind), axil_core::Direction::Out) {
@@ -276,6 +285,9 @@ pub fn graph_neighbors_for_proxies(
                             Some(p) => p,
                             None => continue,
                         };
+                        if defined_in(db, &edge.to)? == DefinedIn::SeveralFiles {
+                            continue;
+                        }
                         let id_str = neighbor_proxy.id.to_string();
                         if !seen.insert(id_str.clone()) {
                             continue;
@@ -692,10 +704,12 @@ pub fn recall(db: &Axil, query: &str, top_k: usize) -> axil_core::Result<Vec<Rec
         }
 
         let mut sorted: Vec<RecallResult> = fused.into_values().collect();
+        // Equal scores by id: the map's iteration order differs per process.
         sorted.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.id.cmp(&b.id))
         });
         let filtered: Vec<RecallResult> = sorted
             .into_iter()
@@ -1675,6 +1689,16 @@ pub fn stats(
             }
         }
     });
+
+    // Source files the last index run left out for size, listed only when
+    // there are some.
+    if let Some(skipped) = project_records
+        .first()
+        .and_then(|r| r.data.get("skipped_large"))
+        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        result["index"]["skipped_large"] = skipped.clone();
+    }
 
     if let (Some(root), Some(cfg)) = (project_root, config) {
         let report = crate::freshness::check_freshness(db, root, cfg);

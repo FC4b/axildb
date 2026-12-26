@@ -223,6 +223,34 @@ fn detect_problems_finds_expired_records() {
     assert!(expired.unwrap().auto_fixable);
 }
 
+/// Whichever end is gone. Edges with both ends stay.
+#[test]
+fn an_edge_at_a_record_that_is_gone_is_found_and_removed() {
+    let (db, _dir) = temp_db_with_graph();
+    let a = db.insert("t", json!({"n": 1})).unwrap().id;
+    let b = db.insert("t", json!({"n": 2})).unwrap().id;
+    let graph = db.graph_index_ref().unwrap();
+    let gone = axil_core::RecordId::new();
+    let link = |from: &axil_core::RecordId, to: &axil_core::RecordId| {
+        graph
+            .relate(from.clone(), "knows", to.clone(), json!({}))
+            .unwrap()
+    };
+    let kept = link(&a, &b);
+    link(&a, &gone);
+    link(&gone, &b);
+
+    let orphans = |db: &Axil| {
+        let checks = db.doctor().unwrap().checks;
+        let check = checks.into_iter().find(|c| c.name == "orphaned_edges");
+        check.unwrap().detail
+    };
+    assert_eq!(orphans(&db), "2 orphaned edges found (of 3 total)");
+    assert_eq!(db.clean_orphaned_edges(), 2);
+    assert_eq!(orphans(&db), "1 edges, no orphans");
+    assert_eq!(graph.all_edge_ids().unwrap(), [(kept, a, b)]);
+}
+
 #[test]
 fn detect_problems_finds_orphaned_edges() {
     let (db, _dir) = temp_db_with_graph();
@@ -701,9 +729,40 @@ fn detect_problems_finds_missing_embedding() {
         .iter()
         .find(|p| p.detector == "missing_embeddings")
         .expect("missing_embeddings problem should be detected");
-    assert_eq!(missing.severity, Severity::Warning);
+    // The only memory record is unembedded: all of memory is invisible to
+    // meaning-based recall, which is an error, not a warning.
+    assert_eq!(missing.severity, Severity::Error);
     // An embedder is configured, so the problem is auto-fixable.
     assert!(missing.auto_fixable);
+}
+
+#[test]
+fn a_small_embedding_gap_is_a_warning() {
+    let (db, _dir) = temp_db_with_mock_vector();
+    for i in 0..20 {
+        db.insert(
+            "sessions",
+            json!({"summary": format!("session number {i}")}),
+        )
+        .unwrap();
+    }
+    torn_insert(
+        &db,
+        "sessions",
+        json!({"summary": "auth timeout in the connection pool"}),
+    );
+
+    let problems = db.detect_problems();
+    let missing = problems
+        .iter()
+        .find(|p| p.detector == "missing_embeddings")
+        .expect("missing_embeddings problem should be detected");
+    assert_eq!(missing.severity, Severity::Warning, "{}", missing.message);
+    assert!(
+        missing.message.starts_with("1 of 21 "),
+        "{}",
+        missing.message
+    );
 }
 
 #[test]
@@ -790,7 +849,13 @@ fn doctor_flags_missing_embedding() {
         .iter()
         .find(|c| c.name == "vector_index")
         .expect("vector_index check present");
-    assert_eq!(check.status, Severity::Warning);
+    // 1 of 1 memory records unembedded is past the error ratio.
+    assert_eq!(check.status, Severity::Error);
+    assert!(
+        check.detail.contains("1 of 1 record(s)"),
+        "{}",
+        check.detail
+    );
     assert_eq!(check.fix.as_deref(), Some("axil heal --reindex"));
 }
 
@@ -841,4 +906,206 @@ fn no_embedder_means_no_missing_embedding_flag() {
         .all(|p| p.detector != "missing_embeddings"));
     let (embeddings, _fts) = db.reembed_missing().unwrap();
     assert_eq!(embeddings, 0);
+}
+
+// ── internal tables whose writers embed their rows ─────────────────────
+
+/// A code proxy as the indexer writes it, minus the embed the indexer runs
+/// afterwards: the state a proxy written while the vector store was
+/// unavailable is left in.
+fn unembedded_proxy(db: &Axil, text: &str) -> axil_core::RecordId {
+    db.insert(
+        "_idx_code_proxies",
+        json!({"proxy_id": text, "kind": "symbol", "path": "src/lib.rs", "proxy_text": text}),
+    )
+    .unwrap()
+    .id
+}
+
+#[test]
+fn doctor_flags_code_proxies_without_a_vector_and_only_an_opt_in_restores_them() {
+    let (db, _dir) = temp_db_with_mock_vector();
+    for i in 0..20 {
+        db.insert(
+            "sessions",
+            json!({"summary": format!("session number {i}")}),
+        )
+        .unwrap();
+    }
+    let proxy = unembedded_proxy(&db, "fn retry_auth after a timeout");
+    // Tables no writer embeds, and rows with nothing to embed, are not gaps.
+    db.insert(
+        "_idx_symbols",
+        json!({"name": "retry_auth", "summary": "x"}),
+    )
+    .unwrap();
+    db.insert(
+        "_idx_code_proxies",
+        json!({"proxy_id": "empty", "proxy_text": ""}),
+    )
+    .unwrap();
+
+    let check = db
+        .doctor()
+        .unwrap()
+        .checks
+        .into_iter()
+        .find(|c| c.name == "vector_index")
+        .expect("vector_index check present");
+    // Every memory record has its vector. The proxy that should have one
+    // does not: a warning, since restoring it is a ranking call.
+    assert_eq!(check.status, Severity::Warning, "{}", check.detail);
+    assert!(
+        check
+            .detail
+            .contains("1 of 1 _idx_code_proxies row(s) missing an embedding"),
+        "{}",
+        check.detail
+    );
+    assert!(!check.detail.contains("record(s)"), "{}", check.detail);
+    assert!(
+        check.detail.contains("changes rankings"),
+        "the effect of backfilling must be stated: {}",
+        check.detail
+    );
+    assert_eq!(check.fix.as_deref(), Some("axil heal --embed-internal"));
+    let problems = db.detect_problems();
+    assert!(problems.iter().all(|p| p.detector != "missing_embeddings"));
+    let problem = problems
+        .iter()
+        .find(|p| p.detector == "missing_internal_embeddings")
+        .expect("missing_internal_embeddings problem should be detected");
+    assert_eq!(
+        problem.message,
+        "1 of 1 _idx_code_proxies row(s) have no vector embedding"
+    );
+    assert_eq!(problem.severity, Severity::Warning);
+    assert!(!problem.auto_fixable, "automatic heals must leave it alone");
+    assert!(
+        problem.recommendation.contains("changes rankings"),
+        "{}",
+        problem.recommendation
+    );
+
+    // The automatic repairs leave the proxy as it is.
+    assert_eq!(db.reembed_missing().unwrap().0, 0);
+    db.heal_all(&default_healing_config(), false).unwrap();
+    assert_eq!(db.get_vector(&proxy).unwrap(), None);
+
+    // The opt-in embeds it from its proxy_text, as the indexer does.
+    assert_eq!(db.reembed_missing_internal().unwrap(), (1, 0));
+    assert_eq!(
+        db.get_vector(&proxy).unwrap(),
+        Some(vec![1.0, 1.0, 0.0, 1.0])
+    );
+    assert!(db
+        .detect_problems()
+        .iter()
+        .all(|p| p.detector != "missing_internal_embeddings"));
+    assert_eq!(db.reembed_missing_internal().unwrap(), (0, 0));
+}
+
+#[test]
+fn an_incremental_index_leaves_an_unchanged_proxy_without_a_vector() {
+    use axil_indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.axil");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    let lib = "/// Retry an auth call after a timeout.\npub fn retry_auth() {}\n";
+    std::fs::write(project.join("src/lib.rs"), lib).unwrap();
+
+    // Indexed with no vector store: every proxy is stored without a vector.
+    ProjectIndexer::new(&Axil::open(&path).build().unwrap(), IndexConfig::default())
+        .index_full(&project)
+        .unwrap();
+
+    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let db = Axil::open(&path)
+        .with_vector_index(Box::new(vector))
+        .with_embedder(Box::new(FrontWindowEmbedder))
+        .build()
+        .unwrap();
+    let symbol_proxy = |db: &Axil| {
+        db.list(TABLE_CODE_PROXIES)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.data.get("symbol").and_then(|v| v.as_str()) == Some("retry_auth"))
+            .expect("a proxy for retry_auth")
+    };
+    let before = symbol_proxy(&db);
+    assert_eq!(db.get_vector(&before.id).unwrap(), None);
+
+    // A change below the symbol leaves its proxy text and lines as they were.
+    std::fs::write(
+        project.join("src/lib.rs"),
+        format!("{lib}\n/// Size the pool.\npub fn pool_size() -> usize {{ 32 }}\n"),
+    )
+    .unwrap();
+    ProjectIndexer::new(&db, IndexConfig::default())
+        .index_incremental(&project)
+        .unwrap();
+
+    let after = symbol_proxy(&db);
+    assert_eq!(after.id, before.id, "the dedup path kept the proxy row");
+    assert_eq!(
+        after.data["proxy_text"], before.data["proxy_text"],
+        "the proxy text did not change"
+    );
+    // Restoring code-index vectors changes code-search rankings, so a
+    // routine re-index must not add them; only the explicit opt-in does.
+    assert_eq!(db.get_vector(&after.id).unwrap(), None);
+    assert!(db.reembed_missing_internal().unwrap().0 > 0);
+    assert!(db.get_vector(&after.id).unwrap().is_some());
+}
+
+/// Embeds like [`FrontWindowEmbedder`], but refuses any text that mentions
+/// `unembeddable`, in a batch or alone.
+struct RefusingEmbedder;
+
+impl axil_core::TextEmbedder for RefusingEmbedder {
+    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+        if text.contains("unembeddable") {
+            return Err(axil_core::AxilError::plugin("refused"));
+        }
+        FrontWindowEmbedder.embed(text)
+    }
+}
+
+#[test]
+fn embed_internal_counts_the_rows_it_could_not_embed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.axil");
+    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let db = Axil::open(&path)
+        .with_vector_index(Box::new(vector))
+        .with_embedder(Box::new(RefusingEmbedder))
+        .build()
+        .unwrap();
+    let good = unembedded_proxy(&db, "fn retry_auth after a timeout");
+    let bad = unembedded_proxy(&db, "fn unembeddable");
+    let other = unembedded_proxy(&db, "fn pool_size");
+
+    // All three share a batch, which fails; the retry row by row embeds
+    // the two that can be and counts the one that cannot.
+    assert_eq!(db.reembed_missing_internal().unwrap(), (2, 1));
+    assert!(db.get_vector(&good).unwrap().is_some());
+    assert!(db.get_vector(&other).unwrap().is_some());
+    assert_eq!(db.get_vector(&bad).unwrap(), None);
+    let problem = db
+        .detect_problems()
+        .into_iter()
+        .find(|p| p.detector == "missing_internal_embeddings")
+        .expect("the row left without a vector is still reported");
+    assert!(
+        problem.message.starts_with("1 of 3 _idx_code_proxies"),
+        "{}",
+        problem.message
+    );
 }

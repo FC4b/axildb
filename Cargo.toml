@@ -8,7 +8,7 @@ edition = "2021"
 publish = false
 
 [workspace]
-# Phase 17 layout — crates are grouped by extensibility tier.
+# Crates are grouped by extensibility tier.
 # See docs/src/extending/overview.md for the three-tier taxonomy.
 members = [
     "crates/axil-core",
@@ -28,6 +28,7 @@ members = [
     "crates/extensions/axil-cache",
     "crates/extensions/axil-workspace",
     "crates/extensions/axil-sync",
+    "crates/extensions/axil-decide",
     # Shared wire protocol (public contract for the closed Atlas server)
     "crates/proto/axil-atlas-proto",
     # Tier 3 — Adapters (interface to the outside world)
@@ -43,8 +44,10 @@ members = [
 # `exclude`d from the default workspace — not gitignored — so `cargo check
 # --workspace` stays fast and a clean checkout builds without them; run one on
 # demand with `cargo run --release --manifest-path benchmarks/<name>/Cargo.toml`.
-# CI gates them via explicit --manifest-path jobs (scripts/sqlite-compare-gate.sh,
-# scripts/bench-check.sh), never by adding them to the workspace.
+# CI builds them via --manifest-path, never by adding them to the workspace: the
+# nightly `harness-build` job (.github/workflows/nightly-bench.yml) checks every
+# `benchmarks/` entry below, and scripts/sqlite-compare-gate.sh runs
+# sqlite-compare on every PR.
 exclude = [
     # WASM guest component (built with cargo-component for wasm32-wasip2, not a
     # native workspace member) — a test fixture for the axil-runtime host.
@@ -54,6 +57,7 @@ exclude = [
     "benchmarks/criterion-suite",
     "benchmarks/vector-latency",
     "benchmarks/sqlite-compare",
+    "benchmarks/typed-decisions/heuristic",
 ]
 resolver = "2"
 
@@ -107,17 +111,18 @@ repository = "https://github.com/FC4b/axildb"
 # fields, but each carries its own explicit `version` (independent versioning).
 # release-plz rewrites the version pins below as crates drift, so a released
 # crate's dependents pick up the new requirement automatically.
-axil-core = { path = "crates/axil-core", version = "2.3.0" }
+axil-core = { path = "crates/axil-core", version = "3.0.0" }
 axil-bundle = { path = "crates/axil-bundle", version = "2.1.4" }
-axil-vector = { path = "crates/engines/axil-vector", version = "2.3.0" }
+axil-vector = { path = "crates/engines/axil-vector", version = "3.0.0" }
 axil-graph = { path = "crates/engines/axil-graph", version = "2.1.4" }
 axil-fts = { path = "crates/engines/axil-fts", version = "2.1.4" }
 axil-timeseries = { path = "crates/engines/axil-timeseries", version = "2.1.4" }
 axil-memory = { path = "crates/extensions/axil-memory", version = "2.2.0" }
-axil-indexer = { path = "crates/extensions/axil-indexer", version = "2.2.2" }
-axil-scip = { path = "crates/extensions/axil-scip", version = "2.1.4" }
+axil-indexer = { path = "crates/extensions/axil-indexer", version = "3.0.0" }
+axil-scip = { path = "crates/extensions/axil-scip", version = "3.0.0" }
 axil-docs = { path = "crates/extensions/axil-docs", version = "2.1.4" }
 axil-checkpoint = { path = "crates/extensions/axil-checkpoint", version = "2.1.4" }
+axil-decide = { path = "crates/extensions/axil-decide", version = "0.1.0" }
 axil-cache = { path = "crates/extensions/axil-cache", version = "2.1.4" }
 axil-workspace = { path = "crates/extensions/axil-workspace", version = "2.1.4" }
 axil-sync = { path = "crates/extensions/axil-sync", version = "2.1.4" }

@@ -22,6 +22,39 @@ axil mcp
 The process reads newline-delimited JSON-RPC requests from stdin and writes
 responses to stdout.
 
+## Tool profiles
+
+Every tool definition in `tools/list` goes to the model, and a client that does
+not cache tool definitions pays for all of them on every request. So the server
+starts with the **core** profile, the tools an agent uses in a normal session:
+resume, recall, find code, and write knowledge back. The **full** profile serves
+every tool.
+
+**Core profile (default):** `boot`, `recall`, `search`, `get`, `code_search`, `store`, `remember_decision`, `remember_error`, `resolve_error`, `checkpoint`.
+
+Serve the full set with the flag or the environment variable:
+
+```bash
+axil --db ./.axil/memory.axil mcp --tools full
+AXIL_MCP_TOOLS=full axil mcp
+```
+
+Under the core profile, a call to any other built-in tool returns a tool error
+that names the flag. Tools that an installed WASM plugin adds are served under
+both profiles. The `initialize` instructions name only the tools the profile
+serves.
+
+`axil mcp install <target> --tools full` writes the flag into the agent's
+config entry. `axil install` and `axil sync` rewrite the entry without it; to
+keep the full set across them, export `AXIL_MCP_TOOLS=full` in the environment
+the agent starts from.
+
+On a fresh database, the core profile's `tools/list` response is about 1,486
+tokens against about 4,077 for the full set (and 4,178 before profiles), each
+estimated as bytes/4 of the response
+(`benchmarks/results/mcp-tools-tokens-2026-10-04.json`, measured with
+`scripts/mcp-tools-tokens.py`).
+
 ## Configuration
 
 For Claude Code, the one-liner registers the server in a single step (note the
@@ -33,7 +66,8 @@ claude mcp add axil -- axil --db ./.axil/memory.axil mcp
 ```
 
 For any other MCP client, add the equivalent block to its configuration. Keep
-the `--db` value and the literal `mcp` subcommand as the last argument:
+the global `--db` flag before the `mcp` subcommand; `mcp`'s own flags, such as
+`--tools full`, go after it:
 
 ```json
 {
@@ -45,6 +79,9 @@ the `--db` value and the literal `mcp` subcommand as the last argument:
   }
 }
 ```
+
+To serve every tool, append `"--tools", "full"` to `args`, or give the entry
+`"env": {"AXIL_MCP_TOOLS": "full"}`.
 
 ## Smoke test (no client required)
 
@@ -68,9 +105,10 @@ You get three response lines. The first confirms the handshake — look for
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"axil-mcp","version":"…"},"instructions":"…"}}
 ```
 
-The second lists every registered tool (`recall`, `store`, `boot`, …). The
-third is the `recall` result, wrapped as MCP tool-call content — its `text`
-field is a JSON array of hits (`[]` against a fresh, empty database):
+The second lists the tools the server's profile serves (`recall`, `store`,
+`boot`, …). The third is the `recall` result, wrapped as MCP tool-call
+content — its `text` field is a JSON array of hits (`[]` against a fresh, empty
+database):
 
 ```json
 {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"[]"}]}}
@@ -84,8 +122,9 @@ server is reading real memory. If the handshake frame is missing or
 
 The assembled surface is the built-in tools plus the tools of every enabled
 **Extension** (`deps`, `checkpoint`, and `cache` ship by default). The groups below describe
-the full default surface; a trimmed build that disables an Extension drops that
-Extension's tools.
+the full surface (`--tools full`); the core profile serves the subset named under
+[Tool profiles](#tool-profiles). A trimmed build that disables an Extension drops
+that Extension's tools.
 
 A Rust drift test (`crates/adapters/axil-mcp/src/lib.rs`) asserts this document
 stays in sync with the assembled runtime set — adding or removing a tool without
@@ -95,18 +134,19 @@ updating this table fails the build.
 
 | Tool | Params | When to use |
 |------|--------|-------------|
-| `boot` | `budget?` int, `topic?` string, `scope?` string[] | **First call of a session.** Returns a stable `BootContext` (schema v1): current scope, constraints, recent decisions, active failures, open threads, preferences, confidence notes. Token-budget aware — lower-priority sections drop when over budget. |
+| `boot` | `budget?` int, `topic?` string, `scope?` string[] | **First call of a session.** Returns a stable `BootContext` (`schema_version` `"2"`): current scope, constraints, recent decisions, active failures (open errors), open threads, preferences, confidence notes. Rows are one-line strings, `id · age · status · summary`; `get` expands one. The budget (default 1,000 tokens, estimated as bytes/4) fills rows in strict priority order (scope, constraints, active failures, recent decisions, then the rest): the first row that misses is clipped and ends the fill, so nothing shows while a higher-priority row is cut. Cut rows are counted in `omitted_items` and `omitted_by_section`; lower-priority sections with no row left drop (`dropped_sections`). A `degraded` list appears when an Engine found on disk could not be attached. |
 | `inspect` | (none) | Read-only overview of what kinds of memory this brain holds and whether it is healthy. Returns a per-record-type census (e.g. `decisions`, `errors`, `sessions`; all internal bookkeeping tables collapse into one `_internal` bucket) plus a light health verdict (`ok`/`warning`/`error`) drawn from the same checks as `axil doctor`. Performs zero writes — the MCP-only equivalent of glancing at `axil tables` + `axil doctor`. |
 
 ### Intent-native writes — store cognition, not rows
 
 Prefer these over raw `store` when the thing you are recording *is* a decision,
-an error, or a preference: they auto-embed, auto-supersede, and dedupe.
+an error, or a preference: they auto-embed, supersede near-duplicates, and dedupe.
 
 | Tool | Params | When to use |
 |------|--------|-------------|
-| `remember_decision` | `summary` string (req), `reason?`, `files?` string[], `agent_id?`, `external_id?`, `force_new?` bool | After choosing approach A over B. Auto-embeds, auto-supersedes prior decisions, and dedupes by `(agent_id, external_id)` or a 5-minute content hash. |
+| `remember_decision` | `summary` string (req), `reason?`, `files?` string[], `agent_id?`, `external_id?`, `force_new?` bool | After choosing approach A over B. Auto-embeds, supersedes near-duplicate prior decisions (similarity ≥ 0.92), and dedupes by `(agent_id, external_id)` or a 5-minute content hash. |
 | `remember_error` | `error` string (req), `root_cause?`, `fix?`, `files?` string[], `agent_id?`, `external_id?`, `force_new?` bool | After hitting a bug or gotcha. Same idempotency rules as `remember_decision`. |
+| `resolve_error` | `error_id` string (req), `by?` record id, `note?` string, `reopen?` bool | Once a recorded error is fixed. Sets `resolved: true` so open-error views (the boot "Resume Here" block) stop listing it; `by` links the fixing record with a `resolves` edge. The error stays recallable. `reopen` undoes it. |
 | `set_preference` | `key` string (req), `value` any (req) | Record a user preference. Overwrites by key; the previous value is kept on the new record as `_previous_value` for a lightweight audit trail. |
 | `close_session` | `id` string (req), `summary?` string | Mark a session closed with an optional summary. Idempotent by `id`. |
 
@@ -121,7 +161,7 @@ an error, or a preference: they auto-embed, auto-supersede, and dedupe.
 
 | Tool | Params | When to use |
 |------|--------|-------------|
-| `recall` | `query` string (req), `top_k?` int (default 5), `table?`, `type?`, `across?` string[], `strict_consent?` bool | Semantic + graph + time-based recall. Ranks by vector similarity blended with recency. `across` fans out to sibling workspace DBs with per-sibling read consent and provenance tags. |
+| `recall` | `query` string (req), `top_k?` int (default 5), `table?`, `type?`, `across?` string[], `strict_consent?` bool | Semantic + graph + time-based recall. Ranks by vector similarity blended with recency. `across` fans out to sibling workspace DBs with per-sibling read consent and provenance tags. If the vector engine could not be attached, a second text block says so. |
 | `store` | `table` string (req), `data` object (req), `embed_fields?` string[] | Insert an arbitrary record, optionally auto-embedding named fields. Use the intent-native writes above when the record is a decision/error/preference. |
 | `search` | `query` string (req), `limit?` int (default 10) | Full-text search across all indexed fields. Use when you want lexical matches, not semantic similarity. |
 | `query_history` | `after?` ISO-8601, `before?` ISO-8601, `table?`, `limit?` int (default 50) | Time-based query of past records by date range and table. |

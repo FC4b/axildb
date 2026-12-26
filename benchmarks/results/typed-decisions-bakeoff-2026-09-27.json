@@ -1,0 +1,904 @@
+{
+  "benchmark": "typed-decisions-bakeoff",
+  "phase": "29 increment 1: U1 supersession + U2 error-resolved",
+  "date": "2026-09-27",
+  "machine": "arm64 macOS-26.6-arm64-arm-64bit",
+  "sets": {
+    "U1": "u1_lme.jsonl (209, LongMemEval oracle, MIT) + u1_repo.jsonl (40, dogfood)",
+    "U2": "u2_repo.jsonl (31, dogfood) + u2_github.jsonl (170, GitHub issue -> PR links)",
+    "labels": "LongMemEval pairs mechanical; repo pairs authored by Claude and blind-validated by Codex gpt-6-sol + GLM glm-5.3-flash (validation/2026-09-27-labels.json)",
+    "split": "40% train (threshold + Platt fit) / 60% test, sha256(id) based"
+  },
+  "metric_notes": {
+    "at_threshold_test": "highest-recall threshold with TRAIN FPR <= 0.05, applied to test",
+    "U1_score": "P(contradiction | old, new) for NLI; noul for Laya",
+    "U2_score": "P(entailment | later, 'This problem has been fixed: {}') for NLI; noul for Laya",
+    "caveat": "U2 is small: directional only. Latency is Python-side, batch 1, model loaded."
+  },
+  "arms": {
+    "nli-deberta-v3-xsmall": {
+      "family": "nli-cross-encoder",
+      "runtime": "onnxruntime 1.30.0 CPU, 4 threads",
+      "size_mb": 284.2,
+      "load_ms": 1493.3,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.7450822962665596,
+        "auroc_all": 0.7271769662921348,
+        "threshold_from_train": 0.8495686735206276,
+        "at_threshold_test": {
+          "tpr": 0.39622641509433965,
+          "fpr": 0.0851063829787234,
+          "precision": 0.7241379310344828
+        },
+        "at_argmax_test": {
+          "tpr": 0.5283018867924528,
+          "fpr": 0.0851063829787234,
+          "precision": 0.7777777777777778
+        },
+        "ece_test_raw": 0.2086161563406798,
+        "ece_test_platt": 0.10020921333508113,
+        "latency_ms_p50": 30.63,
+        "latency_ms_p95": 46.04,
+        "accuracy_by_kind_test": {
+          "both_hold": "40/42",
+          "contradiction": "3/4",
+          "negation_other_subject": "2/3",
+          "refinement": "3/4",
+          "restatement": "1/2",
+          "reversal": "3/3",
+          "same_topic": "40/43",
+          "update": "15/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.819047619047619,
+          "longmemeval_oracle": 0.7085526315789473
+        }
+      },
+      "U1+sym": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.7460859092733841,
+        "auroc_all": 0.7155898876404494,
+        "threshold_from_train": 0.9485307117141354,
+        "at_threshold_test": {
+          "tpr": 0.3584905660377358,
+          "fpr": 0.09574468085106383,
+          "precision": 0.6785714285714286
+        },
+        "at_argmax_test": {
+          "tpr": 0.5283018867924528,
+          "fpr": 0.0851063829787234,
+          "precision": 0.7777777777777778
+        },
+        "ece_test_raw": 0.19779046052335325,
+        "ece_test_platt": 0.11819345932220264,
+        "latency_ms_p50": 63.3,
+        "latency_ms_p95": 95.62,
+        "accuracy_by_kind_test": {
+          "both_hold": "40/42",
+          "contradiction": "4/4",
+          "negation_other_subject": "2/3",
+          "refinement": "3/4",
+          "restatement": "1/2",
+          "reversal": "3/3",
+          "same_topic": "39/43",
+          "update": "12/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.8238095238095238,
+          "longmemeval_oracle": 0.7200657894736842
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.6179337231968811,
+        "auroc_all": 0.5665334665334665,
+        "threshold_from_train": 0.0984182031845915,
+        "at_threshold_test": {
+          "tpr": 0.14814814814814814,
+          "fpr": 0.03508771929824561,
+          "precision": 0.8
+        },
+        "at_argmax_test": {
+          "tpr": 0.07407407407407407,
+          "fpr": 0.03508771929824561,
+          "precision": 0.6666666666666666
+        },
+        "ece_test_raw": 0.4503723135194261,
+        "ece_test_platt": 0.13206332185964048,
+        "latency_ms_p50": 11.41,
+        "latency_ms_p95": 18.0,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "5/6",
+          "fixed": "8/53",
+          "fixed_implicit": "0/1",
+          "lexical_trap": "1/1",
+          "mentioned_not_fix": "5/5",
+          "merged_not_shipped": "1/1",
+          "other_fix": "35/36",
+          "other_fix_same_area": "1/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "5/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.44,
+          "github": 0.6144159791576205
+        }
+      }
+    },
+    "nli-deberta-v3-xsmall-qint8": {
+      "family": "nli-cross-encoder",
+      "runtime": "onnxruntime 1.30.0 CPU, 4 threads",
+      "size_mb": 87.4,
+      "load_ms": 1248.1,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.7438779606583701,
+        "auroc_all": 0.7288623595505618,
+        "threshold_from_train": 0.9466414794366604,
+        "at_threshold_test": {
+          "tpr": 0.32075471698113206,
+          "fpr": 0.07446808510638298,
+          "precision": 0.7083333333333334
+        },
+        "at_argmax_test": {
+          "tpr": 0.5094339622641509,
+          "fpr": 0.09574468085106383,
+          "precision": 0.75
+        },
+        "ece_test_raw": 0.2094456244656804,
+        "ece_test_platt": 0.09137548567071596,
+        "latency_ms_p50": 19.32,
+        "latency_ms_p95": 28.3,
+        "accuracy_by_kind_test": {
+          "both_hold": "41/42",
+          "contradiction": "4/4",
+          "negation_other_subject": "2/3",
+          "refinement": "3/4",
+          "restatement": "1/2",
+          "reversal": "2/3",
+          "same_topic": "40/43",
+          "update": "11/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.7904761904761904,
+          "longmemeval_oracle": 0.7141447368421052
+        }
+      },
+      "U1+sym": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.7412685668406263,
+        "auroc_all": 0.7151685393258427,
+        "threshold_from_train": 0.9578431720558958,
+        "at_threshold_test": {
+          "tpr": 0.3584905660377358,
+          "fpr": 0.09574468085106383,
+          "precision": 0.6785714285714286
+        },
+        "at_argmax_test": {
+          "tpr": 0.5094339622641509,
+          "fpr": 0.09574468085106383,
+          "precision": 0.75
+        },
+        "ece_test_raw": 0.20043538614774392,
+        "ece_test_platt": 0.09145558042420755,
+        "latency_ms_p50": 36.11,
+        "latency_ms_p95": 53.9,
+        "accuracy_by_kind_test": {
+          "both_hold": "40/42",
+          "contradiction": "4/4",
+          "negation_other_subject": "2/3",
+          "refinement": "3/4",
+          "restatement": "1/2",
+          "reversal": "3/3",
+          "same_topic": "39/43",
+          "update": "12/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.7904761904761904,
+          "longmemeval_oracle": 0.7164473684210526
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.615009746588694,
+        "auroc_all": 0.570929070929071,
+        "threshold_from_train": 0.10834577873789447,
+        "at_threshold_test": {
+          "tpr": 0.12962962962962962,
+          "fpr": 0.03508771929824561,
+          "precision": 0.7777777777777778
+        },
+        "at_argmax_test": {
+          "tpr": 0.07407407407407407,
+          "fpr": 0.03508771929824561,
+          "precision": 0.6666666666666666
+        },
+        "ece_test_raw": 0.4487316512708913,
+        "ece_test_platt": 0.1386727400081121,
+        "latency_ms_p50": 9.08,
+        "latency_ms_p95": 12.35,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "5/6",
+          "fixed": "7/53",
+          "fixed_implicit": "0/1",
+          "lexical_trap": "1/1",
+          "mentioned_not_fix": "5/5",
+          "merged_not_shipped": "1/1",
+          "other_fix": "35/36",
+          "other_fix_same_area": "1/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "5/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.46,
+          "github": 0.6109422492401215
+        }
+      }
+    },
+    "ettinx-nli-xs": {
+      "family": "nli-cross-encoder",
+      "runtime": "onnxruntime 1.30.0 CPU, 4 threads",
+      "size_mb": 128.4,
+      "load_ms": 924.0,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.7039341629867523,
+        "auroc_all": 0.7010533707865169,
+        "threshold_from_train": 0.8428348183498677,
+        "at_threshold_test": {
+          "tpr": 0.2830188679245283,
+          "fpr": 0.0851063829787234,
+          "precision": 0.6521739130434783
+        },
+        "at_argmax_test": {
+          "tpr": 0.39622641509433965,
+          "fpr": 0.1702127659574468,
+          "precision": 0.5675675675675675
+        },
+        "ece_test_raw": 0.2418093886895967,
+        "ece_test_platt": 0.07351657071577332,
+        "latency_ms_p50": 15.43,
+        "latency_ms_p95": 23.38,
+        "accuracy_by_kind_test": {
+          "both_hold": "40/42",
+          "contradiction": "2/4",
+          "negation_other_subject": "2/3",
+          "refinement": "2/4",
+          "restatement": "1/2",
+          "reversal": "3/3",
+          "same_topic": "41/43",
+          "update": "10/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.6666666666666666,
+          "longmemeval_oracle": 0.6950657894736842
+        }
+      },
+      "U1+sym": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.7085507828181453,
+        "auroc_all": 0.6889747191011236,
+        "threshold_from_train": 0.9834167101221182,
+        "at_threshold_test": {
+          "tpr": 0.22641509433962265,
+          "fpr": 0.02127659574468085,
+          "precision": 0.8571428571428571
+        },
+        "at_argmax_test": {
+          "tpr": 0.39622641509433965,
+          "fpr": 0.1702127659574468,
+          "precision": 0.5675675675675675
+        },
+        "ece_test_raw": 0.23356329998807235,
+        "ece_test_platt": 0.05452807319909534,
+        "latency_ms_p50": 30.84,
+        "latency_ms_p95": 45.92,
+        "accuracy_by_kind_test": {
+          "both_hold": "42/42",
+          "contradiction": "3/4",
+          "negation_other_subject": "2/3",
+          "refinement": "4/4",
+          "restatement": "2/2",
+          "reversal": "2/3",
+          "same_topic": "42/43",
+          "update": "7/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.6761904761904762,
+          "longmemeval_oracle": 0.7148026315789474
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.5948667966211826,
+        "auroc_all": 0.5288711288711289,
+        "threshold_from_train": 0.2651774233987526,
+        "at_threshold_test": {
+          "tpr": 0.12962962962962962,
+          "fpr": 0.03508771929824561,
+          "precision": 0.7777777777777778
+        },
+        "at_argmax_test": {
+          "tpr": 0.09259259259259259,
+          "fpr": 0.017543859649122806,
+          "precision": 0.8333333333333334
+        },
+        "ece_test_raw": 0.42143808511824715,
+        "ece_test_platt": 0.1407389632106891,
+        "latency_ms_p50": 6.39,
+        "latency_ms_p95": 9.88,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "6/6",
+          "fixed": "7/53",
+          "fixed_implicit": "0/1",
+          "lexical_trap": "1/1",
+          "mentioned_not_fix": "4/5",
+          "merged_not_shipped": "1/1",
+          "other_fix": "35/36",
+          "other_fix_same_area": "1/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "5/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.52,
+          "github": 0.5866261398176292
+        }
+      }
+    },
+    "ettinx-nli-xs-int8": {
+      "family": "nli-cross-encoder",
+      "runtime": "onnxruntime 1.30.0 CPU, 4 threads",
+      "size_mb": 32.4,
+      "load_ms": 934.1,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.6682055399437977,
+        "auroc_all": 0.6436095505617978,
+        "threshold_from_train": 0.8731803677657802,
+        "at_threshold_test": {
+          "tpr": 0.24528301886792453,
+          "fpr": 0.06382978723404255,
+          "precision": 0.6842105263157895
+        },
+        "at_argmax_test": {
+          "tpr": 0.39622641509433965,
+          "fpr": 0.1595744680851064,
+          "precision": 0.5833333333333334
+        },
+        "ece_test_raw": 0.2585767647408912,
+        "ece_test_platt": 0.05510982386693,
+        "latency_ms_p50": 9.8,
+        "latency_ms_p95": 16.25,
+        "accuracy_by_kind_test": {
+          "both_hold": "39/42",
+          "contradiction": "4/4",
+          "negation_other_subject": "2/3",
+          "refinement": "4/4",
+          "restatement": "1/2",
+          "reversal": "2/3",
+          "same_topic": "42/43",
+          "update": "7/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.7761904761904762,
+          "longmemeval_oracle": 0.6296052631578948
+        }
+      },
+      "U1+sym": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.637294259333601,
+        "auroc_all": 0.6071629213483146,
+        "threshold_from_train": 0.9735657889304314,
+        "at_threshold_test": {
+          "tpr": 0.22641509433962265,
+          "fpr": 0.0425531914893617,
+          "precision": 0.75
+        },
+        "at_argmax_test": {
+          "tpr": 0.39622641509433965,
+          "fpr": 0.1595744680851064,
+          "precision": 0.5833333333333334
+        },
+        "ece_test_raw": 0.2721362680906935,
+        "ece_test_platt": 0.027490503097853926,
+        "latency_ms_p50": 19.56,
+        "latency_ms_p95": 30.48,
+        "accuracy_by_kind_test": {
+          "both_hold": "40/42",
+          "contradiction": "4/4",
+          "negation_other_subject": "2/3",
+          "refinement": "4/4",
+          "restatement": "2/2",
+          "reversal": "2/3",
+          "same_topic": "42/43",
+          "update": "6/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.7047619047619048,
+          "longmemeval_oracle": 0.5993421052631579
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.5321637426900585,
+        "auroc_all": 0.5050949050949051,
+        "threshold_from_train": 0.9588522762277283,
+        "at_threshold_test": {
+          "tpr": 0.037037037037037035,
+          "fpr": 0.0,
+          "precision": 1.0
+        },
+        "at_argmax_test": {
+          "tpr": 0.12962962962962962,
+          "fpr": 0.10526315789473684,
+          "precision": 0.5384615384615384
+        },
+        "ece_test_raw": 0.39114020323435855,
+        "ece_test_platt": 0.1377299821184566,
+        "latency_ms_p50": 4.22,
+        "latency_ms_p95": 6.72,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "6/6",
+          "fixed": "2/53",
+          "fixed_implicit": "0/1",
+          "lexical_trap": "1/1",
+          "mentioned_not_fix": "5/5",
+          "merged_not_shipped": "1/1",
+          "other_fix": "36/36",
+          "other_fix_same_area": "1/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "5/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.5,
+          "github": 0.5193226226660878
+        }
+      }
+    },
+    "convaiinnovations/laya": {
+      "family": "jev-style (laya 0.3.20)",
+      "runtime": "torch CPU, 4 threads",
+      "load_ms": 5355.4,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.6764351665997591,
+        "auroc_all": 0.6587078651685393,
+        "threshold_from_train": 0.3388,
+        "at_threshold_test": {
+          "tpr": 0.2641509433962264,
+          "fpr": 0.031914893617021274,
+          "precision": 0.8235294117647058
+        },
+        "at_argmax_test": {
+          "tpr": 0.24528301886792453,
+          "fpr": 0.031914893617021274,
+          "precision": 0.8125
+        },
+        "ece_test_raw": 0.1733312925170068,
+        "ece_test_platt": 0.05501462084712494,
+        "latency_ms_p50": 250.6,
+        "latency_ms_p95": 320.14,
+        "accuracy_by_kind_test": {
+          "both_hold": "40/42",
+          "contradiction": "2/4",
+          "negation_other_subject": "3/3",
+          "refinement": "4/4",
+          "restatement": "2/2",
+          "reversal": "2/3",
+          "same_topic": "42/43",
+          "update": "10/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.9428571428571428,
+          "longmemeval_oracle": 0.5753289473684211
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.6910331384015594,
+        "auroc_all": 0.7132867132867133,
+        "threshold_from_train": 0.6582,
+        "at_threshold_test": {
+          "tpr": 0.16666666666666666,
+          "fpr": 0.07017543859649122,
+          "precision": 0.6923076923076923
+        },
+        "at_argmax_test": {
+          "tpr": 0.3148148148148148,
+          "fpr": 0.14035087719298245,
+          "precision": 0.68
+        },
+        "ece_test_raw": 0.20361891891891887,
+        "ece_test_platt": 0.1420243329555518,
+        "latency_ms_p50": 141.43,
+        "latency_ms_p95": 196.91,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "5/6",
+          "fixed": "8/53",
+          "fixed_implicit": "1/1",
+          "lexical_trap": "0/1",
+          "mentioned_not_fix": "5/5",
+          "merged_not_shipped": "1/1",
+          "other_fix": "34/36",
+          "other_fix_same_area": "1/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "5/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.86,
+          "github": 0.683022145028224
+        }
+      },
+      "questions": {
+        "U1": "Does the NEW statement replace, update, or contradict the OLD statement, so that the OLD statement is no longer current?",
+        "U2": "Does the LATER note show that the ERROR has actually been fixed?"
+      }
+    },
+    "convaiinnovations/laya/multilingual": {
+      "family": "jev-style (laya 0.3.20)",
+      "runtime": "torch CPU, 4 threads",
+      "load_ms": 5601.3,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.6055800883179446,
+        "auroc_all": 0.5927668539325842,
+        "threshold_from_train": 0.8785,
+        "at_threshold_test": {
+          "tpr": 0.11320754716981132,
+          "fpr": 0.05319148936170213,
+          "precision": 0.5454545454545454
+        },
+        "at_argmax_test": {
+          "tpr": 0.22641509433962265,
+          "fpr": 0.1276595744680851,
+          "precision": 0.5
+        },
+        "ece_test_raw": 0.24260816326530613,
+        "ece_test_platt": 0.06332218172878053,
+        "latency_ms_p50": 92.85,
+        "latency_ms_p95": 127.6,
+        "accuracy_by_kind_test": {
+          "both_hold": "42/42",
+          "contradiction": "4/4",
+          "negation_other_subject": "2/3",
+          "refinement": "4/4",
+          "restatement": "1/2",
+          "reversal": "1/3",
+          "same_topic": "40/43",
+          "update": "1/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.6,
+          "longmemeval_oracle": 0.5756578947368421
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.6166341780376868,
+        "auroc_all": 0.611988011988012,
+        "threshold_from_train": 0.9873,
+        "at_threshold_test": {
+          "tpr": 0.037037037037037035,
+          "fpr": 0.017543859649122806,
+          "precision": 0.6666666666666666
+        },
+        "at_argmax_test": {
+          "tpr": 0.7037037037037037,
+          "fpr": 0.5263157894736842,
+          "precision": 0.5588235294117647
+        },
+        "ece_test_raw": 0.23809189189189192,
+        "ece_test_platt": 0.1336185522438472,
+        "latency_ms_p50": 59.15,
+        "latency_ms_p95": 79.0,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "6/6",
+          "fixed": "2/53",
+          "fixed_implicit": "0/1",
+          "lexical_trap": "1/1",
+          "mentioned_not_fix": "5/5",
+          "merged_not_shipped": "1/1",
+          "other_fix": "35/36",
+          "other_fix_same_area": "1/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "5/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.74,
+          "github": 0.6022579244463743
+        }
+      },
+      "questions": {
+        "U1": "Does the NEW statement replace, update, or contradict the OLD statement, so that the OLD statement is no longer current?",
+        "U2": "Does the LATER note show that the ERROR has actually been fixed?"
+      }
+    },
+    "convaiinnovations/laya/typed-decisions": {
+      "family": "jev-style (laya 0.3.20)",
+      "runtime": "torch CPU, 4 threads",
+      "load_ms": 4035.8,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.6897832195905259,
+        "auroc_all": 0.6741221910112359,
+        "threshold_from_train": 0.2612,
+        "at_threshold_test": {
+          "tpr": 0.32075471698113206,
+          "fpr": 0.0851063829787234,
+          "precision": 0.68
+        },
+        "at_argmax_test": {
+          "tpr": 0.1509433962264151,
+          "fpr": 0.0,
+          "precision": 1.0
+        },
+        "ece_test_raw": 0.1447,
+        "ece_test_platt": 0.053350274120321665,
+        "latency_ms_p50": 239.84,
+        "latency_ms_p95": 314.04,
+        "accuracy_by_kind_test": {
+          "both_hold": "38/42",
+          "contradiction": "3/4",
+          "negation_other_subject": "3/3",
+          "refinement": "3/4",
+          "restatement": "1/2",
+          "reversal": "2/3",
+          "same_topic": "41/43",
+          "update": "12/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.9333333333333333,
+          "longmemeval_oracle": 0.6129934210526315
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.7002923976608187,
+        "auroc_all": 0.7038461538461539,
+        "threshold_from_train": 0.5399,
+        "at_threshold_test": {
+          "tpr": 0.12962962962962962,
+          "fpr": 0.05263157894736842,
+          "precision": 0.7
+        },
+        "at_argmax_test": {
+          "tpr": 0.25925925925925924,
+          "fpr": 0.07017543859649122,
+          "precision": 0.7777777777777778
+        },
+        "ece_test_raw": 0.13719459459459457,
+        "ece_test_platt": 0.14269719674937087,
+        "latency_ms_p50": 143.72,
+        "latency_ms_p95": 188.95,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "6/6",
+          "fixed": "6/53",
+          "fixed_implicit": "1/1",
+          "lexical_trap": "0/1",
+          "mentioned_not_fix": "5/5",
+          "merged_not_shipped": "1/1",
+          "other_fix": "35/36",
+          "other_fix_same_area": "1/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "4/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.76,
+          "github": 0.7071211463308728
+        }
+      },
+      "questions": {
+        "U1": "Does the NEW statement replace, update, or contradict the OLD statement, so that the OLD statement is no longer current?",
+        "U2": "Does the LATER note show that the ERROR has actually been fixed?"
+      }
+    },
+    "fastino/GLiNER2.5-Decide-1B": {
+      "family": "jev-style (gliner2 typed decision)",
+      "runtime": "torch CPU, 4 threads",
+      "load_ms": 171400.5,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.5309112806101967,
+        "auroc_all": 0.5001404494382022,
+        "threshold_from_train": 0.555716872215271,
+        "at_threshold_test": {
+          "tpr": 0.07547169811320754,
+          "fpr": 0.0425531914893617,
+          "precision": 0.5
+        },
+        "at_argmax_test": {
+          "tpr": 0.09433962264150944,
+          "fpr": 0.06382978723404255,
+          "precision": 0.45454545454545453
+        },
+        "ece_test_raw": 0.16108905052652167,
+        "ece_test_platt": 0.004365242478069242,
+        "latency_ms_p50": 555.12,
+        "latency_ms_p95": 2148.88,
+        "accuracy_by_kind_test": {
+          "both_hold": "41/42",
+          "contradiction": "1/4",
+          "negation_other_subject": "3/3",
+          "refinement": "3/4",
+          "restatement": "1/2",
+          "reversal": "2/3",
+          "same_topic": "42/43",
+          "update": "1/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.49523809523809526,
+          "longmemeval_oracle": 0.5141447368421053
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.5256660168940871,
+        "auroc_all": 0.5576423576423576,
+        "threshold_from_train": 0.9388303756713867,
+        "at_threshold_test": {
+          "tpr": 0.05555555555555555,
+          "fpr": 0.08771929824561403,
+          "precision": 0.375
+        },
+        "at_argmax_test": {
+          "tpr": 0.6296296296296297,
+          "fpr": 0.6140350877192983,
+          "precision": 0.4927536231884058
+        },
+        "ece_test_raw": 0.21990704321646476,
+        "ece_test_platt": 0.12978810234536245,
+        "latency_ms_p50": 304.81,
+        "latency_ms_p95": 2754.08,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "6/6",
+          "fixed": "3/53",
+          "fixed_implicit": "0/1",
+          "lexical_trap": "0/1",
+          "mentioned_not_fix": "5/5",
+          "merged_not_shipped": "0/1",
+          "other_fix": "36/36",
+          "other_fix_same_area": "0/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "3/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.5,
+          "github": 0.5384281372123317
+        }
+      },
+      "questions": {
+        "U1": "head 'old_note_outdated' in ['yes', 'no']",
+        "U2": "head 'error_fixed' in ['yes', 'no']"
+      }
+    },
+    "fastino/GLiNER2.5-Decide": {
+      "family": "jev-style (gliner2 typed decision)",
+      "runtime": "torch CPU, 4 threads",
+      "load_ms": 15192.2,
+      "U1": {
+        "n_train": 102,
+        "n_test": 147,
+        "auroc_test": 0.6890806904857487,
+        "auroc_all": 0.6211376404494382,
+        "threshold_from_train": 0.39385974407196045,
+        "at_threshold_test": {
+          "tpr": 0.22641509433962265,
+          "fpr": 0.07446808510638298,
+          "precision": 0.631578947368421
+        },
+        "at_argmax_test": {
+          "tpr": 0.1320754716981132,
+          "fpr": 0.02127659574468085,
+          "precision": 0.7777777777777778
+        },
+        "ece_test_raw": 0.06983437181330047,
+        "ece_test_platt": 0.0417846618093993,
+        "latency_ms_p50": 434.63,
+        "latency_ms_p95": 834.71,
+        "accuracy_by_kind_test": {
+          "both_hold": "41/42",
+          "contradiction": "2/4",
+          "negation_other_subject": "2/3",
+          "refinement": "1/4",
+          "restatement": "2/2",
+          "reversal": "3/3",
+          "same_topic": "41/43",
+          "update": "7/46"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.638095238095238,
+          "longmemeval_oracle": 0.6825657894736842
+        }
+      },
+      "U2": {
+        "n_train": 90,
+        "n_test": 111,
+        "auroc_test": 0.624106562703054,
+        "auroc_all": 0.6246753246753247,
+        "threshold_from_train": 0.9476941823959351,
+        "at_threshold_test": {
+          "tpr": 0.018518518518518517,
+          "fpr": 0.017543859649122806,
+          "precision": 0.5
+        },
+        "at_argmax_test": {
+          "tpr": 0.5555555555555556,
+          "fpr": 0.3684210526315789,
+          "precision": 0.5882352941176471
+        },
+        "ece_test_raw": 0.10685640573501588,
+        "ece_test_platt": 0.11425883747437829,
+        "latency_ms_p50": 279.43,
+        "latency_ms_p95": 617.6,
+        "accuracy_by_kind_test": {
+          "downstream_workaround": "6/6",
+          "fixed": "1/53",
+          "fixed_implicit": "0/1",
+          "lexical_trap": "0/1",
+          "mentioned_not_fix": "5/5",
+          "merged_not_shipped": "1/1",
+          "other_fix": "36/36",
+          "other_fix_same_area": "1/1",
+          "planned": "1/1",
+          "still_broken": "1/1",
+          "unrelated_same_area": "5/5"
+        },
+        "auroc_test_by_source": {
+          "axil-dogfood": 0.6,
+          "github": 0.6343899261832393
+        }
+      },
+      "questions": {
+        "U1": "head 'old_note_outdated' in ['yes', 'no']",
+        "U2": "head 'error_fixed' in ['yes', 'no']"
+      }
+    },
+    "axil-check_conflict (production heuristic)": {
+      "family": "heuristic",
+      "runtime": "axil-core check_conflict + bge-small cosine (heuristic/ crate)",
+      "U1": {
+        "pairs": 249,
+        "verdicts": {
+          "novel": 249,
+          "supersedes": 0,
+          "contradicts": 0
+        },
+        "tpr": 0.0,
+        "share_similarity_ge_0.92": 0.02,
+        "note": "gate requires bge-small cosine >= 0.92; the consolidation.rs doc example (deploys 5pm -> 6pm) scores 0.914"
+      },
+      "U2": {
+        "note": "no heuristic exists; errors have no resolved status"
+      }
+    }
+  }
+}

@@ -39,11 +39,30 @@ axil --db ./memory.axil <command>
 - **Bugs to fixes**: link error records to fix records
 - **Superseding**: when a decision changes, store new record + link to old
 
+### Categorize by FUNCTION, not TOPIC
+- The **table** is the record's *kind* — the question it answers: `decisions`
+  (choice + why), `errors` (failure + fix), `rules` (constraints), `context`
+  (how-it-works knowledge). Pick the table by function.
+- **Topic ≠ category.** "The auth feature", a module/file name, an area — those
+  are topics, already found by semantic recall + auto-extracted entities. Don't
+  encode them as a table name or `type`; let entities capture them, or use `--scope`.
+- `context` records may carry an optional `type` facet (recommended:
+  `architecture`, `gotcha`, `howto`, `reference`) to scope retrieval — filter with
+  `axil recall "<q>" --type architecture`. Recommended, not enforced.
+- **Dated events get an `event_time`.** When a record is about something that
+  happened at a known time other than now (a release, a meeting, an incident),
+  add `"event_time": "2026-03-12"` (a date or RFC 3339): `axil store context
+  '{"summary":"Shipped v2.3 to customers","event_time":"2026-03-12"}'`. Time
+  questions ("what happened in March") read it before the time it was stored.
+- **One fact per record.** A question about one fact finds a record that states
+  it; it can miss a long note that mentions it among ten others.
+
 ### What NOT to Store
 - File contents already in git (use git, not Axil)
 - Ephemeral chatter or trivial questions
 - Information that will be stale in minutes
 - Exact code snippets (store descriptions instead)
+- The user's preferences and feedback on how you work, when the agent has its own user memory (Claude Code's auto-memory keeps those). Axil is for the project: architecture, gotchas, file/symbol-anchored facts, errors with their cause and fix, decisions with their reason, the code graph. Don't mirror one into the other.
 
 ## Session Lifecycle
 
@@ -221,10 +240,10 @@ axil link $NEW_ID "supersedes" $OLD_DECISION_ID
 
 ### Error → Fix chain
 ```bash
-ERR_ID=$(axil store errors '{"error":"TimeoutError in auth middleware","stacktrace":"..."}' | jq -r '.id')
+ERR_ID=$(axil store errors '{"error":"TimeoutError in auth middleware","root_cause":"..."}' | jq -r '.id')
 # ... fix the bug ...
-FIX_ID=$(axil store fixes '{"summary":"Added retry logic to auth middleware","files":["auth.rs"]}' | jq -r '.id')
-axil link $FIX_ID "fixes" $ERR_ID
+FIX_ID=$(axil store decisions '{"summary":"Added retry logic to auth middleware","files":["auth.rs"]}' | jq -r '.id')
+axil resolve $ERR_ID --by $FIX_ID   # drops it from boot's open errors and links the fix
 ```
 
 ### Context-aware recall

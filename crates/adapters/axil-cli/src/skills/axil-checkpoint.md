@@ -12,7 +12,7 @@ This is the Axil-native form of the conversational `/handoff` pattern. Same prin
 
 ## When to Trigger
 
-- **Context is getting full** — snapshot before compaction so nothing is lost.
+- **Context is getting full** — snapshot before compaction so nothing is lost. After the compaction, Claude Code's SessionStart hook fires again and `axil boot` replays this checkpoint as "Resume Here", so the resume point survives the summary.
 - **Mid-session breakpoint** — pausing work, want a clean resume point.
 - **Session end** — pair with `axil store context` for the wrap-up summary; add `--final` to mark this as the closing checkpoint.
 - **Handing off to a different agent** — Claude → Codex / Cursor / etc.
@@ -76,6 +76,8 @@ axil checkpoint --final '{"summary":"phase complete","next_steps":["open PR"]}'
 | An external issue or ticket | `{"kind":"issue","ref":"<url>"}` |
 
 Don't restate things already stored as `decisions` / `errors` / `context` — point at them. The checkpoint stays small; boot rehydrates them live.
+
+A dated event the next session needs (a release, a meeting, an incident) belongs in a record of its own with an `event_time` (`axil store context '{"summary":"…","event_time":"2026-03-12"}'`), referenced from here: time questions find it by that date.
 
 ## Redact
 

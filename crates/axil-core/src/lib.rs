@@ -35,12 +35,16 @@ pub mod boot;
 pub mod brain;
 pub mod branch;
 pub mod code_refs;
+pub mod code_symbols;
 pub mod config;
 pub mod consolidation;
+pub mod contradiction;
 #[cfg(feature = "encryption")]
 pub mod crypto;
 pub mod db;
+pub mod decide;
 pub mod detectors;
+pub mod diag;
 pub mod diagnostics;
 pub mod entity;
 pub mod error;
@@ -48,6 +52,7 @@ pub mod error;
 pub mod event_log;
 pub mod extension;
 pub mod feedback;
+pub mod gazetteer;
 pub mod importance;
 pub mod inference;
 pub mod lineage;
@@ -55,7 +60,9 @@ pub mod llm;
 #[cfg(feature = "llm-http")]
 pub mod llm_http;
 pub mod metrics;
+pub mod open_guard;
 pub mod otel;
+pub mod piece_vectors;
 pub mod plugin;
 pub mod portable;
 pub mod prefetch;
@@ -80,25 +87,30 @@ pub use boot::{
     DEFAULT_TOKEN_BUDGET,
 };
 pub use config::{
-    default_config_toml, find_config_file, get_config_value, home_dir, load_config_from,
-    load_lifecycle_checked_from, load_lifecycle_from, set_config_string_array, set_config_value,
-    AxilConfig, CompactMode, DatabaseConfig, DebugConfig, DecayConfig, DevConfig, DiagnoseConfig,
-    EnginesConfig, ExtensionsConfig, FtsConfig, HealingConfig, IndexConfig, LifecycleConfig,
-    LifecycleLoad, MetricsHealingConfig, OptimizeConfig, PluginConfig, RuntimeConfig,
-    TableLifecycle, TimeseriesConfig,
+    absolute_path, default_config_toml, find_config_file, get_config_value, home_dir,
+    load_config_from, load_lifecycle_checked_from, load_lifecycle_from, set_config_string_array,
+    set_config_value, AxilConfig, CompactMode, DatabaseConfig, DebugConfig, DecayConfig, DevConfig,
+    DiagnoseConfig, EnginesConfig, ExtensionsConfig, FtsConfig, HealingConfig, IndexConfig,
+    LifecycleConfig, LifecycleLoad, MetricsHealingConfig, OptimizeConfig, PluginConfig,
+    RuntimeConfig, TableLifecycle, TimeseriesConfig,
+};
+pub use contradiction::{
+    JudgedPair, PossibleContradiction, ReviewOptions, ReviewReport, CONTRADICTION_REVIEW_TABLE,
+    DEFAULT_REVIEW_TABLES,
 };
 pub use db::{
-    companion_path, drop_engine_companion, is_expired_record, is_superseded_record,
-    is_valid_space_name, AutoLinkReport, Axil, AxilBuilder, CanonicalPublisher, DatabaseInfo,
-    HealReport, VectorSpaceFactory, VectorSpaceInfo, WarmUpReport, SCIP_ALIAS_TABLE,
+    companion_path, drop_engine_companion, is_database_file_name, is_expired_record,
+    is_superseded_record, is_valid_space_name, AutoLinkReport, Axil, AxilBuilder,
+    CanonicalPublisher, DatabaseInfo, HealReport, OwnerReembedReport, PrewarmReport,
+    VectorSpaceFactory, VectorSpaceInfo, WarmUpReport, SCIP_ALIAS_TABLE,
 };
+pub use decide::{PairJudge, PairVerdict};
 pub use diagnostics::{
     human_bytes, BenchReport, BenchResult, CheckResult, CompactReport, DataQualitySection,
-    DatabaseMeta, DatabaseStats, DoctorReport, DropEngineReport, HealAction, HealthReport,
-    HealthSections,
-    IndexSection, IndexStats as DiagIndexStats, MetricTrend, MetricsHistoryEntry,
-    PerformanceSection, ProblemDetection, Recommendation, RecordStats, SelfHealReport, Severity,
-    StorageSection, SystemInfo, TrendReport, VectorRebuildReport,
+    DatabaseMeta, DatabaseStats, DegradedEngine, DoctorReport, DropEngineReport, HealAction,
+    HealthReport, HealthSections, IndexSection, IndexStats as DiagIndexStats, MetricTrend,
+    MetricsHistoryEntry, PerformanceSection, ProblemDetection, Recommendation, RecordStats,
+    SelfHealReport, Severity, StorageSection, SystemInfo, TrendReport, VectorRebuildReport,
 };
 pub use error::{AxilError, Result};
 pub use metrics::{
@@ -109,8 +121,8 @@ pub use portable::{
     ImportOptions, ImportReport,
 };
 pub use plugin::{
-    parse_path, Capability, Direction, EdgeInfo, GraphIndex, Engine, SearchIndex, TextEmbedder,
-    TimeBucket, TimeSeriesIndex, TraversalStep, VectorIndex,
+    parse_path, Capability, Direction, EdgeInfo, GraphIndex, GraphState, Engine, SearchIndex,
+    TextEmbedder, TimeBucket, TimeSeriesIndex, TraversalStep, VectorIndex,
 };
 
 // extensibility contracts (Tier 2 + Tier 3).
@@ -121,18 +133,22 @@ pub use extension::{
     CliArg, CliInvocation, CliOutput, CliSubcommand, CliSurface, Dispatch, Extension, Hit, McpCall,
     McpSurface, McpTool, RefreshOpts, RefreshReport,
 };
+pub use open_guard::{open_guard, set_open_guard, without_open_guard, OpenGuard};
 pub use query::{
     graph_boost, EstimatedCost, Op, PlanStep, ProfileStep, QueryBuilder, QueryPlan, QueryProfile,
     SortDirection,
 };
 pub use query_class::{classify_query, IdentifierKind, QueryClass};
 pub use record::{Record, RecordId};
-pub use remember::{DecisionInput, ErrorInput, RememberResult, WriteSource};
+pub use remember::{
+    DecisionInput, ErrorInput, RememberResult, ResolveInput, ResolveResult, WriteSource,
+};
 pub use scoring::{
     DedupConfig, QtcConfig, RecallConfig, RecallResult, ScoreExplanation, ScoreWeights,
     SignalValues,
 };
-pub use storage::Storage;
+pub use storage::TableIndexState;
+pub use storage::{EntityKeyIndexRebuild, EntityKeyIndexStatus, EntityKeyLookup, Storage};
 #[cfg(feature = "cdc")]
 pub use storage::{ChangeEntry, SyncMeta};
 #[cfg(feature = "event-log")]
@@ -148,14 +164,16 @@ pub use llm_http::HttpLlm;
 
 // Re-exports
 pub use consolidation::{
-    check_conflict, compute_confidence, consolidate_facts, detect_conflict_confidence,
+    check_conflict, compute_confidence, judge_conflict, SUPERSEDE_CANDIDATE_FLOOR,
+    consolidate_facts, detect_conflict_confidence,
     ConfidenceScore, ConflictConfidence, ConflictResult, ConsolidatedFact,
 };
-pub use entity::{extract_entities, Entity, EntityType};
+pub use entity::{extract_entities, extract_entities_with, Entity, EntityType};
 pub use feedback::{FeedbackEntry, FeedbackStore};
+pub use gazetteer::Gazetteer;
 pub use inference::{InferenceEngine, InferenceRule, InferredFact};
 pub use prefetch::{MaterializedRecall, PrefetchEngine, QueryLogEntry, QueryPattern};
-pub use temporal::{parse_temporal, temporal_boost, TemporalTarget};
+pub use temporal::{parse_temporal, temporal_boost, TemporalTarget, TimeRange};
 pub use token::{
     CharsPerTokenEstimator, TokenEstimator, CHARS_PER_TOKEN as TOKEN_CHARS_PER_TOKEN,
     DEFAULT_TOKEN_ESTIMATOR,

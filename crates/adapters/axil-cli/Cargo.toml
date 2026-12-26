@@ -74,6 +74,10 @@ optional = true
 workspace = true
 optional = true
 
+[dependencies.axil-decide]
+workspace = true
+optional = true
+
 [dependencies.axil-cache]
 workspace = true
 optional = true
@@ -109,9 +113,14 @@ optional = true
 [dependencies.tempfile]
 workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
+redb = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+prost = "0.13"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [features]
@@ -131,8 +140,8 @@ checkpoint = ["dep:axil-checkpoint", "axil-bundle/checkpoint"]
 # `main.rs` wiring: the Extension declares its CLI surface and the external-
 # subcommand path routes `axil cache …` to it.
 cache = ["dep:axil-cache", "axil-bundle/cache"]
-# Default-off built-in HTTP doc fetcher (Phase 16 Path B). Offline-first
-# is the default posture; implies `deps`.
+# Default-off built-in HTTP doc fetcher for dependencies with no docs on disk.
+# Off because offline-first is the default posture; implies `deps`.
 web-docs = ["deps", "axil-docs/web-docs"]
 memory = ["dep:axil-memory"]
 llm-http = ["axil-core/llm-http"]
@@ -154,7 +163,14 @@ mcp = ["dep:axil-mcp"]
 ql = ["dep:axil-ql", "dep:rustyline"]
 rerank = ["indexer", "axil-indexer/rerank"]
 http = ["dep:axum", "dep:tower-http"]
-# Runtime WASM plugins (Phase 22). Default-OFF: pulls Wasmtime in, so it's opt-in
+# "Possible contradiction" review: a small local NLI model (opt-in download,
+# ~96 MB) judges new decisions/context/rules against the older records they
+# may replace and flags pairs for review; it never supersedes anything.
+# Default-OFF and outside `full`, like the other opt-ins: the judge is a
+# suggestion source still being evaluated. Even when compiled in, the review
+# pass runs only with `[decide] review = true` in axil.toml.
+decide = ["dep:axil-decide", "embed", "graph"]
+# Runtime WASM plugins. Default-OFF: pulls Wasmtime in, so it's opt-in
 # to preserve the small-binary posture. `axil ext …` + .axil/plugins discovery.
 wasm-host = ["dep:axil-runtime", "axil-runtime/wasm-host"]
 full = ["vector", "embed", "graph", "fts", "timeseries", "indexer", "scip", "deps", "checkpoint", "cache", "rerank", "memory", "llm-http", "mcp", "ql", "http"]

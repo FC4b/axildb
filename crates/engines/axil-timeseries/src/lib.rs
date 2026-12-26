@@ -193,17 +193,33 @@ pub struct TimeSeriesEngine {
 
 impl TimeSeriesEngine {
     /// Open or create a time-series store at the companion path for the given database.
+    ///
+    /// Returns [`AxilError::Busy`] when another process holds the store open
+    /// for writing, so the caller can retry; any other open failure is a
+    /// plugin error.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self> {
         let ts_path = companion_path(db_path.as_ref(), ".ts");
-        let ts_db = Database::create(&ts_path).map_err(|e| {
-            AxilError::Plugin(Box::new(std::io::Error::other(format!(
-                "failed to open timeseries store at {}: {e}",
+        let ts_db = Database::create(&ts_path).map_err(|e| match e {
+            // Held open by another process: the retryable `Busy`, so callers
+            // wait for the writer instead of reporting a broken store.
+            redb::DatabaseError::DatabaseAlreadyOpen => AxilError::Busy,
+            other => AxilError::Plugin(Box::new(std::io::Error::other(format!(
+                "failed to open timeseries store at {}: {other}",
                 ts_path.display()
-            ))))
+            )))),
         })?;
 
-        // Ensure table exists.
-        {
+        // Only a new store needs its table created. Opening an existing one
+        // commits nothing, so a read-only command leaves the file untouched.
+        let has_table = {
+            let txn = ts_db.begin_read()?;
+            match txn.open_table(TIME_TABLE) {
+                Ok(_) => true,
+                Err(redb::TableError::TableDoesNotExist(_)) => false,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if !has_table {
             let txn = ts_db.begin_write()?;
             let _ = txn.open_table(TIME_TABLE)?;
             txn.commit()?;
@@ -223,7 +239,7 @@ impl TimeSeriesEngine {
                 match TimeEntry::from_bytes(bytes) {
                     Ok(te) => idx.add(te),
                     Err(e) => {
-                        eprintln!("warning: removing corrupt time entry {key}: {e}");
+                        axil_core::diagln!("warning: removing corrupt time entry {key}: {e}");
                         corrupt_keys.push(key);
                     }
                 }
@@ -275,11 +291,13 @@ impl TimeSeriesEngine {
         Ok(())
     }
 
-    fn remove_entry_from_disk(&self, record_id: &RecordId) -> Result<()> {
+    fn remove_entries_from_disk(&self, record_ids: &[&RecordId]) -> Result<()> {
         let txn = self.ts_db.begin_write()?;
         {
             let mut table = txn.open_table(TIME_TABLE)?;
-            table.remove(record_id.as_str())?;
+            for id in record_ids {
+                table.remove(id.as_str())?;
+            }
         }
         txn.commit()?;
         Ok(())
@@ -340,11 +358,23 @@ impl Engine for TimeSeriesEngine {
     }
 
     fn on_record_delete(&self, id: &RecordId) -> Result<()> {
+        self.on_records_delete(std::slice::from_ref(id))
+    }
+
+    /// One commit for all of them.
+    fn on_records_delete(&self, ids: &[RecordId]) -> Result<()> {
         // Hold write lock across disk + memory to prevent a concurrent
         // insert/update from resurrecting the entry after deletion.
         let mut idx = self.index.write();
-        if idx.entries.contains_key(id) {
-            self.remove_entry_from_disk(id)?;
+        let held: Vec<&RecordId> = ids
+            .iter()
+            .filter(|id| idx.entries.contains_key(*id))
+            .collect();
+        if held.is_empty() {
+            return Ok(());
+        }
+        self.remove_entries_from_disk(&held)?;
+        for id in held {
             idx.remove(id);
         }
         Ok(())
@@ -447,6 +477,30 @@ mod tests {
 
     fn make_record(table: &str) -> Record {
         Record::new(table, json!({"data": "test"}))
+    }
+
+    #[test]
+    fn open_reports_a_store_held_by_a_writer_as_busy() {
+        let (held, dir) = temp_ts();
+        let path = dir.path().join("test.axil");
+        let err = TimeSeriesEngine::open(&path)
+            .err()
+            .expect("a second writable open must fail while the first is held");
+        assert!(err.is_busy(), "expected Busy, got {err}");
+
+        drop(held);
+        TimeSeriesEngine::open(&path).expect("the store opens once released");
+    }
+
+    #[test]
+    fn open_reports_a_corrupt_store_as_not_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.axil");
+        std::fs::write(companion_path(&path, ".ts"), b"not a redb file").unwrap();
+        let err = TimeSeriesEngine::open(&path)
+            .err()
+            .expect("a corrupt store must not open");
+        assert!(!err.is_busy(), "corrupt must not look retryable: {err}");
     }
 
     #[test]

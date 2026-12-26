@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use parking_lot::Mutex;
+use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use tantivy::collector::TopDocs;
+use tantivy::directory::error::LockError;
 use tantivy::directory::MmapDirectory;
 use tantivy::query::{BooleanQuery, Occur, QueryParser, TermQuery};
 use tantivy::schema::{Field, IndexRecordOption, Schema, Value, STORED, STRING, TEXT};
 use tantivy::snippet::SnippetGenerator;
-use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
+use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, TantivyError, Term};
 
 use axil_core::record::RecordId;
 use axil_core::AxilError;
@@ -28,9 +29,44 @@ const DEDUP_OVER_FETCH: usize = 5;
 const BOOSTED_FIELDS: &[&str] = &["title", "summary", "name", "subject", "heading"];
 const BOOST_FACTOR: f32 = 2.0;
 
+/// Result order: highest score first, equal scores by record id, so ties
+/// come back in the same order in every process.
+fn best_first(a: (&RecordId, f32), b: (&RecordId, f32)) -> std::cmp::Ordering {
+    b.1.partial_cmp(&a.1)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| a.0.cmp(b.0))
+}
+
+/// One record's best document from a search (see
+/// `FtsIndex::best_doc_per_record`).
+struct RankedDoc {
+    id: RecordId,
+    /// Tantivy's BM25 score.
+    score: f32,
+    /// Whether the document's field is in [`BOOSTED_FIELDS`] and boosting
+    /// applies to this search.
+    boosted: bool,
+    doc: TantivyDocument,
+}
+
+impl RankedDoc {
+    /// The BM25 score mapped into [0, 1), with the field boost applied.
+    fn normalized_score(&self) -> f32 {
+        let normalized = self.score / (self.score + 1.0);
+        if self.boosted {
+            (normalized * BOOST_FACTOR).min(0.999)
+        } else {
+            normalized
+        }
+    }
+}
+
 /// Schema version marker for migration detection.
 /// v2: added field_name. v3: body STORED for snippet generation.
 const SCHEMA_VERSION: &str = "3";
+
+/// Memory budget for the tantivy writer, shared by its indexing threads.
+const WRITER_HEAP_BYTES: usize = 15_000_000;
 
 /// Low-level full-text search index backed by tantivy.
 ///
@@ -45,7 +81,8 @@ pub struct FtsIndex {
     field_name_field: Field,
     body_field: Field,
     index: Index,
-    writer: Mutex<IndexWriter>,
+    /// `None` only if [`Self::wait_for_merges`] failed to open a new writer.
+    writer: Mutex<Option<IndexWriter>>,
     reader: IndexReader,
     /// True if the index was rebuilt during open (schema migration).
     rebuilt: bool,
@@ -88,15 +125,13 @@ impl FtsIndex {
         let index = Index::open_or_create(dir, schema)
             .map_err(|e| AxilError::plugin(format!("failed to open/create FTS index: {e}")))?;
 
-        let writer = index
-            .writer(15_000_000)
-            .map_err(|e| AxilError::plugin(format!("failed to create FTS writer: {e}")))?;
+        let writer = Self::open_writer(&index)?;
 
         let reader = index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()
-            .map_err(|e: tantivy::TantivyError| {
+            .map_err(|e: TantivyError| {
                 AxilError::plugin(format!("failed to create FTS reader: {e}"))
             })?;
 
@@ -113,9 +148,26 @@ impl FtsIndex {
             field_name_field,
             body_field,
             index,
-            writer: Mutex::new(writer),
+            writer: Mutex::new(Some(writer)),
             reader,
             rebuilt: needs_rebuild,
+        })
+    }
+
+    /// The index's one writer. While another handle holds it, in this process
+    /// or another, this fails with [`AxilError::Busy`] as the database's other
+    /// stores do, so a caller can wait and open again.
+    fn open_writer(index: &Index) -> axil_core::Result<IndexWriter> {
+        index.writer(WRITER_HEAP_BYTES).map_err(|e| match e {
+            TantivyError::LockFailure(LockError::LockBusy, _) => AxilError::Busy,
+            e => AxilError::plugin(format!("failed to create FTS writer: {e}")),
+        })
+    }
+
+    /// The writer, locked.
+    fn writer(&self) -> axil_core::Result<MappedMutexGuard<'_, IndexWriter>> {
+        MutexGuard::try_map(self.writer.lock(), Option::as_mut).map_err(|_| {
+            AxilError::plugin("FTS writer unavailable: reopening it after a merge wait failed")
         })
     }
 
@@ -196,7 +248,7 @@ impl FtsIndex {
         fields: &HashMap<String, String>,
         do_commit: bool,
     ) -> axil_core::Result<()> {
-        let mut writer = self.writer.lock();
+        let mut writer = self.writer()?;
         let term = Term::from_field_text(self.id_field, id.as_str());
         writer.delete_term(term);
         for (field_name, text) in fields {
@@ -238,7 +290,7 @@ impl FtsIndex {
         text: &str,
         do_commit: bool,
     ) -> axil_core::Result<()> {
-        let mut writer = self.writer.lock();
+        let mut writer = self.writer()?;
         let key = Self::doc_key(id, field);
         let key_term = Term::from_field_text(self.doc_key_field, &key);
         writer.delete_term(key_term);
@@ -259,9 +311,16 @@ impl FtsIndex {
 
     /// Remove all indexed documents for a record ID.
     pub fn remove_document(&self, id: &RecordId) -> axil_core::Result<()> {
-        let mut writer = self.writer.lock();
-        let term = Term::from_field_text(self.id_field, id.as_str());
-        writer.delete_term(term);
+        self.remove_documents(std::slice::from_ref(id))
+    }
+
+    /// Remove all indexed documents for each of these record IDs, with one
+    /// commit.
+    pub fn remove_documents(&self, ids: &[RecordId]) -> axil_core::Result<()> {
+        let mut writer = self.writer()?;
+        for id in ids {
+            writer.delete_term(Term::from_field_text(self.id_field, id.as_str()));
+        }
         Self::commit_writer(&mut writer, &self.reader)
     }
 
@@ -292,7 +351,7 @@ impl FtsIndex {
         let boost_factor = 2;
         let top_docs = self.execute_search(&searcher, &*parsed, limit * boost_factor)?;
         let mut results = self.collect_deduped(&searcher, &top_docs, limit, true)?;
-        results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| best_first((&a.0, a.1), (&b.0, b.1)));
         results.truncate(limit);
         Ok(results)
     }
@@ -332,27 +391,14 @@ impl FtsIndex {
         let boost_factor = 2;
         let top_docs = self.execute_search(&searcher, &*parsed, limit * boost_factor)?;
 
+        // Field boosting is applied as in search_internal.
         let mut results = Vec::with_capacity(limit);
-        let mut seen = std::collections::HashSet::new();
-        for (score, doc_address) in &top_docs {
-            let doc: TantivyDocument = searcher
-                .doc(*doc_address)
-                .map_err(|e| AxilError::plugin(format!("failed to retrieve FTS document: {e}")))?;
-            if let Some(rid) = self.extract_deduped_id(&doc, &mut seen)? {
-                let mut normalized = score / (score + 1.0);
-                // Apply field boosting (consistent with search_internal).
-                if let Some(field_val) = doc.get_first(self.field_name_field) {
-                    if let Some(fn_str) = field_val.as_str() {
-                        if BOOSTED_FIELDS.contains(&fn_str) {
-                            normalized = (normalized * BOOST_FACTOR).min(0.999);
-                        }
-                    }
-                }
-                let snippet = snippet_gen.snippet_from_doc(&doc);
-                results.push((rid, normalized, snippet.to_html()));
-            }
+        for hit in self.best_doc_per_record(&searcher, &top_docs, true)? {
+            let snippet = snippet_gen.snippet_from_doc(&hit.doc);
+            let score = hit.normalized_score();
+            results.push((hit.id, score, snippet.to_html()));
         }
-        results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| best_first((&a.0, a.1), (&b.0, b.1)));
         results.truncate(limit);
         Ok(results)
     }
@@ -393,7 +439,7 @@ impl FtsIndex {
         let mut results = self.collect_deduped(&searcher, &top_docs, limit, apply_boost)?;
 
         if apply_boost {
-            results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            results.sort_by(|a, b| best_first((&a.0, a.1), (&b.0, b.1)));
             results.truncate(limit);
         }
 
@@ -433,28 +479,55 @@ impl FtsIndex {
 
     /// Extract a deduplicated RecordId from a tantivy document.
     /// Returns `None` if the record was already seen.
-    fn extract_deduped_id(
+    /// The best-scoring document of each record among `top_docs`, best
+    /// first. Tantivy returns equal scores in document-address order, which
+    /// a segment merge changes, so ties are settled here: on equal raw
+    /// scores a boosted field (when `apply_boost`) comes first, then the
+    /// lower record id. Without that, which of a record's fields counted,
+    /// and the order of equal-score records, differed between processes.
+    fn best_doc_per_record(
         &self,
-        doc: &TantivyDocument,
-        seen: &mut std::collections::HashSet<String>,
-    ) -> axil_core::Result<Option<RecordId>> {
-        if let Some(id_value) = doc.get_first(self.id_field) {
-            if let Some(id_str) = Value::as_str(&id_value) {
-                let id_string = id_str.to_string();
-                if seen.insert(id_string.clone()) {
-                    let rid = RecordId::from_string(&id_string).map_err(|e| {
-                        AxilError::plugin(format!("invalid record ID in FTS index: {e}"))
-                    })?;
-                    return Ok(Some(rid));
-                }
-            }
+        searcher: &tantivy::Searcher,
+        top_docs: &[(f32, tantivy::DocAddress)],
+        apply_boost: bool,
+    ) -> axil_core::Result<Vec<RankedDoc>> {
+        let mut docs = Vec::with_capacity(top_docs.len());
+        for (score, doc_address) in top_docs {
+            let doc: TantivyDocument = searcher
+                .doc(*doc_address)
+                .map_err(|e| AxilError::plugin(format!("failed to retrieve FTS document: {e}")))?;
+            let Some(id) = doc
+                .get_first(self.id_field)
+                .and_then(|v| Value::as_str(&v).map(str::to_string))
+            else {
+                continue;
+            };
+            let id = RecordId::from_string(&id)
+                .map_err(|e| AxilError::plugin(format!("invalid record ID in FTS index: {e}")))?;
+            let boosted = apply_boost
+                && doc
+                    .get_first(self.field_name_field)
+                    .and_then(|v| Value::as_str(&v).map(|f| BOOSTED_FIELDS.contains(&f)))
+                    .unwrap_or(false);
+            docs.push(RankedDoc {
+                id,
+                score: *score,
+                boosted,
+                doc,
+            });
         }
-        Ok(None)
+        docs.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.boosted.cmp(&a.boosted))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let mut seen = std::collections::HashSet::new();
+        docs.retain(|d| seen.insert(d.id.clone()));
+        Ok(docs)
     }
 
-    /// Collect deduplicated, normalized results from tantivy search output.
-    /// When `apply_boost` is true, high-value field names get a score multiplier.
-    /// Does NOT early-exit when boosting to ensure correct ordering after re-sort.
     fn collect_deduped(
         &self,
         searcher: &tantivy::Searcher,
@@ -462,30 +535,18 @@ impl FtsIndex {
         limit: usize,
         apply_boost: bool,
     ) -> axil_core::Result<Vec<(RecordId, f32)>> {
-        let mut results = Vec::with_capacity(limit);
-        let mut seen = std::collections::HashSet::new();
-        for (score, doc_address) in top_docs {
-            let doc: TantivyDocument = searcher
-                .doc(*doc_address)
-                .map_err(|e| AxilError::plugin(format!("failed to retrieve FTS document: {e}")))?;
-            if let Some(rid) = self.extract_deduped_id(&doc, &mut seen)? {
-                let mut normalized = score / (score + 1.0);
-                if apply_boost {
-                    if let Some(fn_value) = doc.get_first(self.field_name_field) {
-                        if let Some(fn_str) = Value::as_str(&fn_value) {
-                            if BOOSTED_FIELDS.contains(&fn_str) {
-                                normalized = (normalized * BOOST_FACTOR).min(0.999);
-                            }
-                        }
-                    }
-                }
-                results.push((rid, normalized));
-                // Only early-exit when not boosting (boosting requires full
-                // collection before re-sort to avoid missing higher-scored items).
-                if !apply_boost && results.len() >= limit {
-                    break;
-                }
-            }
+        let mut results: Vec<(RecordId, f32)> = self
+            .best_doc_per_record(searcher, top_docs, apply_boost)?
+            .into_iter()
+            .map(|hit| {
+                let score = hit.normalized_score();
+                (hit.id, score)
+            })
+            .collect();
+        // Boosting re-sorts and truncates in the caller; unboosted results
+        // are already in their final order.
+        if !apply_boost {
+            results.truncate(limit);
         }
         Ok(results)
     }
@@ -513,8 +574,37 @@ impl FtsIndex {
 
     /// Commit any pending writes to disk.
     pub fn commit(&self) -> axil_core::Result<()> {
-        let mut writer = self.writer.lock();
+        let mut writer = self.writer()?;
         Self::commit_writer(&mut writer, &self.reader)
+    }
+
+    /// Commit pending writes, then wait until no segment merge is running.
+    ///
+    /// A commit can start merges on tantivy's merge threads, and a merge that
+    /// finishes rewrites `meta.json` and deletes the segment files it
+    /// replaced. Dropping the writer does not wait for them, so a caller that
+    /// copies the index directory once this index is closed calls this first:
+    /// otherwise a file it lists can be deleted before it is copied, or the
+    /// copied `meta.json` can name segments the copy lacks. Waiting consumes
+    /// the writer, so a new one takes its place.
+    pub fn wait_for_merges(&self) -> axil_core::Result<()> {
+        let mut slot = self.writer.lock();
+        let Some(writer) = slot.as_mut() else {
+            return Err(AxilError::plugin(
+                "FTS writer unavailable: reopening it after a merge wait failed",
+            ));
+        };
+        Self::commit_writer(writer, &self.reader)?;
+        let writer = slot.take().expect("checked above");
+        let waited = writer
+            .wait_merging_threads()
+            .map_err(|e| AxilError::plugin(format!("failed waiting for FTS merges: {e}")));
+        *slot = Some(Self::open_writer(&self.index)?);
+        waited?;
+        // Merges replaced segments; read the index as it now stands.
+        self.reader
+            .reload()
+            .map_err(|e| AxilError::plugin(format!("failed to reload FTS reader: {e}")))
     }
 
     fn commit_writer(writer: &mut IndexWriter, reader: &IndexReader) -> axil_core::Result<()> {
@@ -549,6 +639,47 @@ mod tests {
         let idx_path = dir.path().join("fts");
         let index = FtsIndex::new(&idx_path).unwrap();
         (index, dir)
+    }
+
+    /// Every per-record write commits, and enough commits start segment
+    /// merges in the background. Once `wait_for_merges` returns nothing
+    /// changes the directory any more, and the index still takes writes.
+    #[test]
+    fn wait_for_merges_leaves_the_directory_still() {
+        let (index, dir) = temp_index();
+        const N: usize = 16;
+        for i in 0..N {
+            let mut fields = HashMap::new();
+            fields.insert("summary".to_string(), format!("mergeterm doc{i}"));
+            index.add_document(&RecordId::new(), &fields).unwrap();
+        }
+        index.wait_for_merges().unwrap();
+
+        let fts = dir.path().join("fts");
+        let files = || {
+            let mut files: Vec<(std::ffi::OsString, u64)> = std::fs::read_dir(&fts)
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    (e.file_name(), e.metadata().unwrap().len())
+                })
+                .collect();
+            files.sort();
+            files
+        };
+        let before = files();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(files(), before, "a merge changed the index after the wait");
+        let segments = index.index.searchable_segment_ids().unwrap().len();
+        assert!(segments < N, "{segments} segments: no merge ran");
+        assert_eq!(index.search("mergeterm", 2 * N).unwrap().len(), N);
+
+        // The writer the wait consumed was replaced.
+        let id = RecordId::new();
+        let mut fields = HashMap::new();
+        fields.insert("summary".to_string(), "afterwait".to_string());
+        index.add_document(&id, &fields).unwrap();
+        assert_eq!(index.search("afterwait", 10).unwrap()[0].0, id);
     }
 
     #[test]

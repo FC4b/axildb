@@ -328,9 +328,12 @@ pub struct BackfillReport {
 
 /// P1: rewrite `_idx_code_proxies` rows that did not have a
 /// SCIP `canonical_id` when they were built so they pick up the canonical
-/// id (and a new stable `proxy_id`) once SCIP data exists in the DB.
+/// id (and a new stable `proxy_id`) once SCIP data exists in the DB. The
+/// same goes for rows whose `canonical_id` no symbol of their file has any
+/// more: it contains the package's version, so a release gives every symbol
+/// another.
 ///
-/// Lookup key: for each symbol proxy without `canonical_id`, find a
+/// Lookup key: for each symbol proxy without a current `canonical_id`, find a
 /// `_scip_aliases` row whose `alias == proxy.symbol` and
 /// `scope == "file:{proxy.path}"`. The file-scope is unambiguous because
 /// SCIP emits one alias per `(symbol-name, file)` pair on definition. If
@@ -344,7 +347,7 @@ pub struct BackfillReport {
 /// pointed at the regex-only proxy_id continue to work via path/symbol
 /// fallback in `related_memories_for_proxies`.
 pub fn backfill_canonical_ids_from_scip(db: &axil_core::Axil) -> axil_core::Result<BackfillReport> {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     let aliases = db.list(axil_core::SCIP_ALIAS_TABLE).unwrap_or_default();
     if aliases.is_empty() {
@@ -354,6 +357,15 @@ pub fn backfill_canonical_ids_from_scip(db: &axil_core::Axil) -> axil_core::Resu
     // We only consider `file:` scoped aliases — `lang:` and `global` scopes
     // span multiple files and cannot uniquely identify a proxy.
     let mut by_file_name: HashMap<(String, String), Vec<String>> = HashMap::new();
+    // The symbols of each file. An id that is known, but not as one of the
+    // proxy's file, is of an earlier version that another project still uses.
+    let mut defined: HashSet<(String, String)> = HashSet::new();
+    for row in db.list("_entities")? {
+        let text = |field| row.data.get(field).and_then(|v| v.as_str());
+        if let (Some(path), Some(cid)) = (text("def_path"), text("canonical_id")) {
+            defined.insert((path.to_string(), cid.to_string()));
+        }
+    }
     for r in &aliases {
         let alias = match r.data.get("alias").and_then(|v| v.as_str()) {
             Some(s) => s,
@@ -371,6 +383,7 @@ pub fn backfill_canonical_ids_from_scip(db: &axil_core::Axil) -> axil_core::Resu
             Some(p) => p,
             None => continue,
         };
+        defined.insert((path.to_string(), cid.to_string()));
         by_file_name
             .entry((path.to_string(), alias.to_string()))
             .or_default()
@@ -383,24 +396,28 @@ pub fn backfill_canonical_ids_from_scip(db: &axil_core::Axil) -> axil_core::Resu
 
     let proxies = db.list(TABLE_CODE_PROXIES)?;
     let mut report = BackfillReport::default();
-    for proxy in proxies {
+    let mut upgraded: Vec<axil_core::Record> = Vec::new();
+    for mut proxy in proxies {
         if proxy.data.get("kind").and_then(|v| v.as_str()) != Some(ProxyKind::Symbol.as_str()) {
             continue;
         }
+        let path = match proxy.data.get("path").and_then(|v| v.as_str()) {
+            Some(p) => p.to_string(),
+            None => {
+                report.examined += 1;
+                continue;
+            }
+        };
         let already = proxy
             .data
             .get("canonical_id")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty() && !s.starts_with("provisional:"))
-            .is_some();
+            .is_some_and(|s| defined.contains(&(path.clone(), s.to_string())));
         if already {
             continue;
         }
         report.examined += 1;
-        let path = match proxy.data.get("path").and_then(|v| v.as_str()) {
-            Some(p) => p.to_string(),
-            None => continue,
-        };
         let symbol = match proxy.data.get("symbol").and_then(|v| v.as_str()) {
             Some(s) => s.to_string(),
             None => continue,
@@ -433,9 +450,22 @@ pub fn backfill_canonical_ids_from_scip(db: &axil_core::Axil) -> axil_core::Resu
         let new_proxy_id = build_proxy_id(&project, &path, ProxyKind::Symbol, canonical, &sig_hash);
         new_data["proxy_id"] = serde_json::Value::String(new_proxy_id);
 
-        db.update(&proxy.id, new_data)?;
-        report.upgraded += 1;
+        proxy.data = new_data;
+        proxy.updated_at = chrono::Utc::now();
+        upgraded.push(proxy);
     }
+    // Written at once and past the engines, as a text index commits on every
+    // update, and after a release this is every symbol of the project. Of what
+    // the engines hold for a proxy, only one field of the text has changed.
+    // That goes first: a row with the new id is not looked at again, so an
+    // interruption after it would leave the text as it is for good.
+    let ids: Vec<(&axil_core::RecordId, &str)> = upgraded
+        .iter()
+        .filter_map(|proxy| Some((&proxy.id, proxy.data["canonical_id"].as_str()?)))
+        .collect();
+    db.index_text_batch("canonical_id", &ids)?;
+    report.upgraded = upgraded.len();
+    db.storage().insert_batch(&upgraded)?;
     Ok(report)
 }
 

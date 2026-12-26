@@ -14,6 +14,7 @@
 
 use crate::error::Result;
 use crate::record::{Record, RecordId};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Describes the capabilities a plugin provides.
@@ -56,15 +57,29 @@ pub trait Engine: Send + Sync {
     /// Called after a record is deleted.
     fn on_record_delete(&self, id: &RecordId) -> Result<()>;
 
+    /// Called after many records are deleted at once.
+    ///
+    /// The default calls [`Engine::on_record_delete`] for each. An engine
+    /// that commits on every call should override this to commit once or in
+    /// large parts: a cleanup can delete tens of thousands of rows.
+    fn on_records_delete(&self, ids: &[RecordId]) -> Result<()> {
+        for id in ids {
+            self.on_record_delete(id)?;
+        }
+        Ok(())
+    }
+
     /// Durably persist any buffered state so the engine's on-disk files reflect
-    /// every write accepted so far.
+    /// every write accepted so far, and finish any background work that would
+    /// still change those files.
     ///
     /// Default is a no-op, which is correct for engines that commit each write
     /// to their backing store synchronously (e.g. the redb-backed vector and
     /// graph engines). Engines that buffer writes before committing — notably
-    /// the Tantivy FTS engine — override this to flush the buffer. Used when a
-    /// caller needs the companion files to be self-consistent for an external
-    /// copy (e.g. `Axil::branch_create`).
+    /// the Tantivy FTS engine — override this to flush the buffer (and, for
+    /// Tantivy, to wait for segment merges). Used when a caller needs the
+    /// companion files to be self-consistent for an external copy (e.g.
+    /// `Axil::branch_create`).
     fn flush(&self) -> Result<()> {
         Ok(())
     }
@@ -111,6 +126,39 @@ pub trait VectorIndex: Engine {
             self.add(id.clone(), vector)?;
         }
         Ok(())
+    }
+
+    /// Remove the vectors of many records in one call. Returns how many
+    /// vectors were removed.
+    ///
+    /// The default loops over [`Engine::on_record_delete`] and, having no way
+    /// to tell which ids held a vector, counts every id. Backends with an
+    /// independent durable store should override it to commit the whole batch
+    /// under one write transaction, as [`add_batch`](Self::add_batch) does for
+    /// inserts, and count only the ids they actually held.
+    fn remove_batch(&self, ids: &[RecordId]) -> Result<usize> {
+        for id in ids {
+            self.on_record_delete(id)?;
+        }
+        Ok(ids.len())
+    }
+
+    /// Like [`remove_batch`](Self::remove_batch), for the ids for which
+    /// `doomed` still holds when they are removed. A repair that found a
+    /// vector's record gone passes the same check here, so a record
+    /// re-inserted and re-embedded since keeps its new vector.
+    ///
+    /// Backends that serialize their mutations should run `doomed` under
+    /// that serialization, so an add for one of these ids lands either
+    /// before the check (which then sees its record) or after the removal.
+    /// The default checks first and removes after, without that guarantee.
+    fn remove_batch_if(
+        &self,
+        ids: &[RecordId],
+        doomed: &dyn Fn(&RecordId) -> bool,
+    ) -> Result<usize> {
+        let ids: Vec<RecordId> = ids.iter().filter(|id| doomed(id)).cloned().collect();
+        self.remove_batch(&ids)
     }
 
     /// Search for the top-k most similar vectors.
@@ -167,6 +215,29 @@ pub trait VectorIndex: Engine {
     fn rebuild(&self) -> Result<usize> {
         Ok(self.count())
     }
+
+    /// The embedding model whose vectors the index holds, when it was opened
+    /// for one: two models of the same width make vectors that cannot be
+    /// compared, so `doctor` and `info` name it. Default `None` for indexes
+    /// that hold raw vectors or do not track their model.
+    fn embedding_model(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether [`VectorIndex::embedding_model`] is assumed rather than
+    /// recorded: the index holds vectors from before stores recorded their
+    /// model, and was taken to hold that model's. Default `false`.
+    fn embedding_model_assumed(&self) -> bool {
+        false
+    }
+
+    /// Why the index must not be used, when it refuses the embedding model
+    /// given to it (its store holds another model's vectors): the
+    /// [`AxilBuilder`](crate::db::AxilBuilder) records this as a degraded
+    /// engine instead of attaching the index. Default `None`.
+    fn refusal(&self) -> Option<crate::diagnostics::DegradedEngine> {
+        None
+    }
 }
 
 /// Converts text into embedding vectors.
@@ -174,8 +245,16 @@ pub trait VectorIndex: Engine {
 /// Separated from [`VectorIndex`] so that ANN-only plugins don't need
 /// to stub out embedding, and so embedding can be configured independently.
 pub trait TextEmbedder: Send + Sync {
-    /// Embed text into a vector.
+    /// Embed text into a vector. This is the passage side: text that is
+    /// stored and searched over.
     fn embed(&self, text: &str) -> Result<Vec<f32>>;
+
+    /// Embed a search query. Models trained with different prompts for
+    /// queries and passages (nomic's `search_query:` / `search_document:`)
+    /// override this; the default treats a query like any other text.
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        self.embed(text)
+    }
 
     /// Embed multiple texts in a single batch.
     ///
@@ -184,6 +263,20 @@ pub trait TextEmbedder: Send + Sync {
     /// by batching tokenization and running a single inference call.
     fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         texts.iter().map(|t| self.embed(t)).collect()
+    }
+
+    /// A name no other model shares, for vectors that outlive this embedder:
+    /// two embedders with the same identity give the same vector for the same
+    /// text. Default `None`, for an embedder that can't promise that; nothing
+    /// it computes at query time is then kept for the next recall.
+    fn model_identity(&self) -> Option<String> {
+        None
+    }
+
+    /// The same model without the database: an embedder that keeps no file of
+    /// it open. Default `None`, for one that can't say so.
+    fn detached(&self) -> Option<std::sync::Arc<dyn TextEmbedder>> {
+        None
     }
 }
 
@@ -239,6 +332,39 @@ pub trait GraphIndex: Engine {
     /// Delete an edge by ID. Returns true if the edge existed.
     fn unrelate(&self, edge_id: &RecordId) -> Result<bool>;
 
+    /// Delete many edges. Returns how many of them existed.
+    ///
+    /// Not atomic as a whole: an index may commit part of the ids at a time,
+    /// so a call that fails or is killed can leave some of them deleted. Each
+    /// edge is either there or gone, and calling again deletes the rest.
+    fn unrelate_batch(&self, edge_ids: &[RecordId]) -> Result<usize> {
+        let mut deleted = 0;
+        for id in edge_ids {
+            deleted += usize::from(self.unrelate(id)?);
+        }
+        Ok(deleted)
+    }
+
+    /// Call `visit` once for every edge, in no particular order.
+    ///
+    /// `visit` must not use the index: an implementation may hold a lock on
+    /// it for the whole walk. Collect what to change and change it after.
+    fn for_each_edge(&self, visit: &mut dyn FnMut(EdgeInfo)) -> Result<()> {
+        let mut sources: Vec<RecordId> = self
+            .all_edge_ids()?
+            .into_iter()
+            .map(|(_, from, _)| from)
+            .collect();
+        sources.sort();
+        sources.dedup();
+        for from in sources {
+            for edge in self.edges(from, None, Direction::Out)? {
+                visit(edge);
+            }
+        }
+        Ok(())
+    }
+
     /// Traverse a path starting from a record, returning the IDs reached.
     fn traverse(&self, start: RecordId, path: &[TraversalStep]) -> Result<Vec<RecordId>>;
 
@@ -263,10 +389,47 @@ pub trait GraphIndex: Engine {
         0
     }
 
+    /// How many edges the index takes in all, if that is limited. More are
+    /// refused, by [`relate_batch`](Self::relate_batch) before any of them is
+    /// stored.
+    fn edge_limit(&self) -> Option<usize> {
+        None
+    }
+
     /// List all edge IDs in the graph index (for diagnostic checks).
     fn all_edge_ids(&self) -> Result<Vec<(RecordId, RecordId, RecordId)>> {
         Ok(Vec::new())
     }
+
+    /// Settle the query backend now, as the first graph operation otherwise
+    /// would, so a long-lived process pays for it before its first request.
+    /// An index with nothing to settle does nothing.
+    fn ensure_loaded(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// How far the query backend has settled; see [`GraphState`]. An index
+    /// with nothing to settle reports [`GraphState::Disk`].
+    fn load_state(&self) -> GraphState {
+        GraphState::Disk
+    }
+}
+
+/// How far a graph index has settled the backend its queries run on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state", content = "error")]
+#[non_exhaustive]
+pub enum GraphState {
+    /// No graph operation has run yet.
+    Unloaded,
+    /// Queries read the on-disk adjacency tables.
+    Disk,
+    /// The adjacency tables could not be brought up to date, so every edge
+    /// is held in memory instead. Queries work.
+    Memory,
+    /// The store could not be set up, and every graph operation reports the
+    /// error kept here.
+    Failed(String),
 }
 
 /// Maximum traversal depth to prevent infinite loops.

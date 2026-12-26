@@ -1,0 +1,113 @@
+{"name": "Adapter::run", "symbol": "axil-core adapter/Adapter#run()."}
+{"name": "AggMetric", "symbol": "axil-ql aggregate/AggMetric#"}
+{"name": "Axil", "symbol": "axil-core db/Axil#"}
+{"name": "Axil::code_graph_hint", "symbol": "axil-core boot/impl#[Axil]code_graph_hint()."}
+{"name": "Axil::has_embedding", "symbol": "axil-core db/impl#[Axil]has_embedding()."}
+{"name": "Axil::insert_preserving", "symbol": "axil-core db/impl#[Axil]insert_preserving()."}
+{"name": "Axil::reembed_missing", "symbol": "axil-core db/impl#[Axil]reembed_missing()."}
+{"name": "AxilBuilder", "symbol": "axil-core db/AxilBuilder#"}
+{"name": "AxilBuilderVectorExt", "symbol": "axil-vector AxilBuilderVectorExt#"}
+{"name": "AxilConfig", "symbol": "axil-core config/AxilConfig#"}
+{"name": "BootContext", "symbol": "axil-core boot/BootContext#"}
+{"name": "CanonicalPublisher", "symbol": "axil-core db/CanonicalPublisher#"}
+{"name": "CliSubcommand", "symbol": "axil-core extension/CliSubcommand#"}
+{"name": "CliSurface", "symbol": "axil-core extension/CliSurface#"}
+{"name": "DEFAULT_TOKEN_ESTIMATOR", "symbol": "axil-core token/DEFAULT_TOKEN_ESTIMATOR."}
+{"name": "DropEngineReport", "symbol": "axil-core diagnostics/DropEngineReport#"}
+{"name": "EdgeInfo", "symbol": "axil-core plugin/EdgeInfo#"}
+{"name": "Engine", "symbol": "axil-core plugin/Engine#"}
+{"name": "GraphIndex", "symbol": "axil-core plugin/GraphIndex#"}
+{"name": "IngestOptions", "symbol": "axil-scip IngestOptions#"}
+{"name": "IngestReport", "symbol": "axil-scip IngestReport#"}
+{"name": "LockGuard", "symbol": "axildb LockGuard#"}
+{"name": "MaintenanceThread", "symbol": "axil-core worker/MaintenanceThread#"}
+{"name": "McpAdapter", "symbol": "axil-mcp McpAdapter#"}
+{"name": "McpServer::from_arc", "symbol": "axil-mcp impl#[McpServer]from_arc()."}
+{"name": "NotFound", "symbol": "axil-core error/AxilError#NotFound#"}
+{"name": "Plugin", "symbol": null, "means": "a trait that is no longer there, or one of the plugin SDK"}
+{"name": "Query::Agg", "symbol": "axil-ql ast/Query#Agg#"}
+{"name": "RefreshOpts", "symbol": "axil-core extension/RefreshOpts#"}
+{"name": "ScoreExplanation", "symbol": "axil-core scoring/ScoreExplanation#"}
+{"name": "Storage::insert", "symbol": "axil-core storage/impl#[Storage]insert()."}
+{"name": "String", "symbol": null, "means": "the standard type"}
+{"name": "VectorEngine", "symbol": "axil-vector VectorEngine#"}
+{"name": "VectorIndex::add_batch", "symbol": "axil-core plugin/VectorIndex#add_batch()."}
+{"name": "VectorSpaceFactory", "symbol": "axil-core db/VectorSpaceFactory#"}
+{"name": "WasmExtension::load", "symbol": null, "means": "a crate that the index doesn't cover"}
+{"name": "add_vector", "symbol": "axil-core db/impl#[Axil]add_vector()."}
+{"name": "add_vector_in", "symbol": "axil-core db/impl#[Axil]add_vector_in()."}
+{"name": "agent_id", "symbol": null, "means": "a field of stored records"}
+{"name": "aggregate", "symbol": null, "means": "a file"}
+{"name": "auto_context_budget", "symbol": "axil-indexer recall/auto_context_budget()."}
+{"name": "axil_bundle::builtin_mcp_surfaces", "symbol": "axil-bundle builtin_mcp_surfaces()."}
+{"name": "axil_core::Extension", "symbol": "axil-core extension/Extension#"}
+{"name": "axil_core::dispatch_cli", "symbol": "axil-core adapter/dispatch_cli()."}
+{"name": "axil_core::util::edge_types", "symbol": "axil-core util/edge_types/"}
+{"name": "axil_ql::run", "symbol": "axil-ql run()."}
+{"name": "batch_sync_recall_chunks", "symbol": "axil-core db/impl#[Axil]batch_sync_recall_chunks()."}
+{"name": "binary_on_path", "symbol": "axildb binary_on_path()."}
+{"name": "branch_create", "symbol": "axil-core branch/branch_create()."}
+{"name": "branch_merge", "symbol": "axil-core branch/branch_merge()."}
+{"name": "build_ref_from_proxy", "symbol": "axil-cache codref/build_ref_from_proxy()."}
+{"name": "builtin_extensions_all", "symbol": "axil-bundle builtin_extensions_all()."}
+{"name": "check_store_model_for", "symbol": "axil-vector identity/check_store_model_for()."}
+{"name": "code_graph_hint", "symbol": "axil-core boot/impl#[Axil]code_graph_hint()."}
+{"name": "converted_table_index_on_open", "symbol": "axil-core storage/impl#[Storage]converted_table_index_on_open()."}
+{"name": "core::brain::MemoryType", "symbol": "axil-core brain/MemoryType#"}
+{"name": "current_dir", "symbol": null, "means": "std::env::current_dir"}
+{"name": "defined_in", "symbol": "axil-core code_symbols/defined_in()."}
+{"name": "delete_internal_batch", "symbol": null}
+{"name": "dep_version", "symbol": null, "means": "a field of stored records"}
+{"name": "dispatch_mcp", "symbol": "axil-core adapter/dispatch_mcp()."}
+{"name": "embed_text", "symbol": "axil-core db/impl#[Axil]embed_text()."}
+{"name": "exit_code", "symbol": null, "means": "an argument of the Python client"}
+{"name": "extract_text_fields", "symbol": "axil-fts impl#[FtsEngine]extract_text_fields()."}
+{"name": "find_by_name", "symbol": null, "means": "a tool of another agent"}
+{"name": "for_each_edge", "symbol": "axil-core plugin/GraphIndex#for_each_edge()."}
+{"name": "fuse_signals", "symbol": "axil-core scoring/fuse_signals()."}
+{"name": "get_vector_in", "symbol": "axil-core db/impl#[Axil]get_vector_in()."}
+{"name": "graph_neighbors_for_proxies", "symbol": "axil-indexer recall/graph_neighbors_for_proxies()."}
+{"name": "half_life_for", "symbol": "axil-core config/impl#[DecayConfig]half_life_for()."}
+{"name": "hook_brain", "symbol": "axildb hook_brain/"}
+{"name": "include_archived", "symbol": null, "means": "a parameter of a tool"}
+{"name": "link", "symbol": null, "means": "the command"}
+{"name": "list", "symbol": null, "means": "the command"}
+{"name": "live_state", "symbol": "axildb rebuild_vector_store_tests/live_state()."}
+{"name": "on_record_delete", "symbol": "axil-core plugin/Engine#on_record_delete()."}
+{"name": "open_space_at", "symbol": "axil-vector impl#[VectorEngine]open_space_at()."}
+{"name": "query", "symbol": null, "means": "a capability name"}
+{"name": "read_only", "symbol": "axil-core db/impl#[AxilBuilder]read_only()."}
+{"name": "read_stored_dimensions", "symbol": "axil-vector read_stored_dimensions()."}
+{"name": "recall::auto_context_budget", "symbol": "axil-indexer recall/auto_context_budget()."}
+{"name": "reembed_missing", "symbol": "axil-core db/impl#[Axil]reembed_missing()."}
+{"name": "relate", "symbol": null, "means": "an old command name"}
+{"name": "release", "symbol": null, "means": "a word, or a CI job"}
+{"name": "remember_decision", "symbol": "axil-core remember/impl#[Axil]remember_decision()."}
+{"name": "rename", "symbol": null, "means": "POSIX rename"}
+{"name": "replace_internal_batch", "symbol": "axil-core db/impl#[Axil]replace_internal_batch()."}
+{"name": "rerank", "symbol": null, "means": "a crate"}
+{"name": "rerank_via_llm", "symbol": "axildb rerank_via_llm()."}
+{"name": "resolve_against_existing", "symbol": "axil-core brain/resolve_against_existing()."}
+{"name": "run_command", "symbol": null, "means": "a tool of another agent"}
+{"name": "scope", "symbol": null, "means": "a word"}
+{"name": "search_text", "symbol": "axil-core db/impl#[Axil]search_text()."}
+{"name": "set_config_string_array", "symbol": "axil-core config/set_config_string_array()."}
+{"name": "set_config_value", "symbol": "axil-core config/set_config_value()."}
+{"name": "set_expiry", "symbol": "axil-memory ttl/impl#[`TtlEngine<'a>`]set_expiry()."}
+{"name": "similar", "symbol": null, "means": "the command"}
+{"name": "size_bytes", "symbol": null, "means": "a field of stored records"}
+{"name": "snake_case", "symbol": null, "means": "a naming style"}
+{"name": "supersede_similarity_threshold", "symbol": "axil-core config/HealingConfig#supersede_similarity_threshold."}
+{"name": "tombstones", "symbol": "axil-vector hnsw/HnswIndex#tombstones."}
+{"name": "top_n_by_importance_scoped", "symbol": "axil-core boot/impl#[Axil]top_n_by_importance_scoped()."}
+{"name": "traverse_ids_bitemporal", "symbol": "axil-graph impl#[GraphEngine]traverse_ids_bitemporal()."}
+{"name": "valid_until", "symbol": null, "means": "a field of stored records"}
+{"name": "vector_compatible", "symbol": "axil-workspace federation/MemberRecallBatch#vector_compatible."}
+{"name": "vector_rebuild_threshold", "symbol": "axil-core config/HealingConfig#vector_rebuild_threshold."}
+{"name": "vector_search", "symbol": null, "means": "a benchmark or test file"}
+{"name": "vector_space_db_path", "symbol": "axil-vector vector_space_db_path()."}
+{"name": "vectors_compacted", "symbol": "axil-core worker/WorkerReport#vectors_compacted."}
+{"name": "widen_threshold", "symbol": "axil-core scoring/DedupConfig#widen_threshold."}
+{"name": "with_graph_engine", "symbol": "axil-graph AxilBuilderGraphExt#with_graph_engine()."}
+{"name": "with_reranker", "symbol": "axil-core query/impl#[`QueryBuilder<'a>`]with_reranker()."}
+{"name": "would_index", "symbol": "axil-core plugin/SearchIndex#would_index()."}

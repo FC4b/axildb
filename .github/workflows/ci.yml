@@ -27,11 +27,19 @@ jobs:
             cmd: cargo check --workspace --all-targets
           - label: full
             cmd: cargo check -p axildb --no-default-features --features full
+          # `indexer` without `scip`: catches code that assumes the SCIP
+          # half is compiled in whenever the indexer is.
+          - label: indexer without scip
+            cmd: cargo check -p axildb --no-default-features --features vector,fts,timeseries,checkpoint,indexer
           # axil-sync's HTTP transport is behind a default-off `http` feature
           # (the `--workspace` check above only exercises its default, network-
           # free build); this guards the feature-gated SyncClient.
           - label: axil-sync http
             cmd: cargo check -p axil-sync --features http
+          # The opt-in possible-contradiction judge is in neither default nor
+          # full, so no check above compiles the CLI's wiring of it.
+          - label: decide (opt-in)
+            cmd: cargo check -p axildb --features decide
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,12 +54,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Embedding / rerank integration tests download ONNX models at runtime;
-      # they run locally and nightly. PR CI covers the model-free storage
-      # engines, extensions, and adapters for fast, deterministic signal.
+      # they run locally only, apart from the reembed tests, which the
+      # embed-smoke job runs. PR CI covers the model-free storage engines,
+      # extensions, and adapters for fast, deterministic signal.
       # axil-vector default features pull in no ONNX/model deps (the HNSW
       # correctness oracle is model-free and deterministic), so it runs here on
       # the per-PR gate alongside the other model-free crates.
-      - name: cargo test (storage + graph + fts + timeseries + ql + scip + vector)
+      - name: cargo test (storage + graph + fts + timeseries + ql + scip + checkpoint + vector)
         run: >
           cargo test
           -p axil-core
@@ -60,20 +69,53 @@ jobs:
           -p axil-timeseries
           -p axil-ql
           -p axil-scip
+          -p axil-checkpoint
           -p axil-vector
+      # axil-decide's pure logic (calibration math, batch planning, pinned-file
+      # install and verification) needs no model; it links ONNX Runtime, which
+      # ort downloads at build time like the cargo check job's default build.
+      # Its model-backed parity tests are #[ignore]d (they download an 87 MB
+      # model) and run by hand: see crates/extensions/axil-decide/tests/u1_parity.rs.
+      - name: cargo test (axil-decide model-free)
+        run: cargo test -p axil-decide --lib
       # The CLI's default features pull in ONNX (embed), so its full test run
-      # belongs to the nightly/local model job. But its pure-logic tests —
-      # the agent hook dialect parsers + golden fixtures, the install wizard,
+      # is local only. But its pure-logic tests — the agent hook dialect
+      # parsers + golden fixtures, the install wizard,
       # scip detection — are model-free and compile under `core` alone (the
       # `cargo check --features core` job above proves that set builds). Run
       # them here so a dialect field-mapping regression fails the per-PR gate.
       - name: cargo test (axildb model-free — hook dialects, fixtures, wizard)
         run: cargo test -p axildb --no-default-features --features core
+      # The vector store's model check, through the CLI and the MCP server.
+      # A store of another model is refused before any model loads, so these
+      # need the `embed` build (ONNX Runtime, which ort downloads at build
+      # time, as for the default check above) but no model files. The tests
+      # that do embed skip without bge-small, saying so in the log; the
+      # embed-smoke job runs them with it. Only axil-mcp's lib tests: its
+      # parity tests load bge-small.
+      - name: cargo test (vector model identity — CLI + MCP, model-free)
+        run: |
+          cargo test -p axildb --test vector_model_identity --test vector_store_safety --test vector_store_sizing
+          cargo test -p axildb --bin axil -- rebuild_vector_store_tests a_database_whose_store_holds_another_models_vectors_is_not_served
+          cargo test -p axil-mcp --features embed --lib
+      # A held full-text writer lock is a busy database: writes wait, reads
+      # fall back, the hook drainer queues its job again. Model-free.
+      - name: cargo test (full-text writer lock — CLI)
+        run: cargo test -p axildb --test fts_writer_lock
+      # What the code graph is for, end to end: ingest a SCIP index, then ask
+      # `recall-for-entity` for memories about a symbol's neighbors; and
+      # refresh a repository whose projects change, with stand-in indexers.
+      # Model-free.
+      - name: cargo test (code graph recall and refresh — CLI)
+        run: cargo test -p axildb --test scip_recall --test scip_refresh
       # Model-free exact-output cross-surface oracle (API vs AxilQL vs MCP
       # parity). The rest of axil-tests stays out of the per-PR gate — some of
       # those tests need ONNX models.
-      - name: cargo test (axil-tests behavior oracle)
-        run: cargo test -p axil-tests --test behavior_oracle
+      # Beside it, that deleting many records at once leaves every engine as
+      # deleting them one by one does, and that indexing a project again leaves
+      # the code graph's edges in place.
+      - name: cargo test (axil-tests behavior oracle, batch deletes, re-index)
+        run: cargo test -p axil-tests --test behavior_oracle --test delete_internal_batch --test index_keeps_file_rows
 
   recall-gate:
     name: recall-quality gate (needle retention)
@@ -160,6 +202,12 @@ jobs:
             echo "::warning::No pre-26 Xcode found; using default $(xcode-select -p)"
           fi
           cc --version || true
+      # Restoring writes over files it holds locked. Windows keeps every other
+      # handle out of a locked file and Unix does not, so the Linux test job
+      # can't catch a restore that only works on Unix.
+      - name: cargo test (snapshot restore)
+        shell: bash
+        run: cargo test -p axil-core --lib -- snapshot::tests
       # The first embed auto-downloads bge-small from HuggingFace, and HF
       # 504s / rate-limits shared runner IPs often enough that an every-run
       # download is a standing flake source (observed live on PR #29: a
@@ -244,6 +292,14 @@ jobs:
             echo "::error::store --embed did not create the .vec companion file"
             exit 1
           fi
+      # The tests that rebuild a vector store under bge-small, which the smoke
+      # above has just put on disk. AXIL_TEST_REQUIRE_MODELS turns their skip
+      # without the model into a failure, so a green run means they ran.
+      - name: reembed tests with bge-small
+        shell: bash
+        env:
+          AXIL_TEST_REQUIRE_MODELS: bge-small-en-v1.5
+        run: cargo test -p axildb --test vector_model_identity --test vector_store_safety
 
   semver-checks:
     name: semver gate (public API vs crates.io)
@@ -287,5 +343,5 @@ jobs:
       - name: cargo-semver-checks (all publishable crates vs crates.io)
         run: |
           cargo semver-checks check-release --workspace \
-            --exclude axildb-umbrella --exclude axil-tests \
+            --exclude axildb-umbrella --exclude axil-tests --exclude axil-decide \
             --default-features

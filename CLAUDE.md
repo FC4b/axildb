@@ -205,7 +205,8 @@ pub trait VectorIndex: Engine {
 }
 
 pub trait TextEmbedder: Send + Sync {
-    fn embed(&self, text: &str) -> Result<Vec<f32>>;
+    fn embed(&self, text: &str) -> Result<Vec<f32>>;       // stored text / peer comparison
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>>; // search query; defaults to embed
 }
 
 pub trait GraphIndex: Engine {
@@ -297,7 +298,7 @@ Unlike raw databases, Axil includes agent-specific memory patterns:
 Records can have a `valid_until` timestamp. Expired records are excluded from queries by default.
 
 ### Memory Superseding
-When a new fact is stored, Axil can auto-detect semantically similar existing facts (via vector similarity > 0.92) and mark the old ones as superseded, linking them via graph edge `->supersedes->`.
+On insert, a same-table record at vector similarity ≥ 0.92 is treated as a near-duplicate and marked superseded, linked via graph edge `->supersedes->`. That collapses restatements; it does **not** catch real updates, which score far lower (median ~0.77 under bge-small on labeled update pairs). `axil detect-conflicts <id>` nominates candidates down to cosine 0.65 (`Axil::supersede_candidates`) and applies a rule-based judge (shared entities + asymmetric negation) that is precise but catches only ~1–10% of real updates. An opt-in model judge (`decide` Cargo feature plus `[decide] review = true`; U1 NLI cross-encoder in `axil-decide`) scores the same candidates in the `axil worker run` pass and only flags possible contradictions as `possibly_contradicts` edges for review (`axil contradictions`, one count line in boot); it never supersedes, and never loads in a hook or `axil store`.
 
 ### Recency-Weighted Recall
 The `recall()` function combines vector similarity with recency scoring, so newer memories rank higher when relevance is equal.
@@ -323,7 +324,7 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 - MCP server (stdio): recall, store, link, search, query_history, get, list, delete
 
 ### Phase 5: Agent Memory Patterns ✅
-- TTL/expiry (`axil-memory/ttl.rs`), memory superseding (similarity >0.92 + graph edges)
+- TTL/expiry (`axil-memory/ttl.rs`), memory superseding (near-duplicates at similarity ≥0.92 + graph edges; update detection is rule-based and rarely fires, see Memory Superseding above)
 - Recency-weighted recall (per-memory-type alpha blending), session lifecycle (start/log/end → episodic)
 
 ### Phase 5b: Diagnostics & Observability ✅
@@ -347,23 +348,33 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
   LongMemEval benchmark, A/B testing framework
 - Deferred: examples (vector_search, graph_queries, agent_memory), documentation site. (CI/CD shipped post-1.0: `.github/workflows/ci.yml` build/test/recall-quality gate + `release-plz.yml` auto-publish.)
 
-> **Benchmark harnesses are tracked and in-tree** (Phase 25). The LoCoMo /
+> **Benchmark harnesses are tracked and in-tree.** The LoCoMo /
 > LongMemEval / SQLite-compare / vector-latency / criterion-suite harnesses
 > live under `benchmarks/` with their sources committed (`git ls-files
 > benchmarks/`); only generated `data/`, `target/`, and `out/` are gitignored.
 > They are `exclude`d from the default workspace (so `cargo check --workspace`
 > stays fast/clean), not removed — run one with
 > `cargo run --release --manifest-path benchmarks/<name>/Cargo.toml`.
-> Regeneration in CI splits by data dependency:
-> - **Dataset-free, CI-gated:** `sqlite-compare` (reduced-n speedup floor) and
->   the needle-recall gate run on every PR; `bench-check.sh` (Criterion
->   `core`/`vector`/`graph`/`fts`, >5% latency regression) runs nightly.
-> - **Dataset-gated, skip-loud:** LongMemEval / LoCoMo / ConvoMem need an
->   out-of-tree dataset; their gates emit a loud `::warning` skip when it's
->   absent (a green CI run never means they verified anything). Committed
->   500-question baselines live in `benchmarks/results/` (e.g.
->   `qtc-500.json` backs the 93.5% Recall-QTC figure); the LongMemEval gate
->   compares against them when the dataset is present.
+> What CI runs (`.github/workflows/`):
+> - **Every PR (`ci.yml`):** the `sqlite-compare` speedup floor
+>   (`scripts/sqlite-compare-gate.sh`, ≥3× at n=25,000) and the needle-recall
+>   gate (`scripts/needle-recall-gate.sh`, FTS-only), beside the build, test,
+>   embed-smoke and semver jobs.
+> - **Nightly (`nightly-bench.yml`):** `scripts/bench-check.sh` (Criterion
+>   `core`/`vector`/`graph`/`fts`, >5% latency regression, warn-only), the HNSW
+>   recall oracle at N=20,000, an AxilQL parser fuzz run, and `cargo check` of
+>   every workspace-excluded harness (build-only coverage: nothing runs them).
+> - **Dataset-gated, skip-loud — LongMemEval only** (`longmemeval.yml` +
+>   `scripts/longmemeval-gate.sh`): a 20-question smoke on PRs that touch the
+>   recall core, the full 500-question run nightly. The dataset is out-of-tree;
+>   without it the gate emits a loud `::warning` skip (a green run never means
+>   it verified anything). It compares against
+>   `benchmarks/longmemeval/baseline.jsonl` (a copy of
+>   `benchmarks/results/qtc-500.json`, which backs the 93.5% Recall-QTC
+>   figure) or the per-configuration file in `benchmarks/longmemeval/baselines/`.
+> - **Local only, no CI gate:** LoCoMo (run its harness with its dataset) and
+>   the code-recall gate (`scripts/code-recall-gate.sh`, which needs the
+>   embedding model).
 
 ### Phase 7c: Web UI ✅
 - React 19 + Vite 6 + rust-embed. Database explorer with graph/vector viz, query console.
@@ -371,10 +382,15 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 ### Phase 7d: AxilQL ✅
 ### Phase 8a: Performance ✅
 ### Phase 8b: AI Agent Performance Optimizations ✅
-- All 21 items complete (8b.1–8b.21): cascaded filtering, adaptive RRF, batch embedding,
-  activation scoring, int8 quantization, Matryoshka dims, temporal edges, tiered memory,
-  PageRank recall, deferred indexing, negation detection, mmap vectors, binary embeddings,
-  snapshots, hook capture, entity extraction, token-budgeted recall, multi-agent, boot context
+- 8b.1–8b.21 shipped: cascaded filtering, adaptive RRF, batch embedding, activation scoring,
+  temporal edges, tiered memory, PageRank recall, deferred indexing, negation detection,
+  snapshots, hook capture, entity extraction, token-budgeted recall, multi-agent, boot
+  context, and the int8-quantized embedding *model* (`bge-small-int8`).
+- **Code present but not wired into any open or search path** (verified 2026-09-28, no
+  callers): int8 vector quantization (`axil-vector/src/quantize.rs`), binary embeddings
+  (`binary.rs`), mmap vectors (`mmap.rs`; the store is loaded into memory on open), and
+  Matryoshka search (`HnswIndex::search_mrl`). Don't claim them until they are wired and
+  benchmarked on a large store.
 
 ### Phase 9: Ship — Remaining Work
 - Testing gaps, examples, feature polish, benchmarks. (CI/CD now shipped — `.github/workflows/ci.yml` + `release-plz.yml`.)
@@ -393,7 +409,7 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 - Code-symbol extractor (Rust/Python/TS/Go/Java regex) with `lang_hint` so cross-language `login` stays distinct
 - `axil-scip` crate parses SCIP protobuf via `prost`; emits `defined_in`/`references`/`implements`/`type_of` (direct) and `calls`/`imports` (heuristic) edges with `confidence` label
 - Provisional entity upgrade: regex-extracted `provisional:<sha>` rows rewritten to SCIP canonical id on unambiguous match; ambiguous cases stay provisional (no silent merge)
-- `axil ingest-scip <path> [--dry-run | --watch]` with size+mtime stabilization gate
+- `axil ingest-scip <path> [--dry-run | --partial | --watch]` with size+mtime stabilization gate. An ingest makes the graph match the index: every edge carries `scip_source` (`<language>:<dir>`), what earlier indexes of the same project left is removed, other projects' edges and memory links stay (`axil-scip/src/reconcile.rs`); `--partial` only adds. A version bump renames entity rows in place.
 - `axil scip refresh [--language <lang>] [--if-stale --max-age-days N] [--in-background] [--skip-ingest]` — detects every `(language, project dir)` pair via a bounded subfolder walk (`axil-cli/src/scip_detect.rs`, depth ≤ 4, `node_modules`/`target`/dot-dirs/gitignored dirs skipped), runs each indexer (rust-analyzer / scip-typescript / scip-python / scip-go / scip-java) from its own project dir, and ingests all outputs in one sweep — a polyglot monorepo (`frontend/package.json` + `backend/pyproject.toml`, no root marker) is fully covered. Single-project repos write `.axil/index.scip`; polyglot repos write per-project `.axil/index-<lang>-<dir>-<hash>.scip` (hash defeats lossy-slug sibling collisions; legacy single file retired only after a full-coverage sweep). Missing indexer binaries skip that project with an install hint (non-actionable for the `--if-stale` fast path, hard error with explicit `--language`); `--if-stale` is checked per project; a failed ingest deletes its output so the next refresh self-heals. Brain hook calls `--if-stale --in-background --quiet` on first PreToolUse so refresh is opportunistic and never blocks the agent (lock at `.axil/scip-refresh.lock`, child runs under `nohup` so it survives parent shell exit).
 - `axil scip status` — reports detected `(language, project dir)` pairs with each project's expected output file and age, indexer presence on PATH, existing `.scip` files with age/symbol counts, and per-language install hints.
 - `axil doctor` SCIP detection block: reports indexer/symbols/age; suggests installer (scip-rust, scip-python, scip-typescript, scip-go, scip-java) when index missing on code repo, and points at `axil scip refresh` as the one-liner
@@ -415,7 +431,7 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 - Three tables: `_dep_manifests` (drift state), `_deps` (resolved dependencies), `_dep_docs` (doc chunks, embedded + FTS-indexed)
 - Five ecosystems — Cargo, npm, Python, Go, Java. Lockfiles parsed: `Cargo.lock`; `package-lock.json` / `yarn.lock` (v1 + Berry) / `pnpm-lock.yaml`; `uv.lock` / `poetry.lock` / `Pipfile.lock`. Go and Java pin versions inline in `go.mod` / `pom.xml`.
 - Local extraction (Path 0, default): Rust from `~/.cargo/registry/src/...`, npm from `node_modules/`, Python from site-packages `*.dist-info`, Go from the module cache, Java from `~/.m2`; `CARGO_HOME` honored
-- Drift detection: content-hashed manifest + lockfile in `_dep_manifests`; `axil deps refresh --if-stale` re-ingests only changed deps. The PostToolUse brain-hook fires a detached `deps refresh --if-stale` on any manifest/lockfile edit; `axil boot` has a `dep_docs_freshness` block; `recall-for-file` surfaces dep docs for a file's imports.
+- Drift detection: content-hashed manifest + lockfile in `_dep_manifests`; `axil deps refresh --if-stale` re-ingests only changed deps. The PostToolUse brain-hook queues `deps refresh --if-stale` for its detached drainer on any manifest/lockfile edit; `axil boot` has a `dep_docs_freshness` block; `recall-for-file` surfaces dep docs for a file's imports.
 - Version history (P0.4): a version bump archives the old version's chunks (`archived: true` — kept for migration questions) and marks the old `_deps` row `superseded` + linked to the replacement; a dropped dependency is swept to `removed`. `axil dep-docs` hides archived chunks unless `--include-superseded`.
 - Changelog memory (P1.b): on a version bump the dependency's `CHANGELOG.md` is read from its on-disk copy and stored as `migration`-tagged `_dep_docs` chunks (Cargo/npm/Go) — the agent can recall "what changed when we bumped X"; `DepDocHit.doc_kind` labels the hit
 - Doc diffing (P1.c): a bump also stores a `doc_kind: "doc_diff"` chunk — the section-level added/removed/changed delta between the old and new docs, the *observed* change set (catches what authors omit from a changelog)
@@ -565,8 +581,9 @@ axil/
   *every* change: its quality oracle is threshold-based, not exact — the per-PR
   needle gate (`scripts/needle-recall-gate.sh`, FTS-only, fails if any planted
   needle misses top-5 — recall@5 must be 1.0 — or retention < 90%) and the
-  LongMemEval gate (`scripts/longmemeval-gate.sh`, on core
-  paths + nightly, fails on >2% recall regression) *bound* regressions but do
+  LongMemEval gate (`scripts/longmemeval-gate.sh`: a 20-question smoke at 10%
+  tolerance on core-path PRs, the full run nightly failing on >2% recall
+  regression; skips loudly without its dataset) *bound* regressions but do
   not *define* correctness, so a green run is necessary, never sufficient.
   Small edits to this mature code are harder for agents than net-new features
   (observed on pgrust, malisper.me) — route them through a human, not a swarm.

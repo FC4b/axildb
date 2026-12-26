@@ -9,7 +9,7 @@ documents the maintenance toolkit and when to use each piece.
 
 | Command | What it does | Run when |
 |---------|--------------|----------|
-| `axil doctor` | Read-only health check | Anytime — fast, no writes |
+| `axil doctor` | Health check that changes no memories | Anytime — fast |
 | `axil compact` | Purge expired/superseded records, clean orphans | DB feels bloated, after large deletes |
 | `axil heal [--reindex] [--orphans] [--dry-run]` | Compact + rebuild drifted companions | After crash, schema change, or `doctor` flags issues |
 | `axil maintain [--if-stale] [--dry-run]` | Opportunistic, time-gated snapshot + health-report (additive only) | Auto-fired by the brain hook; never needs cron |
@@ -17,13 +17,18 @@ documents the maintenance toolkit and when to use each piece.
 | `axil snapshot` | Capture current metrics for trend tracking | Cron'd hourly/daily for trends |
 | `axil trends [--days N]` | Show metric history | When investigating regressions |
 | `axil detect` | Run deferred problem detectors | Anytime — surfaces issues `doctor` doesn't |
-| `axil session-heal` | End-of-session: replay captured failures, auto-fix | Stop hook, after every session |
+| `axil session-heal` | End-of-session: replay captured failures, auto-fix | Session-close hook job, after every session |
 | `axil branch create <name>` | Atomic point-in-time copy | Before risky operations |
 
-## `axil doctor` — read-only health check
+## `axil doctor` — health check
 
-Runs a battery of checks and prints a structured report. Doesn't
-modify the DB. Covers:
+Runs a battery of checks and prints a structured report. It changes no
+memories, but it opens the database for writing, as nearly every command
+does: that repairs a file not closed cleanly and converts a table index
+still in the legacy layout. It does neither while the agent hooks run an
+axil that may not open the database afterwards; see
+[Builds from before the keyed table index](../getting-started/installation.md#builds-from-before-the-keyed-table-index).
+Covers:
 
 - Companion file presence + consistency
 - Vector dimension mismatch (embedder vs index)
@@ -54,13 +59,109 @@ those facts, and belief-revision explanations follow them — not garbage
 most cleanup paths short-circuit when there's nothing to do.
 
 Compaction also runs *automatically*: the end-of-session heal pass
-(`axil session-heal`, run by the Stop hook) and bare `axil heal` both
+(`axil session-heal`, run when the brain hook closes a session) and bare `axil heal` both
 compact whenever any expired or superseded records exist. Set
 `[healing] auto_compact = false` to make compaction strictly manual —
 automatic healing then reports what is pending instead of purging, and
 only an explicit `axil compact` / `axil heal --compact` deletes.
 Orphan cleanup (dangling edges/vectors/FTS entries) still runs either
 way — it repairs referential integrity and never deletes records.
+
+After the purge, `axil compact` (the command, not `db.compact()` or
+`axil heal --compact`) closes the database and compacts the graph file,
+`memory.axil.graph`, when at most 40% of the disk it takes up holds data,
+as after many edges were deleted. The output's `graph_file` object reports
+the file's length (`size_bytes_*`, what `ls` shows) and disk use
+(`disk_bytes_*`, what `du` shows) before and after, or why it was
+skipped. The threshold is there because redb doubles a packed file's
+length when it closes it: compacting a mostly full file gives back little
+disk and leaves it longer (see `compact_graph_store` in `axil-graph`).
+Compaction needs the file to itself, so while another process has it
+open (an MCP server, a hook) it is skipped and reported as such.
+
+## What supersession catches
+
+On insert, a record at similarity ≥ `healing.supersede_similarity_threshold`
+(default 0.92) to a same-table record marks the older one superseded. That
+collapses near-duplicates and restatements. Real updates ("we dropped the
+Intel Mac target" after "releases ship six targets") score much lower —
+median ~0.77 under bge-small on the labeled update pairs in
+`benchmarks/typed-decisions` — so insert never retires them.
+
+`axil detect-conflicts <id>` looks further: it nominates same-table
+candidates down to cosine 0.65 (`Axil::supersede_candidates`; the true
+predecessor is among the top 5 for 75–87% of labeled update pairs) and a
+rule judge decides — shared entities plus a negation on one side only. The
+rule never retired a still-valid record in those sets, but it catches only
+1–10% of real updates, so treat supersession as near-duplicate collapse.
+The opt-in model judge below flags more of them, for review only.
+
+## Possible contradictions (opt-in)
+
+A build with the `decide` feature (`cargo install axildb --features decide`)
+adds a second judge that only suggests. `nli-deberta-v3-xsmall-qint8`, a
+small local NLI cross-encoder, reads each new `decisions`, `context` or
+`rules` record against the same supersede candidates, as (older, newer), and
+scores how likely the newer one replaces, updates or contradicts the older.
+At or above its calibrated threshold it writes a `possibly_contradicts` edge
+(newer → older) carrying the score, threshold, model and calibration, and
+every judged pair, flagged or not, is logged in `_contradiction_reviews`. It
+never supersedes, hides or edits a record.
+
+Turn it on per project. The model is a 96 MB download, pinned by Hugging
+Face revision and sha256, that never happens on its own:
+
+```bash
+axil contradictions model --download
+```
+
+```toml
+# axil.toml
+[decide]
+review = true
+```
+
+The keys and their defaults are in
+[Configuration](../getting-started/configuration.md#possible-contradiction-review-optional).
+
+**Where it runs.** Loading the model is too slow and too heavy for a
+foreground command. On a quiet M1 Pro a fresh process took 0.74–1.27 s to
+load it (median 0.80 s) and peaked near 430 MB of memory footprint; once
+loaded, a pair takes about 19 ms (p50) and 26–31 ms (p95)
+(`benchmarks/results/typed-decisions-u1-where-it-runs-2026-10-14.json`; under
+heavy load from other jobs the same load took 2.3–4.8 s). So it never loads
+in a hook (hooks run under kill timeouts) or in `axil store`. The pass runs in
+`axil worker run`, which the hook drainer starts in its own detached process
+when a session closes: it judges the records from the last 7 days that were
+not judged yet, newest first, up to 20 a pass, and loads the model only when
+one is due. `axil contradictions run` runs the same pass on demand. A pass
+over 40 new records took about 10 s and peaked near 555 MB of footprint with
+the embedder it also loads for candidates, where the worker without review
+took 0.2 s and 20 MB (those two runs shared the machine with other jobs,
+at a load average of 21–36 on 10 cores). A
+long-lived host would pay the load once but keep the model resident, which a
+once-per-session pass does not need.
+
+**What an agent sees.** While flags are open, `axil boot` shows one line
+under `## Review` with the count. `axil contradictions` lists each pair with
+both texts and the score; `accept <newer> <older>` marks the older one
+superseded through the normal supersede rules (pins and `supersede = false`
+still hold), `dismiss <newer> <older>` closes a flag where both hold, and
+`log` shows every judged pair. A flag also closes when the older record is
+superseded some other way.
+
+**What to expect.** On the held-out U1 pairs the shipped threshold flags 2.1%
+of the pairs that still both hold (2 of 94) and 18.9% of the real updates
+(10 of 53), so most updates go unflagged
+(`benchmarks/results/typed-decisions-u1-calibration-2026-10-04.json`).
+Through the full candidate path it flagged 9 of 20 repo-style updates
+against the rule judge's 2, one of 20 still-valid pairs, and about one other
+candidate for every two new records; it flagged 1 of 69 LongMemEval
+conversation-turn updates
+(`benchmarks/results/typed-decisions-u1-review-edge-full-path-2026-10-14.json`).
+Read a flag as a prompt to compare two records, not a verdict. Like every
+edge, a `possibly_contradicts` edge also counts toward recall's
+graph-proximity signal when both records are recall candidates.
 
 ## Append-only tables — `[lifecycle.tables.<t>]`
 
@@ -106,7 +207,7 @@ file mucking).
 
 | Flag | Effect |
 |------|--------|
-| `--compact` | Just compact (same as `axil compact`) |
+| `--compact` | Just compact (as `axil compact`, but without compacting the graph file) |
 | `--reindex` | Rebuild all indexes from the canonical records |
 | `--orphans` | Clean orphaned companion entries only |
 | `--dry-run` | Print what would be fixed, change nothing |
@@ -166,8 +267,9 @@ heal.
 
 ## `axil session-heal` — end-of-session auto-fix loop
 
-The Stop hook captures axil command failures and empty-result misses
-to a per-session JSONL file. `axil session-heal` reads that file,
+The brain hook captures axil command failures and empty-result misses
+to a per-session JSONL file, and runs `session-heal` on it when the
+session closes. `axil session-heal` reads that file,
 runs `detect_problems()`, applies auto-fixable repairs (compact /
 reindex / orphans), classifies misses (e.g. empty `code-search` →
 suggests reindex), and writes a `_heal_log` row so the next session
@@ -211,9 +313,28 @@ so it's cheap to fire on every session start:
 |------|----------------------------------|---------|
 | `snapshot` (trend metrics) | `snapshot_every` | `24h` |
 | `health-report --save` | `health_report_every` | `7d` |
+| Embedding ahead for recall | `recall_vectors_every` | `1h` |
+| Linking new memories to the code they name | `name_links_every` | `24h` |
+| Packing a mostly empty graph file | `graph_file_every` | `24h` |
+
+Embedding ahead embeds the text of your newest 10,000 memories that recall would
+otherwise embed while you wait for its answer
+([query-time chunking](./retrieval-pipeline.md#step-4c--query-time-chunking-qtc)).
+A run stops after about a minute and the next one goes on from there. The
+database is closed while the model runs, so other commands can use it. In the
+daemon, where it stays open, a run stops after about 2 seconds.
+
+The links are for [`recall-for-entity`](../cli/code-search.md) and
+`recall-for-file`. Every ingest of a code index makes them too, but only for the
+memories there are by then.
+
+A refresh of the code graph can leave the `.graph` file mostly empty. When no more
+than 40% of it is in use, `maintain` gives the rest back to the filesystem. Unlike
+`axil compact` it deletes no records. The daemon keeps the file open, so it leaves
+this to a run without it, and reports it as skipped.
 
 The brain hook fires `axil maintain --if-stale --in-background --quiet`
-on the first tool call of a session, so the cadence is **automated for
+when a session starts, so the cadence is **automated for
 agent use with no cron**. `--in-background` re-execs a detached child —
 the lock at `.axil/maintain.lock` is claimed atomically (`O_CREAT|O_EXCL`)
 so two concurrent fires can't double-spawn — and it never blocks the
@@ -231,7 +352,7 @@ opportunistic trigger entirely with `[maintenance] auto = false` (then
 
 For a working agent memory DB:
 
-- **Every session end**: `axil session-heal` (wire into the Stop hook)
+- **Every session end**: `axil session-heal` (the brain hook queues it when a session closes)
 - **Opportunistic (automatic via the brain hook)**: `axil maintain
   --if-stale` covers the daily `snapshot` and weekly `health-report
   --save` below — no cron needed when the hook is installed

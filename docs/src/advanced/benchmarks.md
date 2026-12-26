@@ -14,26 +14,29 @@ retrieved in top-k; recall = fraction of answer sessions retrieved.
 > **Note (re-baselined 2026-06-27):** the headline 500-Q figures were re-measured
 > on the current build to **Recall-QTC 93.5% / Recall-fusion 91.5%** (committed
 > `benchmarks/results/qtc-500.json` / `fusion-500.json`; ±~1pp vs the prior
-> 94.5% / 90.9% — HNSW retrieval is approximate, so recall wobbles ~1pp
-> build-to-build). The **Recall-QTC and Recall-fusion** rows below, the
+> 94.5% / 90.9%, measured when stores above 128 vectors used approximate HNSW
+> search; search is now an exact scan below 20k vectors, so reruns reproduce). The **Recall-QTC and Recall-fusion** rows below, the
 > per-category breakdowns, Comparison, and MemEfficiency sections reflect this
-> run; the Vector / FTS / Oracle strategy rows and the investigation notes are
-> from earlier runs — treat their specific percentages as illustrative.
+> run. Every row in the table is a committed 500-question run
+> (`qtc-500.json`, `fusion-500.json`, `baseline-500.json`); the investigation
+> notes further down are from earlier runs.
 
-| Strategy | Variant | Questions | top-k | Hit Rate | Recall |
-|----------|---------|-----------|-------|----------|--------|
-| **Vector (BGE-small)** | Oracle | 50 | 5 | **100%** | **100%** |
-| **FTS (BM25)** | Oracle | 50 | 5 | **100%** | **100%** |
-| **Recall-QTC (query-time chunk)** | S (500 Qs) | 500 | 5 | **96.4%** | **93.5%** |
-| **Recall (full pipeline)** | S (500 Qs) | 500 | 5 | **96.2%** | **91.5%** |
-| **Vector (BGE-small)** | S (500 Qs) | 500 | 5 | **92.2%** | **88.0%** |
-| **FTS (BM25)** | S (500 Qs) | 500 | 5 | **85.8%** | **79.0%** |
+| Strategy | Variant | Questions | top-k | Hit Rate | Recall | Build | Source |
+|----------|---------|-----------|-------|----------|--------|-------|--------|
+| **Recall-QTC (query-time chunk)** | S (500 Qs) | 500 | 5 | **96.4%** | **93.5%** | 2026-06-27 rerun | `qtc-500.json` |
+| **Recall (full pipeline)** | S (500 Qs) | 500 | 5 | **96.2%** | **91.5%** | 2026-06-27 rerun | `fusion-500.json` |
+| **Vector (BGE-small)** *(historical)* | S (500 Qs) | 500 | 5 | **96.4%** | **93.6%** | initial release | `baseline-500.json` |
+
+The vector row is from an earlier build than the other two (vector search
+and fusion have changed since), so the table is not a head-to-head; no
+same-build vector run is committed.
 
 Recall strategy = `db.recall()` with RRF-style fusion of vector + FTS +
 recency + keyword overlap. Solid baseline for production agent use.
 
 **Recall-QTC** adds a query-time chunking pass: after session-level
-candidates are ranked, each top-20 session's text is split into overlapping
+candidates are ranked, the text of the 20 most relevant ones (fused score
+with the recency term taken out) is split into overlapping
 windows, the query is scored against each window, and the session's vector
 signal is replaced with the strongest chunk match (blend weight α=0.7). Avoids
 the index-time-chunking trap (shared timestamps across chunks let recency
@@ -105,7 +108,10 @@ MemPalace recall@5 96.6, Hindsight QA 94.6, Zep QA 63.8, Mem0 QA 49.0.
 2. **Cross-encoder rerank (MS-MARCO MiniLM-L-6-v2)** dropped hit_rate to 85.3%
    (CPU) / 44.0% (CUDA) — domain mismatch: the reranker rewards surface-level
    topic overlap, which is exactly *not* what picks out answer-bearing sessions
-   in this benchmark.
+   in this benchmark. (Until 2026-10-14 the harness ranked sessions after a
+   rerank by mixing cross-encoder logits with fused scores; the re-measurement
+   with that fixed is in Step 4b of the
+   [retrieval pipeline](retrieval-pipeline.md).)
 3. **Larger embedder (BGE-base, 768d)** moved recall +0.8 pp but cost hit_rate
    0.7 pp — net neutral.
 4. **Index-time chunking + adaptive weights** collapsed to 18% hit_rate: chunks
@@ -183,7 +189,10 @@ Same dataset (100k × 384 dims, top-k=10), same machine, measured with
 
 **Takeaway:** Axil's HNSW index delivers ~173× faster search at 100k and stays
 flat as the corpus grows; sqlite-vec's brute-force scan is O(N) — tolerable at
-10k, painful at 1M. sqlite-vec wins on insert throughput (flat storage vs graph
+10k, painful at 1M. The graph pays off in a long-lived process (the MCP or HTTP
+server, the worker), which builds it once and uses it above 20k vectors. A
+one-shot CLI call would rebuild it every time, so it scans exactly instead, up
+to 100k vectors (~50 ms at 100k; `benchmarks/results/exact-scan-2026-09-28.json`). sqlite-vec wins on insert throughput (flat storage vs graph
 construction) and disk footprint. HNSW is approximate; sqlite-vec vec0 is exact
 — recall-equivalence is measured separately in LongMemEval above.
 
@@ -196,10 +205,11 @@ without Axil on Django and Flask), see **[Context Economics](./context-economics
 
 > **Provenance note.** The competitor/latency harnesses
 > (`vector-latency-bench`, `sqlite-compare-bench`, `longmemeval-bench`,
-> `locomo`) are kept **out of the workspace and gitignored**, so a plain
-> `cargo bench` only runs the in-tree Criterion suites (core / vector / graph
-> / fts). The numbers above reflect the last run on those archived harnesses;
-> pull the benchmark archive to regenerate them. See the
+> `locomo`) are tracked under `benchmarks/` but kept **out of the workspace**,
+> so a plain `cargo bench` only runs the in-tree Criterion suites (core /
+> vector / graph / fts). Run a harness with
+> `cargo run --release --manifest-path benchmarks/<name>/Cargo.toml`; the
+> dataset-driven ones need their dataset downloaded first. See the
 > [Evaluation Log](./eval-log.md) for the methodology and the full
 > reproducibility caveat. The token-savings A/B (Context Economics) **is**
 > reproducible in-tree via `scripts/context-ab-*.sh`.

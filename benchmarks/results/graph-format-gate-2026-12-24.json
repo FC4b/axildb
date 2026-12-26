@@ -1,0 +1,94 @@
+{
+ "what": "Whether the edges need a more compact format. The plan's gate: build it only if this repo's graph is still over about 50 MB of live data, or a large real repo needs it. Measured after the cleanup of the graph.",
+ "date": "2026-12-24",
+ "machine": "Windows 11 Pro, 16 logical CPUs, not idle",
+ "commands": [
+  "cargo run --release -p axil-scip --example graph_quality -- --db <memory.axil>",
+  "cargo run --release -p axil-scip --example graph_quality -- --fresh <index.scip>..."
+ ],
+ "graphs": [
+  {
+   "which": "this repo: a copy, beside the repo's sources, of the database in daily use, after both indexes were ingested and what older versions left was removed",
+   "edges": 106536,
+   "live_mb": 39.8,
+   "live_mb_by_table": {"adj_in": 6.8, "adj_out": 6.8, "edges": 26.2},
+   "file_mb": 772.8,
+   "file_note": "Replacing 333,452 old edges took the file from 230 MB to this. `axil compact` then brought it to 172.9 MB in 9.8 s."
+  },
+  {
+   "which": "this repo: both indexes ingested into an empty database",
+   "edges": 95563,
+   "live_mb": 37.4,
+   "live_mb_by_table": {"adj_in": 6.1, "adj_out": 6.1, "edges": 25.2},
+   "file_mb": 128.5,
+   "note": "Every edge has the full path of the project, as the database was outside of it. Before edges named their project the same ones took 35.8 MB, see graph-quality-2026-12-23.json."
+  },
+  {
+   "which": "a large real project: the Rust standard library (rust-src of the toolchain, 943,745 lines in .rs files, 903 documents), indexed by rust-analyzer, in a database beside its sources",
+   "edges": 140971,
+   "live_mb": 54.3,
+   "live_mb_by_table": {"adj_in": 9.1, "adj_out": 9.1, "edges": 36.1},
+   "file_mb": 128.5,
+   "index_mb": 45,
+   "indexer_seconds": 290,
+   "first_ingest_seconds": 12.3,
+   "unchanged_ingest_seconds": [7.3, 10.6],
+   "first_ingest_peak_memory_mb": 1008,
+   "unchanged_ingest_peak_memory_mb": 602,
+   "core_file_mb": 128.5
+  },
+  {
+   "which": "a made-up project, see graph-edge-limit-2026-12-24.json",
+   "edges": 1999961,
+   "live_mb": 772.7,
+   "live_mb_by_table": {"adj_in": 127.7, "adj_out": 127.7, "edges": 517.3},
+   "file_mb": 2056.0,
+   "note": "That file has 787.9 MB: the index lay at a longer path there, and an index that names no project is known by its path."
+  }
+ ],
+ "times": {
+  "how": "From the tool's `times`: two runs of five rounds for each graph, every round over about 500 symbols spread evenly. Each pair is the lowest and highest of the ten rounds. The tool reads the whole file just before, so it is in the system's cache as far as it fits. `two_steps` is what `recall-for-entity --depth 2` walks (its default is one step), `every_edge` one pass over all edges.",
+  "this_repo": {
+   "open_ms": [7.66, 23.4],
+   "edges_of_one_symbol_mean_ms": [0.1, 0.27],
+   "two_steps_median_ms": [1.08, 1.7],
+   "two_steps_p95_ms": [30.12, 51.95],
+   "every_edge_ms": [272.47, 414.69]
+  },
+  "standard_library": {
+   "open_ms": [9.58, 46.31],
+   "edges_of_one_symbol_mean_ms": [0.05, 0.29],
+   "two_steps_median_ms": [0.74, 1.93],
+   "two_steps_p95_ms": [29.44, 118.38],
+   "every_edge_ms": [286.93, 1626.18]
+  },
+  "made_up_project": {
+   "open_ms": [9.26, 15.38],
+   "edges_of_one_symbol_mean_ms": [0.08, 1.2],
+   "two_steps_median_ms": [1.46, 8.44],
+   "two_steps_p95_ms": [2.56, 16.78],
+   "every_edge_ms": [7007.63, 17294.24]
+  },
+  "made_up_note": "Every function there calls equally many others, picked at random, so no symbol has thousands of edges as `unwrap` or `Option` has. Its two-step times say nothing about a real project of that size."
+ },
+ "first_open_after_a_large_first_ingest": {
+  "seconds": {"standard_library": [0.57, 1.1], "made_up_project": 27},
+  "how": "Four times and once. A temporary program timed the open that followed the ingest into an empty database.",
+  "cause": "Not the graph: the core looks at every entity once and then writes a mark that it has (`migrate_entity_canonical_id`). With a small index ingested and the database opened again before, that open took 0.005 s after the standard library."
+ },
+ "whole_commands_seconds": {
+  "how": "Three runs each of the release build of `axil`, timed from outside, with the start of the process.",
+  "this_repo": {"doctor": [1.0, 3.7], "compact with nothing to gain": [2.9, 8.0]},
+  "standard_library": {"doctor": [1.5, 4.7], "compact with nothing to gain": [2.0, 3.3]}
+ },
+ "compact_format_prototype": {
+  "edges": 330757,
+  "live_mb": {"today": 122.5, "prototype": 41.8},
+  "fresh_file_mb": {"today": 257.0, "prototype": 128.5},
+  "note": "A throwaway program on 2026-12-23, not in the repo: numbered nodes, shared type and property strings, binary edges, on this repo's graph from before the cleanup."
+ },
+ "estimates": {
+  "how": "The prototype's share of the live data, 41.8 / 122.5, applied to the live data above. Not measured. The edges then took 388 bytes each with the lookup tables, those of the standard library now 404.",
+  "live_mb_with_the_compact_format": {"this_repo": 14, "standard_library": 19, "made_up_project": 264}
+ }
+}

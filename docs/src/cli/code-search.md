@@ -27,8 +27,8 @@ axil scip status         # what's detected, which indexers are on PATH, file age
 **Is it automatic?** Mostly, yes:
 
 - `axil install --claude-code --bootstrap` builds the initial index at install time.
-- The brain hook then runs `axil scip refresh --if-stale --in-background --quiet` on
-  the first tool call each session — opportunistic, non-blocking, and a no-op
+- The brain hook then runs `axil scip refresh --if-stale --in-background --quiet` when
+  each session starts — opportunistic, non-blocking, and a no-op
   (<50ms) when the index is fresh (≤14 days old).
 
 **The one prerequisite:** `scip refresh` orchestrates an *external* indexer that
@@ -186,6 +186,7 @@ agent opens or edits a file.
 
 ```bash
 axil recall-for-file crates/axil-core/src/scoring.rs --top-k 5
+axil recall-for-file src/auth.rs --symbol Session::renew --only-symbols
 ```
 
 ### Flags
@@ -193,12 +194,32 @@ axil recall-for-file crates/axil-core/src/scoring.rs --top-k 5
 | Flag | Default | Effect |
 |------|---------|--------|
 | `--top-k <N>` | `5` | Max results to return |
+| `--symbol <NAME>` | (repeatable) | A function or type of the file that is going to change, `name` or `Type::name`. Memories about it come first, the newest before the others, with `"match": "symbol"` |
+| `--only-symbols` | off | Only those, nothing about the file as a whole |
+
+A memory is about a `--symbol` if it names it within its first 200 characters
+and isn't a commit. That needs an ingested SCIP index, as it goes by the same
+links as [`recall-for-entity`](#recall-for-entity). The output has
+`symbols_skipped` with the reason if the graph could not be asked.
+
+The pre-edit hook passes the functions the edit is in, for Rust, Python,
+TypeScript/JavaScript, Go and Java. It reads them off the file itself, so the
+index may be older than the last edits. It asks once per file and session, and
+once more for each further function: at most 3 lines each time.
 
 Searches the `decisions`, `errors`, and `context` tables for mentions
 of the file path or filename, plus memories with `code_refs` pointing
 to proxies in this file. With SCIP enabled, the result set also
 includes memories about symbols defined in the file (via the canonical
-entity bridge).
+entity bridge) and about their callers and callees. A symbol that other files
+define too, such as `main`, is left out: what is linked to it may be about any
+of them.
+
+Each memory hit carries `summary` (its main field) and `line`: the
+same bounded one-line rendering the prompt hook's `<context>` block uses,
+which keeps what a bare summary drops (an error as `error → fix (root
+cause)`, a decision as `summary — reason`, a commit as its subject), at most
+240 bytes across the parts. The pre-edit hook shows `line`.
 
 ## `recall-for-entity`
 
@@ -209,7 +230,23 @@ about its callers, callees, and impls.
 axil recall-for-entity login --top-k 10
 axil recall-for-entity WriteBuffer --trace-graph --depth 2
 axil recall-for-entity recall --scope cargo:axil-core --scope cargo:axildb
+axil recall-for-entity AxilBuilder::build
 ```
+
+A memory is about a symbol when it names it: `` `check_login` `` or
+`Session::check_login` in its text is enough, `--code-ref` is not needed. Every
+ingest of an index links the names in memories to the functions, types and
+macros they mean, but only where a single one fits. A name that several
+symbols have, or that is an everyday word like `` `run` ``, is linked to none of
+them. The links say how they came about (`"matched_by_name": true`) and are
+made anew each time, so they follow a function that moves. `axil maintain`
+does the same for memories stored since the last ingest. Names are taken from
+the first text field of a record, such as `summary`.
+
+Several symbols can have the name you ask for. The result then has the
+likeliest one as `canonical_id` and the others under `candidates`; use
+`Type::name` or a canonical id to pick another. Memories that another one
+replaced or that have expired are left out.
 
 ### Flags
 
@@ -217,9 +254,15 @@ axil recall-for-entity recall --scope cargo:axil-core --scope cargo:axildb
 |------|---------|--------|
 | `--top-k <N>` | `10` | Max records to return |
 | `--depth <N>` | `1` | Max hop depth for graph traversal |
-| `--edge-types <CSV>` | `calls,references,implements,type_of,defined_in` | Which SCIP edge types to follow |
+| `--edge-types <CSV>` | `calls,references,implements,type_of` | Which SCIP edge types to follow |
 | `--scope <STR>` | (repeatable) | Resolve the display name through these scopes — useful for cross-language disambiguation (`cargo:axil-core` vs `npm:axil-ui`) |
 | `--trace-graph` | off | Annotate each hop with the layer (`_idx_files` or `_entities`) and confidence |
+
+The nearest symbols come first, so `--top-k` cuts off the farthest. The walk
+reaches symbols from outside the project, such as `unwrap`, but does not go on
+from there to everything else that calls them. It stops in the same way at a
+symbol that several files define, such as a helper that each test file has for
+itself. Ask for one of those by name to get its callers.
 
 ### Cross-language disambiguation
 

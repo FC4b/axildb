@@ -4,8 +4,8 @@
 //! and stores compact records in an Axil database. It supports both full
 //! and incremental re-indexing.
 
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::SystemTime;
@@ -14,7 +14,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, RecordId};
+use axil_core::{Axil, Record, RecordId};
 
 use crate::config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
 use crate::markdown::{section_canonical_id, split_sections};
@@ -23,11 +23,20 @@ use crate::progress::{IndexProgress, NoopProgress};
 use crate::proxy::{
     build_proxy, proxy_to_record, CodeProxy, ProxyInput, ProxyKind, TABLE_CODE_PROXIES,
 };
-use crate::scanner::{self, Language, ProjectType, ScannedFile};
+use crate::scanner::{self, Language, ProjectType, ScannedFile, SkippedFile};
 use crate::token;
 use axil_core::IndexConfig;
 
 // ── Table names ──────────────────────────────────────────────────────
+
+/// The root an index run records, so a later read can check this index's
+/// freshness without guessing a directory to walk.
+fn recorded_root(root: &Path) -> String {
+    std::fs::canonicalize(root)
+        .unwrap_or_else(|_| root.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
 
 pub const TABLE_PROJECT: &str = "_idx_project";
 pub const TABLE_FILES: &str = "_idx_files";
@@ -47,6 +56,11 @@ pub struct IndexResult {
     /// For incremental: how many files were changed vs unchanged.
     pub changed: Option<usize>,
     pub unchanged: Option<usize>,
+    /// Source files left out for exceeding `max_file_size_kb`, largest
+    /// first. Not serialized: a caller reports them, e.g. with
+    /// [`scanner::skipped_large_warning`].
+    #[serde(skip)]
+    pub skipped_large: Vec<SkippedFile>,
 }
 
 /// SCIP definition match for a `(path, symbol)` pair. Carries the
@@ -89,6 +103,29 @@ struct ProxyDedupCache {
     touched: std::collections::HashSet<String>,
 }
 
+/// A row of [`TABLE_FILES`].
+struct StoredFile {
+    id: RecordId,
+    /// `None` if the file was not indexed, only named by the code graph.
+    content_hash: Option<String>,
+}
+
+#[derive(Default)]
+struct StoredFiles {
+    by_path: HashMap<String, StoredFile>,
+    /// Further rows for a file that has one in `by_path`.
+    repeated: Vec<RecordId>,
+}
+
+impl StoredFiles {
+    /// Every row the indexer wrote.
+    fn indexed_rows(&self) -> impl Iterator<Item = &RecordId> {
+        let indexed = |row: &&StoredFile| row.content_hash.is_some();
+        let rows = self.by_path.values().filter(indexed).map(|row| &row.id);
+        rows.chain(&self.repeated)
+    }
+}
+
 /// The main project indexer.
 pub struct ProjectIndexer<'a> {
     db: &'a Axil,
@@ -120,16 +157,21 @@ impl<'a> ProjectIndexer<'a> {
         let project_name = scanner::detect_project_name(root, project_type);
 
         // Scan files
-        let files = scanner::scan_files(root, &self.config);
+        let scanner::Scan {
+            files,
+            skipped_large,
+        } = scanner::scan_files(root, &self.config, Some(self.db.path()));
         self.progress.start(files.len());
 
         // Clear existing index tables
+        let stored = self.stored_files()?;
         self.clear_index_tables()?;
 
         // Parse and index each file
         let mut file_records = Vec::new();
         let mut all_symbols = Vec::new();
-        let mut file_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = Vec::new();
+        let mut parsed_files: Vec<(ScannedFile, ParsedFile, String)> = Vec::new();
+        let mut file_rows: Vec<Value> = Vec::new();
         let mut total_source_tokens = 0usize;
 
         let mut total_lines = 0usize;
@@ -148,21 +190,32 @@ impl<'a> ProjectIndexer<'a> {
             total_source_tokens += token::estimate_tokens(&source);
             total_lines += line_count;
 
-            let file_data = build_file_record(scanned, &parsed, &source);
-            let record = self.db.insert(TABLE_FILES, file_data)?;
-            // Auto-embed summary for vector search (silently skip if no embedder)
-            let _ = self.db.embed_field(&record.id, "summary");
-            file_records.push((scanned.rel_path.clone(), record.id.clone(), parsed.clone()));
-            file_meta.push((scanned.clone(), parsed.clone(), source, record.id.clone()));
+            file_rows.push(build_file_record(scanned, &parsed, &source));
 
             if self.config.symbol_depth != "none" {
                 for sym in &parsed.symbols {
                     all_symbols.push((scanned.rel_path.clone(), sym.clone()));
                 }
             }
+            parsed_files.push((scanned.clone(), parsed, source));
 
             self.progress.file_indexed(i + 1, &scanned.rel_path);
         }
+        self.progress.phase("files");
+        let ids = self.store_files(&stored, file_rows)?;
+        let mut file_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = Vec::new();
+        for ((scanned, parsed, source), id) in parsed_files.into_iter().zip(ids) {
+            file_records.push((scanned.rel_path.clone(), id.clone(), parsed.clone()));
+            file_meta.push((scanned, parsed, source, id));
+        }
+        // Rows of files that are gone, or were never to be indexed.
+        let current: HashSet<&RecordId> = file_records.iter().map(|(_, id, _)| id).collect();
+        let outdated: Vec<RecordId> = stored
+            .indexed_rows()
+            .filter(|id| !current.contains(id))
+            .cloned()
+            .collect();
+        let _ = self.db.delete_internal_batch(&outdated);
 
         // Index modules (group by directory)
         self.progress.phase("modules");
@@ -213,6 +266,8 @@ impl<'a> ProjectIndexer<'a> {
         // Generate and store project overview
         self.progress.phase("project overview");
         self.index_project_overview(
+            root,
+            &skipped_large,
             &project_name,
             project_type,
             files.len(),
@@ -257,6 +312,7 @@ impl<'a> ProjectIndexer<'a> {
             tokens_saved_estimate: format!("~{ratio}:1 compression ({index_tokens} index tokens vs {total_source_tokens} source tokens)"),
             changed: None,
             unchanged: None,
+            skipped_large,
         })
     }
 
@@ -270,20 +326,13 @@ impl<'a> ProjectIndexer<'a> {
         let project_name = scanner::detect_project_name(root, project_type);
 
         // Scan current files on disk
-        let current_files = scanner::scan_files(root, &self.config);
+        let scanner::Scan {
+            files: current_files,
+            skipped_large,
+        } = scanner::scan_files(root, &self.config, Some(self.db.path()));
         self.progress.start(current_files.len());
 
-        // Build a map of stored file records: path → (record_id, content_hash)
-        let stored_files = self.db.list(TABLE_FILES)?;
-        let mut stored_map: HashMap<String, (RecordId, String)> = HashMap::new();
-        for record in &stored_files {
-            if let (Some(path), Some(hash)) = (
-                record.data.get("path").and_then(|v| v.as_str()),
-                record.data.get("content_hash").and_then(|v| v.as_str()),
-            ) {
-                stored_map.insert(path.to_string(), (record.id.clone(), hash.to_string()));
-            }
-        }
+        let stored = self.stored_files()?;
 
         // Determine which files changed
         let mut changed_count = 0usize;
@@ -301,12 +350,11 @@ impl<'a> ProjectIndexer<'a> {
             };
             let current_hash = hash_content(&source);
 
-            if let Some((_, stored_hash)) = stored_map.get(&scanned.rel_path) {
-                if *stored_hash == current_hash {
-                    unchanged_count += 1;
-                    self.progress.file_indexed(i + 1, &scanned.rel_path);
-                    continue;
-                }
+            let row = stored.by_path.get(&scanned.rel_path);
+            if row.is_some_and(|row| row.content_hash.as_ref() == Some(&current_hash)) {
+                unchanged_count += 1;
+                self.progress.file_indexed(i + 1, &scanned.rel_path);
+                continue;
             }
             changed_count += 1;
             changed_sources.push((scanned, source));
@@ -316,11 +364,20 @@ impl<'a> ProjectIndexer<'a> {
         // Detect deleted files
         let current_paths: std::collections::HashSet<&str> =
             current_files.iter().map(|f| f.rel_path.as_str()).collect();
-        let has_deletes = stored_map
-            .keys()
-            .any(|p| !current_paths.contains(p.as_str()));
+        let mut outdated: Vec<RecordId> = stored
+            .by_path
+            .iter()
+            .filter(|(path, row)| {
+                row.content_hash.is_some() && !current_paths.contains(path.as_str())
+            })
+            .map(|(_, row)| row.id.clone())
+            .collect();
+        outdated.extend(stored.repeated.iter().cloned());
 
-        if changed_count == 0 && !has_deletes {
+        if changed_count == 0 && outdated.is_empty() {
+            // No indexed file changed, but the run may still have been made
+            // from another root, or found other files too large to index.
+            self.refresh_project_record(root, &skipped_large)?;
             self.progress.finish();
             return Ok(IndexResult {
                 indexed_files: 0,
@@ -331,6 +388,7 @@ impl<'a> ProjectIndexer<'a> {
                 tokens_saved_estimate: "no changes".to_string(),
                 changed: Some(0),
                 unchanged: Some(unchanged_count),
+                skipped_large,
             });
         }
 
@@ -340,12 +398,7 @@ impl<'a> ProjectIndexer<'a> {
             .map(|(s, _)| s.rel_path.as_str())
             .collect();
 
-        // Delete records for removed/changed files
-        for (path, (id, _)) in &stored_map {
-            if !current_paths.contains(path.as_str()) || changed_paths.contains(path.as_str()) {
-                let _ = self.db.delete(id);
-            }
-        }
+        let _ = self.db.delete_internal_batch(&outdated);
 
         // Delete old symbols for changed/deleted files
         let symbols = self.db.list(TABLE_SYMBOLS)?;
@@ -366,25 +419,28 @@ impl<'a> ProjectIndexer<'a> {
 
         // Re-index changed files (using cached source strings — no re-read)
         let mut new_symbols = Vec::new();
-        let mut changed_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = Vec::new();
+        let mut parsed_files: Vec<ParsedFile> = Vec::new();
+        let mut file_rows: Vec<Value> = Vec::new();
         for (scanned, source) in &changed_sources {
             let parsed = parser::parse_file(source, scanned.language, self.config.index_private);
-            let file_data = build_file_record(scanned, &parsed, source);
-            let record = self.db.insert(TABLE_FILES, file_data)?;
-            let _ = self.db.embed_field(&record.id, "summary");
-            changed_meta.push((
-                (*scanned).clone(),
-                parsed.clone(),
-                source.clone(),
-                record.id.clone(),
-            ));
+            file_rows.push(build_file_record(scanned, &parsed, source));
 
             if self.config.symbol_depth != "none" {
                 for sym in &parsed.symbols {
                     new_symbols.push((scanned.rel_path.clone(), sym.clone()));
                 }
             }
+            parsed_files.push(parsed);
         }
+        let ids = self.store_files(&stored, file_rows)?;
+        let changed_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = changed_sources
+            .iter()
+            .zip(parsed_files)
+            .zip(ids)
+            .map(|(((scanned, source), parsed), id)| {
+                ((*scanned).clone(), parsed, source.clone(), id)
+            })
+            .collect();
 
         let inserted_symbols = self.index_symbols_with_records(&new_symbols)?;
         let symbol_count = inserted_symbols.len();
@@ -470,7 +526,9 @@ impl<'a> ProjectIndexer<'a> {
             let _ = self.db.delete(&m.id);
         }
 
-        let all_file_records = self.db.list(TABLE_FILES)?;
+        let mut all_file_records = self.db.list(TABLE_FILES)?;
+        // Not those that only the code graph knows, such as generated files.
+        all_file_records.retain(|record| record.data.get("content_hash").is_some());
         let full_records: Vec<(String, RecordId, ParsedFile)> = all_file_records
             .iter()
             .map(|rec| {
@@ -514,6 +572,8 @@ impl<'a> ProjectIndexer<'a> {
             .sum();
 
         self.index_project_overview(
+            root,
+            &skipped_large,
             &project_name,
             project_type,
             all_file_records.len(),
@@ -556,6 +616,7 @@ impl<'a> ProjectIndexer<'a> {
             ),
             changed: Some(changed_count),
             unchanged: Some(unchanged_count),
+            skipped_large,
         })
     }
 
@@ -569,21 +630,103 @@ impl<'a> ProjectIndexer<'a> {
 
     // ── Private helpers ──────────────────────────────────────────────
 
+    /// Update the project record's `root` and `skipped_large` where they
+    /// differ from this run's, without rebuilding the overview.
+    fn refresh_project_record(
+        &self,
+        root: &Path,
+        skipped_large: &[SkippedFile],
+    ) -> axil_core::Result<()> {
+        let Some(record) = self.db.list(TABLE_PROJECT)?.into_iter().next() else {
+            return Ok(());
+        };
+        let mut data = record.data.clone();
+        data["root"] = json!(recorded_root(root));
+        data["skipped_large"] = json!(skipped_large);
+        if data != record.data {
+            self.db.update(&record.id, data)?;
+        }
+        Ok(())
+    }
+
+    /// Remove the rows of an earlier index, but for those of files: see
+    /// [`ProjectIndexer::store_files`].
     fn clear_index_tables(&self) -> axil_core::Result<()> {
         for table in &[
             TABLE_PROJECT,
-            TABLE_FILES,
             TABLE_MODULES,
             TABLE_SYMBOLS,
             TABLE_DEPS,
             TABLE_CODE_PROXIES,
         ] {
             let records = self.db.list(table)?;
-            for record in records {
-                let _ = self.db.delete(&record.id);
-            }
+            let ids: Vec<RecordId> = records.into_iter().map(|r| r.id).collect();
+            let _ = self.db.delete_internal_batch(&ids);
         }
         Ok(())
+    }
+
+    /// The rows there are for files.
+    fn stored_files(&self) -> axil_core::Result<StoredFiles> {
+        let mut stored = StoredFiles::default();
+        for record in self.db.list(TABLE_FILES)? {
+            let text = |field| record.data.get(field).and_then(|v| v.as_str());
+            let Some(path) = text("path") else {
+                continue;
+            };
+            let row = StoredFile {
+                id: record.id.clone(),
+                content_hash: text("content_hash").map(String::from),
+            };
+            match stored.by_path.entry(path.to_string()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(row);
+                }
+                // A row that only names the file, from an ingest of the code
+                // graph, gives way to an indexed one. The next ingest removes
+                // it, once its edges are on the other.
+                Entry::Occupied(mut entry) if row.content_hash.is_some() => {
+                    if entry.get().content_hash.is_none() {
+                        entry.insert(row);
+                    } else {
+                        stored.repeated.push(row.id);
+                    }
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Store the row of each file, in the place of the one there is, and embed
+    /// its summary. Returns the ids of the rows, in order.
+    ///
+    /// A file keeps its row because others are linked to it: the code graph's
+    /// `defined_in` and `imports` edges end there. They would go with the row,
+    /// and only the next refresh of the graph would bring them back.
+    fn store_files(
+        &self,
+        stored: &StoredFiles,
+        files: Vec<Value>,
+    ) -> axil_core::Result<Vec<RecordId>> {
+        let rows: Vec<Record> = files
+            .into_iter()
+            .map(|data| {
+                let path = data.get("path").and_then(|v| v.as_str());
+                let id = path
+                    .and_then(|path| stored.by_path.get(path))
+                    .map(|row| row.id.clone());
+                let mut row = Record::new(TABLE_FILES, data);
+                row.id = id.unwrap_or(row.id);
+                row
+            })
+            .collect();
+        self.db.replace_internal_batch(&rows)?;
+        for row in &rows {
+            // For vector search. Silently skipped without an embedder.
+            let _ = self.db.embed_field(&row.id, "summary");
+        }
+        Ok(rows.into_iter().map(|row| row.id).collect())
     }
 
     /// Insert a `CodeProxy` and explicitly embed + FTS-index it.
@@ -601,6 +744,11 @@ impl<'a> ProjectIndexer<'a> {
     /// removed symbols afterwards. Failures inside embed/index calls are
     /// silently ignored (matches existing `embed_field` style elsewhere
     /// in this file).
+    ///
+    /// An unchanged proxy with no stored vector (written while the vector
+    /// store was unavailable) is deliberately left without one: restoring
+    /// code-index vectors changes code-search rankings, so only
+    /// `axil heal --embed-internal` adds them, on request.
     fn store_proxy_with_dedupe(
         &self,
         proxy: &CodeProxy,
@@ -941,30 +1089,28 @@ impl<'a> ProjectIndexer<'a> {
                 .map(|(_, _, parsed)| parsed.summary.as_str())
                 .filter(|s| *s != "no summary available")
                 .collect();
+            let max_chars = self.config.max_module_summary_tokens * 4;
 
             let module_summary = if summaries.is_empty() {
                 format!("{} files", entries.len())
             } else {
-                // Deduplicate and combine unique summaries
-                let mut unique: Vec<&str> = Vec::new();
-                for s in &summaries {
-                    if !unique.iter().any(|u| u == s) {
-                        unique.push(s);
-                    }
-                }
-                let combined = unique.join(". ");
-                let max_chars = self.config.max_module_summary_tokens * 4;
-                if combined.len() > max_chars {
-                    // Truncate at sentence boundary
-                    let truncated = &combined[..max_chars];
-                    match truncated.rfind(". ") {
-                        Some(pos) => format!("{}.", &truncated[..pos]),
-                        None => format!("{truncated}..."),
-                    }
-                } else {
-                    combined
-                }
+                combine_summaries(&summaries, max_chars)
             };
+
+            // The same summary from confident file summaries only. `summary`
+            // itself stays as it was (it is embedded and keyword-scored), so
+            // agent-facing views read this one instead: all fallbacks means
+            // the module is tagged low-confidence, a mix gets its own
+            // `confident_summary`.
+            let confident: Vec<&str> = entries
+                .iter()
+                .filter(|(_, _, parsed)| !parsed.summary_low_confidence)
+                .map(|(_, _, parsed)| parsed.summary.as_str())
+                .filter(|s| !parser::is_fallback_summary(s))
+                .collect();
+            let confident_summary = (!confident.is_empty())
+                .then(|| combine_summaries(&confident, max_chars))
+                .filter(|c| *c != module_summary);
 
             // Collect public API across files
             let public_api: Vec<String> = entries
@@ -995,7 +1141,7 @@ impl<'a> ProjectIndexer<'a> {
                 .take(10)
                 .collect();
 
-            let module_data = json!({
+            let mut module_data = json!({
                 "path": format!("{dir_path}/"),
                 "name": module_name,
                 "summary": module_summary,
@@ -1005,6 +1151,11 @@ impl<'a> ProjectIndexer<'a> {
                 "external_deps": external_deps,
                 "tokens": token::estimate_json_tokens(&json!({"summary": &module_summary})),
             });
+            if confident.is_empty() {
+                module_data["summary_low_confidence"] = json!(true);
+            } else if let Some(c) = confident_summary {
+                module_data["confident_summary"] = json!(c);
+            }
 
             let module_record = self.db.insert(TABLE_MODULES, module_data)?;
             let _ = self.db.embed_field(&module_record.id, "summary");
@@ -1142,8 +1293,11 @@ impl<'a> ProjectIndexer<'a> {
         Ok(count)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn index_project_overview(
         &self,
+        root: &Path,
+        skipped_large: &[SkippedFile],
         name: &str,
         project_type: ProjectType,
         file_count: usize,
@@ -1218,6 +1372,10 @@ impl<'a> ProjectIndexer<'a> {
         let project_data = json!({
             "name": name,
             "type": project_type.as_str(),
+            "root": recorded_root(root),
+            // Kept so a run nobody watched (an automatic re-index) still
+            // leaves a trace: `axil index-stats` lists them.
+            "skipped_large": skipped_large,
             "summary": format!(
                 "{name} — {type} project with {files} files, {modules} modules",
                 name = name,
@@ -1459,6 +1617,32 @@ fn infer_dep_purpose(name: &str) -> &'static str {
     }
 }
 
+/// Deduplicate `summaries`, join them into sentences, and cut the result to
+/// `max_chars` bytes at a sentence boundary when there is one. The cut
+/// floors to a char boundary first: doc comments carry em dashes and
+/// arrows, and slicing through one panics.
+fn combine_summaries(summaries: &[&str], max_chars: usize) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for s in summaries {
+        if !unique.contains(s) {
+            unique.push(s);
+        }
+    }
+    let combined = unique.join(". ");
+    if combined.len() <= max_chars {
+        return combined;
+    }
+    let mut cut = max_chars;
+    while !combined.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let truncated = &combined[..cut];
+    match truncated.rfind(". ") {
+        Some(pos) => format!("{}.", &truncated[..pos]),
+        None => format!("{truncated}..."),
+    }
+}
+
 /// Build the JSON data for a file record.
 fn build_file_record(scanned: &ScannedFile, parsed: &ParsedFile, source: &str) -> Value {
     let line_count = source.lines().count();
@@ -1472,7 +1656,7 @@ fn build_file_record(scanned: &ScannedFile, parsed: &ParsedFile, source: &str) -
         })
         .unwrap_or_default();
 
-    json!({
+    let mut record = json!({
         "path": scanned.rel_path,
         "language": scanned.language.as_str(),
         "size_bytes": scanned.size_bytes,
@@ -1486,7 +1670,11 @@ fn build_file_record(scanned: &ScannedFile, parsed: &ParsedFile, source: &str) -
         "last_modified": modified,
         "content_hash": hash_content(source),
         "tokens": token::estimate_json_tokens(&json!({"summary": &parsed.summary})),
-    })
+    });
+    if parsed.summary_low_confidence {
+        record["summary_low_confidence"] = json!(true);
+    }
+    record
 }
 
 /// Reconstruct a lightweight ParsedFile from stored record JSON.
@@ -1503,12 +1691,19 @@ fn reconstruct_parsed_file(data: &Value) -> ParsedFile {
             .unwrap_or_default()
     };
 
+    let summary = data
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    // Records indexed before the tag existed: judge by the summary's shape.
+    let summary_low_confidence = data
+        .get("summary_low_confidence")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| parser::is_fallback_summary(&summary));
     ParsedFile {
-        summary: data
-            .get("summary")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
+        summary,
+        summary_low_confidence,
         exports: get_string_array("exports"),
         imports: get_string_array("imports"),
         key_types: get_string_array("key_types"),
@@ -1638,5 +1833,151 @@ mod tests {
         // Plain names without an affix aren't tests.
         assert_eq!(test_target_name("login"), None);
         assert_eq!(test_target_name("validate"), None);
+    }
+
+    #[test]
+    fn combine_summaries_cuts_on_a_char_boundary() {
+        // Byte 10 falls inside the em dash; the cut must floor, not panic.
+        let s = combine_summaries(&["abcdefghi— tail text"], 10);
+        assert_eq!(s, "abcdefghi...");
+        let s = combine_summaries(&["One — two", "One — two", "Three"], 1000);
+        assert_eq!(s, "One — two. Three", "duplicates are dropped");
+    }
+
+    #[test]
+    fn the_project_record_keeps_the_root_and_the_files_left_out() {
+        let db_dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(db_dir.path().join("t.axil")).build().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("small.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(root.path().join("big.rs"), "// pad\n".repeat(300)).unwrap();
+        let mut config = IndexConfig::default();
+        config.max_file_size_kb = 1;
+
+        let result = ProjectIndexer::new(&db, config)
+            .index_full(root.path())
+            .unwrap();
+        assert_eq!(result.skipped_large.len(), 1);
+
+        let project = &db.list(TABLE_PROJECT).unwrap()[0].data;
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        assert_eq!(project["root"], canonical.to_string_lossy().as_ref());
+        assert_eq!(
+            project["skipped_large"],
+            json!([{"path": "big.rs", "size_bytes": 2100}])
+        );
+        assert_eq!(
+            crate::freshness::indexed_root(&db).as_deref(),
+            Some(canonical.as_path())
+        );
+        let stats = crate::recall::stats(&db, None, None).unwrap();
+        assert_eq!(stats["index"]["skipped_large"][0]["path"], "big.rs");
+    }
+
+    /// An incremental run that changes no indexed file still records the
+    /// root it ran from and the files it left out for size now.
+    #[test]
+    fn an_unchanged_incremental_run_refreshes_root_and_skipped_files() {
+        let db_dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(db_dir.path().join("t.axil")).build().unwrap();
+        let mut config = IndexConfig::default();
+        config.max_file_size_kb = 1;
+        let indexer = ProjectIndexer::new(&db, config);
+        let project = || db.list(TABLE_PROJECT).unwrap()[0].data.clone();
+
+        let first = tempfile::tempdir().unwrap();
+        std::fs::write(first.path().join("small.rs"), "fn a() {}\n").unwrap();
+        let big = first.path().join("big.rs");
+        std::fs::write(&big, "// pad\n".repeat(300)).unwrap();
+        indexer.index_full(first.path()).unwrap();
+        assert_eq!(project()["skipped_large"][0]["path"], "big.rs");
+
+        // The oversized file goes away; nothing indexed changes.
+        std::fs::remove_file(&big).unwrap();
+        let result = indexer.index_incremental(first.path()).unwrap();
+        assert_eq!(result.changed, Some(0));
+        assert_eq!(project()["skipped_large"], json!([]));
+
+        // Another one appears.
+        std::fs::write(first.path().join("huge.rs"), "// pad\n".repeat(400)).unwrap();
+        indexer.index_incremental(first.path()).unwrap();
+        assert_eq!(project()["skipped_large"][0]["path"], "huge.rs");
+
+        // The same tree at a new root.
+        let second = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(first.path()).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), second.path().join(entry.file_name())).unwrap();
+        }
+        let result = indexer.index_incremental(second.path()).unwrap();
+        assert_eq!(result.changed, Some(0));
+        let canonical = std::fs::canonicalize(second.path()).unwrap();
+        assert_eq!(project()["root"], canonical.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn fallback_summaries_are_tagged_on_files_and_modules() {
+        let db_dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(db_dir.path().join("t.axil")).build().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        let only_filler = root.path().join("scripts");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&only_filler).unwrap();
+        std::fs::write(
+            src.join("auth.rs"),
+            "//! JWT auth middleware — validates tokens.\n\nfn check() {}\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("glue.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        std::fs::write(only_filler.join("run.rs"), "fn main() {}\n").unwrap();
+
+        ProjectIndexer::new(&db, IndexConfig::default())
+            .index_full(root.path())
+            .unwrap();
+
+        let files = db.list(TABLE_FILES).unwrap();
+        let file = |name: &str| {
+            files
+                .iter()
+                .find(|f| f.data["path"].as_str().unwrap().ends_with(name))
+                .unwrap_or_else(|| panic!("{name} indexed"))
+        };
+        assert_eq!(file("glue.rs").data["summary"], "2 lines of Rust code");
+        assert_eq!(file("glue.rs").data["summary_low_confidence"], true);
+        assert!(file("auth.rs").data.get("summary_low_confidence").is_none());
+
+        let modules = db.list(TABLE_MODULES).unwrap();
+        let module = |dir: &str| {
+            modules
+                .iter()
+                .find(|m| m.data["path"].as_str().unwrap().ends_with(dir))
+                .unwrap_or_else(|| panic!("{dir} module"))
+        };
+        // The stored summary is unchanged; the confident view drops filler.
+        let src_mod = &module("src/").data;
+        assert!(src_mod["summary"]
+            .as_str()
+            .unwrap()
+            .contains("2 lines of Rust code"));
+        assert_eq!(
+            parser::confident_summary(src_mod).as_deref(),
+            Some("JWT auth middleware — validates tokens")
+        );
+        let filler_mod = &module("scripts/").data;
+        assert_eq!(filler_mod["summary_low_confidence"], true);
+        assert_eq!(parser::confident_summary(filler_mod), None);
+
+        // An incremental pass rebuilds modules from stored file records and
+        // keeps the tags.
+        ProjectIndexer::new(&db, IndexConfig::default())
+            .index_incremental(root.path())
+            .unwrap();
+        let modules = db.list(TABLE_MODULES).unwrap();
+        let rebuilt = modules
+            .iter()
+            .find(|m| m.data["path"].as_str().unwrap().ends_with("scripts/"))
+            .unwrap();
+        assert_eq!(rebuilt.data["summary_low_confidence"], true);
     }
 }

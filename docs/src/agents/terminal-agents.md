@@ -24,11 +24,20 @@ between that agent's hook JSON and one shared cognitive loop:
 ```
 session start  → axil boot injected as context
 before search  → axil-first gate (code-search / fts before rg/grep)
-before edit    → recall-for-file surfaces past memories
+before edit    → recall-for-file surfaces past memories,
+                 those about the edited function first
 after edit     → file manifest captured
 after shell    → heartbeat, git-commit capture, failed-command capture
-stop           → narrative guard, then session close (worker, beliefs, heal)
+stop           → narrative guard (runs every turn)
+session end    → session close queued (record, worker, beliefs, heal)
 ```
+
+Hooks never write to the database themselves: each write is a job file in
+`.axil/hook-queue/` (a queue per database file), run by one drainer (the database's
+[daemon](../cli/daemon.md#the-hooks-queued-writes) when one runs, else a
+detached `axil hook drain`), so an agent's hook timeout can't cut a write off
+halfway. Agents with no session-end
+event close the session at each stop instead, through the same queue.
 
 Because it's one loop, a memory stored under Codex is recalled under Claude
 Code, Droid, or any other — **the `.axil` database is shared across every
@@ -115,6 +124,9 @@ axil mcp install <target>
 # target: claude-code | cursor | windsurf | codex | copilot
 #         | droid | qwen | antigravity | opencode
 ```
+
+The server starts with the core tool profile; `axil mcp install <target> --tools full`
+registers it with every tool instead (see [Tool profiles](mcp.md#tool-profiles)).
 
 ## Keeping it fresh & removing it
 

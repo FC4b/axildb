@@ -23,16 +23,16 @@ own drift-detection and refresh strategy:
 `axil index` runs **incremental by default**. The pipeline:
 
 1. Walk the project respecting `.gitignore` and `.axilignore`
-   ([crates/extensions/axil-indexer/src/scanner.rs:282](../../crates/extensions/axil-indexer/src/scanner.rs#L282))
+   ([crates/extensions/axil-indexer/src/scanner.rs:282](../../../crates/extensions/axil-indexer/src/scanner.rs#L282))
 2. For each file: read bytes, hash, compare against the
    `content_hash` stored in `_idx_files`. Unchanged files do
    **zero** downstream work — no parse, no embed, no FTS update
-   ([crates/extensions/axil-indexer/src/indexer.rs:268-335](../../crates/extensions/axil-indexer/src/indexer.rs#L268))
+   ([crates/extensions/axil-indexer/src/indexer.rs:268-335](../../../crates/extensions/axil-indexer/src/indexer.rs#L268))
 3. For each changed file: re-parse, then run the proxy pipeline through
    `ProxyDedupCache` — a symbol whose `proxy_text` AND nav metadata are
    identical to the stored version skips the (expensive) ONNX embed +
    FTS index calls. Pure line shifts call `db.update` for nav fields
-   only ([crates/extensions/axil-indexer/src/indexer.rs:87](../../crates/extensions/axil-indexer/src/indexer.rs#L87))
+   only ([crates/extensions/axil-indexer/src/indexer.rs:87](../../../crates/extensions/axil-indexer/src/indexer.rs#L87))
 4. Detect deleted files; prune their proxies + reverse refs
 
 Force a full rebuild with `axil index --full`. Use this after schema
@@ -46,7 +46,7 @@ The other two indexes have background refresh; source code doesn't.
 ### SCIP code-graph
 
 `axil scip refresh --if-stale --in-background --quiet` runs from the
-PreToolUse brain hook on the agent's first tool call. Mechanics:
+brain hook when a session starts. Mechanics:
 
 - Lockfile at `.axil/scip-refresh.lock` so concurrent agents don't
   collide
@@ -65,8 +65,8 @@ third call.
 
 ### Dep-doc index
 
-The PostToolUse brain hook fires a detached `axil deps refresh --if-stale`
-whenever the agent edits a manifest or lockfile (Cargo.toml,
+The PostToolUse brain hook queues `axil deps refresh --if-stale` (run by
+its detached drainer) whenever the agent edits a manifest or lockfile (Cargo.toml,
 package.json, pyproject.toml, go.mod, pom.xml, plus their lockfiles).
 
 Drift is gated on a content-hash of the manifest stored in
@@ -144,7 +144,7 @@ This is what Axil itself does. It's the single biggest scale win.
 `axil.toml`:
 
 ```toml
-[index]
+[database]
 embedding_model = "bge-small-en-v1.5-int8"
 ```
 
@@ -175,9 +175,9 @@ fixtures/
 The walker already respects `.gitignore` automatically, so `.axilignore`
 is for things you want to commit but skip indexing.
 
-**6. Mmap vectors.** Already on by default (Phase 8b.12). Zero-copy
-access to the HNSW file means startup doesn't read the whole index into
-memory.
+**6. Vector store size.** Every process that opens the database loads all
+vectors into memory and builds the search graph on first search; memory-mapped
+vectors are not wired in yet. Keep the vector store to what recall needs.
 
 **7. Run SCIP refresh in the background.** Already the default via the
 brain hook. Don't make the agent wait for fresh SCIP.
