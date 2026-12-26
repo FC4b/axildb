@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/FC4b/axildb/compare/axil-mcp-v2.2.1...axil-mcp-v3.0.0) - 2026-12-26
+
+### Added
+
+- every crate that needs axil-core 3 goes to 3.0.0
+- *(vector,core,mcp)* record which embedding model built the vector store
+- *(mcp)* serve a core tool profile by default; --tools full for the rest
+- *(core,cli,mcp)* [**breaking**] boot schema 2, one line per item in every section
+- *(core,mcp)* boot v1 rows as one-liners, budget held inside every section
+- *(core,cli,mcp)* add axil resolve to close recorded errors
+
+### Fixed
+
+- *(cli)* the workspace bridge scan converts no member
+- *(boot)* show at most three open errors, so decisions fit the hook budget
+- *(core,cli)* fill boot rows in strict priority order
+- *(vector,core,cli,mcp)* never let a broken vector store go silent
+
+### Other
+
+- Merge branch 'feat/insert-cost' into dev
+
 ## [2.2.1](https://github.com/FC4b/axildb/compare/axil-mcp-v2.2.0...axil-mcp-v2.2.1) - 2026-09-24
 
 ### Fixed

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/FC4b/axildb/compare/axil-checkpoint-v2.1.4...axil-checkpoint-v3.0.0) - 2026-12-26
+
+### Added
+
+- every crate that needs axil-core 3 goes to 3.0.0
+- *(mcp)* serve a core tool profile by default; --tools full for the rest
+
+### Fixed
+
+- *(checkpoint)* name the files a hook recorded when none is stored
+- *(checkpoint)* always replay the latest checkpoint, with its age
+- *(checkpoint)* keep a checkpoint when its own session closes
+
 ## [2.1.4](https://github.com/FC4b/axildb/compare/axil-checkpoint-v2.1.3...axil-checkpoint-v2.1.4) - 2026-09-24
 
 ### Other

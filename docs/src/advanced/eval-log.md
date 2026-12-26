@@ -73,6 +73,7 @@ Workload: `s` variant (500 questions × 30–40 sessions), top-k=5. Hit rate / r
 |---|---|---:|---:|---:|---|
 | 2026-04-18 | Phase 13 | 94.4% / 90.9% | 92.2% / 88.0% | 85.8% / 79.0% | Hindsight (PostgreSQL + LLM) reports 91.4% on a similar split — Axil clears it without an LLM in the loop. Harness crate is `benchmarks/longmemeval/` (tracked, outside the workspace). |
 | 2026-05-17 | 0.7.7 | — | 96.4% / 93.6% | — | First **git-tracked, CI-gated** full 500-q run — committed at `benchmarks/results/baseline-500.json`. GPU (RTX 3080), 15m19s wall, `vector` strategy. Higher than the Phase 13 vector row, but that row is untracked/historical (different tooling, possibly different dataset snapshot) — treat 96.4% as the new reproducible reference, **not** a measured +4.2-pt gain. precision@5 is 32.0% (denominator-capped at top-k=5; hit_rate/recall are the quality signals). |
+| 2026-12-26 | 3.0.0 | 98.2% / 96.3% (QTC)<br>97.0% / 92.7% (fusion) | — | — | Full 500-q runs, `bge-small`, GPU (RTX 3080, CUDA) — committed at `benchmarks/results/qtc-500.json` and `fusion-500.json`. The previous committed runs (2026-06-27, commit `795f1e9`): 96.4% / 93.5% (QTC) and 96.2% / 91.5% (fusion). QTC finds 11 questions it missed then and misses 2 it found; fusion 10 and 6, four of the six about preferences. |
 
 ### LoCoMo (retrieval quality, historical)
 

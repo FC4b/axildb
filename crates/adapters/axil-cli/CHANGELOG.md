@@ -7,6 +7,253 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/FC4b/axildb/compare/axildb-v2.3.1...axildb-v3.0.0) - 2026-12-26
+
+### Added
+
+- every crate that needs axil-core 3 goes to 3.0.0
+- *(hooks)* before an edit, memories about the function being edited
+- *(cli)* recall-for-entity finds memories that name the code
+- *(cli)* maintain links new memories to code and packs the graph file
+- *(scip)* [**breaking**] an ingest makes the code graph match the index
+- *(cli)* doctor warns when agent hooks run an axil too old for the database
+- *(cli)* check the vector store's model on every open; reembed rebuilds every owner
+- *(rerank)* blend the cross-encoder at weight 0.3 by default
+- *(daemon)* serve deps refresh warm
+- *(daemon)* serve foreground maintain warm
+- *(daemon)* serve session-heal warm
+- *(daemon)* serve beliefs --generate warm
+- *(daemon)* serve worker run warm
+- *(daemon)* serve auto-link warm
+- *(daemon)* serve auto-capture and extract-entities warm
+- *(daemon)* drain the hook queue on the open handle
+- *(hooks)* ask the daemon before queueing a write
+- *(vector)* register granite-embedding-small-english-r2
+- *(daemon)* say whether this shell is served, and why requests were refused
+- *(daemon)* wait out a daemon opening its database again
+- *(daemon)* send the hot commands and the hooks' lookups to the daemon
+- *(cli)* compact recall shows the matching piece (not recommended)
+- *(recall)* return the piece of a long record that matched
+- *(recall)* split long records into recall units per turn or fact
+- *(recall)* a record's event_time says where it falls in time
+- *(cli)* lease the database from its daemon before opening it
+- *(core)* extract commands, and no entity for a whole command line
+- *(cli)* the warm daemon core, started by hand
+- *(cli)* axil contradictions, and an opt-in decide feature that runs the judge
+- *(cli)* run one request in-process on the warm handle
+- *(core)* route engine warnings through a settable diagnostic sink
+- *(cli)* WarmDb::release, so a host can hand a refused command to a one-shot run
+- *(hooks)* inject each record once per session
+- *(mcp)* serve a core tool profile by default; --tools full for the rest
+- *(cli)* recall uses an already-open database and caps its timeout workers
+- *(cli)* hot commands use an already-open database when one is installed
+- *(cli)* let an in-process request turn off the slow-query log
+- *(core,cli,mcp)* [**breaking**] boot schema 2, one line per item in every section
+- *(graph)* compact the graph file in `axil compact` when most of it is free
+- *(cli,hooks)* context lines carry the fix, the cause and the reason
+- *(indexer,cli)* tag fallback summaries low-confidence; boot skips them
+- *(cli)* default boot budget, priority fill, one line per item
+- *(vector,core)* embed queries and stored text on their own sides
+- *(bench)* a harder recall eval — LongMemEval beyond hit rate, and a dogfood eval on the CLI path
+- *(core,cli,mcp)* add axil resolve to close recorded errors
+
+### Fixed
+
+- *(decide)* the contradiction judge only runs where it was measured
+- *(hooks,scip)* the second review of the lookups before an edit
+- *(hooks,scip)* what a review found in the new lookups
+- *(core,cli)* recall keeps the vectors it makes, and maintenance runs on Windows
+- *(scip)* a name that several files define no longer joins them
+- *(cli)* `scip refresh --if-stale` sees when index.scip is another project's
+- *(recall)* find the right file and its nearest symbols
+- *(scip)* [**breaking**] only a function, method or macro is called
+- *(cli)* keep Resume Here in a read-only boot
+- *(checkpoint)* always replay the latest checkpoint, with its age
+- *(checkpoint)* keep a checkpoint when its own session closes
+- *(fts)* report a held writer lock as busy, so a write waits for it
+- *(cli)* doctor leaves a database its hooks' axil can't open unconverted
+- *(cli)* the workspace bridge scan converts no member
+- hooks never convert or repair a database under their time limit
+- *(cli)* convert a legacy table index in the drainer, not a hook's lookup
+- *(hooks)* run a queued job only on the database it names
+- *(hooks)* queue a job again when its step gives up on a busy database
+- *(daemon)* fail a vectorless auto-link on the open handle
+- *(hooks)* leave a hook's write to its own drainer unless the daemon serves it
+- *(daemon)* never run a queued step again after it panicked
+- *(daemon)* reopen the handle when the entity gazetteer's sources change
+- *(daemon)* wait for a typed write however long it runs
+- *(daemon)* finish or hand back the queued job a stop lands in
+- *(daemon)* check CARGO_HOME, GOPATH and GOMODCACHE for deps refresh only
+- *(hooks)* give each database file a hook queue of its own
+- *(daemon)* clear an earlier daemon's block before reporting ready
+- *(daemon)* don't drop a queued step the stopping daemon can't run
+- *(daemon)* keep drain.lock fresh while the queue waits
+- *(daemon)* leave variables only unserved commands read out of the fingerprint
+- *(daemon)* print a forwarded command's output in the order it printed it
+- *(daemon)* read stdin ahead only for a command that reads it, up to a cap
+- *(daemon)* a write whose output was too large to send is not run again
+- *(daemon)* a holder without a lease is waited for, not waited on
+- *(daemon)* a request that finds a change reopens in the background
+- *(hooks)* a hook's lookup child stays inside the hook's budget
+- *(hooks)* a hook's lookups end inside the harness's timeout
+- *(daemon)* only a command it runs keeps the daemon from idling out
+- *(daemon)* a daemon starting waits for one done shutting down to let go
+- *(daemon)* ask for a lease again once the daemon is gone, and say why one was refused
+- *(daemon)* compare a non-UTF-8 database path in its display form
+- *(daemon)* lease before moving or removing database files
+- *(cli)* the leased run reply comes with protocol 2, after the handshake
+- *(cli)* a warm-up put off for a lease runs once that lease is refused
+- *(cli)* the reopen after a lease never records ready over a shutdown that began
+- *(cli)* a lease refused while the database reopens no longer leaves it closed for nobody
+- *(cli)* a request during the reopen after a lease never takes the holder's writes for an overwrite
+- *(recall)* make the ranking order deterministic
+- *(recall)* keep code-index vectors out of memory recall's candidates
+- *(cli)* the daemon logs that it opened the database again before it says it is ready
+- *(cli)* status reports a daemon that answers while it shuts down as stopping
+- *(cli)* a process waits for a daemon shutting down; status says a leased database is closed
+- *(cli)* start reports a daemon that would not serve once none is left
+- *(cli)* shutting down waits for background work; stop and start wait for a daemon still stopping
+- *(cli)* no request runs on a stale handle; a store overwritten in place is left unclosed
+- *(cli)* hello and shutdown are answered with every connection taken
+- *(cli)* a daemon started through a symlink retires when the symlink moves
+- *(cli)* the daemon's idle timeout counts the time the machine slept
+- *(cli)* daemon send exits 125 when no daemon answers, reads stdin only when the command would
+- *(cli)* a run directory per database; clients trust only their own daemon
+- *(core)* GraphState and PrewarmReport are non-exhaustive
+- *(core)* read a failed command's output for failures only
+- *(cli)* only the daemon process takes signals; record ready before announcing it
+- *(cli)* a daemon stopped while opening is not blocked; start waits for one already starting
+- *(core)* stop minting entities from quoted phrases
+- *(core,cli)* a `..` in a relative database path walks what it names
+- *(cli)* a database whose open prints is not served in-process
+- *(core,runtime,scip)* every library print goes through the sink; lint it
+- *(cli)* a request carries every variable the parser reads, not just AXIL_DB
+- *(cli)* a store that reads its record from a terminal is not served
+- *(cli)* a request that panics poisons the warm handle; one reopen at a time
+- *(cli)* stop context-savings --format clashing with the global --format
+- *(cli)* give recall --rerank a candidate pool past --top-k
+- *(cli)* a relative --db finds its project root
+- *(vector)* pin embedding model downloads by revision, sha256 and size
+- *(hooks)* keep recall warnings; name the file index record pre-edit
+- *(core,cli)* heal --embed-internal reports rows it could not embed
+- *(core,cli)* re-embed records re-inserted while detached; inspection opens apply no notes
+- *(cli)* keep a context-block section heading with its first hit
+- *(runtime)* a plugin registered into a database holds it weakly
+- *(cli)* a recall waiting for a worker slot gives up at its deadline
+- *(cli)* build with indexer but without scip
+- *(hooks)* reopen files and searches on a session start; ids on every line
+- *(indexer,core,cli)* never add code-index vectors implicitly; say why
+- *(cli,indexer)* report files left out for size on every path that scans
+- *(cli,indexer)* never walk an unmarked or home directory for freshness
+- *(core,indexer,cli)* report internal rows without vectors; embed them only on request
+- *(cli)* refuse a warm command whose handle lacks what its own open provides
+- *(cli)* match a warm handle on its companion files, and open it one way
+- *(cli)* a deadline-bounded recall waits for a worker slot until its deadline
+- *(core,cli)* doctor reports orphaned vectors; heal --reindex removes them
+- *(cli,indexer)* [**breaking**] keep the freshness scan out of the database's files
+- *(cli)* end cleanly when the reader closes stdout
+- *(boot)* show at most three open errors, so decisions fit the hook budget
+- *(core,cli)* fill boot rows in strict priority order
+- *(hooks)* log only this project's own edits in the session manifest
+- *(cli)* size init/install vector stores for the configured model
+- *(core)* catch and repair an _entities key index an older binary left stale
+- *(cli)* rank flat boot decisions and errors by decayed importance
+- *(hooks)* never judge an OS-lock holder's drain.lock by its age
+- *(hooks)* drain lock on Windows and on filesystems without OS locks
+- *(hooks)* remind to store on task completion only when nothing was stored
+- *(cli)* cut the boot narrative budget on a char boundary
+- *(hooks)* hold the drain lock with an OS file lock
+- *(cli)* cut the boot narrative budget on a char boundary
+- *(cli,hooks)* boot --topic, busy databases in hook lookups, and waiting writers
+- *(vector)* keep every model unprompted until recall's rescoring window is fixed
+- *(ask)* route through recall; time narrows the window instead of replacing relevance
+- *(cli,core)* CLI recall weights sum to 1 and follow --alpha as documented
+- *(cli,hooks,rerank,docs)* boot shows newest sessions; no blank recall hits; rerank reads real text
+- *(hooks,vector)* hooks never write in the foreground; session state outlives the turn
+- *(vector,core,cli,mcp)* never let a broken vector store go silent
+
+### Other
+
+- *(cli)* the full-text lock test waits out a lock another test's child holds
+- *(cli)* three tests pass on Windows, one without the graph
+- *(daemon)* the fake daemon keeps a lease's end before it replies
+- *(daemon)* wait for a lease's connection to end before asking again
+- *(cli)* wait out a lock in the slow-query test's reads too
+- *(hook)* rename a rewritten stub brain into place
+- *(cli)* one helper waits out a lock another test's child holds
+- *(cli)* retry the rebuild tests' read of the stored model too
+- *(cli)* retry a fixture step or a store read refused as busy
+- Merge branch 'feat/insert-cost' into dev
+- Merge branch 'integrate/recall-core' into dev
+- Merge branch 'feat/daemon-d7' into dev
+- mark granite-small experimental wherever the models are listed
+- Merge branch 'review/auto-capture-regex' into dev
+- *(daemon)* name a stored entity so the warning test's recall reads the graph
+- Revert "feat(cli): compact recall shows the matching piece (not recommended)"
+- Merge branch 'review/recall-core' into dev
+- *(daemon)* say what the daemon serves typed, and where its vector search differs
+- *(daemon)* check a session's hook lookups are served by the daemon
+- *(daemon)* check each hot command is served exactly when the build serves it
+- *(daemon)* a served session leaves what one-shot runs leave
+- *(daemon)* a core-only build has no command for the manifest's job
+- *(daemon)* wait out an inherited lock handle in the election test
+- *(daemon)* jobs left at a stop go to a drainer
+- *(daemon)* the hook queue drains in the daemon
+- *(daemon)* a session's hooks need no lease
+- *(daemon)* pin the hook queue protocol with the drain thread
+- *(hooks)* run a queued job's steps through a JobRunner
+- *(daemon)* compare the merged streams on the fixture as both runs start it
+- *(hooks)* give the killed lookup child time to start on a loaded machine
+- *(cli)* no dead-code warnings for daemon-only helpers off unix
+- *(daemon)* after the last lease a request is told starting or unavailable
+- *(daemon)* a leased hook's recall grants no lease of its own
+- *(daemon)* number a run's ids once across its outputs, fixture ids kept
+- *(daemon)* name the hook deadline among the variables a served command never reads
+- *(daemon)* pin the run replies a daemon gives before the version check
+- *(daemon)* tidy the forwarding client
+- *(daemon)* a daemon whose executable is touched retires
+- *(daemon)* a client of another build runs the command itself
+- *(daemon)* a client that leaves early leaves the daemon serving
+- *(cli)* stdin given back after a read-ahead is what the command reads
+- *(daemon)* the forwarding client, and its output against the one-shot binary
+- *(daemon)* three daemon unit tests hold on a core-only build
+- *(daemon)* run the daemon tests on a core-only build too
+- *(daemon)* AXIL_DAEMON=off asks for no lease
+- *(cli)* hold the handle before asking for the lease that must wait for it
+- *(cli)* the lease tests allow for a holder not counted out yet; say what reloaded
+- *(cli)* commands the daemon does not serve lease the database
+- Merge branch 'feat/daemon-d4' into dev
+- Merge branch 'feat/entity-recall' into dev
+- describe what entity extraction finds now
+- Merge branch 'feat/rerank-window' into dev
+- *(cli)* the warm daemon page; start reports only its own daemon's block
+- *(cli)* drive the daemon as a user does: election, crash, clean exits, retire, reload, log
+- *(cli)* daemon core: paths, wire format, state, server (not wired in yet)
+- Merge branch 'feat/daemon-d3' into dev
+- Merge branch 'feat/decide-review-edge' into dev
+- Merge branch 'dev' into feat/daemon-d3
+- *(cli)* one table of what each hot command needs from a warm handle
+- Merge branch 'fix/cli-bugs' into dev
+- Merge branch 'feat/tokens-mcp-entities-dedup' into dev
+- Merge branch 'fix/small-fixes' into dev
+- Merge branch 'fix/vector-integrity' into dev
+- Merge branch 'feat/daemon-d2' into dev
+- *(cli)* say which --watch modes stop when stdout closes
+- *(cli)* hot commands on a warm handle match the one-shot binary
+- drop phase tags and stale text from gate scripts and comments
+- *(cli)* split run() into process setup and command dispatch
+- *(cli)* route output and stdin through a capturable layer
+- Merge branch 'feat/phase-28-boot-budget' into step7-integration
+- Merge branch 'feat/phase-28-context-why' into step7-integration
+- Merge branch 'feat/phase-28-entity-index-v2' into step7-integration
+- Merge branch 'feat/phase-28-graph-adjacency-v2' into step7-integration
+- Merge branch 'fix/phase-28-small-bugs' into step7-integration
+- *(graph)* say that a hook's first graph read may write
+- *(cli,skills)* split memory with Claude Code auto-memory
+- *(hooks)* keep the drain lock tests from seeing a spawned child's lock
+- Merge branch 'feat/phase-28-hook-fixes' into step6-integration
+- *(vector)* scan exactly instead of building the graph in every process
+
 ## [2.3.1](https://github.com/FC4b/axildb/compare/axildb-v2.3.0...axildb-v2.3.1) - 2026-09-25
 
 ### Other

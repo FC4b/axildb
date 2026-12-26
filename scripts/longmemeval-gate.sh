@@ -7,8 +7,7 @@
 # in overall avg_recall or ndcg_at_10 vs the baseline recorded for the same
 # configuration (benchmarks/longmemeval/baseline.jsonl for the default
 # 500-question recall-qtc run, benchmarks/longmemeval/baselines/<config>.json
-# for the rest). ndcg_at_10 counts only when the baseline carries it, and
-# baseline.jsonl predates the metric, so the full run gates avg_recall alone.
+# for the rest). ndcg_at_10 counts only when the baseline carries it.
 #
 # The bench binary writes a JSON BenchmarkReport to stdout — this script
 # captures it, optionally promotes it to the baseline (--save), and
@@ -40,7 +39,7 @@ mkdir -p "${CANDIDATE_DIR}"
 
 VARIANT="s"
 # Default to the full 500-question Recall-QTC run that backs the README's
-# 93.5% figure — the committed baseline (benchmarks/longmemeval/baseline.jsonl)
+# 96.3% figure — the committed baseline (benchmarks/longmemeval/baseline.jsonl)
 # is that run, so a real (dataset-present) gate compares apples-to-apples.
 # Pass --questions 20 --strategy recall for a quick smoke instead (the PR
 # smoke CI runs, which has its own baseline).

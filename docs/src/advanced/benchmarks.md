@@ -11,11 +11,11 @@ haystack sessions each). Vector strategy uses BGE-small embeddings with HNSW
 recall; FTS uses Tantivy BM25. Hit rate = at least one answer-bearing session
 retrieved in top-k; recall = fraction of answer sessions retrieved.
 
-> **Note (re-baselined 2026-06-27):** the headline 500-Q figures were re-measured
-> on the current build to **Recall-QTC 93.5% / Recall-fusion 91.5%** (committed
-> `benchmarks/results/qtc-500.json` / `fusion-500.json`; ±~1pp vs the prior
-> 94.5% / 90.9%, measured when stores above 128 vectors used approximate HNSW
-> search; search is now an exact scan below 20k vectors, so reruns reproduce). The **Recall-QTC and Recall-fusion** rows below, the
+> **Note (re-baselined 2026-12-26):** the headline 500-Q figures were re-measured
+> on the 3.0.0 code: **Recall-QTC 96.3% / Recall-fusion 92.7%** (committed
+> `benchmarks/results/qtc-500.json` / `fusion-500.json`), up from 93.5% / 91.5%
+> in the 2026-06-27 run (commit `795f1e9`). Search is an exact scan below 20k
+> vectors, so reruns reproduce. The **Recall-QTC and Recall-fusion** rows below, the
 > per-category breakdowns, Comparison, and MemEfficiency sections reflect this
 > run. Every row in the table is a committed 500-question run
 > (`qtc-500.json`, `fusion-500.json`, `baseline-500.json`); the investigation
@@ -23,8 +23,8 @@ retrieved in top-k; recall = fraction of answer sessions retrieved.
 
 | Strategy | Variant | Questions | top-k | Hit Rate | Recall | Build | Source |
 |----------|---------|-----------|-------|----------|--------|-------|--------|
-| **Recall-QTC (query-time chunk)** | S (500 Qs) | 500 | 5 | **96.4%** | **93.5%** | 2026-06-27 rerun | `qtc-500.json` |
-| **Recall (full pipeline)** | S (500 Qs) | 500 | 5 | **96.2%** | **91.5%** | 2026-06-27 rerun | `fusion-500.json` |
+| **Recall-QTC (query-time chunk)** | S (500 Qs) | 500 | 5 | **98.2%** | **96.3%** | 3.0.0 (2026-12-26) | `qtc-500.json` |
+| **Recall (full pipeline)** | S (500 Qs) | 500 | 5 | **97.0%** | **92.7%** | 3.0.0 (2026-12-26) | `fusion-500.json` |
 | **Vector (BGE-small)** *(historical)* | S (500 Qs) | 500 | 5 | **96.4%** | **93.6%** | initial release | `baseline-500.json` |
 
 The vector row is from an earlier build than the other two (vector search
@@ -49,28 +49,33 @@ bench.
 
 | Category | N | Hit Rate | Recall |
 |----------|--:|---------:|-------:|
-| Knowledge update | 78 | 98.7% | 92.3% |
+| Knowledge update | 78 | 97.4% | 92.3% |
 | Single-session assistant | 56 | 100.0% | 100.0% |
-| Multi-session | 133 | 97.0% | 86.7% |
-| Single-session user | 70 | 94.3% | 94.3% |
-| Temporal reasoning | 133 | 95.5% | 91.9% |
-| Single-session preference | 30 | 86.7% | 86.7% |
+| Multi-session | 133 | 98.5% | 89.0% |
+| Single-session user | 70 | 98.6% | 98.6% |
+| Temporal reasoning | 133 | 97.7% | 94.2% |
+| Single-session preference | 30 | 76.7% | 76.7% |
+
+Five of the six categories hold or gain recall against the 2026-06-27 run.
+Single-session preference fell from 86.7% to 76.7% (26 → 23 of 30 questions);
+Recall-QTC finds the same share of them as before.
 
 ### Per-category (Recall-QTC, LongMemEvalS, 500 questions, top-k=5)
 
 | Category | N | Hit Rate | Recall | vs. Recall (fusion) |
 |----------|--:|---------:|-------:|--------------------:|
-| Knowledge update | 78 | **100.0%** | **98.7%** | hit +1.3 / recall +6.4 pp |
+| Knowledge update | 78 | **100.0%** | **98.7%** | hit +2.6 / recall +6.4 pp |
 | Single-session assistant | 56 | **100.0%** | **100.0%** | = (both at ceiling) |
-| Multi-session | 133 | **99.2%** | **93.1%** | hit +2.3 / recall +6.4 pp |
-| Single-session user | 70 | **95.7%** | **95.7%** | hit +1.4 / recall +1.4 pp |
-| Temporal reasoning | 133 | **91.7%** | **87.9%** | hit -3.8 / recall -4.0 pp |
-| Single-session preference | 30 | **90.0%** | **90.0%** | hit +3.3 / recall +3.3 pp |
+| Multi-session | 133 | **99.2%** | **94.8%** | hit +0.8 / recall +5.8 pp |
+| Single-session user | 70 | **98.6%** | **98.6%** | = |
+| Temporal reasoning | 133 | **97.0%** | **95.0%** | hit -0.8 / recall +0.8 pp |
+| Single-session preference | 30 | **90.0%** | **90.0%** | hit +13.3 / recall +13.3 pp |
 
-QTC isn't uniformly better than fusion — it lifts `knowledge-update` and
-`multi-session` (+6.4 pp recall each) but costs ~4 pp on `temporal-reasoning`,
-for a net **+2.0 pp** overall recall (93.5% vs 91.5%). Both runs are the
-2026-06-27 re-baseline (committed `qtc-500.json` / `fusion-500.json`).
+QTC lifts `knowledge-update` (+6.4 pp recall), `multi-session` (+5.8 pp) and
+`single-session-preference` (+13.3 pp, 4 of 30 questions), for a net **+3.5 pp**
+overall recall (96.3% vs 92.7%). The ~4 pp it cost on `temporal-reasoning` in
+the 2026-06-27 run is gone (87.9% → 95.0% recall). Both runs are the 2026-12-26
+re-baseline (committed `qtc-500.json` / `fusion-500.json`).
 
 ### Comparison (LongMemEval landscape, April 2026)
 
@@ -83,16 +88,16 @@ grouped by metric. **Compare within a metric, not across.**
 | System | Score | Metric | Requires LLM | Requires Server |
 |--------|------:|--------|:-----------:|:--------------:|
 | MemPalace | 96.6% | recall@5 | No | No |
-| **Axil (Recall-QTC, 500-Q)** | **93.5%** | recall@5 | **No** | **No** |
-| **Axil (Recall fusion, 500-Q)** | **91.5%** | recall@5 | **No** | **No** |
+| **Axil (Recall-QTC, 500-Q)** | **96.3%** | recall@5 | **No** | **No** |
+| **Axil (Recall fusion, 500-Q)** | **92.7%** | recall@5 | **No** | **No** |
 | Memvid | 85.7% | recall@5 | No | No |
 | Hindsight | 91.4% | QA accuracy | Yes | Yes (PostgreSQL) |
 | Mem0 | 68.4% | QA accuracy | Yes | Yes |
 | Zep | 66.0% | QA accuracy | Yes | Yes |
 
 Among no-LLM, no-server systems measured on **retrieval recall@5**, Axil is the
-strongest *structured* memory — within ~3 points of MemPalace and ahead of
-Memvid. MemPalace's 96.6% is a verbatim-text + ChromaDB config (its own palace
+strongest *structured* memory — 0.3 points below MemPalace's published figure and
+ahead of Memvid. MemPalace's 96.6% is a verbatim-text + ChromaDB config (its own palace
 architecture, with features enabled, scores lower — 84–89%) sitting near this
 dataset's ~96% retrieval ceiling. The LLM/server systems (Hindsight, Mem0, Zep)
 report **end-to-end QA accuracy**, which is not directly comparable to recall@5.
@@ -103,8 +108,9 @@ MemPalace recall@5 96.6, Hindsight QA 94.6, Zep QA 63.8, Mem0 QA 49.0.
 
 1. **Ceiling check.** Querying with the concatenated `has_answer` turn text as
    the retrieval query reaches hit_rate = 96.7% / recall = 96.3% on the 150-Q
-   slice — that is the upper bound on retrieval-only improvements for this
-   dataset + bge-small embedder. Recall-QTC lands close (93.5% recall at 500-Q).
+   slice — the upper bound on retrieval-only improvements for that slice, build
+   and bge-small embedder. Recall-QTC now scores 96.3% recall on the full 500
+   questions, so don't read the slice's figure as a bound for the full set.
 2. **Cross-encoder rerank (MS-MARCO MiniLM-L-6-v2)** dropped hit_rate to 85.3%
    (CPU) / 44.0% (CUDA) — domain mismatch: the reranker rewards surface-level
    topic overlap, which is exactly *not* what picks out answer-bearing sessions
@@ -122,8 +128,8 @@ MemPalace recall@5 96.6, Hindsight QA 94.6, Zep QA 63.8, Mem0 QA 49.0.
    embed each chunk, and rescore the session using the best chunk's cosine.
    Session identity is preserved, timestamps aren't shared across competing
    candidates, and the embedder already runs on CUDA — so the fine-grained
-   match surfaces without recency pollution. Result: **96.4% hit / 93.5%
-   recall** at 500-Q (vs fusion's 96.2% / 91.5%).
+   match surfaces without recency pollution. Result on the 3.0.0
+   code: **98.2% hit / 96.3% recall** at 500-Q (vs fusion's 97.0% / 92.7%).
 
 ## Axil-specific memory tests (7 benchmarks, all passing)
 
@@ -142,13 +148,13 @@ MemPalace recall@5 96.6, Hindsight QA 94.6, Zep QA 63.8, Mem0 QA 49.0.
 ```
 MemEfficiency = score% / avg_context_tokens × 1000
 
-Axil (QTC):  93.5% recall@5 / 950 tok  = 98.4 efficiency
-Axil:        91.5% recall@5 / 950 tok  = 96.3 efficiency
+Axil (QTC):  96.3% recall@5 / 950 tok  = 101.4 efficiency
+Axil:        92.7% recall@5 / 950 tok  = 97.6 efficiency
 MemPalace:   96.6% recall@5 / 8000 tok = 12.1 efficiency  (8× worse)
 Mem0:        68.4% QA acc   / 6000 tok = 11.4 efficiency
 ```
 
-**Axil (QTC) delivers 93.5% recall@5 at a small fraction of the per-query token
+**Axil (QTC) delivers 96.3% recall@5 at a small fraction of the per-query token
 cost of comparable systems** — *estimate, illustrative not head-to-head:* Axil's
 ~950 tok/query is measured from its compact recall output, but the competitor
 token budgets (8000 / 6000) are **assumed, not measured**, and the scores mix
