@@ -113,11 +113,10 @@ fn test_ingest_is_idempotent_via_content_hash() {
     assert_eq!(code1, 0, "first ingest should succeed. stderr: {stderr1}");
     assert_eq!(parse_json(&stdout1)["files_ingested"], 3);
 
-    // Second ingest with --resume must skip all three (unchanged content hash).
-    let (stdout2, stderr2, code2) = run_axil(&[
-        "--db", db_str, "ingest", corpus_str, "--table", "notes", "--resume",
-    ]);
-    assert_eq!(code2, 0, "resume ingest should succeed. stderr: {stderr2}");
+    // A second ingest must skip all three (unchanged content hash).
+    let (stdout2, stderr2, code2) =
+        run_axil(&["--db", db_str, "ingest", corpus_str, "--table", "notes"]);
+    assert_eq!(code2, 0, "second ingest should succeed. stderr: {stderr2}");
     let json2 = parse_json(&stdout2);
     assert_eq!(
         json2["files_ingested"], 0,
@@ -196,4 +195,53 @@ fn test_ingest_watch_flags_are_wired() {
         help.contains("--interval"),
         "ingest --help must list --interval"
     );
+}
+
+/// A database that ingest creates has the stores a search needs, as one made
+/// by `axil init` has. The folder is empty, so no embedding model is asked for.
+#[test]
+fn test_ingest_creates_a_searchable_database() {
+    let (dir, db, _corpus) = setup_corpus();
+    let empty = dir.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let args = ["--db", db.to_str().unwrap(), "ingest", empty.to_str().unwrap()];
+    let (_, stderr, code) = run_axil(&args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    for store in ["memory.axil.vec", "memory.axil.fts", "memory.axil.graph"] {
+        assert!(db.with_file_name(store).exists(), "{store} is missing");
+    }
+    assert!(!stderr.contains("can't be searched"), "stderr: {stderr}");
+
+    // Not those the configuration turns off, and then without a complaint.
+    let other = dir.path().join("other").join("memory.axil");
+    fs::create_dir(other.parent().unwrap()).unwrap();
+    fs::write(
+        other.with_file_name("axil.toml"),
+        "[engines]\ndisabled = [\"vec\", \"graph\"]\n",
+    )
+    .unwrap();
+    let args = ["--db", other.to_str().unwrap(), "ingest", empty.to_str().unwrap()];
+    let (_, stderr, code) = run_axil(&args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(other.with_file_name("memory.axil.fts").exists());
+    assert!(!other.with_file_name("memory.axil.vec").exists());
+    assert!(!stderr.contains("can't be searched"), "stderr: {stderr}");
+}
+
+/// `store` still makes a plain database, but says that no search will find
+/// what is in it, and so does a search that comes back empty.
+#[test]
+fn test_a_database_that_cannot_be_searched_says_so() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = dir.path().join("plain.axil");
+    let db_str = db.to_str().unwrap();
+    let store = ["--db", db_str, "store", "notes", r#"{"summary":"hotel up to 140 euros"}"#];
+    let (_, stderr, code) = run_axil(&store);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stderr.contains("axil init --db"), "stderr: {stderr}");
+    let (_, stderr, _) = run_axil(&store);
+    assert!(!stderr.contains("axil init --db"), "once is enough: {stderr}");
+    let (stdout, stderr, _) = run_axil(&["--db", db_str, "recall", "hotel"]);
+    assert_eq!(stdout.trim(), "[]");
+    assert!(stderr.contains("axil heal --reindex"), "stderr: {stderr}");
 }
