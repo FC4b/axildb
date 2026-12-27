@@ -156,7 +156,8 @@ a PDF only says where letters stand on a page.
 - Hours such as `7:30` are added as a clock counts: `41:45`, with the unit
   `h:mm`. Conditions take them too: `Start >= 9:00`.
 - A row with the total or the average of others is left out, and named in
-  `notes`. So are rows with a single text, such as a remark. Rows with the
+  `notes`. So are rows with a single text, such as a remark, and a line such as
+  `Rate: | 1.25` with an empty row between it and the others. Rows with the
   highest, the lowest or the middle value of others are counted: leave them
   out with a condition.
 - Cells that are empty or no number are not counted, and `notes` says which.

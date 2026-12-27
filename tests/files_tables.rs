@@ -341,6 +341,22 @@ fn an_empty_row_can_be_anywhere() {
              City,Units\nNice,5\nBari,6\n",
             json!([[4, 18]]),
         ),
+        // A line below the others, or between them, is none of them.
+        (
+            "below.csv",
+            "City,Units\nKiel,3\nLund,4\n\nRate:,1.15\n\nPrices without tax\n",
+            json!([[2, 7]]),
+        ),
+        (
+            "between.csv",
+            "City,Units\nKiel,3\n\nRate:,1.15\n\nNorth\n\nLund,4\n\nRate:,1.25\nNice,5\n",
+            json!([[3, 12]]),
+        ),
+        (
+            "lines.csv",
+            "City,Units\nKiel:,3\nLund:,4\n\nNice:,5\n",
+            json!([[3, 12]]),
+        ),
         // `2000` is no name, though it could be a year.
         (
             "groups.csv",
@@ -365,6 +381,28 @@ fn an_empty_row_can_be_anywhere() {
     assert_eq!((table.header, table.count), (Some(5), 2));
     let list = one(&files.write("list.csv", "City\n\nKiel\nLund\n"));
     assert_eq!((list.header, list.count), (Some(1), 2));
+    // No part of a list goes without a word.
+    for (list, header, count) in [
+        ("City\nKiel\nLund\n\nNice\nBari\n", Some(1), 4),
+        ("City\nKiel\n\nLund\n\nNice\n", Some(1), 3),
+        ("Made:,today\n\nCity\nKiel\nLund\n", Some(3), 2),
+    ] {
+        let found = one(&files.write("list.csv", list));
+        assert_eq!((found.header, found.count), (header, count), "{list}");
+    }
+    let list = "City\nKiel\nLund\nNice\n\nBoat,Units\nAda,3\n";
+    let found = run(&[files.write("list.csv", list)], "sum=Units");
+    let note = "rows 1, 2, 3, 4 left out: above the names";
+    assert!(has(&found.notes, note), "{found:?}");
+    // Right below the others it can be one, or not.
+    let near = "City,Units\nKiel,3\nLund,4\nRate:,1.15\n";
+    let found = run(&[files.write("near.csv", near)], "sum=Units");
+    assert_eq!(values(&found), json!([[3, 8.15]]));
+    assert!(has(&found.notes, "row 4 counted"), "{found:?}");
+    let total = "City,Units\nKiel,3\nLund,4\n\nTotal:,9\n";
+    let found = run(&[files.write("total.csv", total)], "sum=Units");
+    assert_eq!(values(&found), json!([[2, 7]]));
+    assert!(has(&found.notes, "called a total, but not"), "{found:?}");
 }
 
 #[test]

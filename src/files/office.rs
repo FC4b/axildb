@@ -49,18 +49,27 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
 /// Excel has times as parts of a day, and counts days from 1900 on.
 const LONGEST_TIME: f64 = 367.0;
 
-/// The number of days `n` as `8:30` or `26:00`, unless it has to be a date.
-fn time_of(n: f64) -> Option<String> {
-    (n.abs() < LONGEST_TIME).then(|| time(n * 24.0))
+/// The same for a format that counts hours on after a day, as `[h]:mm` does: a
+/// million of them is no date. It is the longest that Excel shows.
+const LONGEST_COUNT: f64 = 2_958_466.0;
+
+/// The number of days `n` as `8:30` or `26:00`, unless it is `longest` or more
+/// and has to be a date.
+fn time_of(n: f64, longest: f64) -> Option<String> {
+    (n.abs() < longest).then(|| time(n * 24.0))
 }
 
-/// Whether a number format shows times without a date: that of `id`, if the
-/// file has no `code` for it.
-fn is_time(id: u32, code: Option<&str>) -> bool {
+/// The days from which on something else has to be meant, if a number format
+/// shows times without a date: that of `id`, if the file has no `code` for it.
+fn longest_of(id: u32, code: Option<&str>) -> Option<f64> {
     let Some(code) = code else {
-        return matches!(id, 18..=21 | 32 | 33 | 45..=47);
+        return match id {
+            18..=21 | 32 | 33 | 45 | 47 => Some(LONGEST_TIME),
+            46 => Some(LONGEST_COUNT),
+            _ => None,
+        };
     };
-    let (mut has_time, mut has_date) = (false, false);
+    let (mut has_time, mut has_date, mut is_count) = (false, false, false);
     let mut chars = code.chars();
     while let Some(c) = chars.next() {
         match c.to_ascii_lowercase() {
@@ -71,7 +80,7 @@ fn is_time(id: u32, code: Option<&str>) -> bool {
             '[' => {
                 let inner: String = chars.by_ref().take_while(|c| *c != ']').collect();
                 let inner = inner.to_ascii_lowercase();
-                has_time |= matches!(inner.trim_matches(['h', 'm', 's']), "") && !inner.is_empty();
+                is_count |= matches!(inner.trim_matches(['h', 'm', 's']), "") && !inner.is_empty();
             }
             // Another format, for numbers below zero.
             ';' => break,
@@ -80,7 +89,11 @@ fn is_time(id: u32, code: Option<&str>) -> bool {
             _ => {}
         }
     }
-    has_time && !has_date
+    match (has_date, is_count, has_time) {
+        (false, true, _) => Some(LONGEST_COUNT),
+        (false, false, true) => Some(LONGEST_TIME),
+        _ => None,
+    }
 }
 
 /// What a cell shows, but the number `n` itself for a fraction: `3/4` could be a
@@ -113,13 +126,13 @@ fn whole(shown: String, n: Option<f64>) -> String {
 }
 
 fn workbook(book: &XlsxDocument, out: &mut Collector) {
-    let mut times: HashMap<u32, bool> = HashMap::new();
-    let mut is_time = |style: u32| {
+    let mut times: HashMap<u32, Option<f64>> = HashMap::new();
+    let mut longest_time = |style: u32| {
         *times.entry(style).or_insert_with(|| {
             let styles = book.styles.as_ref();
             let id = styles.and_then(|styles| styles.number_format_id_for(style));
             let code = styles.and_then(|styles| styles.number_format_override_for(style));
-            id.is_some_and(|id| is_time(id, code))
+            id.and_then(|id| longest_of(id, code))
         })
     };
     for sheet in &book.worksheets {
@@ -134,8 +147,8 @@ fn workbook(book: &XlsxDocument, out: &mut Collector) {
                     CellValue::Number(n) => Some(n),
                     _ => None,
                 };
-                let time = number.filter(|_| cell.style_index.is_some_and(&mut is_time));
-                let time = time.and_then(time_of);
+                let longest = number.and(cell.style_index).and_then(&mut longest_time);
+                let time = number.zip(longest).and_then(|(n, own)| time_of(n, own));
                 let text = time.unwrap_or_else(|| whole(book.format_cell_value(cell), number));
                 (cell.reference.col + 1, Cell { text, number })
             });
@@ -210,7 +223,7 @@ fn old_workbook(book: &XlsDocument, out: &mut Collector) {
                 let format = sheet.xf.get(row).and_then(|formats| formats.get(column));
                 let time = number.filter(|n| n.abs() < LONGEST_TIME);
                 let time = time.filter(|_| format.is_some_and(|format| is_time(*format)));
-                let text = match time.and_then(time_of) {
+                let text = match time.and_then(|n| time_of(n, LONGEST_TIME)) {
                     Some(time) => time,
                     None => whole(sheet.display_text(row, column)?.into_owned(), number),
                 };
@@ -384,7 +397,33 @@ fn inline(content: &[InlineContent]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::whole;
+    use super::super::values::{number, Decimals};
+    use super::*;
+
+    #[test]
+    fn hours_that_are_counted_go_on_after_a_year() {
+        let of = |code: &str| longest_of(164, Some(code));
+        for code in [
+            "[h]:mm",
+            "[hh]:mm:ss",
+            "[Blue][h]:mm;[Red]-[h]:mm",
+            "[m]:ss",
+        ] {
+            assert_eq!(of(code), Some(LONGEST_COUNT), "{code}");
+        }
+        assert_eq!(longest_of(46, None), Some(LONGEST_COUNT));
+        assert_eq!(of("h:mm"), Some(LONGEST_TIME));
+        assert_eq!(longest_of(20, None), Some(LONGEST_TIME));
+        for code in ["d.m.yyyy h:mm", "[Red]0.00", "0\":00\"", "General"] {
+            assert_eq!(of(code), None, "{code}");
+        }
+        for (days, text) in [(500.0, "12000:00"), (2_000_000.5, "48000012:00")] {
+            assert_eq!(time_of(days, LONGEST_TIME), None);
+            assert_eq!(time_of(days, LONGEST_COUNT).as_deref(), Some(text));
+            let own = number(text, Decimals::Point);
+            assert_eq!(own.map(|own| own.value), Some(days * 24.0));
+        }
+    }
 
     #[test]
     fn a_fraction_is_its_number_and_a_price_is_none() {

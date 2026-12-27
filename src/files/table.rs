@@ -142,6 +142,7 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
             table.leave_out_remarks(names);
             table.read_columns(names, first_column);
             table.leave_out_totals();
+            table.note_remarks();
             if is_sheet {
                 table.note_texts();
             }
@@ -185,17 +186,16 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         let gap = rows[at + 1..].iter().position(|row| row.is_apart);
         gap.map_or(rows.len(), |gap| at + 1 + gap)
     };
-    let is_text_alone = |row: &Row| {
-        let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
-        let is_alone =
-            texts.next().is_some_and(|text| kind(text) == Kind::Text) && texts.next().is_none();
-        is_alone || is_remark(row)
+    // A list has nothing but single texts, from its name on.
+    let list = match rows.iter().all(is_text_alone) {
+        true => rows.iter().rposition(is_remark).map_or(0, |at| at + 1),
+        false => rows.len(),
     };
     let mut parts: Vec<Part> = Vec::new();
     let mut at = 0;
     while at < rows.len() {
         let mut end = end_of(at);
-        let is_title = rows[at..end].iter().all(is_text_alone);
+        let is_title = end <= list && rows[at..end].iter().all(is_text_alone);
         // Below the title of all, names needn't be sure.
         let is_below_title = parts.iter().all(|part| part.is_title);
         let mut names = match is_title && end < rows.len() {
@@ -221,8 +221,10 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         let title = parts.last().filter(|last| last.is_title);
         let begin = title.map_or(at, |title| title.rows.start);
         let above = names.map_or(at..at, |names| begin..names);
+        let is_long = above.len() > LINES_OF_TITLE;
         let has_number = |row: &Row| row.cells.iter().any(|cell| kind(cell) != Kind::Text);
-        let above = above.filter(|at| filled(&rows[*at]) > 1 || has_number(&rows[*at]));
+        let is_told = |row: &Row| is_long || filled(row) > 1 || has_number(row);
+        let above = above.filter(|at| is_told(&rows[*at]));
         let above: Vec<u32> = above.map(|at| rows[at].number).collect();
         let last = parts.pop();
         let (title, table) = match last.as_ref().is_some_and(|last| last.is_title) {
@@ -263,6 +265,17 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         }
     }
     parts
+}
+
+/// Lines a title has at most. What is longer can be a list.
+const LINES_OF_TITLE: usize = 3;
+
+/// Whether `row` has nothing but a text, or is a line such as `Report: | 7`.
+fn is_text_alone(row: &Row) -> bool {
+    let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
+    let is_alone =
+        texts.next().is_some_and(|text| kind(text) == Kind::Text) && texts.next().is_none();
+    is_alone || is_remark(row)
 }
 
 /// Whether `row` is a line such as `Report: | Harbour`.
@@ -572,25 +585,70 @@ impl Table {
 
     /// Leave out rows that only repeat the names, as on each page of a long
     /// list, and those with a single text: a remark, or a title for some rows.
+    /// Also lines such as `Rate: | 1.25`, with empty rows between them and the
+    /// others.
     fn leave_out_remarks(&mut self, names: Option<usize>) {
         let all = &self.all;
         let names = names.map(|at| &all[at].cells);
+        let blocks = self.rows.chunk_by(|_, next| !all[*next].is_apart);
+        let mut apart: HashSet<usize> = HashSet::new();
+        for block in blocks.filter(|block| all[block[0]].is_apart) {
+            let is_alone = block.iter().all(|at| is_text_alone(&all[*at]));
+            let own = block.iter().filter(|at| is_alone || is_remark(&all[**at]));
+            apart.extend(own);
+        }
+        let others = || self.rows.iter().filter(|at| !apart.contains(at));
+        // Where the others have such a line as well, it is one of them.
+        let has_remarks = others().any(|at| is_remark(&all[*at]));
+        let widest_other = others().map(|at| filled(&all[*at])).max();
         let widest = self.rows.iter().map(|at| filled(&all[*at])).max();
-        let mut alone = Vec::new();
+        let sums = Names::new();
+        let is_sum = |row: &Row| {
+            let first = row.cells.iter().find(|cell| !cell.is_empty());
+            first.is_some_and(|cell| sums.find(cell, false).is_some())
+        };
+        let (mut alone, mut remarks) = (Vec::new(), Vec::new());
         self.rows.retain(|at| {
             let row = &all[*at];
+            let is_apart = apart.contains(at);
             let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
             let first = texts.next().map_or(Kind::Text, |cell| kind(cell));
-            let is_alone = widest > Some(2) && texts.next().is_none() && first == Kind::Text;
-            if is_alone {
+            let is_one_of_many = widest > Some(2) || (is_apart && widest_other > Some(1));
+            if is_one_of_many && texts.next().is_none() && first == Kind::Text {
                 alone.push(row.number);
+                return false;
             }
-            !is_alone && names != Some(&row.cells)
+            // `Total: | 7` is compared with the others.
+            let is_apart = is_apart && widest_other.is_some() && !has_remarks;
+            if is_apart && is_remark(row) && !is_sum(row) {
+                remarks.push(row.number);
+                return false;
+            }
+            names != Some(&row.cells)
         });
-        if !alone.is_empty() {
+        for (rows, why) in [
+            (alone, "a single text and nothing else"),
+            (remarks, "a remark, with an empty row before it"),
+        ] {
+            if !rows.is_empty() {
+                let rows = rows_named(&rows);
+                self.notes.push(format!("{rows} left out: {why}"));
+            }
+        }
+    }
+
+    /// Say which rows could be remarks: lines such as `Rate: | 1.25`, where
+    /// most rows are none.
+    fn note_remarks(&mut self) {
+        let rows = self.rows.iter().map(|at| &self.all[*at]);
+        let remarks: Vec<u32> = rows
+            .filter(|row| is_remark(row))
+            .map(|row| row.number)
+            .collect();
+        if !remarks.is_empty() && remarks.len() * 2 <= self.rows.len() {
             self.notes.push(format!(
-                "{} left out: a single text and nothing else",
-                rows_named(&alone)
+                "{} counted as one of the rows, but could be a remark",
+                rows_named(&remarks)
             ));
         }
     }
@@ -1320,12 +1378,15 @@ fn rounded(cell: &str, n: f64) -> Option<f64> {
     let before = cell[..begin].strip_suffix(decimals.sign());
     let is_sign =
         |before: &&str| before.ends_with(char::is_alphabetic) || is_money(cell[..begin].trim());
+    // `1.2E+08`
+    let body = &cell[begin..end];
+    let (body, power) = body.split_once(['e', 'E']).unwrap_or((body, "0"));
     let after = match before.filter(|before| !is_sign(before)) {
-        Some(_) => &cell[begin..end],
-        None => cell[begin..end].rsplit_once(decimals.sign())?.1,
+        Some(_) => body,
+        None => body.rsplit_once(decimals.sign())?.1,
     };
-    let decimals = after.len();
-    (decimals > 0).then(|| ROUNDED * 10f64.powi(-(decimals as i32)))
+    let (decimals, power) = (after.len() as i32, power.parse::<i32>().ok()?);
+    (decimals > 0).then(|| ROUNDED * 10f64.powi(power.saturating_sub(decimals)))
 }
 
 /// Whether `cell` shows the number `n` as `shown`, being rounded, and not `1.5`
@@ -1555,8 +1616,14 @@ impl OfSheet {
             return of(if is_plain { n } else { n * 100.0 }, "%");
         }
         if own.unit == TIME {
-            // Excel has times as parts of a day.
-            return of(n * 24.0, TIME);
+            // Excel has times as parts of a day. But the format `0":00"` shows
+            // 8 as `8:00`, and `00":"00` shows 830 as `08:30`.
+            let is_day = is_near(own.value, n * 24.0);
+            return match n {
+                n if !is_day && is_near(own.value, n) => of(n, TIME),
+                n if !is_day && n.fract() == 0.0 && own.value != 0.0 => of(n, ""),
+                n => of(n * 24.0, TIME),
+            };
         }
         // `1.021K` can be read as 1021 of something.
         if is_near(own.value, n) && !matches!(&own.unit[..], "k" | "K") {
@@ -1592,18 +1659,23 @@ fn number_in(cell: &str) -> usize {
     first.or_else(|| cell.rfind('-')).unwrap_or(0)
 }
 
-/// The share that `cell` shows for `n` beside other signs, as in `▼ 5.0% YoY`.
+/// The share that `cell` shows for `n` beside other signs, as in `▼ 5.0% YoY`
+/// or `▲ %5`.
 fn share_in(cell: &str, n: f64) -> Option<f64> {
     let cell = plain(cell);
-    let end = cell.find('%')?;
+    let at = cell.find('%')?;
     let is_part = |c: char| c.is_ascii_digit() || " .,'".contains(c);
-    let begin = cell[..end].trim_end_matches(is_part).len();
-    let cell = cell[begin..=end].trim();
-    // Without a number in it, reading it would come back to here.
-    shown(cell, n)?;
-    let own = OfSheet::read(cell, n.abs()).value;
-    let (shown, _) = shown(cell, own)?;
-    is_rounded(cell, shown.value, own).then_some(own.copysign(n))
+    let begin = cell[..at].trim_end_matches(is_part).len();
+    let end = cell.len() - cell[at + 1..].trim_start_matches(is_part).len();
+    let mut parts = [&cell[begin..=at], &cell[at..end]].into_iter();
+    parts.find_map(|part| {
+        let cell = part.trim();
+        // Without a number in it, reading it would come back to here.
+        shown(cell, n)?;
+        let own = OfSheet::read(cell, n.abs()).value;
+        let (shown, _) = shown(cell, own)?;
+        is_rounded(cell, shown.value, own).then_some(own.copysign(n))
+    })
 }
 
 /// `unit` without the letters for thousands and more, as `€` for `M€` and `EUR`
@@ -1750,11 +1822,22 @@ mod tests {
             ("▼ 5.0%", -0.05, -5.0, "%"),
             ("▼ -5.0% (YoY)", -0.05, -5.0, "%"),
             ("▲ 12.5%", 12.5, 12.5, "%"),
+            // As in Turkey.
+            ("%12,5", 0.125, 12.5, "%"),
+            ("-%5", -0.05, -5.0, "%"),
+            ("▲ %12,5", 0.125, 12.5, "%"),
             ("5 (12.5%)", 5.0, 5.0, ""),
             ("▲ %", 0.5, 0.5, ""),
             ("1.2.3 4.5.6%", 0.5, 0.5, ""),
             ("$5 (12.5%)", 5.0, 5.0, "$"),
             ("8:30", 8.5 / 24.0, 8.5, TIME),
+            ("36:00", 1.5, 36.0, TIME),
+            // Without the days, but the number has them.
+            ("12:00", 1.5, 36.0, TIME),
+            ("0:00", 2.0, 48.0, TIME),
+            // The formats `0":00"` and `00":"00`.
+            ("8:00", 8.0, 8.0, TIME),
+            ("08:30", 830.0, 830.0, ""),
             ("5 kg", 5.0, 5.0, "kg"),
             ("€ 20.83", 20.8333, 20.8333, "€"),
             // In thousands and millions.
@@ -1819,6 +1902,9 @@ mod tests {
             ("Rs.21.5", 21.5, Some(0.06)),
             (".21", 0.21, Some(0.006)),
             ("1.234,5 €", 1234.5, Some(0.06)),
+            ("1.2E+03", 1234.0, Some(60.0)),
+            ("2.50E-03", 0.0025, Some(0.000_006)),
+            ("1e+05", 100_000.0, None),
             ("7:31", 7.5, Some(0.01)),
         ] {
             let own = rounded(cell, n);

@@ -126,7 +126,10 @@ pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
         false => part.to_owned(),
     };
     let unit = match (around(before), around(after)) {
-        (unit, none) if none.is_empty() && (unit.is_empty() || is_money(&unit)) => unit,
+        // `%50` in Turkey.
+        (unit, none) if none.is_empty() && (matches!(&unit[..], "" | "%") || is_money(&unit)) => {
+            unit
+        }
         (none, unit) if none.is_empty() && is_unit(&unit) => unit,
         // `$3.20/kg`
         (unit, per) if per.starts_with('/') && is_money(&format!("{unit}{per}")) => unit + &per,
@@ -170,7 +173,7 @@ fn hours(text: &str) -> Option<f64> {
     let (hour, minute) = (parts.next()?, parts.next()?);
     let second = parts.next().unwrap_or("0");
     let is_whole = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-    if !(1..=6).contains(&hour.len()) || !is_whole(hour) || minute.len() != 2 || !is_whole(minute) {
+    if !(1..=8).contains(&hour.len()) || !is_whole(hour) || minute.len() != 2 || !is_whole(minute) {
         return None;
     }
     let (minute, second): (u32, f64) = (minute.parse().ok()?, second.parse().ok()?);
