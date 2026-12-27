@@ -19,6 +19,7 @@ const MAY_USE: &[(&str, &[&str])] = &[
     ("cache", &[]),
     ("checkpoint", &[]),
     ("docs", &[]),
+    ("files", &[]),
     ("indexer", &[]),
     ("judge", &[]),
     ("memory", &[]),

@@ -25,6 +25,8 @@ mod detach;
 mod features;
 #[cfg(any(feature = "indexer", feature = "scip"))]
 mod file_lookup;
+#[cfg(feature = "files")]
+mod files;
 mod hook_brain;
 #[cfg(feature = "indexer")]
 mod ingest;
@@ -906,6 +908,11 @@ enum Command {
     #[cfg(feature = "cache")]
     #[command(subcommand)]
     Cache(CacheCommand),
+
+    /// Documents: PDF, Office, OpenDocument, HTML, CSV and text.
+    #[cfg(feature = "files")]
+    #[command(subcommand)]
+    Files(files::FilesCommand),
 
     /// Resolve the name of a symbol (`name` or `Type::name`) to its canonical
     /// id, with the other symbols it could mean under `candidates`. Distinct
@@ -14724,6 +14731,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         // Marshal clap args → CliInvocation; CacheExtension owns put/get/stats/clear.
         #[cfg(feature = "cache")]
         Command::Cache(action) => run_cache_extension(action, &db_opt, out),
+
+        #[cfg(feature = "files")]
+        Command::Files(command) => {
+            files::run(command, out)?;
+            Ok(EXIT_OK)
+        }
 
         #[cfg(feature = "scip")]
         Command::Scip(action) => {

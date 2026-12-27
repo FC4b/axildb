@@ -1,0 +1,277 @@
+//! Word, Excel and PowerPoint, the formats of today and those of before 2007.
+
+use std::path::Path;
+
+use office_oxide::ir::{DocumentIR, Element, HeaderFooter, InlineContent, List};
+use office_oxide::xls::XlsDocument;
+use office_oxide::xlsx::XlsxDocument;
+use office_oxide::Document as Office;
+
+use super::{Collector, Grid, Place, ReadError, Rows};
+
+pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, ReadError> {
+    let doc = Office::open(path).map_err(|e| {
+        let why = e.to_string();
+        match why.contains("password") || why.contains("encrypt") {
+            true => ReadError::Password,
+            false => ReadError::Damaged(why),
+        }
+    })?;
+    // Workbooks are read cell by cell: only so is a row's number the one the
+    // sheet shows.
+    if let Some(book) = doc.as_xlsx() {
+        workbook(book, out);
+        return Ok(book.core_properties.as_ref().and_then(|p| p.title.clone()));
+    }
+    if let Some(book) = doc.as_xls() {
+        old_workbook(book, out);
+        let losses = doc.damage().into_iter().filter(|d| d.is_loss());
+        out.warnings.extend(losses.map(|d| d.to_string()));
+        return Ok(book.summary_properties().and_then(|p| p.title.clone()));
+    }
+    let ir = doc.to_ir();
+    let slides = match (doc.as_pptx(), doc.as_ppt()) {
+        (Some(show), _) => show.slides.len(),
+        (_, Some(show)) => show.slides.len(),
+        _ => 0,
+    };
+    sections(&ir, slides, out);
+    if ir.metadata.text_truncated {
+        out.warnings.extend(ir.metadata.warnings.iter().cloned());
+    }
+    Ok(ir.metadata.title)
+}
+
+fn workbook(book: &XlsxDocument, out: &mut Collector) {
+    for sheet in &book.worksheets {
+        if out.full() {
+            break;
+        }
+        let place = Some(Place::Sheet(sheet.name.clone()));
+        let mut rows = Rows::new();
+        for row in &sheet.rows {
+            let cells = row.cells.iter();
+            let cells = cells.map(|c| (c.reference.col + 1, book.format_cell_value(c)));
+            if !out.row(&mut rows, row.index, cells) {
+                break;
+            }
+        }
+        out.table(place.clone(), rows);
+        for comment in sheet.comments.iter() {
+            out.text(
+                place.clone(),
+                &format!("{}: {}", comment.cell_ref, comment.text),
+            );
+        }
+        for shape in sheet.text_shapes.iter() {
+            out.text(place.clone(), &shape.text);
+        }
+        for chart in &sheet.chart_text {
+            out.text(place.clone(), chart);
+        }
+        if let Some(damage) = &sheet.damage {
+            out.warnings.push(format!("sheet {}: {damage}", sheet.name));
+        }
+        if sheet.comments_truncated {
+            out.warnings
+                .push(format!("sheet {}: not all comments were read", sheet.name));
+        }
+    }
+    for chart in &book.chart_text {
+        out.text(None, chart);
+    }
+    let unread = book
+        .unreadable_sheets
+        .iter()
+        .map(|(name, why)| format!("sheet {name}: {why}"));
+    let parts = book
+        .unreadable_parts
+        .iter()
+        .map(|(name, why)| format!("{name}: {why}"));
+    let unread: Vec<String> = unread.chain(parts).collect();
+    out.warnings
+        .extend(unread.into_iter().map(|part| format!("not read: {part}")));
+    let more = book.unreadable_sheets_omitted + book.unreadable_parts_omitted;
+    if more > 0 {
+        out.warnings
+            .push(format!("not read: {more} more sheets or parts"));
+    }
+}
+
+fn old_workbook(book: &XlsDocument, out: &mut Collector) {
+    for sheet in &book.sheets {
+        if out.full() {
+            return;
+        }
+        let place = Some(Place::Sheet(sheet.name.clone()));
+        let mut rows = Rows::new();
+        for row in 0..sheet.rows.len() {
+            let cells = (0..sheet.rows[row].len()).filter_map(|column| {
+                let text = sheet.display_text(row, column)?;
+                Some((column as u32 + 1, text.into_owned()))
+            });
+            if !out.row(&mut rows, row as u32 + 1, cells) {
+                break;
+            }
+        }
+        out.table(place.clone(), rows);
+        for comment in &sheet.comments {
+            let column = office_oxide::xlsx::cell::CellRef::col_name(comment.col.into());
+            let row = u32::from(comment.row) + 1;
+            out.text(place.clone(), &format!("{column}{row}: {}", comment.text));
+        }
+        for chart in &sheet.chart_text {
+            out.text(place.clone(), chart);
+        }
+    }
+    for chart in book.chart_text() {
+        out.text(None, chart);
+    }
+}
+
+/// Everything of a document, or of a show with `slides` slides.
+fn sections(ir: &DocumentIR, slides: usize, out: &mut Collector) {
+    let mut heads: Vec<String> = Vec::new();
+    for (at, section) in ir.sections.iter().enumerate() {
+        if out.full() {
+            return;
+        }
+        let place = (at < slides).then_some(Place::Slide(at as u32 + 1));
+        let around: [&Option<HeaderFooter>; 6] = [
+            &section.first_page_header,
+            &section.header,
+            &section.even_page_header,
+            &section.first_page_footer,
+            &section.footer,
+            &section.even_page_footer,
+        ];
+        // Said once, however many sections repeat them. One without a letter
+        // is a page number.
+        for part in around.into_iter().flatten() {
+            let text = lines(&part.content);
+            if text.chars().any(char::is_alphabetic) && !heads.contains(&text) {
+                out.text(place.clone(), &text);
+                heads.push(text);
+            }
+        }
+        for element in &section.elements {
+            put(element, &place, out);
+        }
+        if let Some(notes) = &section.speaker_notes {
+            let text = lines(notes);
+            if !text.trim().is_empty() {
+                out.text(place, &format!("Speaker notes: {text}"));
+            }
+        }
+    }
+}
+
+fn put(element: &Element, place: &Option<Place>, out: &mut Collector) {
+    match element {
+        Element::Heading(h) => out.heading(place.clone(), h.level, &inline(&h.content)),
+        Element::Table(t) => {
+            // The library takes the caption out of the text around the table.
+            out.text(place.clone(), t.caption.as_deref().unwrap_or_default());
+            let cells = || t.rows.iter().flat_map(|r| &r.cells);
+            let content = || cells().flat_map(|c| &c.content);
+            // A table with a table in a cell is there for the layout.
+            if content().any(|e| matches!(e, Element::Table(_))) {
+                return content().for_each(|e| put(e, place, out));
+            }
+            let mut kept = Rows::new();
+            let mut grid = Grid::default();
+            for (number, row) in (1..).zip(&t.rows) {
+                grid.next_row();
+                let cells = row.cells.iter().map(|cell| {
+                    let column = grid.place(cell.col_span, cell.row_span);
+                    (column, lines(&cell.content))
+                });
+                if !out.row(&mut kept, number, cells) {
+                    break;
+                }
+            }
+            out.table(place.clone(), kept);
+        }
+        Element::TextBox(b) => b.content.iter().for_each(|e| put(e, place, out)),
+        other => {
+            let mut text = String::new();
+            write(other, 0, &mut text);
+            out.text(place.clone(), &text);
+        }
+    }
+}
+
+/// The text of `elements`, one line for each paragraph.
+fn lines(elements: &[Element]) -> String {
+    let mut text = String::new();
+    for element in elements {
+        write(element, 0, &mut text);
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
+/// Append the text of `element` and a line end, if it has any.
+fn write(element: &Element, depth: usize, to: &mut String) {
+    let line = match element {
+        Element::Heading(h) => inline(&h.content),
+        Element::Paragraph(p) => inline(&p.content),
+        Element::CodeBlock(c) => c.content.clone(),
+        Element::Image(i) => i.alt_text.clone().unwrap_or_default(),
+        Element::List(l) => return list(l, depth, to),
+        Element::TextBox(b) => return b.content.iter().for_each(|e| write(e, depth, to)),
+        Element::Footnote(n) | Element::Endnote(n) => {
+            return n.content.iter().for_each(|e| write(e, depth, to))
+        }
+        Element::Table(t) => {
+            for line in t.caption.iter().filter(|c| !c.trim().is_empty()) {
+                to.push_str(line.trim());
+                to.push('\n');
+            }
+            for row in &t.rows {
+                let cells: Vec<String> = row.cells.iter().map(|c| lines(&c.content)).collect();
+                to.push_str(&cells.join(" | "));
+                to.push('\n');
+            }
+            return;
+        }
+        // Breaks and lines.
+        _ => return,
+    };
+    if !line.trim().is_empty() {
+        to.push_str(line.trim_end());
+        to.push('\n');
+    }
+}
+
+fn list(list: &List, depth: usize, to: &mut String) {
+    let first = list.start_number.unwrap_or(1);
+    for (at, item) in list.items.iter().enumerate() {
+        let text = lines(&item.content);
+        if !text.trim().is_empty() {
+            to.push_str(&"  ".repeat(depth));
+            match list.ordered {
+                true => to.push_str(&format!("{}. ", u64::from(first) + at as u64)),
+                false => to.push_str("- "),
+            }
+            to.push_str(text.trim());
+            to.push('\n');
+        }
+        if let Some(inner) = &item.nested {
+            self::list(inner, depth + 1, to);
+        }
+    }
+}
+
+fn inline(content: &[InlineContent]) -> String {
+    let mut text = String::new();
+    for part in content {
+        match part {
+            InlineContent::Text(span) => text.push_str(&span.text),
+            InlineContent::LineBreak => text.push('\n'),
+            // Marks that point at a note or a comment, which come later.
+            _ => {}
+        }
+    }
+    text
+}

@@ -1,0 +1,100 @@
+"""Writes the Office and PDF files here. Every fact in them is made up.
+    pip install python-docx openpyxl python-pptx xlwt odfpy reportlab pypdf pillow && python make.py"""
+import datetime, os, zipfile
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+import docx, docx.oxml.ns, openpyxl, pptx
+from pptx.util import Inches
+
+d = docx.Document(); d.core_properties.title = 'Harbor report'
+d.add_heading('Harbor report', 0); d.add_heading('Cranes', 1)
+d.add_paragraph('Crane seven lifts 41 tons since the repair.')
+d.add_paragraph('Open the north gate first.', style='List Bullet'); d.add_paragraph('Then call Mirela.', style='List Bullet')
+d.add_heading('Fees', 2); t = d.add_table(rows=1, cols=3)
+for c, x in zip(t.rows[0].cells, ('Berth', 'Ship', 'Fee')): c.text = x
+for r in (('B1', 'Aurora', '1,250'), ('B2', 'Kormoran', '980')):
+    for c, x in zip(t.add_row().cells, r): c.text = x
+t = d.add_table(rows=3, cols=3); q = docx.oxml.OxmlElement('w:tblCaption'); q.set(docx.oxml.ns.qn('w:val'), 'Crews of the quays'); t._tbl.tblPr.append(q)
+for r, x in enumerate((('Quay', 'Shift', 'Crew'), ('North', 'Early', '4'), ('', 'Late', '6'))):
+    for c, y in zip(t.rows[r].cells, x): c.text = y
+t.cell(1, 0).merge(t.cell(2, 0)).text = 'North'
+d.add_heading('ภาษาไทย', 1); d.add_paragraph('ท่าเรือเปิดเวลาเจ็ดโมงเช้า'); d.add_paragraph('Der Hafenmeister heißt Jörg Brandt.')
+d.sections[0].header.paragraphs[0].text = 'Confidential draft'; d.save('harbor.docx')
+
+p = pptx.Presentation(); s = p.slides.add_slide(p.slide_layouts[1]); s.shapes.title.text = 'Budget 2027'
+s.placeholders[1].text = 'Travel gets 14,000 euros'; s.notes_slide.notes_text_frame.text = 'Mention the train discount.'
+s = p.slides.add_slide(p.slide_layouts[5]); s.shapes.title.text = '売上'
+g = s.shapes.add_table(2, 2, Inches(1), Inches(2), Inches(4), Inches(1)).table
+for (r, c), x in {(0, 0): '地域', (0, 1): '金額', (1, 0): '大阪', (1, 1): '3200'}.items(): g.cell(r, c).text = x
+p.save('budget.pptx')
+
+w = openpyxl.Workbook(); a = w.active; a.title = 'Sales'
+a.append(['Date', 'City', 'Units', 'Price', 'Share', 'Paid'])
+for i, (c, u, pr, sh, paid) in enumerate([('Lyon', 12, 19.5, .25, True), ('Osaka', 7, 1200, .5, False), ('Łódź', 31, 4.25, .25, True)]):
+    a.append([datetime.date(2026, 3, 14+i), c, u, pr, sh, paid])
+for r in range(2, 5): a.cell(r, 1).number_format = 'yyyy-mm-dd'; a.cell(r, 4).number_format = '#,##0.00'; a.cell(r, 5).number_format = '0%'
+b = w.create_sheet('Staff'); b['B2'] = 'Name'; b['C2'] = 'Room'; b['B3'] = 'Mirela'; b['C3'] = 204; w.save('sales.xlsx')
+
+import xlwt
+w = xlwt.Workbook(); a = w.add_sheet('Tolls'); day = xlwt.easyxf(num_format_str='yyyy-mm-dd')
+for c, x in enumerate(('Gate', 'Since', 'Toll')): a.write(2, c, x)
+a.write(3, 0, 'Süd'); a.write(3, 1, datetime.date(1999, 5, 4), day); a.write(3, 2, 7.5); w.save('tolls.xls')
+
+from odf import draw, office, presentation, style, table, text
+from odf.opendocument import OpenDocumentPresentation, OpenDocumentSpreadsheet, OpenDocumentText
+P = lambda x, **k: text.P(text=x, **k)
+def row(*cells, **k):
+    r = table.TableRow(**k)
+    for x in cells:
+        c = table.TableCell(numbercolumnsrepeated=x) if isinstance(x, int) else table.TableCell()
+        if isinstance(x, str): c.addElement(P(x))
+        r.addElement(c)
+    return r
+d = OpenDocumentText(); d.meta.addElement(__import__('odf.dc', fromlist=['Title']).Title(text='Mill & weir'))
+d.text.addElement(text.H(outlinelevel=1, text='The mill'))
+p = P('The wheel turns '); p.addElement(text.S(c=2)); p.addText('nine times a minute.'); n = text.Note(noteclass='footnote'); n.addElement(text.NoteCitation(text='1'))
+b = text.NoteBody(); b.addElement(P('Measured in May.')); n.addElement(b); p.addElement(n); d.text.addElement(p)
+l = text.List()
+for x, inner in (('Oil the axle', 'every week'), ('Clean the grate', None)):
+    i = text.ListItem(); i.addElement(P(x)); l.addElement(i)
+    if inner: j = text.List(); k = text.ListItem(); k.addElement(P(inner)); j.addElement(k); i.addElement(j)
+d.text.addElement(l); g = table.Table(name='T'); g.addElement(row('Part', 'Age')); g.addElement(row('Axle', '12')); d.text.addElement(g); d.save('mill.odt')
+
+d = OpenDocumentSpreadsheet(); g = table.Table(name='Wasser')
+for r in (row('Tag', 'Pegel'), row('2026-05-04', 2, '1,75 m'), row(4, numberrowsrepeated=3), row('gleich', numberrowsrepeated=2)): g.addElement(r)
+d.spreadsheet.addElement(g); d.save('weir.ods')
+
+d = OpenDocumentPresentation(); layout = style.PageLayout(name='L'); d.automaticstyles.addElement(layout)
+m = style.MasterPage(name='M', pagelayoutname=layout); d.masterstyles.addElement(m)
+for head, body, note in (('Weir plan', 'Raise the gate by 20 cm', 'Ask Tomas first.'), ('Kosten', '4.100 Euro', None)):
+    s = draw.Page(masterpagename=m); d.presentation.addElement(s)
+    for x, kind in ((head, 'title'), (body, 'outline')):
+        f = draw.Frame(width='10cm', height='2cm', x='1cm', y='1cm'); f.setAttribute('class', kind) if False else f.setAttrNS('urn:oasis:names:tc:opendocument:xmlns:presentation:1.0', 'class', kind)
+        b = draw.TextBox(); b.addElement(P(x)); f.addElement(b); s.addElement(f)
+    if note: n = presentation.Notes(); f = draw.Frame(width='9cm', height='2cm', x='1cm', y='1cm'); b = draw.TextBox(); b.addElement(P(note)); f.addElement(b); n.addElement(f); s.addElement(n)
+d.save('weir-plan.odp')
+
+import io
+from PIL import Image, ImageDraw
+from pypdf import PdfReader, PdfWriter
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfgen import canvas
+pdfmetrics.registerFont(UnicodeCIDFont('HeiseiMin-W3'))
+c = canvas.Canvas('tides.pdf', invariant=1); PAGES = 5
+def page(n, lines, font='Helvetica'):
+    c.setFont('Helvetica', 9); c.drawString(72, 800, 'Tide report 2026'); c.drawString(280, 30, f'{n + 10} of {PAGES + 10}')
+    c.setFont(font, 11)
+    for i, line in enumerate(lines): c.drawString(72, 740 - 16 * i, line)
+page(1, ['Spring tide', 'The highest water at Port Elna was 6.4 metres on 21 March.', 'The harbour master closed the low quay for two days and', 'moved nine boats to the inner basin.']); c.showPage()
+page(2, ['Repairs of the low quay'])
+for r, row in enumerate((('Work', 'Firm', 'Cost'), ('Pumps', 'Odile Marine', '18,400'), ('Lamps', 'Brandt', '2,150'))):
+    for k, x in enumerate(row):
+        c.rect(72 + 130 * k, 690 - 20 * r, 130, 20); c.drawString(76 + 130 * k, 696 - 20 * r, x)
+c.showPage()
+i = Image.new('L', (1240, 1754), 255); ImageDraw.Draw(i).text((200, 300), 'Signed by the mayor', fill=0, font_size=60)
+c.drawImage(ImageReader(i), 0, 0, 595, 842); page(3, []); c.showPage()
+page(4, ['港は毎朝七時に開きます。'], 'HeiseiMin-W3'); c.showPage()
+page(5, ['Neap tide', 'The lowest water was 0.3 metres on 12 Septem-', 'ber. Boats of the north-', 'west pier lay dry.']); c.save()
+for name, password, how in (('tides-no-printing.pdf', '', 'RC4-128'), ('tides-locked.pdf', 'open sesame', 'AES-256')):
+    w = PdfWriter(clone_from=PdfReader('tides.pdf')); w.encrypt(password, 'owner', algorithm=how); w.write(name)
