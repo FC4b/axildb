@@ -3,7 +3,7 @@
 //! Tolerant like a browser: a tag that never closes, or closes twice, costs
 //! nothing but itself.
 
-use super::{Collector, Grid, ReadError, Rows, CELL};
+use super::{tidy, Collector, Grid, ReadError, Rows, CELL, COLUMNS};
 
 /// Tags that begin a new line.
 const BREAKS: &str =
@@ -348,20 +348,21 @@ impl Page {
         let (Some(column), Some(rows)) = (self.cell.take(), &mut self.table) else {
             return;
         };
-        let text = std::mem::take(&mut self.text);
-        if text.trim().is_empty() {
+        let text = tidy(&std::mem::take(&mut self.text));
+        if text.is_empty() {
             return;
         }
+        if column > COLUMNS {
+            return out.note_far_cell();
+        }
         self.size += text.len() + CELL;
-        let is_too_long = self.size > out.left;
         match rows.last_mut().filter(|(row, _)| *row == self.grid.row) {
             Some((_, cells)) => cells.push((column, text)),
             None => rows.push((self.grid.row, vec![(column, text)])),
         }
-        if is_too_long {
-            // Hand on what there is room for; the last row has none.
+        if self.size > out.left {
+            // Hand on what there is room for; for the last row there is none.
             self.end_table(out);
-            out.cut();
         }
     }
 
@@ -589,6 +590,26 @@ mod tests {
             panic!("{:?}", out.blocks);
         };
         assert_eq!(table.rows.len(), 1000 / (2 * CELL + 2));
+    }
+
+    #[test]
+    fn a_table_costs_what_is_kept_of_it() {
+        let read_within = |html: &str, text_bytes| {
+            let mut out = Collector::new(&Limits {
+                text_bytes,
+                ..Limits::default()
+            });
+            read(html, &mut out);
+            (out.blocks.len(), out.warnings)
+        };
+        let small = "<table><tr><td> a </td><td> b </td></tr></table>";
+        assert_eq!(read_within(small, 2 * CELL + 2), (1, vec![]));
+        assert_eq!(read_within(small, 2 * CELL + 1).1.len(), 1);
+        let blanks = " ".repeat(5000);
+        let wide = "<td colspan=1000></td>".repeat(17);
+        let html = format!("<table><tr><td><pre>{blanks}a</pre><tr>{wide}<td>{blanks}far{small}");
+        let (blocks, warnings) = read_within(&html, 1000);
+        assert_eq!((blocks, warnings.len()), (2, 1), "{warnings:?}");
     }
 
     #[test]

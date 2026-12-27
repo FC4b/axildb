@@ -10,7 +10,7 @@ use std::path::Path;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-use super::{Cells, Collector, Place, ReadError, Rows, CELL, COLUMNS};
+use super::{tidy, Cells, Collector, Place, ReadError, Rows, CELL, COLUMNS};
 
 /// Elements whose text is about the text: who changed it when, the number of a
 /// note, and what was deleted. A date or a name in a sentence has other tags.
@@ -175,6 +175,8 @@ struct Sheet {
     text: String,
     /// Bytes in `cells`.
     size: usize,
+    /// Bytes `rows` took from the limit.
+    paid: usize,
 }
 
 impl Page {
@@ -277,6 +279,8 @@ impl Page {
                     None => out.table(self.place.clone(), sheet.rows),
                     // A table in a cell is text of that cell.
                     Some(outer) => {
+                        // It is paid for with that cell.
+                        out.left += sheet.paid;
                         for (_, cells) in sheet.rows {
                             let cells: Vec<String> = cells.into_iter().map(|c| c.1).collect();
                             outer.text.push_str(&cells.join(" | "));
@@ -337,19 +341,19 @@ impl Page {
 impl Sheet {
     /// Take the cell as often as it repeats.
     fn end_cell(&mut self, out: &mut Collector) {
-        let text = std::mem::take(&mut self.text);
-        if !text.trim().is_empty() {
+        let text = tidy(&std::mem::take(&mut self.text));
+        if !text.is_empty() {
             for copy in 1..=self.cell_times {
                 let column = self.column.saturating_add(copy);
+                if column > COLUMNS {
+                    out.note_far_cell();
+                    break;
+                }
                 self.size += text.len() + CELL;
                 if self.size > out.left {
                     return out.cut();
                 }
                 self.cells.push((column, text.clone()));
-                // `Collector::row` names what is beyond the last column.
-                if column > COLUMNS {
-                    break;
-                }
             }
         }
         self.column = self.column.saturating_add(self.cell_times);
@@ -362,12 +366,11 @@ impl Sheet {
         if !cells.is_empty() {
             for copy in 1..=self.row_times {
                 let number = self.row.saturating_add(copy);
-                let before = self.rows.len();
-                let has_room = out.row(&mut self.rows, number, cells.iter().cloned());
-                // Of a row with nothing to keep the copies have nothing either.
-                if !has_room || self.rows.len() == before {
+                let before = out.left;
+                if !out.row(&mut self.rows, number, cells.iter().cloned()) {
                     break;
                 }
+                self.paid += before - out.left;
             }
         }
         self.row = self.row.saturating_add(self.row_times);
@@ -376,7 +379,7 @@ impl Sheet {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Content, Document, Limits};
+    use super::super::{Content, Document, Limits, CELL};
     use std::io::Write;
 
     /// The document whose `content.xml` has this body.
@@ -485,6 +488,36 @@ mod tests {
     }
 
     #[test]
+    fn a_table_costs_what_is_kept_of_it() {
+        let within = |inside: &str, text_bytes| {
+            let limits = Limits {
+                text_bytes,
+                ..Limits::default()
+            };
+            let table = |inside: &str| {
+                format!("<table:table><table:table-row>{inside}</table:table-row></table:table>")
+            };
+            let inside = inside.replace("TABLE", &table(CELL_A));
+            let found = read(&format!("{}</office:body>", table(&inside)), &limits);
+            (rows(&found), found.warnings)
+        };
+        let a = |text: &str| vec![(1, text.to_string())];
+        assert_eq!(within(CELL_A, CELL + 1), (a("a"), vec![]));
+        assert_eq!(within(CELL_A, CELL).1.len(), 1);
+        // A table in a cell is a part of its text.
+        let nested = "<table:table-cell>TABLE<text:p>b</text:p></table:table-cell>";
+        assert_eq!(within(nested, CELL + 3), (a("a b"), vec![]));
+        let far = "<table:table-cell table:number-columns-repeated=\"20000\"/>";
+        let far = format!(
+            "{CELL_A}{far}{}",
+            CELL_A.replace(">a<", &">x<".replace('x', &"x".repeat(500)))
+        );
+        let (kept, warnings) = within(&far, 200);
+        assert_eq!((kept, warnings.len()), (a("a"), 1));
+        assert!(warnings[0].contains("column 16384"));
+    }
+
+    #[test]
     fn a_package_made_by_any_zip_program_is_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.odt");
@@ -506,7 +539,7 @@ mod tests {
             ("mimetype", "application/epub+zip"),
             ("content.xml", "")
         ]));
-        std::fs::write(&path, b"PK no zip").unwrap();
+        std::fs::write(&path, b"PK\x03\x04 no zip").unwrap();
         assert!(!super::is_one(&path));
     }
 

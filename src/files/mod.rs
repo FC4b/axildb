@@ -352,7 +352,9 @@ fn binary_kind(path: &Path, named: FileKind) -> std::io::Result<Option<Binary>> 
         FileKind::Pdf => head.windows(5).any(|w| w == b"%PDF-"),
         _ => head.starts_with(b"%PDF-"),
     };
-    Ok(if head.starts_with(b"PK") {
+    // As a zip begins, or an empty one. `PK` alone can be the head of a column.
+    let is_zip = head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06");
+    Ok(if is_zip {
         match odf::is_one(path) {
             true => Some(Binary::OpenDocument),
             false => Some(Binary::Office),
@@ -449,6 +451,14 @@ impl Collector {
         }
     }
 
+    /// Say that there is a cell beyond the last column.
+    fn note_far_cell(&mut self) {
+        let beyond = format!("cells after column {COLUMNS} were left out");
+        if !self.warnings.contains(&beyond) {
+            self.warnings.push(beyond);
+        }
+    }
+
     /// Add a row to the table being read, if it holds text. `false` when the
     /// limit is reached.
     fn row<T: AsRef<str>>(
@@ -465,10 +475,7 @@ impl Collector {
                 continue;
             }
             if column > COLUMNS {
-                let beyond = format!("cells after column {COLUMNS} were left out");
-                if !self.warnings.contains(&beyond) {
-                    self.warnings.push(beyond);
-                }
+                self.note_far_cell();
                 continue;
             }
             // The gaps are paid for too: one cell at the far right of a row

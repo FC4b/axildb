@@ -171,8 +171,9 @@ pub(super) fn csv(text: &str, out: &mut Collector) {
 struct Values<'a> {
     reader: csv_core::Reader,
     left: &'a [u8],
-    /// The line `left` begins in.
+    /// The line `left` begins in, and the byte before it.
     line: u32,
+    last: u8,
     in_row: bool,
 }
 
@@ -182,6 +183,7 @@ impl<'a> Values<'a> {
             reader: csv_core::ReaderBuilder::new().delimiter(separator).build(),
             left: text.as_bytes(),
             line: 1,
+            last: 0,
             in_row: false,
         }
     }
@@ -200,8 +202,13 @@ impl<'a> Values<'a> {
 
     fn pass(&mut self, bytes: usize) {
         let (passed, left) = self.left.split_at(bytes);
-        let ends = passed.iter().filter(|b| **b == b'\n').count();
-        self.line = self.line.saturating_add(ends as u32);
+        for byte in passed {
+            // `\r\n` is one end, `\r` alone too.
+            if *byte == b'\r' || (*byte == b'\n' && self.last != b'\r') {
+                self.line = self.line.saturating_add(1);
+            }
+            self.last = *byte;
+        }
         self.left = left;
     }
 }
@@ -421,7 +428,7 @@ mod tests {
                 assert_eq!(table.rows[0].cells, ["a", "b"]);
                 assert_eq!(table.rows[1].cells[1].len(), 3000);
                 assert_eq!(table.rows[1].cells[2], "e");
-                assert_eq!(table.rows[1].number, if end == "\r" { 1 } else { 3 });
+                assert_eq!(table.rows[1].number, 3);
             }
         }
         assert_eq!(table("a,\"open\nb,c").rows[0].cells, ["a", "open b,c"]);

@@ -428,16 +428,8 @@ mod tests {
 
     #[test]
     fn approx_sizes_match_the_pinned_files() {
-        for model in [
-            EmbeddingModel::BgeSmall,
-            EmbeddingModel::BgeSmallInt8,
-            EmbeddingModel::BgeBase,
-            EmbeddingModel::Nomic,
-            EmbeddingModel::BgeM3,
-            EmbeddingModel::GteModernbertBase,
-            EmbeddingModel::GraniteSmallR2,
-        ] {
-            let total = crate::vector::download::pinned_model(&model).unwrap().total_size() as f64;
+        for model in EmbeddingModel::BUILT_IN {
+            let total = crate::vector::download::pinned_model(model).unwrap().total_size() as f64;
             let label = model.approx_size();
             let (number, unit) = label.trim_start_matches('~').split_once(' ').unwrap();
             let scale = match unit {

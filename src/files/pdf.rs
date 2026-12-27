@@ -68,10 +68,11 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
 
     drop_running_heads(&mut pages);
     for page in damaged_pages(&pdf, &mut out.warnings) {
-        let is_empty = |(number, text): &(u32, String)| *number == page && text.is_empty();
-        match pages.iter().any(is_empty) {
-            true => unread.push(page),
-            false => in_part.push(page),
+        // The library looks ahead, further than was read.
+        match pages.iter().find(|(number, _)| *number == page) {
+            Some((_, text)) if text.trim().is_empty() => unread.push(page),
+            Some(_) => in_part.push(page),
+            None => {}
         }
     }
     for list in [&mut unread, &mut in_part] {
@@ -114,20 +115,27 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
     Ok(None)
 }
 
+/// What the library says when text is lost. It has the same category for
+/// pictures and links it leaves out, and for tables it doesn't look for.
+const LOSSES: &[&str] = &[
+    "rest is lost",
+    "content is lost",
+    "could not be decoded",
+    "operators, truncating",
+    "text is incomplete",
+    "missing from this document's page count",
+];
+
 /// The pages of which the library left something out. What it can't tell the
 /// page of goes to `warnings`.
 fn damaged_pages(pdf: &PdfDocument, warnings: &mut Vec<String>) -> Vec<u32> {
     let mut pages = Vec::new();
     for warning in pdf.take_structured_warnings() {
-        let is_loss = match warning.category {
-            WarningCategory::ContentSkipped | WarningCategory::OperatorCapExceeded => true,
-            // Most are about the form; this one is a page that was given up.
-            WarningCategory::SpecViolation => {
-                warning.page.is_some() && warning.message.contains("could not be decoded")
-            }
-            _ => false,
-        };
-        if !is_loss {
+        let is_font = matches!(
+            warning.category,
+            WarningCategory::FontLoadFailed | WarningCategory::ResourcesUnresolved
+        );
+        if !is_font && !LOSSES.iter().any(|loss| warning.message.contains(loss)) {
             continue;
         }
         match warning.page {
