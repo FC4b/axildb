@@ -312,9 +312,16 @@ pub(super) fn plain(text: &str) -> String {
 fn digits(body: &str, decimals: Decimals) -> Option<f64> {
     if let Some((before, power)) = body.split_once(['e', 'E']) {
         // Programs write `1.2E+05`, `1.2E5` or `1e-05`. `4E000` is a name.
-        if !power.starts_with(['+', '-']) && !before.contains('.') {
+        let sign = decimals.sign();
+        if !power.starts_with(['+', '-']) && !before.contains(sign) {
             return None;
         }
+        // `1.234E+05` can be read as one with a point only.
+        let body = match before.contains(sign) {
+            true => body.replacen(sign, ".", 1),
+            false if before.bytes().all(|b| b.is_ascii_digit()) => body.to_owned(),
+            false => return None,
+        };
         return body.parse().ok().filter(|n: &f64| n.is_finite());
     }
     let (whole, part) = body.split_once(decimals.sign()).unwrap_or((body, ""));
@@ -397,7 +404,7 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
         }
         ([a, b, c], []) => {
             let is_same = signs.len() == 2 && signs[0] == signs[1];
-            if !is_same || !matches!(signs[0], "-" | "/" | ".") {
+            if !is_same || !matches!(signs[0], "-" | "/" | ".") || b.len() > 2 {
                 return None;
             }
             match (a.len(), c.len(), order) {
@@ -408,7 +415,7 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
             }
         }
         ([y, m], []) if y.len() == 4 && m.len() == 2 && signs == ["-"] => (n(y)?, n(m)?, None),
-        ([m, y], []) if y.len() == 4 && signs == ["/"] => (n(y)?, n(m)?, None),
+        ([m, y], []) if y.len() == 4 && m.len() < 3 && signs == ["/"] => (n(y)?, n(m)?, None),
         (numbers @ ([_] | [_, _]), words) if words.len() <= 4 => {
             // `$10 / May` is a price.
             let is_date = |sign: &&str| matches!(*sign, "" | "-" | "/" | "." | "," | "'");
@@ -677,6 +684,7 @@ mod tests {
             "100-%",
             "(+5%)",
             "4E000",
+            "1.234,5E+05",
             "12E5",
             "-1 /",
             "+5-",
@@ -818,6 +826,9 @@ mod tests {
             "2025-03-04 09:00 (cancelled)",
             "2025-03-04 09:00 late",
             "2025-03-04 09:00 [cancelled]",
+            "001/2025",
+            "2025/001",
+            "2025-001-01",
             "15.50 € (May)",
             "$10 / May 2025",
         ] {

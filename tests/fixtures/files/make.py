@@ -47,9 +47,9 @@ for r, (x, start, worked) in enumerate(hours, 2):
     a.cell(r, 2).number_format = 'h:mm'; a.cell(r, 3).number_format = '[h]:mm'; a.cell(r, 4).number_format = 'yyyy-mm-dd h:mm'
 w.save('hours.xlsx')
 # Numbers that are a little off as parts of one or of a day: 0.07 * 100 is 7.000000000000001. And a number that is a text.
-w = openpyxl.Workbook(); a = w.active; a.title = 'Parts'; a.append(['Name', 'Share', 'Start', 'Boats', 'Depth'])
+w = openpyxl.Workbook(); a = w.active; a.title = 'Parts'; a.append(['Name', 'Share', 'Start', 'Boats', 'Depth', 'Sold'])
 for r, (x, share, seconds, boats) in enumerate((('Kiel', 0.07, 30000, 5), ('Lund', 0.29, 36000, '7')), 2):
-    a.append([x, share, seconds/86400, boats, share*10]); a.cell(r, 5).number_format = '# ??/??'; a.cell(r, 2).number_format = '0%'; a.cell(r, 3).number_format = 'h:mm'
+    a.append([x, share, seconds/86400, boats, share*10, 1500000 if r == 2 else 400]); a.cell(r, 5).number_format = '# ??/??'; a.cell(r, 6).number_format = '0.0,,"M"'; a.cell(r, 2).number_format = '0%'; a.cell(r, 3).number_format = 'h:mm'
 w.save('parts.xlsx')
 w = xlwt.Workbook(); a = w.add_sheet('Hours')
 for c, x in enumerate(('Shift', 'Start', 'Worked')): a.write(0, c, x)

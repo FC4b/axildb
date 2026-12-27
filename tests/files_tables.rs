@@ -215,6 +215,14 @@ fn a_value_may_have_and_in_it() {
 #[test]
 fn numbers_are_read_as_their_country_writes_them() {
     let files = Files::new();
+    let powers = "Was;Menge\na;1,23E+08\nb;2,5E-04\nc;0,5\n";
+    let found = run(&[files.write("powers.csv", powers)], "max=Menge; min=Menge");
+    assert_eq!(values(&found), json!([[3, 0.00025, 123000000]]));
+    // A cell that is no number raises no question about its decimals.
+    let odd = "Item,Units\nA,10\nB,20\nC,\"1,234 pending\"\n";
+    let found = run(&[files.write("odd.csv", odd)], "sum=Units");
+    assert_eq!(values(&found), json!([[3, 30]]));
+    assert!(!has(&found.notes, "nothing tells"), "{found:?}");
     let german = "Ort;Umsatz;Anteil;Datum\n\
                   Kiel;1.234,50 €;12,5 %;03.04.2025\n\
                   Bonn;2.000;7,5 %;14.04.2025\n\
@@ -943,6 +951,14 @@ fn sheets_give_the_numbers_behind_what_they_show() {
     let why = fails(&sales, "sheet=Nowhere; sum=Units");
     assert!(why.contains("Sales, Staff"), "{why}");
 
+    // What is shown in millions is only found in full.
+    for (condition, rows) in [("Sold = 1.5", 0), ("Sold = 1500000", 1), ("Sold != 1.5", 2)] {
+        let found = run(&[fixture("parts.xlsx")], &format!("where={condition}"));
+        assert_eq!(found.rows, rows, "{condition}");
+    }
+    let found = run(&[fixture("parts.xlsx")], "sum=Sold");
+    assert_eq!(values(&found), json!([[2, 1500400]]));
+    assert!(found.units.is_empty(), "{found:?}");
     // A number that is a text there is counted, and named.
     let found = run(&[fixture("parts.xlsx")], "sum=Boats");
     assert_eq!(values(&found), json!([[2, 12]]));

@@ -57,6 +57,8 @@ pub(super) struct Column {
     pub(super) is_dates: bool,
     /// How many numbers it has.
     numbers: usize,
+    /// What a sheet shows with some of them for thousands or millions.
+    scales: HashSet<String>,
     pub(super) notes: Vec<String>,
 }
 
@@ -139,10 +141,10 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
             }
             table.leave_out_remarks(names);
             table.read_columns(names, first_column);
+            table.leave_out_totals();
             if is_sheet {
                 table.note_texts();
             }
-            table.leave_out_totals();
             found.push(table);
         }
     }
@@ -586,6 +588,7 @@ impl Table {
                     .unwrap_or(Decimals::Point),
                 order: votes.order().or(order).unwrap_or(Order::Day),
                 units: Vec::new(),
+                scales: HashSet::new(),
                 is_dates: false,
                 numbers: 0,
                 notes: Vec::new(),
@@ -683,6 +686,11 @@ impl Table {
         self.rows.retain(|_| places.next().is_some_and(kept));
         let mut places = 0..self.values.len();
         self.values.retain(|_| places.next().is_some_and(kept));
+        // Some units can have been those of totals only.
+        for (at, column) in self.columns.iter_mut().enumerate() {
+            let own = self.values.iter_mut().filter_map(|row| row.get_mut(at));
+            column.settle_units(own);
+        }
     }
 
     /// The places of the rows that sum up others, with what they are and
@@ -1266,6 +1274,12 @@ fn rounded(cell: &str, n: f64) -> Option<f64> {
     (decimals > 0).then(|| ROUNDED * 10f64.powi(-(decimals as i32)))
 }
 
+/// Whether `cell` shows the number `n` as `shown`, being rounded, and not `1.5`
+/// for 1.5 million.
+pub(super) fn is_rounded(cell: &str, shown: f64, n: f64) -> bool {
+    (shown - n).abs() <= rounded(cell, n).unwrap_or(ROUNDED).max(n.abs() * 1e-9)
+}
+
 impl Column {
     /// Read `cells`, which are those at `at` of their rows. Where `is_sure`
     /// says that nothing told how numbers and dates are written, and that
@@ -1275,6 +1289,17 @@ impl Column {
         let values = cells.iter();
         let values = values.map(|(row, cell)| self.value(row, at, cell, &mut units));
         let mut values: Vec<Value> = values.collect();
+        // `0.0M` beside `2.5M` has no unit either.
+        if !self.scales.is_empty() {
+            for (value, (row, _)) in values.iter_mut().zip(cells) {
+                if let Value::Number(_, unit) = value {
+                    let own = self.units[*unit].clone();
+                    if self.scales.contains(&own) && exact(row, at).is_some() {
+                        *unit = self.unit(&without_scale(&own), &mut units);
+                    }
+                }
+            }
+        }
         // `5 kg` and `7 kg` are numbers; `12 May` and `3 June` are not. Nor is
         // `5 pending` among numbers without a word.
         let units = &self.units;
@@ -1307,19 +1332,12 @@ impl Column {
             let only = used.iter().next().filter(|_| used.len() == 1);
             self.units[open] = only.map_or_else(String::new, |only| self.units[*only].clone());
         }
-        // The units of what is a number after all.
-        let units = std::mem::take(&mut self.units);
-        let mut places = HashMap::new();
-        self.numbers = 0;
-        for value in &mut values {
-            if let Value::Number(_, unit) = value {
-                self.numbers += 1;
-                *unit = self.unit(&units[*unit], &mut places);
-            }
-        }
-        let open = cells.iter().filter(|(row, cell)| !is_exact(row, at, cell));
-        for (_, cell) in open {
-            if !is_sure.0 && self.notes.is_empty() {
+        self.settle_units(values.iter_mut());
+        let open = cells.iter().zip(&values);
+        let open = open.filter(|((row, cell), _)| !is_exact(row, at, cell));
+        for ((_, cell), value) in open {
+            let is_number = matches!(value, Value::Number(..));
+            if is_number && !is_sure.0 && self.notes.is_empty() {
                 let both = number(cell, Decimals::Point).zip(number(cell, Decimals::Comma));
                 if let Some((point, comma)) = both.filter(|(a, b)| a.value != b.value) {
                     let read = match self.decimals {
@@ -1332,7 +1350,8 @@ impl Column {
                     ));
                 }
             }
-            if !is_sure.1 && self.notes.is_empty() {
+            let is_date = matches!(value, Value::Date(_));
+            if is_date && !is_sure.1 && self.notes.is_empty() {
                 let both = date(cell, Order::Day).zip(date(cell, Order::Month));
                 if let Some((day, _)) = both.filter(|(a, b)| a != b) {
                     self.notes.push(format!(
@@ -1398,34 +1417,28 @@ impl Column {
         if let Some(date) = date(cell, self.order) {
             return Value::Date(date);
         }
-        let shown = match exact {
-            Some(n) => meant(cell, n).map(|(shown, _)| shown),
-            None => number(cell, self.decimals),
-        };
-        let unit = shown.as_ref().map_or("", |shown| &shown.unit);
-        let sign = cell.chars().map(String::from).find(|c| is_money(c));
-        let sign = sign.as_deref().unwrap_or("");
-        match (exact, &shown) {
-            // `1.5K` for 1500: that is no unit, but a part of the number.
-            (Some(n), Some(shown))
-                if matches!(unit, "k" | "K")
-                    || (!is_amount(unit)
-                        && !is_share(unit)
-                        && (shown.value - n).abs() > rounded(cell, n).unwrap_or(ROUNDED)) =>
-            {
-                Value::Number(n, self.unit("", units))
+        if let Some(n) = exact {
+            let own = OfSheet::read(cell, n);
+            self.scales.extend(own.scale);
+            return Value::Number(own.value, self.unit(&own.unit, units));
+        }
+        match number(cell, self.decimals) {
+            Some(shown) => Value::Number(shown.value, self.unit(&shown.unit, units)),
+            None => Value::Text,
+        }
+    }
+
+    /// Count its numbers, and keep the units that `values` have, which are all
+    /// of it.
+    fn settle_units<'v>(&mut self, values: impl Iterator<Item = &'v mut Value>) {
+        let units = std::mem::take(&mut self.units);
+        let mut places = HashMap::new();
+        self.numbers = 0;
+        for value in values {
+            if let Value::Number(_, unit) = value {
+                self.numbers += 1;
+                *unit = self.unit(&units[*unit], &mut places);
             }
-            // `12.5% YoY` is a format: the file has 0.125.
-            (Some(n), _) if is_share(unit) => Value::Number(n * 100.0, self.unit("%", units)),
-            // Excel has times as parts of a day.
-            (Some(n), _) if unit == TIME => Value::Number(n * 24.0, self.unit(unit, units)),
-            // `-` for nothing.
-            (Some(0.0), None) if sign.is_empty() => Value::Number(0.0, self.unit(OF_OTHERS, units)),
-            // `$1.5M`
-            (Some(n), None) => Value::Number(n, self.unit(sign, units)),
-            (Some(n), _) => Value::Number(n, self.unit(unit, units)),
-            (None, Some(shown)) => Value::Number(shown.value, self.unit(unit, units)),
-            (None, None) => Value::Text,
         }
     }
 
@@ -1439,6 +1452,86 @@ impl Column {
         self.units.len() - 1
     }
 }
+
+/// What a cell of a sheet stands for, which has a number and a format.
+struct OfSheet {
+    value: f64,
+    unit: String,
+    /// What was shown with it for thousands or millions.
+    scale: Option<String>,
+}
+
+impl OfSheet {
+    /// The number `n` that is shown as `cell`. It counts as the file has it,
+    /// and in full, but as a person reads it: 0.125 as `12.5 %`, and half a
+    /// day as `12:00`.
+    fn read(cell: &str, n: f64) -> Self {
+        let of = |value: f64, unit: &str| Self {
+            value,
+            unit: unit.to_owned(),
+            scale: None,
+        };
+        let Some((own, _)) = shown(cell, n) else {
+            // `$1.5M`, and `-` for nothing.
+            let sign = money_in(cell);
+            let is_open = n == 0.0 && sign.is_none();
+            return of(
+                n,
+                sign.as_deref()
+                    .unwrap_or(if is_open { OF_OTHERS } else { "" }),
+            );
+        };
+        let is_near = |shown: f64, n: f64| is_rounded(cell, shown, n);
+        if is_share(&own.unit) {
+            // The sign can be a part of the format, or just stand there.
+            let of_hundred = shown(cell, n * 100.0).map_or(own.value, |(shown, _)| shown.value);
+            let is_plain = is_near(own.value, n) && !is_near(of_hundred, n * 100.0);
+            return of(if is_plain { n } else { n * 100.0 }, "%");
+        }
+        if own.unit == TIME {
+            // Excel has times as parts of a day.
+            return of(n * 24.0, TIME);
+        }
+        // `1.021K` can be read as 1021 of something.
+        if is_near(own.value, n) && !matches!(&own.unit[..], "k" | "K") {
+            return of(n, &own.unit);
+        }
+        Self {
+            value: n,
+            unit: without_scale(&own.unit),
+            scale: Some(own.unit),
+        }
+    }
+}
+
+/// The sign or code of money in `cell`, as `R$` in `R$ 1.5M`.
+fn money_in(cell: &str) -> Option<String> {
+    let cell = plain(cell);
+    let is_between = |c: char| c.is_ascii_digit() || c.is_whitespace() || "()+-,".contains(c);
+    let words = cell
+        .split(is_between)
+        .map(|word| word.trim_start_matches('.'));
+    let mut signs = words.map(without_scale).filter(|word| is_money(word));
+    signs.next()
+}
+
+/// `unit` without the letters for thousands and more, as `€` for `M€` and `EUR`
+/// for `TEUR`. Nothing is left of a unit that isn't money.
+fn without_scale(unit: &str) -> String {
+    let unit = unit.trim();
+    let parts = SCALES.iter().flat_map(|scale| {
+        let ends = [unit.strip_prefix(scale), unit.strip_suffix(scale)];
+        ends.into_iter().flatten().map(str::trim)
+    });
+    let own = parts.chain([unit]).find(|part| is_money(part));
+    own.unwrap_or_default().to_owned()
+}
+
+/// Letters for thousands, millions and more.
+const SCALES: &[&str] = &[
+    "Tsd.", "Tsd", "Mio.", "Mio", "Mrd.", "Mrd", "bn", "mn", "mm", "k", "K", "m", "M", "T", "B",
+    "G",
+];
 
 /// Whether numbers with this unit are parts of a hundred: `%`, or `% YoY`.
 pub(super) fn is_share(unit: &str) -> bool {
@@ -1535,6 +1628,58 @@ mod tests {
         assert_eq!(sum(1), (5.0, "kg".into()));
         assert_eq!(sum(2), (2e6, "".into()));
         assert_eq!(sum(3), (3.5e6, "$".into()));
+    }
+
+    #[test]
+    fn a_format_says_what_the_number_of_a_sheet_is() {
+        for (cell, n, value, unit) in [
+            ("962", 961.56, 961.56, ""),
+            ("13%", 0.125, 12.5, "%"),
+            ("0%", 0.004, 0.4, "%"),
+            ("7%", 0.07, 7.000000000000001, "%"),
+            // The sign is only text there.
+            ("12.5%", 12.5, 12.5, "%"),
+            ("12.5% YoY", 0.125, 12.5, "%"),
+            ("8:30", 8.5 / 24.0, 8.5, TIME),
+            ("5 kg", 5.0, 5.0, "kg"),
+            ("€ 20.83", 20.8333, 20.8333, "€"),
+            // In thousands and millions.
+            ("1.5 M", 1.5e6, 1.5e6, ""),
+            ("1.021K", 1021.0, 1021.0, ""),
+            ("EUR 1.5M", 1.5e6, 1.5e6, "EUR"),
+            ("R$ 1.5M", 1.5e6, 1.5e6, "R$"),
+            ("1.5 M€", 1.5e6, 1.5e6, "€"),
+            ("12 TEUR", 12_345.0, 12_345.0, "EUR"),
+            ("R$ -", 0.0, 0.0, "R$"),
+            ("-", 0.0, 0.0, OF_OTHERS),
+            ("1.2E+03", 1234.0, 1234.0, ""),
+        ] {
+            let own = OfSheet::read(cell, n);
+            assert_eq!((own.value, &own.unit[..]), (value, unit), "{cell}");
+        }
+        // A zero in millions is known by the others.
+        let table = table(vec![
+            row(1, &["City", "Sold"], &[]),
+            row(2, &["Kiel", "2.5M"], &[(1, 2.5e6)]),
+            row(3, &["Lund", "0.0M"], &[(1, 0.0)]),
+            row(4, &["Nice", "0.0M"], &[(1, 0.0)]),
+        ]);
+        assert_eq!(table.columns[1].units, [""]);
+        assert_eq!(*table.value(1, 1), Value::Number(0.0, 0));
+    }
+
+    #[test]
+    fn a_total_leaves_nothing_behind() {
+        let table = table(vec![
+            row(1, &["Day", "Worked", "Paid"], &[]),
+            row(2, &["Mon", "7:30", "$10"], &[(1, 7.5 / 24.0), (2, 10.0)]),
+            row(3, &["Tue", "8:15", "20"], &[(1, 8.25 / 24.0)]),
+            row(4, &["Total", "15.75", "USD 30"], &[(1, 15.75)]),
+        ]);
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.columns[1].units, [TIME]);
+        assert_eq!(table.columns[2].units, ["$", ""]);
+        assert_eq!(table.columns[2].notes, [""; 0]);
     }
 
     #[test]

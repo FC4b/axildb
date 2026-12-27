@@ -83,13 +83,31 @@ fn is_time(id: u32, code: Option<&str>) -> bool {
     has_time && !has_date
 }
 
-/// What a cell shows, unless that has lost the number `n` in it: a fraction is
-/// shown as `-1 /4` for -1.05.
+/// What a cell shows, but the number `n` itself for a fraction: `3/4` could be a
+/// day, and -1.05 is shown as `-1 /4`.
 fn whole(shown: String, n: Option<f64>) -> String {
-    let below = shown.rsplit_once('/').map(|(_, below)| below.trim());
-    let is_cut = below.is_some_and(|below| below.bytes().all(|b| b.is_ascii_digit()));
+    let is_fraction = |n: f64| {
+        let (above, below) = shown.rsplit_once('/')?;
+        let fits = |c: char| c.is_ascii_digit() || matches!(c, ' ' | '-');
+        // `S/ 500` and `12.50 €/100` are prices.
+        if !above.chars().all(fits) || !below.trim().chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let (whole, above) = above.rsplit_once([' ', '-']).unwrap_or(("", above));
+        let whole = whole.trim_matches([' ', '-']);
+        let (Ok(above), Ok(below)) = (above.parse::<f64>(), below.trim().parse::<f64>()) else {
+            return Some(true);
+        };
+        let own = whole.parse().unwrap_or(0.0) + above / below;
+        // `10/2025` for 102025 is the name of something.
+        Some((own - n.abs()).abs() <= 1.0 / below)
+    };
     match n {
-        Some(n) if is_cut => n.to_string(),
+        // With the 15 digits that are sure: 0.7, and not 0.7000000000000001.
+        Some(n) if is_fraction(n) == Some(true) => {
+            let sure = format!("{n:.14e}").parse().unwrap_or(n);
+            sure.to_string()
+        }
         _ => shown,
     }
 }
@@ -362,4 +380,30 @@ fn inline(content: &[InlineContent]) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::whole;
+
+    #[test]
+    fn a_fraction_is_its_number_and_a_price_is_none() {
+        for (shown, n, right) in [
+            ("3/4", 0.75, "0.75"),
+            ("7/10", 0.7000000000000001, "0.7"),
+            ("1 1/3", 1.33, "1.33"),
+            ("-1 1/3", -1.33, "-1.33"),
+            // As the library shows some.
+            ("-1 /4", -1.05, "-1.05"),
+            ("/", 0.25, "0.25"),
+            ("S/ 500", 500.0, "S/ 500"),
+            ("500.50 S/", 500.5, "500.50 S/"),
+            ("12.50 €/100", 12.5, "12.50 €/100"),
+            ("10/2025", 102_025.0, "10/2025"),
+            ("5 km/h", 5.0, "5 km/h"),
+        ] {
+            assert_eq!(whole(shown.into(), Some(n)), right, "{shown}");
+        }
+        assert_eq!(whole("3/4".into(), None), "3/4");
+    }
 }

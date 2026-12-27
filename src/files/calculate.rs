@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
-use super::table::{fold, is_share, tables_of, Column, Table, Value, NAMED};
+use super::table::{fold, is_rounded, is_share, tables_of, Column, Table, Value, NAMED};
 use super::values::{date, is_money, number, shown, time, Decimals, Order, TIME};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
@@ -582,7 +582,10 @@ impl Condition {
                     && self.unit != TIME;
                 let is_other = !self.unit.is_empty() && fold(unit) != self.unit && !is_one_of_them;
                 // A person asks for the number that is shown.
-                let is_shown = || shown(cell, *n).is_some_and(|(n, _)| n.value == *wanted);
+                let is_shown = || {
+                    let shown = shown(cell, *n).map(|(shown, _)| shown.value);
+                    shown == Some(*wanted) && is_rounded(cell, *wanted, *n)
+                };
                 match is_equality {
                     _ if is_other && !is_equality => return None,
                     _ if is_other => Less,
