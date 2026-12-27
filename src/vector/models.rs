@@ -51,6 +51,13 @@ pub enum EmbeddingModel {
     /// Axil's own project memory
     /// (`benchmarks/results/embedding-model-ab-2026-10-15.json`).
     GraniteSmallR2,
+    /// hotchpotch/bekko-embedding-v1-a25m: 384 dimensions, ~190 MB ONNX,
+    /// 8192-token context, mean pooling, no prompts, MIT.
+    ///
+    /// Multilingual, and the model of `axil files`: over 12 languages
+    /// (XQuAD) it puts the right passage first for 90% of the questions,
+    /// where bge-small-en does for 41%, and for 95% against 92% in English.
+    BekkoA25m,
     /// User-provided ONNX model.
     Custom {
         path: PathBuf,
@@ -61,6 +68,18 @@ pub enum EmbeddingModel {
 }
 
 impl EmbeddingModel {
+    /// Every model Axil can download, the default first.
+    pub const BUILT_IN: &'static [Self] = &[
+        Self::BgeSmall,
+        Self::BgeSmallInt8,
+        Self::BgeBase,
+        Self::Nomic,
+        Self::BgeM3,
+        Self::GteModernbertBase,
+        Self::GraniteSmallR2,
+        Self::BekkoA25m,
+    ];
+
     /// Output vector dimensions for this model.
     pub fn dimensions(&self) -> usize {
         match self {
@@ -69,7 +88,7 @@ impl EmbeddingModel {
             Self::Nomic => 768,
             Self::BgeM3 => 1024,
             Self::GteModernbertBase => 768,
-            Self::GraniteSmallR2 => 384,
+            Self::GraniteSmallR2 | Self::BekkoA25m => 384,
             Self::Custom { dimensions, .. } => *dimensions,
         }
     }
@@ -102,6 +121,7 @@ impl EmbeddingModel {
             Self::BgeM3 => "bge-m3",
             Self::GteModernbertBase => "gte-modernbert-base",
             Self::GraniteSmallR2 => "granite-embedding-small-english-r2",
+            Self::BekkoA25m => "bekko-embedding-v1-a25m",
             Self::Custom { path, .. } => path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -142,6 +162,7 @@ impl EmbeddingModel {
             | "granite-small-r2"
             | "granite-small-english-r2"
             | "granite-embedding-small-english-r2" => Some(Self::GraniteSmallR2),
+            "bekko" | "bekko-embedding-v1-a25m" => Some(Self::BekkoA25m),
             _ => None,
         }
     }
@@ -159,6 +180,7 @@ impl EmbeddingModel {
             Self::BgeM3 => "~2.1 GB",
             Self::GteModernbertBase => "~572 MB",
             Self::GraniteSmallR2 => "~188 MB",
+            Self::BekkoA25m => "~223 MB",
             Self::Custom { .. } => "unknown",
         }
     }
@@ -170,7 +192,7 @@ impl EmbeddingModel {
             Self::Nomic => 8192,
             Self::BgeM3 => 8192,
             Self::GteModernbertBase => 8192,
-            Self::GraniteSmallR2 => 8192,
+            Self::GraniteSmallR2 | Self::BekkoA25m => 8192,
             Self::Custom { max_seq_len, .. } => *max_seq_len,
         }
     }
@@ -183,7 +205,7 @@ impl EmbeddingModel {
             // [CLS] token consistent with the reference implementation of
             // FlagEmbedding's dense retrieval head.
             Self::BgeM3 => PoolingStrategy::Cls,
-            Self::Nomic => PoolingStrategy::Mean,
+            Self::Nomic | Self::BekkoA25m => PoolingStrategy::Mean,
             // Both ModernBERT embedders pool on [CLS]: their
             // sentence-transformers configs say so, as do the model cards'
             // transformers examples (`last_hidden_state[:, 0]`).
@@ -245,6 +267,7 @@ impl std::str::FromStr for EmbeddingModel {
             | "granite-small-r2"
             | "granite-small-english-r2"
             | "granite-embedding-small-english-r2" => Ok(Self::GraniteSmallR2),
+            "bekko" | "bekko-embedding-v1-a25m" => Ok(Self::BekkoA25m),
             other => {
                 // Check the custom model registry.
                 if let Some(model) = load_custom_model(other) {
@@ -499,23 +522,29 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn bekko_metadata() {
+        let m = EmbeddingModel::BekkoA25m;
+        assert_eq!((m.dimensions(), m.max_seq_len()), (384, 8192));
+        assert_eq!(m.pooling(), PoolingStrategy::Mean);
+        assert_eq!((m.query_prefix(), m.document_prefix()), ("", ""));
+        for name in ["bekko", "Bekko", m.name()] {
+            let found = EmbeddingModel::from_name(name);
+            assert!(matches!(found, Some(EmbeddingModel::BekkoA25m)), "{name}");
+        }
+        let parsed = m.name().parse();
+        assert!(matches!(parsed, Ok(EmbeddingModel::BekkoA25m)));
+    }
+
     /// Every built-in model has a store identity of its own, so a store built
     /// by one is never taken for another's: the 384-dimension trio above all.
     #[test]
     fn store_identities_tell_every_model_apart() {
-        let models = [
-            EmbeddingModel::BgeSmall,
-            EmbeddingModel::BgeSmallInt8,
-            EmbeddingModel::BgeBase,
-            EmbeddingModel::Nomic,
-            EmbeddingModel::BgeM3,
-            EmbeddingModel::GteModernbertBase,
-            EmbeddingModel::GraniteSmallR2,
-        ];
+        let models = EmbeddingModel::BUILT_IN;
         let identities: std::collections::HashSet<String> =
             models.iter().map(EmbeddingModel::store_identity).collect();
         assert_eq!(identities.len(), models.len(), "{identities:?}");
-        for model in &models {
+        for model in models {
             // An identity reads back as its model, so a store's record names
             // a model the config can name too.
             let back = EmbeddingModel::from_name(&model.store_identity()).unwrap();

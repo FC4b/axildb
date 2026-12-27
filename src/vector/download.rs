@@ -206,6 +206,28 @@ const GRANITE_SMALL_R2: PinnedModel = PinnedModel {
     ],
 };
 
+/// The author's default ONNX file: the word table in int8, all else in fp32.
+/// The fully quantized ones are smaller but change the nearest neighbour of
+/// every third passage, and the author advises against them.
+const BEKKO_A25M: PinnedModel = PinnedModel {
+    repo: "hotchpotch/bekko-embedding-v1-a25m",
+    revision: "44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c",
+    files: &[
+        ModelFile {
+            remote: "onnx/model.onnx",
+            local: "model.onnx",
+            sha256: "d676a3d4f769e63de4bf6778068761eced1721f29b1b6909e94b3f9544e2edd3",
+            size: 199_300_251,
+        },
+        ModelFile {
+            remote: "tokenizer.json",
+            local: "tokenizer.json",
+            sha256: "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392",
+            size: 34_363_442,
+        },
+    ],
+};
+
 /// The pinned files of a registered model; `None` for a custom model.
 pub fn pinned_model(model: &EmbeddingModel) -> Option<&'static PinnedModel> {
     match model {
@@ -216,6 +238,7 @@ pub fn pinned_model(model: &EmbeddingModel) -> Option<&'static PinnedModel> {
         EmbeddingModel::BgeM3 => Some(&BGE_M3),
         EmbeddingModel::GteModernbertBase => Some(&GTE_MODERNBERT_BASE),
         EmbeddingModel::GraniteSmallR2 => Some(&GRANITE_SMALL_R2),
+        EmbeddingModel::BekkoA25m => Some(&BEKKO_A25M),
         EmbeddingModel::Custom { .. } => None,
     }
 }
@@ -569,22 +592,12 @@ pub fn remove_model(model: &EmbeddingModel) -> Result<(), String> {
 
 /// List all downloaded models with their sizes.
 pub fn list_models() -> Vec<(EmbeddingModel, PathBuf, u64)> {
-    let models = [
-        EmbeddingModel::BgeSmall,
-        EmbeddingModel::BgeSmallInt8,
-        EmbeddingModel::BgeBase,
-        EmbeddingModel::Nomic,
-        EmbeddingModel::BgeM3,
-        EmbeddingModel::GteModernbertBase,
-        EmbeddingModel::GraniteSmallR2,
-    ];
-
     let mut result = Vec::new();
-    for model in models {
-        if is_model_available(&model) {
+    for model in EmbeddingModel::BUILT_IN {
+        if is_model_available(model) {
             if let Some(dir) = model.model_dir() {
                 let size = dir_size(&dir);
-                result.push((model, dir, size));
+                result.push((model.clone(), dir, size));
             }
         }
     }
@@ -608,15 +621,7 @@ fn dir_size(path: &Path) -> u64 {
 mod tests {
     use super::*;
 
-    const REGISTERED: [EmbeddingModel; 7] = [
-        EmbeddingModel::BgeSmall,
-        EmbeddingModel::BgeSmallInt8,
-        EmbeddingModel::BgeBase,
-        EmbeddingModel::Nomic,
-        EmbeddingModel::BgeM3,
-        EmbeddingModel::GteModernbertBase,
-        EmbeddingModel::GraniteSmallR2,
-    ];
+    const REGISTERED: &[EmbeddingModel] = EmbeddingModel::BUILT_IN;
 
     /// A pinned file for `bytes`, as the tests' download payload.
     fn pinned(local: &'static str, bytes: &[u8]) -> ModelFile {
@@ -655,7 +660,7 @@ mod tests {
 
     #[test]
     fn every_registered_model_is_pinned_to_a_commit() {
-        for model in &REGISTERED {
+        for model in REGISTERED {
             let pinned = pinned_model(model).unwrap_or_else(|| panic!("{model} has no pin"));
             assert_eq!(pinned.revision.len(), 40, "{model}: {}", pinned.revision);
             assert!(pinned.revision.chars().all(|c| c.is_ascii_hexdigit()));

@@ -576,22 +576,14 @@ mod tests {
     }
 
     #[test]
-    fn pre_identity_models_are_every_built_in_but_granite() {
-        let built_in = [
-            EmbeddingModel::BgeSmall,
-            EmbeddingModel::BgeSmallInt8,
-            EmbeddingModel::BgeBase,
-            EmbeddingModel::Nomic,
-            EmbeddingModel::BgeM3,
-            EmbeddingModel::GteModernbertBase,
-            EmbeddingModel::GraniteSmallR2,
-        ];
-        for model in &built_in {
+    fn pre_identity_models_are_the_built_in_ones_of_then() {
+        let later = [EmbeddingModel::GraniteSmallR2, EmbeddingModel::BekkoA25m];
+        let later = later.map(|m| m.store_identity());
+        for model in EmbeddingModel::BUILT_IN {
             let listed = PRE_IDENTITY_MODELS.contains(&model.store_identity().as_str());
-            let granite = matches!(model, EmbeddingModel::GraniteSmallR2);
-            assert_eq!(listed, !granite, "{model}");
+            assert_eq!(listed, !later.contains(&model.store_identity()), "{model}");
         }
-        assert_eq!(PRE_IDENTITY_MODELS.len(), built_in.len() - 1);
+        assert_eq!(PRE_IDENTITY_MODELS.len(), EmbeddingModel::BUILT_IN.len() - later.len());
     }
 
     #[test]
