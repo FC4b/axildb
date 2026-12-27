@@ -690,8 +690,8 @@ struct Plan {
     by: Vec<(usize, Option<usize>)>,
     /// In the order of [`names_in`].
     asked: Vec<usize>,
-    /// Which of these have amounts of money.
-    are_prices: Vec<bool>,
+    /// The sign that prices without one have there: that of all others.
+    signs: Vec<Option<String>>,
 }
 
 impl Plan {
@@ -701,7 +701,7 @@ impl Plan {
             filter: Vec::new(),
             by: Vec::new(),
             asked: Vec::new(),
-            are_prices: Vec::new(),
+            signs: Vec::new(),
         };
         for written in &what.filter {
             match Condition::read_all(written, table)? {
@@ -723,8 +723,12 @@ impl Plan {
         for name in names_in(what) {
             match table.find(name) {
                 Some(at) => {
-                    let mut units = table.columns[at].units.iter();
-                    plan.are_prices.push(units.any(|unit| is_money(unit)));
+                    let units = table.columns[at].units.iter();
+                    let mut units = units.filter(|unit| !unit.is_empty());
+                    plan.signs.push(match (units.next(), units.next()) {
+                        (Some(sign), None) if is_money(sign) => Some(sign.clone()),
+                        _ => None,
+                    });
                     plan.asked.push(at);
                 }
                 None => return Ok(Err(name.clone())),
@@ -835,8 +839,8 @@ struct Run<'a> {
     groups: BTreeMap<Vec<String>, Group>,
     is_by_date: bool,
     units: BTreeMap<&'a str, Vec<String>>,
-    /// The tables that have numbers without a unit in a column, unless the
-    /// others there are prices: these share the sign.
+    /// The tables that have numbers without a unit in a column, unless all
+    /// others there have the same sign.
     bare: BTreeMap<&'a str, Vec<String>>,
     /// Which columns have dates, as the first table with one has it.
     are_dates: BTreeMap<&'a str, bool>,
@@ -994,11 +998,14 @@ impl<'a> Run<'a> {
                 Value::Number(n, unit) if !is_dates => {
                     gathered.add(*n);
                     let units = self.units.entry(name).or_default();
+                    let unit = &own.units[*unit];
+                    let sign = plan.signs[i].as_ref().filter(|_| unit.is_empty());
+                    let unit = sign.unwrap_or(unit);
                     // Two are enough to know that they are mixed.
-                    if units.len() < UNITS && !units.contains(&own.units[*unit]) {
-                        units.push(own.units[*unit].clone());
+                    if units.len() < UNITS && !units.contains(unit) {
+                        units.push(unit.clone());
                     }
-                    if own.units[*unit].is_empty() && !plan.are_prices[i] {
+                    if unit.is_empty() {
                         let bare = self.bare.entry(name).or_default();
                         if bare.last() != Some(&table.source) {
                             bare.push(table.source.clone());

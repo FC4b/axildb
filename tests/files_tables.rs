@@ -411,6 +411,19 @@ fn different_units_are_not_added() {
     assert!(has(&found.notes, "were taken as €"), "{found:?}");
     let found = run(&[bare, none], "sum=Price");
     assert_eq!(values(&found), json!([[3, 1017]]));
+    // One among euros is no dollar, and one among both can be either.
+    let among = "Region,Price\nEU,€7\nUS,10\n";
+    let dollars = "Region,Price\nUS,$5\n";
+    let both = [files.write("eu.csv", among), files.write("us.csv", dollars)];
+    let why = fails(&both, "sum=Price; where=Region = US");
+    assert!(why.contains("€, $"), "{why}");
+    let among = "Region,Price\nUS,$5\nEU,€7\nEU,10\n";
+    let eu = run(
+        &[files.write("two.csv", among)],
+        "sum=Price; where=Region = EU",
+    );
+    assert_eq!(values(&eu), json!([[2, 17]]));
+    assert!(has(&eu.notes, "were taken as €, in two.csv"), "{eu:?}");
     let note = "\"Price\": numbers without a unit were taken as €, in none.csv";
     assert!(has(&found.notes, note), "{found:?}");
 
@@ -420,6 +433,19 @@ fn different_units_are_not_added() {
         let found = run(&[files.write("odd.csv", &odd)], "sum=Units");
         assert_eq!(values(&found), json!([[3, 30]]), "{odd}");
         assert!(has(&found.notes, "no number: row 4"), "{odd}: {found:?}");
+    }
+    for (prices, right) in [
+        ("Item,Price\nA,€10\nB,€20\nC,5 pending\n", json!(30)),
+        ("Item,Price\nA,7:30\nB,8:15\nC,5 pending\n", json!("15:45")),
+        ("Item,Price\nA,10%\nB,20%\nC,5 pending\n", json!(30)),
+    ] {
+        let prices = [files.write("prices.csv", prices)];
+        let found = run(&prices, "sum=Price");
+        assert_eq!(values(&found), json!([[3, right]]));
+        assert!(has(&found.notes, "no number: row 4"), "{found:?}");
+        let found = run(&prices, "where=Price >= 4");
+        assert_eq!(found.rows, 2, "{found:?}");
+        assert_eq!(column(&one(&prices[0]), "Price").units.len(), 1);
     }
     // Where they are not fewer, the word can be a unit.
     let boxes = "Item,Units\nA,10\nB,5 boxes\nC,3 boxes\n";
@@ -648,6 +674,20 @@ fn totals_are_not_counted_twice() {
                   West,Brest,2\nWest,Faro,4\nAverage,,3\nTotal,,136\n";
     let found = run(&[files.write("groups.csv", groups)], "sum=Units");
     assert_eq!(values(&found), json!([[6, 136]]), "{found:?}");
+    // One that is wrong is left out as well, and harms no other.
+    let wrong = "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nAverage,,15\n\
+                 South,Nice,40\nSouth,Bari,60\nAverage,,99\nWest,Brest,2\nWest,Faro,4\n\
+                 Average,,3\nEast,Riga,8\nEast,Oulu,12\nAverage,,10\nGrand Total,,156\n";
+    let found = run(&[files.write("wrong.csv", wrong)], "sum=Units");
+    assert_eq!(values(&found), json!([[8, 156]]), "{found:?}");
+    assert!(
+        has(&found.notes, "row 7 left out: called an average, but"),
+        "{found:?}"
+    );
+    // Half a minute is lost where the seconds are not shown.
+    let minutes = "Shift,Worked\nMon,7:30\nTue,7:31\nAverage,7:31\nTotal,15:01\n";
+    let found = run(&[files.write("minutes.csv", minutes)], "sum=Worked");
+    assert_eq!(values(&found), json!([[2, "15:01"]]), "{found:?}");
     // But a mark that people give is no summary, even if it fits now and then.
     for (marks, right) in [
         (
@@ -749,6 +789,27 @@ fn a_header_is_found_where_it_is() {
     let table = one(&files.write("made.csv", made));
     assert_eq!((table.header, table.count), (Some(2), 2));
     assert!(has(&table.notes, "row 1 left out: above the names"));
+
+    for (text, header, right) in [
+        (
+            "Report:,Harbour\nCount:,2\nCity,Units\nKiel,3\nLund,4\n",
+            3,
+            7,
+        ),
+        ("Rate:,1.15\nCity,Units\nKiel,3\nLund,4\n", 2, 7),
+        ("Made:,2025-01-01\nCity,Units\nKiel,3\nLund,4\n", 2, 7),
+        ("Made:,2025-01-01\nCity,Units\n,\nKiel,3\nLund,4\n", 2, 7),
+        ("Boats,\nRate:,1.15\nCity,Units\n,\nKiel,3\nLund,4\n", 3, 7),
+        ("City:,Units\nKiel,3\nLund,4\n", 1, 7),
+        ("City:,Units:\nKiel,3\nLund,4\n", 1, 7),
+    ] {
+        let file = [files.write("key.csv", text)];
+        assert_eq!(one(&file[0]).header, Some(header), "{text}");
+        assert_eq!(values(&run(&file, "sum=B")), json!([[2, right]]), "{text}");
+    }
+    // Nothing but these has no names.
+    let keys = files.write("keys.csv", "Name:,Kiel\nBoats:,3\nLength:,12.5\n");
+    assert_eq!(values(&run(&[keys], "sum=B")), json!([[3, 15.5]]));
 
     // Without one, columns go by their letters.
     let bare = files.write("bare.csv", "Kiel,3,1.5\nLund,4,2.5\n");

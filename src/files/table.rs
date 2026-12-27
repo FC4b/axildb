@@ -26,6 +26,10 @@ pub(super) const NAMED: usize = 5;
 /// totals go back some, and to the beginning.
 const MARKS: usize = 20;
 
+/// What rounding can take from the last place of a number, or add to it, and a
+/// little more: it is done in many ways.
+const ROUNDED: f64 = 0.6;
+
 /// How often totals are looked for again without those that were found. More
 /// is only needed for totals of totals of totals, each above its rows.
 const ROUNDS: usize = 3;
@@ -236,6 +240,29 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
 fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
     // Names can be missing over a column or two, and a remark beside a row of
     // values makes it the widest. So the names are there or above.
+    let is_remark = |row: &Row| {
+        let mut cells = row.cells.iter().filter(|cell| !cell.is_empty());
+        let (first, second) = (cells.next(), cells.next());
+        let is_open = |cell: &String| cell.ends_with([':', '：']);
+        first.is_some_and(is_open) && second.is_some_and(|cell| !is_open(cell)) && filled(row) == 2
+    };
+    // `Report: | Harbour` above them, and titles.
+    let begin = rows
+        .iter()
+        .take_while(|row| filled(row) < 2 || is_remark(row));
+    let begin = begin.count();
+    let mut remarks = (0..begin).filter(|at| is_remark(&rows[*at]));
+    if let Some(remark) = remarks.next() {
+        let below = names_at(&rows[begin..], must_be_sure).map(|at| begin + at);
+        // But `City: | Units` above cities and units has names.
+        let is_names = || {
+            let mut cells = rows[remark].cells.iter().filter(|cell| !cell.is_empty());
+            remark + 1 == begin
+                && cells.all(|cell| kind(cell) == Kind::Text)
+                && are_names(&rows[remark], &rows[begin..]) == Some(true)
+        };
+        return below.or_else(|| is_names().then_some(remark));
+    }
     let widest = widest_of(rows)?;
     let is_name = |at: usize| are_names(&rows[at], &rows[at + 1..]);
     if is_name(widest) == Some(true) {
@@ -661,10 +688,10 @@ impl Table {
                 }
             }
         }
-        let (mut found, mut open) = self.totals_among(&labels);
+        let (mut found, mut open) = self.totals_among(&labels, HashMap::new());
         // One for each group is right nearly everywhere. A mark that many rows
         // have is it by chance, now and then.
-        let (mut marks, mut wrong) = (Vec::new(), HashSet::new());
+        let (mut marks, mut wrong) = (Vec::new(), HashMap::new());
         for places in same.into_values().filter(|places| places.len() > 1) {
             let own = |at: &usize| found.binary_search_by_key(at, |(at, _)| *at).ok();
             let is_right = |i: &usize| {
@@ -679,18 +706,16 @@ impl Table {
             if (0..places.len()).filter(is_right).count() * 4 < places.len() * 3 {
                 marks.extend(places);
             } else {
-                wrong.extend(places.into_iter().filter(|at| own(at).is_none()));
+                let odd = places.into_iter().filter(|at| own(at).is_none());
+                wrong.extend(odd.map(|at| (at, (Sums::Average, false))));
             }
         }
         let labels_of = |at: usize| labels[at].take().map(|label| (at, label));
         let marks: Vec<_> = marks.into_iter().filter_map(labels_of).collect();
-        if !marks.is_empty() {
-            (found, open) = self.totals_among(&labels);
+        if !marks.is_empty() || !wrong.is_empty() {
+            // The others can be right without them, or with them.
+            (found, open) = self.totals_among(&labels, wrong);
         }
-        found.retain(|(at, _)| !wrong.contains(at));
-        found.extend(wrong.iter().map(|at| (*at, (Sums::Average, false))));
-        found.sort_unstable_by_key(|(at, _)| *at);
-        open.retain(|(at, _)| !wrong.contains(at));
         open.extend(marks);
         open.sort_unstable_by_key(|(at, _)| *at);
         (found, open)
@@ -702,41 +727,45 @@ impl Table {
         next.is_some_and(|next| !self.all[*next].is_apart)
     }
 
-    /// The same, with the words the rows have.
-    fn totals_among(&self, labels: &[Option<Label>]) -> (Vec<Summed>, Vec<(usize, Label)>) {
-        let mut above = HashMap::new();
-        let (mut found, mut open) = self.totals_below(labels, &above);
+    /// The same, with the words the rows have, and what is `known` of some.
+    fn totals_among(
+        &self,
+        labels: &[Option<Label>],
+        mut known: HashMap<usize, (Sums, bool)>,
+    ) -> (Vec<Summed>, Vec<(usize, Label)>) {
+        let (mut found, mut open) = self.totals_below(labels, &known);
         for _ in 0..ROUNDS {
             let more = self.totals_above(&open, &found);
             if more.is_empty() {
                 break;
             }
             // Without them, one below can be right after all.
-            above.extend(more);
-            (found, open) = self.totals_below(labels, &above);
+            known.extend(more.into_iter().map(|(at, sums)| (at, (sums, true))));
+            (found, open) = self.totals_below(labels, &known);
         }
         (found, open)
     }
 
     /// The totals and averages that stand below the rows they are of, and
-    /// those `above` theirs, which are known already. And the rows that are
-    /// called one, and are not that of the rows above them.
+    /// those that are `known`. And the rows that are called one, and are not
+    /// that of the rows above them.
     fn totals_below(
         &self,
         labels: &[Option<Label>],
-        above: &HashMap<usize, Sums>,
+        known: &HashMap<usize, (Sums, bool)>,
     ) -> (Vec<Summed>, Vec<(usize, Label)>) {
+        type Of = HashMap<usize, (f64, usize)>;
+        let add = |sums: &mut Of, i: usize, (own, count): (f64, usize)| {
+            let sum = sums.entry(i).or_default();
+            *sum = (sum.0 + own, sum.1 + count);
+        };
         let mut found = Vec::new();
         let mut open = Vec::new();
-        // The sum and the count of each column so far, and at each total. Only
-        // of those with two numbers: one alone sums up nothing.
-        let several = self.columns.iter().enumerate();
-        let several = several.filter(|(_, column)| column.numbers > 1);
-        let places: HashMap<usize, usize> = several.map(|(i, _)| i).zip(0..).collect();
-        let mut so_far = vec![(0.0, 0usize); places.len()];
-        let mut marks = vec![(0, so_far.clone())];
-        // The same behind the last average.
-        let mut last = marks[0].clone();
+        // The sum and the count of each column, from one total to the next.
+        let mut parts = vec![(0, Of::new())];
+        // The same since the last average.
+        let mut last = (0, Of::new());
+        let has_averages = labels.iter().flatten().any(|l| l.sums == Sums::Average);
         // Whether there were only such rows until now.
         let mut is_begin = true;
         let mut fewest = usize::MAX;
@@ -744,36 +773,51 @@ impl Table {
             let numbers = self.numbers(at);
             let cells = filled(self.row(at));
             let is_bare = cells < fewest && cells == numbers.len();
-            let is_above = above.contains_key(&at);
+            let own = known.get(&at).copied();
             let is_last = !self.is_followed(at);
             let is_average = label.is_some_and(|label| label.sums == Sums::Average);
-            if is_above || (at > 0 && !numbers.is_empty() && (label.is_some() || is_bare)) {
+            let own = own.or_else(|| {
+                if at == 0 || numbers.is_empty() || (label.is_none() && !is_bare) {
+                    return None;
+                }
+                let comes_to = |sums: &Of| {
+                    self.comes_to(at, label, |i| sums.get(&i).copied().unwrap_or_default())
+                };
                 // One of several averages is that of the rows since the one
                 // before. At the end, or right below that, it can be of all.
                 let is_own = label.is_some_and(|label| is_average && label.is_repeated)
                     && !is_last
-                    && so_far != last.1;
+                    && !last.1.is_empty();
                 let begin = if is_own { last.0 } else { 0 };
-                let since = marks.iter().filter(|(at, _)| *at >= begin);
-                let is_right = is_above
-                    || since.chain(is_average.then_some(&last)).any(|(_, mark)| {
-                        self.comes_to(at, label, |i| match places.get(&i) {
-                            Some(i) => (so_far[*i].0 - mark[*i].0, so_far[*i].1 - mark[*i].1),
-                            None => (0.0, 0),
-                        })
-                    });
-                if is_right || (is_last && label.is_some_and(|label| label.is_all)) {
-                    let sums = label.map_or(Sums::Total, |label| label.sums);
-                    found.push((at, (sums, is_right)));
-                    match sums {
-                        Sums::Total => marks.push((at, so_far.clone())),
-                        Sums::Average => last = (at, so_far.clone()),
+                let mut is_right = is_average && comes_to(&last.1);
+                // From the last total on, from the one before it, and so on.
+                let mut sums = Of::new();
+                for (from, part) in parts.iter().rev() {
+                    if is_right || *from < begin {
+                        break;
                     }
-                    if marks.len() > MARKS {
-                        marks.remove(1);
+                    for (i, ..) in &numbers {
+                        if let Some(own) = part.get(i) {
+                            add(&mut sums, *i, *own);
+                        }
                     }
-                    continue;
+                    is_right = comes_to(&sums);
                 }
+                let is_one = is_right || (is_last && label.is_some_and(|label| label.is_all));
+                is_one.then(|| (label.map_or(Sums::Total, |label| label.sums), is_right))
+            });
+            if let Some(own) = own {
+                found.push((at, own));
+                match own.0 {
+                    Sums::Total => parts.push((at, Of::new())),
+                    Sums::Average => last = (at, Of::new()),
+                }
+                if parts.len() > MARKS {
+                    for (i, own) in parts.remove(1).1 {
+                        add(&mut parts[0].1, i, own);
+                    }
+                }
+                continue;
             }
             if let Some(label) = label.filter(|label| label.is_name && !numbers.is_empty()) {
                 open.push((at, label));
@@ -781,16 +825,19 @@ impl Table {
                 is_begin = false;
             }
             for (i, own, _) in numbers {
-                if let Some(i) = places.get(&i) {
-                    so_far[*i] = (so_far[*i].0 + own, so_far[*i].1 + 1);
+                if let Some((_, part)) = parts.last_mut() {
+                    add(part, i, (own, 1));
+                }
+                if has_averages {
+                    add(&mut last.1, i, (own, 1));
                 }
             }
             if is_average {
-                last = (at, so_far.clone());
+                last = (at, Of::new());
             }
-            if is_begin && marks.len() < MARKS {
+            if is_begin && parts.len() < MARKS {
                 // Below a total of all, the next ones begin anew.
-                marks.push((at, so_far.clone()));
+                parts.push((at, Of::new()));
             }
             fewest = fewest.min(cells);
         }
@@ -891,15 +938,15 @@ impl Table {
                 Sums::Average => sum / count.max(1) as f64,
             };
             let cell = self.row(at).cells.get(*i);
-            let shown = cell.map_or(0, |cell| places(cell, *own));
-            let near = match shown {
-                0 if label.is_some_and(|label| label.is_exact) => 1e-9,
-                _ => 0.6 * 10f64.powi(-(shown as i32)),
-            };
+            let rounded = cell.and_then(|cell| rounded(cell, *own));
+            let near = rounded.unwrap_or(match label {
+                Some(label) if label.is_exact => 1e-9,
+                _ => ROUNDED,
+            });
             let near_all = own.abs() * 1e-9;
             let near = near.max(near_all);
             // Many a whole number is about the average.
-            let is_about = what == Sums::Average && shown == 0;
+            let is_about = what == Sums::Average && rounded.is_none();
             // `3` after 1 and 2 can be the number of the row.
             let count_of_all = count as f64;
             let is_running =
@@ -1141,16 +1188,19 @@ fn meant(cell: &str, n: f64) -> Option<(Number, Decimals)> {
     }
 }
 
-/// How many decimals `cell` shows, where its number is `n`.
-fn places(cell: &str, n: f64) -> usize {
-    if cell.contains(':') {
-        // A minute is more than a hundredth of an hour.
-        return 2;
+/// How far the number `n` of `cell` can be from the exact one, being rounded.
+/// `None` for one without decimals.
+fn rounded(cell: &str, n: f64) -> Option<f64> {
+    match cell.matches(':').count() {
+        0 => {}
+        1 => return Some(ROUNDED / 60.0),
+        _ => return Some(ROUNDED / 3600.0),
     }
     let sign = shown(cell, n).map(|(_, decimals)| decimals.sign());
     let after = sign.and_then(|sign| cell.rsplit_once(sign));
     let after = after.map_or("", |(_, after)| after);
-    after.bytes().take_while(u8::is_ascii_digit).count()
+    let decimals = after.bytes().take_while(u8::is_ascii_digit).count();
+    (decimals > 0).then(|| ROUNDED * 10f64.powi(-(decimals as i32)))
 }
 
 impl Column {
@@ -1173,7 +1223,7 @@ impl Column {
             });
             own.count()
         };
-        if others > 1 || (others == 1 && count(|unit| !is_amount(unit)) < count(str::is_empty)) {
+        if others > 1 || (others == 1 && count(|unit| !is_amount(unit)) < count(is_amount)) {
             for value in &mut values {
                 if matches!(value, Value::Number(_, unit) if !is_amount(&units[*unit])) {
                     *value = Value::Text;
