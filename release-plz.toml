@@ -22,9 +22,3 @@ git_release_name = "axildb-v{{ version }}"
 # publishes a version that isn't on crates.io yet, so a version bump made by
 # hand on `dev` would go out as soon as it is merged, without the rest.
 release_always = false
-
-[[package]]
-name = "axildb"
-# There is no library in axildb 3.0.0 to compare 4.0.0 with. Remove this once
-# 4.0.0 is published; ci.yml's semver gate then starts by itself.
-semver_check = false
