@@ -6,6 +6,8 @@ pub mod identity;
 pub mod mmap;
 pub mod models;
 pub mod quantize;
+#[cfg(feature = "embed")]
+mod tokenizer;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

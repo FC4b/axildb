@@ -203,7 +203,8 @@ fn a_moved_file_keeps_its_passages_and_a_renamed_one_is_read_again() {
     // A copy, under whatever name.
     fs::copy(room.path("old/a.txt"), room.path("copy of a.txt")).unwrap();
     let report = room.sync();
-    assert_eq!(names(&report.moved), ["copy of a.txt"]);
+    assert_eq!(names(&report.copies), ["copy of a.txt"]);
+    assert_eq!(report.moved.len(), 0);
     assert_eq!(
         (room.having("quay"), room.counts()),
         (same.clone(), [1, 1, 1])
@@ -397,6 +398,13 @@ fn every_hit_names_its_source() {
         .hits
         .iter()
         .all(|hit| hit.source.starts_with("tides.pdf")));
+    // Within a file, its words are found however many others have them.
+    let hits = room.library.search(&only, None).unwrap();
+    assert!(!hits.hits.is_empty());
+    assert!(hits
+        .hits
+        .iter()
+        .all(|hit| hit.source.starts_with("tides.pdf")));
     let none = Question {
         file: Some("nowhere"),
         ..only.clone()
@@ -444,6 +452,8 @@ fn what_was_just_read_can_be_asked_about() {
     // A question of signs alone, and one with what the index has as signs.
     room.ask("???");
     room.ask("id:1 \"AND (quay OR");
+    room.ask(&"a long question about boats and quays ".repeat(100));
+    room.ask(&"港は毎朝七時に開きます".repeat(100));
     assert!(room.library.search(&question, None).is_ok());
 }
 

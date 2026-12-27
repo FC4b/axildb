@@ -41,6 +41,7 @@ const MAY_USE: &[(&str, &[&str])] = &[
             "cache",
             "checkpoint",
             "docs",
+            "files",
             "fts",
             "graph",
             "indexer",

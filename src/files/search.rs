@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::library::{name_of, rows, with_context, Doc, Library, Stored, DOCS};
+use super::library::{mark, name_of, rows, with_context, Doc, Library, Stored, DOCS, FIELD};
 use super::{words, Passage, Place};
 use crate::plugin::TextEmbedder;
 use crate::{Axil, AxilError, Record, RecordId, Result};
@@ -18,7 +18,7 @@ use crate::{Axil, AxilError, Record, RecordId, Result};
 /// On 171 questions about 74 PDFs (the tuning half of MMLongBench-Doc) the
 /// right page was among the first three for 68.4% without, and for 74.9% with
 /// it; between 0.1 and 0.4 there was no clear difference.
-const WORDS: f32 = 0.1;
+const WORDS: f32 = 0.2;
 
 /// Passages looked at more closely, by meaning and by words each.
 const CANDIDATES: usize = 200;
@@ -29,8 +29,12 @@ const EMBED_NOW: usize = 8;
 /// Passages that follow each other are one answer, up to this many.
 const JOINED: usize = 3;
 
-/// The most words of a question that are looked for.
-const QUESTION: usize = 64;
+/// The most bytes of a question whose words are looked for: the index takes
+/// questions of 512, with the mark of a document.
+const QUESTION: usize = 460;
+
+/// Up to this many documents are searched one by one.
+const ONE_BY_ONE: usize = 50;
 
 /// What to look for.
 #[derive(Debug, Clone)]
@@ -127,18 +131,16 @@ impl Library {
                 .as_ref()
                 .is_none_or(|part| paths.any(|path| path.contains(part)))
         };
-        let within: Vec<&Doc> = docs.values().filter(|doc| is_wanted(doc)).collect();
+        let within = docs.iter().filter(|(_, doc)| is_wanted(doc));
+        let within: Vec<(&RecordId, &Doc)> = within.collect();
         if within.is_empty() && !docs.is_empty() {
             return Err(AxilError::InvalidQuery(format!(
                 "no document has {:?} in its path",
                 question.file.unwrap_or_default()
             )));
         }
-        let only: Option<HashSet<&RecordId>> = wanted
-            .is_some()
-            .then(|| within.iter().flat_map(|doc| &doc.passages).collect());
-
-        let mut found = candidates(&db, question.text, vector.as_deref(), only.as_ref())?;
+        let only = wanted.is_some().then_some(&within[..]);
+        let mut found = candidates(&db, question.text, vector.as_deref(), only)?;
         if let (Some(embedder), Some(vector)) = (embedder, &vector) {
             embed_now(&db, &docs, &mut found, embedder, vector)?;
         }
@@ -156,7 +158,7 @@ impl Library {
 
         let words = question_words(question.text);
         let missing = |id: &&RecordId| !db.has_embedding(id);
-        let passages = within.iter().flat_map(|doc| &doc.passages);
+        let passages = within.iter().flat_map(|(_, doc)| &doc.passages);
         Ok(Answers {
             hits: runs(&db, ranked, question)?
                 .into_iter()
@@ -168,47 +170,81 @@ impl Library {
     }
 }
 
-/// The passages closest to the question, and those with its words.
+/// The passages closest to the question, and those with its words: of all
+/// documents, or of those in `within`.
 fn candidates(
     db: &Axil,
     question: &str,
     vector: Option<&[f32]>,
-    only: Option<&HashSet<&RecordId>>,
+    within: Option<&[(&RecordId, &Doc)]>,
 ) -> Result<HashMap<RecordId, Candidate>> {
     let mut found: HashMap<RecordId, Candidate> = HashMap::new();
-    match (vector, only) {
+    match (vector, within) {
         (Some(vector), None) => {
             for (record, meaning) in db.similar_to_vector(vector, CANDIDATES)? {
                 found.entry(record.id).or_default().meaning = Some(meaning);
             }
         }
         // The closest of all may not have one from these files among them.
-        (Some(vector), Some(only)) => {
-            for id in only {
+        (Some(vector), Some(within)) => {
+            for id in within.iter().flat_map(|(_, doc)| &doc.passages) {
                 if let Some(own) = db.get_vector(id)? {
                     let meaning = Some(closeness(vector, &own));
-                    found.entry((*id).clone()).or_default().meaning = meaning;
+                    found.entry(id.clone()).or_default().meaning = meaning;
                 }
             }
         }
         (None, _) => {}
     }
-    let words = question_words(question).join(" ");
-    let most = CANDIDATES * if only.is_some() { 25 } else { 1 };
-    let with_words = match words.is_empty() {
-        true => Vec::new(),
-        false => db.search_field(&words, "text", most)?,
-    };
-    for (record, words) in with_words {
-        if only.is_some_and(|only| !only.contains(&record.id)) {
-            continue;
-        }
+    for (record, words) in with_words(db, question, within)? {
         let candidate = found.entry(record.id.clone()).or_default();
         candidate.words = words;
         if let (Some(vector), None) = (vector, candidate.meaning) {
             let own = db.get_vector(&record.id)?;
             candidate.meaning = own.map(|own| closeness(vector, &own));
         }
+    }
+    Ok(found)
+}
+
+/// The passages with words of the question, and how well those fit (BM25).
+fn with_words(
+    db: &Axil,
+    question: &str,
+    within: Option<&[(&RecordId, &Doc)]>,
+) -> Result<Vec<(Record, f32)>> {
+    let mut words = String::new();
+    for word in question_words(question) {
+        if words.len() + word.len() < QUESTION {
+            words.push(' ');
+            words.push_str(&word);
+        }
+    }
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    match within {
+        Some(within) if within.len() <= ONE_BY_ONE => {
+            for (doc, _) in within {
+                // The mark says where, and nothing about how well.
+                let query = format!("+{}^0 +({words})", mark(doc));
+                found.extend(db.search_field(&query, FIELD, CANDIDATES)?);
+            }
+        }
+        Some(within) => {
+            let within: HashSet<&str> = within.iter().map(|(id, _)| id.as_str()).collect();
+            found = db.search_field(&words, FIELD, CANDIDATES * 25)?;
+            found.retain(|(record, _)| {
+                let doc = record.data.get("doc").and_then(|doc| doc.as_str());
+                doc.is_some_and(|doc| within.contains(doc))
+            });
+        }
+        None => found = db.search_field(&words, FIELD, CANDIDATES)?,
+    }
+    // The index gives `s / (s + 1)`, which makes all good scores look alike.
+    for (_, score) in &mut found {
+        *score /= (1.0 - *score).max(f32::EPSILON);
     }
     Ok(found)
 }
@@ -344,7 +380,7 @@ fn hit(doc: &Doc, run: Run, wanted: &Option<String>, words: &[String]) -> Option
     })
 }
 
-/// The sentence or line that shares most words with the question.
+/// The sentence or line that shares most with the question.
 fn quote(text: &str, words: &[String]) -> Option<String> {
     let mut best = (0, "");
     for part in text.split_inclusive(['\n', '。', '！', '？']) {
@@ -357,10 +393,10 @@ fn quote(text: &str, words: &[String]) -> Option<String> {
             from = end;
             let own = words::of(sentence);
             let own: HashSet<&str> = own.split(' ').collect();
-            let shared = words
-                .iter()
-                .filter(|word| own.contains(word.as_str()))
-                .count();
+            // Long words say more: a sentence with `pumps` is a better answer
+            // than one with `the`.
+            let shared = words.iter().filter(|word| own.contains(word.as_str()));
+            let shared: usize = shared.map(|word| word.chars().count().pow(2)).sum();
             if shared > best.0 {
                 best = (shared, sentence);
             }
@@ -376,7 +412,7 @@ fn question_words(question: &str) -> Vec<String> {
     let words = words
         .split(' ')
         .filter(|w| !w.is_empty() && seen.insert(*w));
-    words.take(QUESTION).map(str::to_owned).collect()
+    words.map(str::to_owned).collect()
 }
 
 fn read(record: Record) -> Result<Stored> {

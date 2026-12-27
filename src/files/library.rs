@@ -27,6 +27,9 @@ const SOURCES: &str = "_files_sources";
 pub(super) const DOCS: &str = "_files_docs";
 const PASSAGES: &str = "_files_passages";
 
+/// What the word index calls the text of a passage.
+pub(super) const FIELD: &str = "text";
+
 /// Raised when a file would be read or cut differently: what an older version
 /// stored is then read again.
 const READER: u32 = 1;
@@ -104,9 +107,10 @@ pub(super) struct Stored {
 pub struct Report {
     pub added: Vec<String>,
     pub changed: Vec<String>,
-    /// Files with a content that was known, under a new name or in a new
-    /// place.
+    /// Files that were in another place before.
     pub moved: Vec<String>,
+    /// Files with the same content as another. It is found once, with either.
+    pub copies: Vec<String>,
     /// Files that are no longer there.
     pub gone: Vec<String>,
     pub unchanged: usize,
@@ -384,6 +388,7 @@ impl Library {
             &mut report.added,
             &mut report.changed,
             &mut report.moved,
+            &mut report.copies,
             &mut report.gone,
         ] {
             list.sort_unstable();
@@ -453,6 +458,8 @@ impl Library {
             let is_new = before.is_none();
             let is_touched = before.is_some_and(|hash_before| hash_before == hash);
             if let Some(at) = shelf.with_content(&hash, &path, gone) {
+                let others = &shelf.docs[at].1.files;
+                let is_moved = others.iter().any(|other| gone.contains(&other.path));
                 shelf.put(at, file);
                 let doc = &shelf.docs[at].1;
                 if let Some(why) = doc.error.clone() {
@@ -460,7 +467,10 @@ impl Library {
                 } else if is_touched {
                     report.unchanged += 1;
                 } else if is_new {
-                    report.moved.push(path);
+                    match is_moved {
+                        true => report.moved.push(path),
+                        false => report.copies.push(path),
+                    }
                 } else {
                     report.changed.push(path);
                 }
@@ -503,7 +513,9 @@ impl Library {
                         };
                         let record = Record::new(PASSAGES, serde_json::to_value(&stored)?);
                         doc.passages.push(record.id.clone());
-                        let words = words::of(&with_context(&doc.name, &stored.passage));
+                        let mut words = words::of(&with_context(&doc.name, &stored.passage));
+                        words.push(' ');
+                        words.push_str(&mark(&id));
                         new.push((record, words));
                     }
                     match is_new {
@@ -532,7 +544,7 @@ impl Library {
         // nowhere, which no search returns. The other way round it would lack
         // some for good.
         let entries: Vec<(&RecordId, &str)> = new.iter().map(|(r, w)| (&r.id, &w[..])).collect();
-        db.index_text_batch("text", &entries)?;
+        db.index_text_batch(FIELD, &entries)?;
         shelf.new = new.into_iter().map(|(record, _)| record).collect();
         shelf.store(&db)
     }
@@ -776,6 +788,11 @@ fn waiting(
         }
     }
     Ok((texts, all))
+}
+
+/// A word that only the passages of `doc` have, to look for others in it alone.
+pub(super) fn mark(doc: &RecordId) -> String {
+    doc.as_str().to_lowercase()
 }
 
 /// The text of a passage with what tells where it is from: a question often

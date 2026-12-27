@@ -88,7 +88,7 @@ core = ["cli"]
 # ── Engines ──
 vector = ["dep:hnsw_rs", "dep:ureq"]
 # Turns text into vectors with a local ONNX model.
-embed = ["vector", "dep:ort", "dep:tokenizers"]
+embed = ["vector", "dep:ahash", "dep:ort", "dep:tokenizers"]
 # CUDA execution provider for ONNX Runtime. Uses `load-dynamic` so we
 # don't statically link ort_sys (avoids MSVC STL symbol mismatches with
 # the cuda-variant prebuilt binaries on older VS Build Tools).
@@ -188,6 +188,7 @@ thiserror = "2"
 toml = "0.8"
 ulid = "1"
 
+ahash = { version = "0.8", features = ["serde"], optional = true }
 anyhow = { version = "1", optional = true }
 axum = { version = "0.8", optional = true }
 # AEAD for encryption-at-rest. Pure-Rust XChaCha20-Poly1305 — no AES-NI

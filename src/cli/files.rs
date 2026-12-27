@@ -188,6 +188,7 @@ mod library {
             "added": report.added.len(),
             "changed": report.changed.len(),
             "moved": report.moved.len(),
+            "copies": report.copies.len(),
             "gone": report.gone.len(),
             "unchanged": report.unchanged,
             "passages": report.passages,

@@ -278,6 +278,7 @@ dependencies = [
 name = "axildb"
 version = "4.0.0"
 dependencies = [
+ "ahash",
  "anyhow",
  "axum 0.8.9",
  "chacha20poly1305",
