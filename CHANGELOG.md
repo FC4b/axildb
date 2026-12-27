@@ -9,19 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.0.0](https://github.com/FC4b/axildb/compare/axildb-v3.0.0...axildb-v4.0.0) - 2026-12-27
 
-### Added
+**If you only use the `axil` program,** update it as usual: the commands and your database stay the same.
 
-- [**breaking**] one package, axildb, instead of 19
+**If you use Axil as a Rust library,** replace `axil-core`, `axil-vector` and the other packages with `axildb`:
+
+- `axil_core::` becomes `axildb::`, `axil_vector::` becomes `axildb::vector::`, `axil_graph::` becomes `axildb::graph::`, and so on. `axil_decide` is now `axildb::judge`, and `axil_docs` needs the feature `deps`.
+- Write `default-features = false` and name the parts you need, e.g. `features = ["vector", "graph"]`. The default set brings the program's dependencies too.
+- The old packages stay on crates.io at 3.0.0 and get no new versions.
+
+### Changed
+
+- [**breaking**] Axil is one package, `axildb`, instead of 19: one version and one thing to install.
+- [**breaking**] *(mcp)* a search across the projects of a workspace uses the embedding model too. It matched keywords only.
 
 ### Fixed
 
-- what the review of the one-package move found
-- *(cli)* ingest stores every file once, and what it stores can be found
+- *(ingest)* a database that `axil ingest` creates can be searched. Before, everything was stored but no search found it.
+- *(ingest)* a second run skips files that didn't change. Before, it stored them again unless you gave `--resume`. Copies that earlier runs left are removed.
+- *(ingest)* a changed file keeps its old text until the new text is stored, so a failed run no longer leaves it empty.
+- *(ingest)* files that are gone from the folder are counted, and `--prune` removes their text. Files that can't be read are named, and PDF and Excel files, which it can't read yet, are counted.
+- *(cli)* `axil store` says when it makes a database that can't be searched.
+- *(cli)* `axil features` installs `axildb`. It named a package that doesn't exist.
+- `cargo install axildb --features wasm-host` builds from crates.io.
+- `--features core,http` and `--features core,scip` compile.
 
 ### Other
 
-- move every part of Axil into one package's folders
-- *(bench)* LongMemEval on 3.0.0 — Recall-QTC 96.3%, fusion 92.7%
+- *(bench)* LongMemEval on 3.0.0: Recall-QTC 96.3%, fusion 92.7%
 
 ## [3.0.0](https://github.com/FC4b/axildb/compare/axildb-v2.3.1...axildb-v3.0.0) - 2026-12-26
 
