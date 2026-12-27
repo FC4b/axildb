@@ -357,8 +357,8 @@ impl Page {
         }
         self.size += text.len() + CELL;
         match rows.last_mut().filter(|(row, _)| *row == self.grid.row) {
-            Some((_, cells)) => cells.push((column, text)),
-            None => rows.push((self.grid.row, vec![(column, text)])),
+            Some((_, cells)) => cells.push((column, text.into())),
+            None => rows.push((self.grid.row, vec![(column, text.into())])),
         }
         if self.size > out.left {
             // Hand on what there is room for; for the last row there is none.
@@ -382,7 +382,9 @@ impl Page {
 
     fn flatten_table(&mut self, out: &mut Collector) {
         for (_, cells) in self.table.take().into_iter().flatten() {
-            cells.iter().for_each(|(_, text)| out.text(None, text));
+            cells
+                .iter()
+                .for_each(|(_, cell)| out.text(None, &cell.text));
         }
         self.size = 0;
     }

@@ -13,12 +13,18 @@ use super::{words, Passage, Place};
 use crate::plugin::TextEmbedder;
 use crate::{Axil, AxilError, Record, RecordId, Result};
 
-/// How much the words count beside the meaning, which goes from 0 to 1.
+/// How much the words count beside the meaning, which goes from 0 to 1: this
+/// much for a passage that has all words of the question, each of them rare.
 ///
-/// On 171 questions about 74 PDFs (the tuning half of MMLongBench-Doc) the
-/// right page was among the first three for 68.4% without, and for 74.9% with
-/// it; between 0.1 and 0.4 there was no clear difference.
-const WORDS: f32 = 0.2;
+/// Measured against that, and not against the best passage there is, long
+/// questions of common words don't outweigh the meaning. The right page was
+/// among the first five
+/// - for 66.7% of 171 questions about 135 PDFs of many kinds (the tuning half
+///   of MMLongBench-Doc), and for 62.6% by the meaning alone;
+/// - for 63.3% of 79 questions about 84 annual reports (the tuning half of
+///   FinanceBench), and for 64.6% by the meaning alone. Against the best
+///   passage it was 51.9% there.
+const WORDS: f32 = 0.8;
 
 /// Passages looked at more closely, by meaning and by words each.
 const CANDIDATES: usize = 200;
@@ -79,7 +85,8 @@ pub struct Hit {
     /// The headings it stands under.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub under: Vec<String>,
-    /// How close it is to the question, by meaning and words: about 0 to 1.1.
+    /// How close it is to the question, by meaning and words: hardly ever
+    /// above 1.
     #[serde(serialize_with = "rounded")]
     pub score: f32,
     /// The part that shares most words with the question.
@@ -140,14 +147,14 @@ impl Library {
             )));
         }
         let only = wanted.is_some().then_some(&within[..]);
-        let mut found = candidates(&db, question.text, vector.as_deref(), only)?;
+        let words = question_words(question.text);
+        let mut found = candidates(&db, &words, vector.as_deref(), only)?;
         if let (Some(embedder), Some(vector)) = (embedder, &vector) {
             embed_now(&db, &docs, &mut found, embedder, vector)?;
         }
-        let most = found
-            .values()
-            .map(|c| c.words)
-            .fold(f32::MIN_POSITIVE, f32::max);
+        let passages: usize = docs.values().map(|doc| doc.passages.len()).sum();
+        // What BM25 gives for a word that stands often in one passage alone.
+        let most = 2.2 * ((1 + passages) as f32).ln() * words.len().max(1) as f32;
         // Without a vector only the words speak for a passage: it goes behind
         // those that are known to be close.
         let mut ranked: Vec<(RecordId, f32)> = found
@@ -156,13 +163,12 @@ impl Library {
             .collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let words = question_words(question.text);
         let missing = |id: &&RecordId| !db.has_embedding(id);
         let passages = within.iter().flat_map(|(_, doc)| &doc.passages);
         Ok(Answers {
-            hits: runs(&db, ranked, question)?
+            hits: runs(&db, &docs, ranked, question)?
                 .into_iter()
-                .filter_map(|run| hit(&docs[&run.doc], run, &wanted, &words))
+                .filter_map(|run| hit(docs.get(&run.doc)?, run, &wanted, &words))
                 .collect(),
             documents: within.len(),
             not_embedded: passages.filter(missing).count(),
@@ -174,7 +180,7 @@ impl Library {
 /// documents, or of those in `within`.
 fn candidates(
     db: &Axil,
-    question: &str,
+    question: &[String],
     vector: Option<&[f32]>,
     within: Option<&[(&RecordId, &Doc)]>,
 ) -> Result<HashMap<RecordId, Candidate>> {
@@ -207,44 +213,57 @@ fn candidates(
     Ok(found)
 }
 
-/// The passages with words of the question, and how well those fit (BM25).
+/// The passages with words of the question, and how much better those fit
+/// (BM25) than in the first passage that is left out: a list has an end, and
+/// what is just behind it must not count for much less.
 fn with_words(
     db: &Axil,
-    question: &str,
+    question: &[String],
     within: Option<&[(&RecordId, &Doc)]>,
 ) -> Result<Vec<(Record, f32)>> {
     let mut words = String::new();
-    for word in question_words(question) {
+    for word in question {
         if words.len() + word.len() < QUESTION {
             words.push(' ');
-            words.push_str(&word);
+            words.push_str(word);
         }
     }
     if words.is_empty() {
         return Ok(Vec::new());
     }
+    let mut end: f32 = 0.0;
+    let mut look = |query: &str, limit: usize| -> Result<Vec<(Record, f32)>> {
+        let mut found = db.search_field(query, FIELD, limit)?;
+        // The index gives `s / (s + 1)`, which makes all good scores look alike.
+        for (_, score) in &mut found {
+            *score /= (1.0 - *score).max(f32::EPSILON);
+        }
+        if let Some((_, last)) = found.last().filter(|_| found.len() >= limit) {
+            end = end.max(*last);
+        }
+        Ok(found)
+    };
     let mut found = Vec::new();
     match within {
         Some(within) if within.len() <= ONE_BY_ONE => {
             for (doc, _) in within {
                 // The mark says where, and nothing about how well.
                 let query = format!("+{}^0 +({words})", mark(doc));
-                found.extend(db.search_field(&query, FIELD, CANDIDATES)?);
+                found.extend(look(&query, CANDIDATES)?);
             }
         }
         Some(within) => {
             let within: HashSet<&str> = within.iter().map(|(id, _)| id.as_str()).collect();
-            found = db.search_field(&words, FIELD, CANDIDATES * 25)?;
+            found = look(&words, CANDIDATES * 25)?;
             found.retain(|(record, _)| {
                 let doc = record.data.get("doc").and_then(|doc| doc.as_str());
                 doc.is_some_and(|doc| within.contains(doc))
             });
         }
-        None => found = db.search_field(&words, FIELD, CANDIDATES)?,
+        None => found = look(&words, CANDIDATES)?,
     }
-    // The index gives `s / (s + 1)`, which makes all good scores look alike.
     for (_, score) in &mut found {
-        *score /= (1.0 - *score).max(f32::EPSILON);
+        *score = (*score - end).max(0.0);
     }
     Ok(found)
 }
@@ -287,8 +306,13 @@ fn embed_now(
     }
 }
 
-/// The best passages, those that follow each other joined.
-fn runs(db: &Axil, ranked: Vec<(RecordId, f32)>, question: &Question) -> Result<Vec<Run>> {
+/// The best passages of `docs`, those that follow each other joined.
+fn runs(
+    db: &Axil,
+    docs: &HashMap<RecordId, Doc>,
+    ranked: Vec<(RecordId, f32)>,
+    question: &Question,
+) -> Result<Vec<Run>> {
     let mut runs: Vec<Run> = Vec::new();
     let mut bytes = 0;
     for (id, score) in ranked {
@@ -296,6 +320,10 @@ fn runs(db: &Axil, ranked: Vec<(RecordId, f32)>, question: &Question) -> Result<
             continue;
         };
         let Stored { doc, n, passage } = stored;
+        // A run that was stopped can have left some of a file that is gone.
+        if !docs.contains_key(&doc) {
+            continue;
+        }
         let size = passage.text.len();
         let has_room = question.bytes.is_none_or(|most| bytes + size <= most);
         let neighbour = runs.iter_mut().find(|run| {

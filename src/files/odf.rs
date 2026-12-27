@@ -10,7 +10,7 @@ use std::path::Path;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-use super::{tidy, Cells, Collector, Place, ReadError, Rows, CELL, COLUMNS};
+use super::{tidy, Cell, Cells, Collector, Place, ReadError, Rows, CELL, COLUMNS};
 
 /// Elements whose text is about the text: who changed it when, the number of a
 /// note, and what was deleted. A date or a name in a sentence has other tags.
@@ -173,6 +173,9 @@ struct Sheet {
     cell_times: u32,
     cells: Cells,
     text: String,
+    /// The number or date the cell stands for.
+    number: Option<f64>,
+    date: Option<String>,
     /// Bytes in `cells`.
     size: usize,
     /// Bytes `rows` took from the limit.
@@ -233,6 +236,9 @@ impl Page {
                 if let Some(sheet) = self.tables.last_mut() {
                     sheet.cell_times = times(tag, "table:number-columns-repeated");
                     sheet.text.clear();
+                    let number = attribute(tag, "office:value");
+                    sheet.number = number.and_then(|n| n.parse().ok());
+                    sheet.date = attribute(tag, "office:date-value");
                 }
             }
             _ => {}
@@ -282,9 +288,13 @@ impl Page {
                         // It is paid for with that cell.
                         out.left += sheet.paid;
                         for (_, cells) in sheet.rows {
-                            let cells: Vec<String> = cells.into_iter().map(|c| c.1).collect();
+                            let cells = cells.into_iter().map(|(_, cell)| cell.text);
+                            let cells: Vec<String> = cells.collect();
                             outer.text.push_str(&cells.join(" | "));
                             outer.text.push('\n');
+                            if outer.size + outer.text.len() > out.left {
+                                return out.cut();
+                            }
                         }
                     }
                 }
@@ -341,7 +351,12 @@ impl Page {
 impl Sheet {
     /// Take the cell as often as it repeats.
     fn end_cell(&mut self, out: &mut Collector) {
-        let text = tidy(&std::mem::take(&mut self.text));
+        let mut text = tidy(&std::mem::take(&mut self.text));
+        let number = self.number.take();
+        if let Some(date) = self.date.take().filter(|_| !text.is_empty()) {
+            // As the dates of Excel are read: it may be shown without a year.
+            text = date.replace('T', " ");
+        }
         if !text.is_empty() {
             for copy in 1..=self.cell_times {
                 let column = self.column.saturating_add(copy);
@@ -353,7 +368,8 @@ impl Sheet {
                 if self.size > out.left {
                     return out.cut();
                 }
-                self.cells.push((column, text.clone()));
+                let text = text.clone();
+                self.cells.push((column, Cell { text, number }));
             }
         }
         self.column = self.column.saturating_add(self.cell_times);
@@ -515,6 +531,56 @@ mod tests {
         let (kept, warnings) = within(&far, 200);
         assert_eq!((kept, warnings.len()), (a("a"), 1));
         assert!(warnings[0].contains("column 16384"));
+    }
+
+    #[test]
+    fn tables_in_one_cell_are_paid_for_together() {
+        let limits = Limits {
+            text_bytes: 100_000,
+            ..Limits::default()
+        };
+        let row = "<table:table-row table:number-rows-repeated=\"1000\">";
+        let one = format!("<table:table>{row}{CELL_A}</table:table-row></table:table>");
+        let many = one.repeat(1000);
+        let outer = format!(
+            "<table:table><table:table-row><table:table-cell>{many}</table:table-cell>\
+             </table:table-row></table:table></office:body>"
+        );
+        let found = read(&outer, &limits);
+        assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+        assert!(found.warnings[0].contains("too long"));
+    }
+
+    #[test]
+    fn a_cell_has_its_number_and_a_date_its_year() {
+        let cell = |attributes: &str, text: &str| {
+            format!("<table:table-cell {attributes}><text:p>{text}</text:p></table:table-cell>")
+        };
+        let cells = [
+            cell(
+                "office:value-type=\"float\" office:value=\"1234.567\"",
+                "1.234,57",
+            ),
+            cell(
+                "office:value-type=\"date\" office:date-value=\"2026-05-04T10:30:00\"",
+                "4. Mai",
+            ),
+            cell("office:value-type=\"float\" office:value=\"7\"", "7"),
+            cell("", "b"),
+        ];
+        let row = format!("<table:table-row>{}</table:table-row>", cells.concat());
+        let found = read(
+            &format!("<table:table>{row}</table:table></office:body>"),
+            &Limits::default(),
+        );
+        let Content::Table(table) = &found.blocks[0].content else {
+            panic!("{found:?}");
+        };
+        assert_eq!(
+            table.rows[0].cells,
+            ["1.234,57", "2026-05-04 10:30:00", "7", "b"]
+        );
+        assert_eq!(table.rows[0].exact, [(0, 1234.567)]);
     }
 
     #[test]

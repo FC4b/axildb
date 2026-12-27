@@ -197,6 +197,20 @@ an error, or a preference: they auto-embed, supersede near-duplicates, and dedup
 | `cache_get` | `question` string (req), `threshold?` number (default 0.92), `top_k?` int (default 1) | Return a cached answer for a semantically similar question, or a miss. A hit re-checks TTL and code-ref fingerprints first, so a returned answer is neither expired nor invalidated by a code change. Miss reasons distinguish `no_match` / `below_threshold` / `stale_code` / `expired`. |
 | `cache_stats` | (none) | Cumulative semantic-cache statistics: live entry count, lifetime hits/misses, hit rate, and how many entries were evicted for stale code or expiry. |
 
+### Documents — `file_search`
+
+A memory with documents, added with [`axil files add`](../cli/files.md), has one
+more tool under both profiles: **`file_search`**. Without documents it isn't
+served, so it costs nothing in `tools/list`.
+
+`file_search(question, limit?, file?, max_tokens?)` returns the passages of the
+documents that fit the question best, each with its `source` (the file with its
+page, slide, sheet and rows, or lines), its `text`, and often a `quote`, the
+sentence that fits best. `file` looks only in files with this in their path.
+`not_embedded` says how many passages can't be found by their meaning yet.
+The first question after the server started takes longer, because it loads the
+model.
+
 ### Cross-agent delta — `recall_delta` (`event-log` feature, off by default)
 
 When the server is built with the `event-log` feature, it exposes one more

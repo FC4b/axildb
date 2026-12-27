@@ -22391,6 +22391,8 @@ const SKILL_LEARN: &str = include_str!("skills/axil-learn.md");
 const SKILL_RETRO: &str = include_str!("skills/axil-retro.md");
 const SKILL_BRIEF: &str = include_str!("skills/axil-brief.md");
 const SKILL_CHECKPOINT: &str = include_str!("skills/axil-checkpoint.md");
+#[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+const SKILL_FILES: &str = include_str!("skills/axil-files.md");
 const CLAUDE_MD_TEMPLATE: &str = include_str!("templates/CLAUDE.md");
 const OPENCODE_PLUGIN_TEMPLATE: &str = include_str!("templates/opencode-plugin.ts");
 
@@ -22470,6 +22472,12 @@ const ALL_SKILLS: &[SkillInfo] = &[
         name: "checkpoint",
         filename: "axil-checkpoint.md",
         content: SKILL_CHECKPOINT,
+    },
+    #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+    SkillInfo {
+        name: "files",
+        filename: "axil-files.md",
+        content: SKILL_FILES,
     },
 ];
 

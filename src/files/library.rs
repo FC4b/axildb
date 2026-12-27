@@ -272,17 +272,15 @@ impl Library {
     /// and forget what was read of it. The file itself stays. Returns how many
     /// files were forgotten.
     pub fn remove(&self, path: &Path) -> Result<usize> {
-        // What is no longer there can be removed too.
-        let full = std::fs::canonicalize(path)
-            .or_else(|_| std::path::absolute(path))
-            .ok()
-            .and_then(|p| without_prefix(&p))
-            .unwrap_or_default();
+        let full = full_path(path).and_then(|p| without_prefix(&p));
+        let full = full.unwrap_or_default();
         let db = self.open()?;
         let sources = rows::<Source>(&db, SOURCES)?;
+        // A folder above what was added is most likely a slip.
+        let was_added = sources.iter().any(|(_, source)| source.path == full);
         let (gone, kept): (Vec<_>, Vec<_>) = sources
             .into_iter()
-            .partition(|(_, source)| covers(&full, &source.path));
+            .partition(|(_, source)| was_added && covers(&full, &source.path));
         if gone.is_empty() {
             let within = kept.iter().find(|(_, s)| covers(&s.path, &full));
             return Err(AxilError::plugin(match within {
@@ -331,7 +329,12 @@ impl Library {
         let mut work = Vec::new();
         for (path, now) in found {
             let is_known = shelf.file(&path).is_some_and(|(doc, file)| {
-                doc.reader == READER && file.bytes == now.bytes && file.modified == now.modified
+                doc.reader == READER
+                    && file.bytes == now.bytes
+                    && file.modified == now.modified
+                    // Its passages are found by a name: that of another file,
+                    // if this is a copy.
+                    && doc.has_its_name(&gone)
             });
             match is_known {
                 true => report.unchanged += 1,
@@ -361,7 +364,7 @@ impl Library {
                 });
             }
             drop(send);
-            let (mut batch, mut passages) = (Vec::new(), 0);
+            let (mut batch, mut passages, mut again) = (Vec::new(), 0, Vec::new());
             let mut begun = Instant::now();
             for (done, change) in (1..).zip(&receive) {
                 progress(Progress::Reading {
@@ -374,13 +377,23 @@ impl Library {
                 }
                 batch.push(change);
                 if passages >= STEP_PASSAGES || begun.elapsed() >= STEP_TIME {
-                    self.store(std::mem::take(&mut batch), &gone, false, &mut report)?;
+                    let batch = std::mem::take(&mut batch);
+                    again.extend(self.store(batch, &gone, false, &mut report)?);
                     (passages, begun) = (0, Instant::now());
                 }
             }
+            if !batch.is_empty() {
+                again.extend(self.store(batch, &gone, false, &mut report)?);
+            }
+            if !again.is_empty() {
+                let shelf = Shelf::of(&self.open()?)?;
+                let again = again.iter().map(|file| self.look_at(file, &shelf, &gone));
+                // What another process takes away now is for the next run.
+                self.store(again.collect(), &gone, false, &mut report)?;
+            }
             // What is gone goes last: till then a moved file is known by it.
-            if !batch.is_empty() || !gone.is_empty() {
-                self.store(batch, &gone, true, &mut report)?;
+            if !gone.is_empty() {
+                self.store(Vec::new(), &gone, true, &mut report)?;
             }
             Ok::<_, AxilError>(())
         })?;
@@ -436,17 +449,21 @@ impl Library {
         }
     }
 
-    /// Store what was read, all of it or nothing.
+    /// Store what was read, all of it or nothing. Returns the files that have
+    /// to be read after all: the document they had the content of has changed
+    /// before they came to it.
     fn store(
         &self,
         batch: Vec<Change>,
         gone: &HashSet<String>,
         is_last: bool,
         report: &mut Report,
-    ) -> Result<()> {
+    ) -> Result<Vec<Copy>> {
         let db = self.open()?;
+        let sources = rows::<Source>(&db, SOURCES)?;
+        let sources: Vec<String> = sources.into_iter().map(|(_, s)| s.path).collect();
         let mut shelf = Shelf::of(&db)?;
-        let mut new = Vec::new();
+        let (mut new, mut again) = (Vec::new(), Vec::new());
         for Change { file, hash, what } in batch {
             let path = file.path.clone();
             if let What::NotNow(why) = what {
@@ -454,10 +471,24 @@ impl Library {
                 report.failed.push(Failure { path, why });
                 continue;
             }
+            // Another run can have been faster, and seen the file later.
+            let is_newer = shelf.file(&path).is_some_and(|(_, known)| {
+                let is_now =
+                    |now: Found| now.bytes == known.bytes && now.modified == known.modified;
+                known != &file && std::fs::metadata(&path).is_ok_and(|m| is_now(Found::of(&m)))
+            });
+            if is_newer || !sources.iter().any(|source| covers(source, &path)) {
+                continue;
+            }
+            let known = shelf.with_content(&hash, &path, gone);
+            if known.is_none() && matches!(what, What::Known) {
+                again.push(file);
+                continue;
+            }
             let before = shelf.take(&path);
             let is_new = before.is_none();
             let is_touched = before.is_some_and(|hash_before| hash_before == hash);
-            if let Some(at) = shelf.with_content(&hash, &path, gone) {
+            if let Some(at) = known {
                 let others = &shelf.docs[at].1.files;
                 let is_moved = others.iter().any(|other| gone.contains(&other.path));
                 shelf.put(at, file);
@@ -489,8 +520,7 @@ impl Library {
             };
             let id = RecordId::new();
             match what {
-                // Another process has forgotten it since; the next run reads it.
-                What::Known | What::NotNow(_) => continue,
+                What::Known | What::NotNow(_) => unreachable!("done with above"),
                 What::Failed(why) => {
                     doc.error = Some(why.clone());
                     report.failed.push(Failure { path, why });
@@ -527,7 +557,8 @@ impl Library {
             shelf.insert(id, doc);
         }
         if is_last {
-            for path in gone {
+            // Some can be back since the run began.
+            for path in gone.iter().filter(|path| is_gone(path, &sources)) {
                 // A file that was moved is not gone.
                 let is_moved = shelf.file(path).is_some_and(|(doc, _)| {
                     doc.files
@@ -546,7 +577,8 @@ impl Library {
         let entries: Vec<(&RecordId, &str)> = new.iter().map(|(r, w)| (&r.id, &w[..])).collect();
         db.index_text_batch(FIELD, &entries)?;
         shelf.new = new.into_iter().map(|(record, _)| record).collect();
-        shelf.store(&db)
+        shelf.store(&db)?;
+        Ok(again)
     }
 
     /// Give the passages that have none their vector, by which they are found
@@ -580,7 +612,10 @@ impl Library {
                     }
                     // One text the model can't take is no reason to stop; a
                     // model that takes none is.
-                    Err(e) if !is_working && tried.len() >= 3 => return Err(e),
+                    Err(e) if !is_working => {
+                        embedder.embed("a").map_err(|_| e)?;
+                        is_working = true;
+                    }
                     Err(_) => {}
                 }
                 if begun.elapsed() >= STEP_TIME {
@@ -646,6 +681,16 @@ impl Library {
     }
 }
 
+impl Doc {
+    /// Whether one of its files has the name its passages are embedded with.
+    fn has_its_name(&self, gone: &HashSet<String>) -> bool {
+        let files = self.files.iter().filter(|file| !gone.contains(&file.path));
+        files
+            .map(|file| name_of(&file.path))
+            .any(|name| name == self.name)
+    }
+}
+
 /// The documents of the library, while they are changed.
 struct Shelf {
     docs: Vec<(RecordId, Doc)>,
@@ -688,19 +733,20 @@ impl Shelf {
     }
 
     /// The document with this content that the file at `path` can share: one
-    /// whose passages are embedded with a name that is still in use. After a
-    /// new name the file is read again.
+    /// that was read as the same kind of file, and whose passages are embedded
+    /// with a name that is still in use. After a new name the file is read
+    /// again.
     fn with_content(&self, hash: &str, path: &str, gone: &HashSet<String>) -> Option<usize> {
         if hash.is_empty() {
             return None;
         }
         let same = self.by_hash.get(hash)?.iter().copied();
         let mut same = same.filter(|at| self.docs[*at].1.reader == READER);
+        let kind = FileKind::of(Path::new(path));
         same.find(|at| {
             let doc = &self.docs[*at].1;
-            let others = doc.files.iter().filter(|file| !gone.contains(&file.path));
-            let mut names = others.map(|file| name_of(&file.path));
-            doc.name == name_of(path) || names.any(|name| name == doc.name)
+            FileKind::of(Path::new(&doc.name)) == kind
+                && (doc.name == name_of(path) || doc.has_its_name(gone))
         })
     }
 
@@ -749,8 +795,12 @@ fn delete_without_file(db: &Axil, docs: Vec<(RecordId, Doc)>) -> Result<()> {
 
 /// Finish what a run that was stopped had begun.
 fn tidy_up(db: &Axil) -> Result<()> {
-    delete_without_file(db, rows::<Doc>(db, DOCS)?)?;
-    if db.vector_count().unwrap_or(0) > db.count(PASSAGES)? {
+    let docs = rows::<Doc>(db, DOCS)?;
+    let living = docs.iter().filter(|(_, doc)| !doc.files.is_empty());
+    let passages = living.flat_map(|(_, doc)| &doc.passages);
+    let embedded = passages.filter(|id| db.has_embedding(id)).count();
+    delete_without_file(db, docs)?;
+    if db.vector_count().unwrap_or(0) > embedded {
         db.clean_orphaned_vectors();
     }
     Ok(())
@@ -883,10 +933,17 @@ fn look_through(sources: &[String], report: &mut Report) -> BTreeMap<String, Fou
             let is_ours = !name.starts_with('.')
                 && !name.starts_with("~$")
                 && !NOT_LOOKED_INTO.contains(&&*name);
-            // A link to a folder can lead back up.
-            let leads_away = entry.file_type().is_ok_and(|t| t.is_symlink());
-            if is_ours && !(leads_away && entry.path().is_dir()) {
-                open.push(entry.path());
+            if !is_ours {
+                continue;
+            }
+            // A link can lead to what nobody added, or back up.
+            match entry.file_type().is_ok_and(|kind| !kind.is_symlink()) {
+                true => open.push(entry.path()),
+                false => warn(
+                    report,
+                    &entry.path(),
+                    "a link, which was not followed".into(),
+                ),
             }
         }
     }
@@ -923,6 +980,23 @@ fn ending(path: &Path) -> String {
         Some(ending) => format!(".{}", ending.to_string_lossy().to_lowercase()),
         None => "without an ending".into(),
     }
+}
+
+/// The full path of what is at `path`, or was there: a link in the part that
+/// is still there is followed, as when it was added.
+fn full_path(path: &Path) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    let mut gone = Vec::new();
+    for there in path.ancestors() {
+        if let Ok(full) = std::fs::canonicalize(there) {
+            return Some(gone.iter().rev().fold(full, |full, name| full.join(name)));
+        }
+        match there.file_name() {
+            Some(name) => gone.push(name),
+            None => break,
+        }
+    }
+    Some(path.clone())
 }
 
 /// A full path as people write it: Windows puts `\\?\` before it.

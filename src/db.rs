@@ -2939,10 +2939,7 @@ impl Axil {
     /// verification) detect that state instead of discovering it as silently
     /// weaker recall.
     pub fn has_embedding(&self, id: &RecordId) -> bool {
-        self.vector_index
-            .as_ref()
-            .and_then(|vi| vi.get_vector(id).ok().flatten())
-            .is_some()
+        self.vector_index.as_ref().is_some_and(|vi| vi.contains(id))
     }
 
     // ── Graph API ───────────────────────────────────────────────────

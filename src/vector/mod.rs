@@ -328,6 +328,14 @@ impl VectorEngine {
         Ok(self.with_embedder(with_files(model)?))
     }
 
+    /// Compare a query with each vector, up to `max` of them, before a graph
+    /// is built to search in. Building it takes longer than many such scans,
+    /// so a store that is opened for a single question does better without.
+    pub fn with_exact_scan_max(self, max: usize) -> Self {
+        self.index.write().set_exact_scan_max(max);
+        self
+    }
+
     /// Number of vectors currently indexed.
     pub fn vector_count(&self) -> usize {
         self.index.read().len()
@@ -629,6 +637,10 @@ impl VectorIndex for VectorEngine {
 
     fn get_vector(&self, id: &RecordId) -> crate::Result<Option<Vec<f32>>> {
         Ok(self.index.read().vectors().get(id).cloned())
+    }
+
+    fn contains(&self, id: &RecordId) -> bool {
+        self.index.read().vectors().contains_key(id)
     }
 
     fn rebuild(&self) -> crate::Result<usize> {

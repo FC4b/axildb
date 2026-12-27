@@ -106,6 +106,10 @@ pub struct Row {
     /// The cells as they are shown, from the table's first column to the last
     /// one that holds anything.
     pub cells: Vec<String>,
+    /// The numbers of cells that show them in another form or not in full, as
+    /// `19.50` for 19.4975, each with its place in `cells`.
+    #[serde(skip)]
+    pub exact: Vec<(u32, f64)>,
 }
 
 /// The kinds of files [`read`] knows.
@@ -381,8 +385,24 @@ fn binary_kind(path: &Path, named: FileKind) -> std::io::Result<Option<Binary>> 
     })
 }
 
+/// A cell as it is shown, and its number if the file says so.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Cell {
+    text: String,
+    number: Option<f64>,
+}
+
+impl<T: Into<String>> From<T> for Cell {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            number: None,
+        }
+    }
+}
+
 /// The cells of a row that hold something, each with its column, from 1.
-type Cells = Vec<(u32, String)>;
+type Cells = Vec<(u32, Cell)>;
 
 /// The rows of a table with their numbers, from 1.
 type Rows = Vec<(u32, Cells)>;
@@ -393,7 +413,7 @@ const COLUMNS: u32 = 16_384;
 /// Bytes a block, and a cell, cost beside their text. Without them a small
 /// file could ask for millions of empty ones.
 const BLOCK: usize = 100;
-const CELL: usize = std::mem::size_of::<String>();
+const CELL: usize = std::mem::size_of::<Cell>();
 
 /// Collects the blocks of a document, up to the text limit.
 struct Collector {
@@ -476,7 +496,7 @@ impl Collector {
 
     /// Add a row to the table being read, if it holds text. `false` when the
     /// limit is reached.
-    fn row<T: AsRef<str>>(
+    fn row<T: Into<Cell>>(
         &mut self,
         rows: &mut Rows,
         number: u32,
@@ -484,8 +504,9 @@ impl Collector {
     ) -> bool {
         let mut kept = Cells::new();
         let (mut width, mut bytes) = (0, 0);
-        for (column, text) in cells {
-            let text = tidy(text.as_ref());
+        for (column, cell) in cells {
+            let Cell { text, number } = cell.into();
+            let text = tidy(&text);
             if text.is_empty() {
                 continue;
             }
@@ -501,7 +522,7 @@ impl Collector {
                 self.cut();
                 return false;
             }
-            kept.push((column, text));
+            kept.push((column, Cell { text, number }));
         }
         if !kept.is_empty() && self.charge(bytes + width * CELL) {
             rows.push((number, kept));
@@ -520,10 +541,21 @@ impl Collector {
             .map(|(number, cells)| {
                 let last = cells.iter().map(|(c, _)| *c).max().unwrap_or(first_column);
                 let mut row = vec![String::new(); (last - first_column) as usize + 1];
-                for (column, text) in cells {
-                    row[(column - first_column) as usize] = text;
+                let mut exact = Vec::new();
+                for (column, cell) in cells {
+                    let at = column - first_column;
+                    if let Some(value) = cell.number {
+                        if cell.text.parse() != Ok(value) {
+                            exact.push((at, value));
+                        }
+                    }
+                    row[at as usize] = cell.text;
                 }
-                Row { number, cells: row }
+                Row {
+                    number,
+                    cells: row,
+                    exact,
+                }
             })
             .collect();
         self.push(place, Content::Table(Table { first_column, rows }));
@@ -631,8 +663,8 @@ mod tests {
         assert!(!out.full() && out.warnings.is_empty());
     }
 
-    fn cell(column: u32, text: &str) -> (u32, String) {
-        (column, text.to_string())
+    fn cell(column: u32, text: &str) -> (u32, Cell) {
+        (column, text.into())
     }
 
     #[test]
@@ -650,6 +682,7 @@ mod tests {
         let row = |number, cells: &[&str]| Row {
             number,
             cells: cells.iter().map(|c| c.to_string()).collect(),
+            exact: Vec::new(),
         };
         assert_eq!(
             out.blocks[0].content,

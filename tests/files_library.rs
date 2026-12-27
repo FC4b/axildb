@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use axildb::files::{Answers, Library, Question, Report};
 use axildb::fts::FtsEngine;
-use axildb::plugin::TextEmbedder;
+use axildb::plugin::{TextEmbedder, VectorIndex};
 use axildb::vector::VectorEngine;
-use axildb::{Axil, AxilError};
+use axildb::{Axil, AxilError, RecordId};
 
 const WIDTH: usize = 64;
 
@@ -290,12 +290,20 @@ fn only_what_was_added_can_be_removed() {
 
     let why = room.library.remove(&room.path("one/a.txt")).unwrap_err();
     assert!(why.to_string().contains("was added with"), "{why}");
-    let why = room.library.remove(&room.path("three")).unwrap_err();
-    assert!(why.to_string().contains("was not added"), "{why}");
+    // Nor the folder above them.
+    for other in ["three", ""] {
+        let why = room.library.remove(&room.path(other)).unwrap_err();
+        assert!(why.to_string().contains("was not added"), "{why}");
+    }
     assert_eq!(room.library.remove(&room.path("one")).unwrap(), 1);
     assert_eq!((room.having("quay").len(), room.counts()), (0, [1, 1, 0]));
     assert!(room.path("one/a.txt").exists());
     assert_eq!(room.sync().unchanged, 1);
+
+    // What is no longer there can be removed too, however it is written.
+    fs::remove_dir_all(room.path("two")).unwrap();
+    assert_eq!(room.library.remove(&room.path("one/../two")).unwrap(), 1);
+    assert!(room.library.sources().unwrap().is_empty());
 
     let missing = room.library.add(&[room.path("three")]).unwrap_err();
     assert!(missing.to_string().contains("three"), "{missing}");
@@ -320,16 +328,188 @@ fn a_text_the_model_refuses_stops_nothing() {
         ..Words::default()
     };
     assert_eq!(room.library.embed(&picky, &mut |_| {}).unwrap(), 4);
-    assert_eq!(picky.calls.load(Ordering::Relaxed), 5);
+    // Once each, and once more to see whether the model works at all.
+    assert!((5..=6).contains(&picky.calls.load(Ordering::Relaxed)));
     let broken = Words {
-        refuses: Some("Boat"),
+        refuses: Some(""),
         ..Words::default()
     };
-    room.write("6.txt", "Boat 6");
-    room.write("7.txt", "Boat 7");
-    room.sync();
+    // Also with a single text left.
     assert!(room.library.embed(&broken, &mut |_| {}).is_err());
-    assert_eq!(room.embed(), 3);
+    assert_eq!(room.embed(), 1);
+    assert_eq!(room.library.embed(&broken, &mut |_| {}).unwrap(), 0);
+}
+
+/// The files of the library by name, each with its first passage's text.
+fn held(room: &Room) -> Vec<(String, usize)> {
+    let list = room.library.list().unwrap();
+    let files = list.iter().flat_map(|doc| {
+        let of = |path: &String| {
+            (
+                names(std::slice::from_ref(path))[0].to_owned(),
+                doc.passages,
+            )
+        };
+        doc.files.iter().map(of).collect::<Vec<_>>()
+    });
+    let mut files: Vec<_> = files.collect();
+    files.sort_unstable();
+    files
+}
+
+#[test]
+fn files_that_change_places_are_all_kept() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven.");
+    room.write("b.txt", "Boats are painted in spring.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    fs::rename(room.path("a.txt"), room.path("c")).unwrap();
+    fs::rename(room.path("b.txt"), room.path("a.txt")).unwrap();
+    fs::rename(room.path("c"), room.path("b.txt")).unwrap();
+    room.sync();
+    assert_eq!(held(&room), [("a.txt".into(), 1), ("b.txt".into(), 1)]);
+    room.sync();
+    assert_eq!(
+        (room.having("quay").len(), room.having("boats").len()),
+        (1, 1)
+    );
+    let found = room.ask("When does the quay open?");
+    assert_eq!(sources(&found)[0], "b.txt, line 1");
+    assert_eq!(room.sync().unchanged, 2);
+
+    // A copy is made, and what it was made of is changed.
+    fs::copy(room.path("a.txt"), room.path("copy.txt")).unwrap();
+    room.write("a.txt", "Boats are painted blue in autumn.");
+    room.sync();
+    assert_eq!(held(&room).len(), 3);
+    assert_eq!(room.having("spring").len(), 1);
+    assert_eq!(room.having("autumn").len(), 1);
+    room.sync();
+    assert_eq!(room.sync().unchanged, 3);
+    assert_eq!(room.counts()[..2], [3, 3]);
+}
+
+#[test]
+fn a_copy_is_not_found_by_the_name_of_a_file_that_is_gone() {
+    let room = Room::new();
+    room.write(
+        "one/secret_report.txt",
+        "The quay opens at seven every day.",
+    );
+    room.write("two/public.txt", "The quay opens at seven every day.");
+    room.library
+        .add(&[room.path("one"), room.path("two")])
+        .unwrap();
+    assert_eq!(room.sync().copies.len(), 1);
+    room.library.remove(&room.path("one")).unwrap();
+    room.sync();
+    assert_eq!(
+        (room.having("secret").len(), room.having("public").len()),
+        (0, 1)
+    );
+    assert_eq!(held(&room), [("public.txt".into(), 1)]);
+    assert_eq!(room.sync().unchanged, 1);
+}
+
+#[test]
+fn the_same_bytes_are_read_as_what_each_file_is() {
+    let room = Room::new();
+    room.write("a.pdf", "Name,Value\nQuay,42\n");
+    room.write("b.csv", "Name,Value\nQuay,42\n");
+    room.library.add(&[room.path("")]).unwrap();
+    let report = room.sync();
+    assert_eq!(
+        (names(&report.added), report.failed.len()),
+        (vec!["b.csv"], 1)
+    );
+    assert_eq!(held(&room), [("a.pdf".into(), 0), ("b.csv".into(), 1)]);
+}
+
+#[test]
+fn two_runs_at_once_keep_what_is_newest() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    // While one run reads, a file it takes for gone is back, and one it has
+    // read is changed; another run sees both.
+    fs::remove_file(room.path("a.txt")).unwrap();
+    room.write("b.txt", "Boats are painted in spring.");
+    let mut is_done = false;
+    room.library
+        .sync(&mut |_| {
+            if !std::mem::replace(&mut is_done, true) {
+                room.write("a.txt", "The quay opens at eight.");
+                room.write("b.txt", "Boats are painted in the late autumn.");
+                assert_eq!(room.sync().added.len(), 1);
+            }
+        })
+        .unwrap();
+    assert_eq!(held(&room), [("a.txt".into(), 1), ("b.txt".into(), 1)]);
+    assert_eq!(
+        (room.having("eight").len(), room.having("autumn").len()),
+        (1, 1)
+    );
+    assert_eq!(room.having("spring").len(), 0);
+    assert_eq!(room.sync().unchanged, 2);
+}
+
+#[test]
+fn a_stopped_deletion_harms_no_search_and_is_finished_by_the_next_run() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven.");
+    room.write("b.txt", "Boats lie at the quay.");
+    room.write("c.txt", "Nets are mended in winter.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    fs::remove_file(room.path("a.txt")).unwrap();
+    {
+        // As it is between the two steps of deleting it.
+        let db = open(room.library.path()).unwrap();
+        let docs = db.list("_files_docs").unwrap();
+        let mut doc = docs
+            .into_iter()
+            .find(|d| d.data["name"] == "a.txt")
+            .unwrap();
+        doc.data["files"] = serde_json::json!([]);
+        db.replace_internal_batch(&[doc]).unwrap();
+    }
+    // And a vector that outlived its passage, while others have none yet.
+    let vectors = VectorEngine::open(room.library.path(), WIDTH).unwrap();
+    vectors.add(RecordId::new(), &[0.1; WIDTH]).unwrap();
+    drop(vectors);
+    let question = Question {
+        text: "quay",
+        limit: 1,
+        file: None,
+        bytes: None,
+    };
+    let found = room.library.search(&question, None).unwrap();
+    assert_eq!(sources(&found), ["b.txt, line 1"]);
+    assert_eq!(room.ask("When does the quay open?").documents, 2);
+    room.sync();
+    let [docs, passages, vectors] = room.counts();
+    // The question gave the passage with its words a vector.
+    assert_eq!((docs, passages, vectors), (2, 2, 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_leads_nowhere() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven.");
+    let secret = room.dir.path().join("secret.txt");
+    fs::write(&secret, "Nobody may know this.").unwrap();
+    std::os::unix::fs::symlink(&secret, room.path("link.txt")).unwrap();
+    std::os::unix::fs::symlink(room.dir.path(), room.path("up")).unwrap();
+    room.library.add(&[room.path("")]).unwrap();
+    let report = room.sync();
+    assert_eq!(
+        (names(&report.added), report.warnings.len()),
+        (vec!["a.txt"], 2)
+    );
+    assert_eq!(room.having("nobody").len(), 0);
 }
 
 /// The sources of the hits, the best first.
@@ -455,6 +635,45 @@ fn what_was_just_read_can_be_asked_about() {
     room.ask(&"a long question about boats and quays ".repeat(100));
     room.ask(&"港は毎朝七時に開きます".repeat(100));
     assert!(room.library.search(&question, None).is_ok());
+}
+
+/// Takes a text with `seal` in it for closer to every question.
+struct Seals;
+
+impl TextEmbedder for Seals {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
+        let closeness: f32 = if text.contains("seal") { 0.8 } else { 0.7 };
+        let mut vector = vec![0.0; WIDTH];
+        vector[0] = closeness;
+        vector[1] = (1.0 - closeness * closeness).sqrt();
+        Ok(vector)
+    }
+
+    fn embed_query(&self, _: &str) -> axildb::Result<Vec<f32>> {
+        let mut vector = vec![0.0; WIDTH];
+        vector[0] = 1.0;
+        Ok(vector)
+    }
+}
+
+#[test]
+fn a_passage_behind_the_end_of_the_word_list_loses_little() {
+    let room = Room::new();
+    // Many more passages with the word than are looked at, all better by it.
+    let line = "The tide turns the tide and the tide.\n";
+    room.write("tides.txt", &line.repeat(300 * 1500 / line.len()));
+    room.write("a.txt", "A seal sleeps on the sand till the tide wakes it.");
+    room.library.add(&[room.path("")]).unwrap();
+    assert!(room.sync().passages > 250);
+    room.library.embed(&Seals, &mut |_| {}).unwrap();
+    let question = Question {
+        text: "tide",
+        limit: 3,
+        file: None,
+        bytes: None,
+    };
+    let found = room.library.search(&question, Some(&Seals)).unwrap();
+    assert_eq!(sources(&found)[0], "a.txt, line 1", "{found:?}");
 }
 
 #[test]

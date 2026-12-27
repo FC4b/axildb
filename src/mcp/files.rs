@@ -41,6 +41,14 @@ pub(super) fn definition() -> ToolDefinition {
 }
 
 pub(super) fn search(db: &Axil, args: &Value) -> ToolCallResult {
+    search_with(db, args, embedder)
+}
+
+fn search_with(
+    db: &Axil,
+    args: &Value,
+    embedder: impl FnOnce() -> crate::Result<Option<Arc<dyn TextEmbedder>>>,
+) -> ToolCallResult {
     let Some(text) = args.get("question").and_then(Value::as_str) else {
         return ToolCallResult::error("missing required parameter: question");
     };
@@ -98,8 +106,10 @@ mod tests {
         let path = dir.path().join("memory.axil");
         let page = dir.path().join("a.md");
         std::fs::write(&page, "# Port\n\nThe quay opens at seven.").unwrap();
+        let other = dir.path().join("b.md");
+        std::fs::write(&other, "Boats leave the quay at nine.").unwrap();
         let library = document_library(&path);
-        library.add(&[page]).unwrap();
+        library.add(&[page, other]).unwrap();
         library.sync(&mut |_| {}).unwrap();
         let db = Axil::open(path).build().unwrap();
         assert!(is_served(&db));
@@ -107,17 +117,34 @@ mod tests {
             dispatch(&db, NAME, &json!({})).content[0].text,
             "missing required parameter: question"
         );
-        let answers = library
-            .search(
-                &Question {
-                    text: "quay",
-                    limit: 1,
-                    file: None,
-                    bytes: None,
-                },
-                None,
-            )
-            .unwrap();
-        assert_eq!(answers.hits[0].source, "a.md, lines 1-3");
+        let ask = |args: Value| {
+            let answer = search_with(&db, &args, || Ok(None));
+            (answer.is_error, answer.content[0].text.clone())
+        };
+        let all = json!({ "question": "quay", "limit": 2, "max_tokens": 1000 });
+        let (is_error, answers) = ask(all);
+        assert_eq!(is_error, None, "{answers}");
+        let answers: Value = serde_json::from_str(&answers).unwrap();
+        assert_eq!(answers["hits"].as_array().unwrap().len(), 2);
+        let sources = |hit: usize| answers["hits"][hit]["source"].as_str().unwrap();
+        assert!([sources(0), sources(1)].contains(&"a.md, lines 1-3"));
+        for less in [json!({ "limit": 1 }), json!({ "max_tokens": 1 })] {
+            let mut args = json!({ "question": "quay" });
+            args.as_object_mut()
+                .unwrap()
+                .extend(less.as_object().unwrap().clone());
+            let answers: Value = serde_json::from_str(&ask(args).1).unwrap();
+            assert_eq!(answers["hits"].as_array().unwrap().len(), 1);
+        }
+        let (_, one) = ask(json!({ "question": "quay", "file": "B.MD" }));
+        let one: Value = serde_json::from_str(&one).unwrap();
+        assert_eq!(
+            (&one["documents"], &one["hits"][0]["source"]),
+            (&json!(1), &json!("b.md, line 1"))
+        );
+        assert_eq!(
+            ask(json!({ "question": "quay", "file": "nowhere" })).0,
+            Some(true)
+        );
     }
 }

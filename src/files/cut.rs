@@ -74,6 +74,9 @@ struct Cutter {
     header: usize,
     /// Where in `text` a line or row begins whose number is known.
     marks: Vec<(usize, u32)>,
+    /// How far lines are counted. What follows, as a comment on a sheet, has
+    /// no number.
+    counted: usize,
 }
 
 impl Cutter {
@@ -129,30 +132,34 @@ impl Cutter {
             self.marks.push((self.text.len(), line));
         }
         self.text.push_str(text);
+        if line.is_some() {
+            self.counted = self.text.len();
+        }
         while self.text.len() - self.header > SIZE {
             let end = self.header + end_of_piece(&self.text[self.header..], SIZE);
-            let rest = self.text.split_off(end);
-            let skipped = rest.len() - rest.trim_start().len();
-            // The line the rest begins in.
-            let line = self.line_at(end + skipped, &rest[..skipped]);
-            let later = self.marks.partition_point(|(at, _)| *at <= end + skipped);
+            let blank = &self.text[end..];
+            let next = end + blank.len() - blank.trim_start().len();
+            let line = self.line_at(next);
+            let (counted, rest) = (self.counted, self.text[next..].to_owned());
+            self.text.truncate(end);
+            let later = self.marks.partition_point(|(at, _)| *at <= next);
             let later = self.marks.split_off(later);
+            self.marks.retain(|(at, _)| *at < end);
             self.flush();
             self.begin();
-            self.text.push_str(&rest[skipped..]);
+            self.text = rest;
+            self.counted = counted.saturating_sub(next);
             self.marks.extend(line.map(|line| (0, line)));
-            let moved = |(at, line)| (at - end - skipped, line);
+            let moved = |(at, line)| (at - next, line);
             self.marks.extend(later.into_iter().map(moved));
         }
     }
 
-    /// The number of the line at `at`, where `blank` are the last bytes before
-    /// it that are no longer in the text.
-    fn line_at(&self, at: usize, blank: &str) -> Option<u32> {
+    /// The number of the line at `at`, if it has one.
+    fn line_at(&self, at: usize) -> Option<u32> {
         let (from, line) = *self.marks.iter().rev().find(|(from, _)| *from <= at)?;
-        let kept = self.text.get(from..).unwrap_or_default();
-        let ends = kept.matches('\n').count() + blank.matches('\n').count();
-        Some(line + ends as u32)
+        let lines = self.text[from..at].matches('\n').count();
+        (at < self.counted).then_some(line + lines as u32)
     }
 
     fn table(&mut self, table: &Table) {
@@ -205,13 +212,15 @@ impl Cutter {
         let text = std::mem::take(&mut self.text);
         let marks = std::mem::take(&mut self.marks);
         let header = std::mem::take(&mut self.header);
+        let counted = std::mem::take(&mut self.counted);
         let is_empty = !text[header..].contains(char::is_alphanumeric);
         if is_empty {
             return;
         }
         let text = text.trim_end();
         let lines = marks.first().zip(marks.last()).map(|(first, last)| {
-            let ends = text[last.0.min(text.len())..].matches('\n').count();
+            let end = counted.min(text.len());
+            let ends = text[last.0.min(end)..end].matches('\n').count();
             (first.1, last.1 + ends as u32)
         });
         self.passages.push(Passage {
@@ -271,9 +280,8 @@ fn filled(row: &Row) -> impl Iterator<Item = &String> {
 /// lines up to the first of its widest rows. A later table of a sheet can go
 /// on with the columns of the one before, so its first row must look the part.
 fn header_of(rows: &[Row], is_first: bool) -> Option<String> {
-    let first = &rows[..rows.len().min(HEADER_ROWS)];
-    let widest = first.iter().map(|row| filled(row).count()).max()?;
-    let at = first.iter().position(|row| filled(row).count() == widest)?;
+    let at = widest_of(rows)?;
+    let widest = filled(&rows[at]).count();
     let has_number = filled(&rows[at])
         .any(|cell| cell.contains(|c: char| c.is_numeric()) && !cell.contains(char::is_alphabetic));
     if widest < 2 || rows.len() < at + 2 || (!is_first && has_number) {
@@ -285,6 +293,13 @@ fn header_of(rows: &[Row], is_first: bool) -> Option<String> {
         true => Some(all),
         false => lines.into_iter().last().filter(|l| l.len() <= HEADER),
     }
+}
+
+/// The place of the first among the widest of the first rows of a table.
+pub(super) fn widest_of(rows: &[Row]) -> Option<usize> {
+    let first = &rows[..rows.len().min(HEADER_ROWS)];
+    let widest = first.iter().map(|row| filled(row).count()).max()?;
+    first.iter().position(|row| filled(row).count() == widest)
 }
 
 #[cfg(test)]
@@ -315,6 +330,7 @@ mod tests {
         let row = |(number, cells): &(u32, &[&str])| Row {
             number: *number,
             cells: cells.iter().map(|c| c.to_string()).collect(),
+            exact: Vec::new(),
         };
         Content::Table(Table {
             first_column: 1,
@@ -414,6 +430,37 @@ mod tests {
         let (first, second) = (found[0].lines.unwrap(), found[1].lines.unwrap());
         assert_eq!(first.1 + 1, second.0);
         assert!(found[1].text.starts_with(&second.0.to_string()));
+    }
+
+    #[test]
+    fn empty_lines_between_paragraphs_are_of_neither() {
+        // Where the first one ends beside the limit, before and after it.
+        for size in [900, SIZE - 2, SIZE - 1, SIZE] {
+            let found = cut(&document(
+                FileKind::Text,
+                vec![
+                    (Some(Place::Line(1)), Content::Text("a".repeat(size))),
+                    (Some(Place::Line(50)), Content::Text("b".repeat(700))),
+                ],
+            ));
+            let lines: Vec<_> = found.iter().map(|part| part.lines.unwrap()).collect();
+            assert_eq!(lines, [(1, 1), (50, 50)], "{size}");
+        }
+    }
+
+    #[test]
+    fn a_remark_on_a_sheet_is_in_no_row() {
+        let sheet = Some(Place::Sheet("S".into()));
+        let table = rows(&[(1, &["City", "Boats"]), (2, &["Lyon", "12"])]);
+        for remark in ["A1: check\nit\nagain".to_string(), prose(60)] {
+            let blocks = vec![
+                (sheet.clone(), table.clone()),
+                (sheet.clone(), Content::Text(remark)),
+            ];
+            let found = cut(&document(FileKind::Spreadsheet, blocks));
+            assert_eq!(found[0].lines, Some((1, 2)));
+            assert!(found[1..].iter().all(|part| part.lines.is_none()));
+        }
     }
 
     #[test]

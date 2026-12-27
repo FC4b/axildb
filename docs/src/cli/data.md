@@ -41,6 +41,9 @@ records say what is stored, so this also holds without
   (`unreadable`) and counts documents of other kinds, such as PDF and Excel
   (`files_other_kinds`).
 
+`ingest` is for notes, which become part of the memory. For questions about
+documents, PDF and Excel among them, use [`axil files`](./files.md).
+
 ## query
 
 Filter a table by field predicates — range and equality filters over the

@@ -3,11 +3,12 @@
 use std::path::Path;
 
 use office_oxide::ir::{DocumentIR, Element, HeaderFooter, InlineContent, List};
-use office_oxide::xls::XlsDocument;
+use office_oxide::xls::{CellValue as OldValue, XlsDocument};
+use office_oxide::xlsx::cell::CellValue;
 use office_oxide::xlsx::XlsxDocument;
 use office_oxide::Document as Office;
 
-use super::{Collector, Grid, Place, ReadError, Rows};
+use super::{Cell, Collector, Grid, Place, ReadError, Rows};
 
 pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, ReadError> {
     let doc = Office::open(path).map_err(|e| {
@@ -50,8 +51,14 @@ fn workbook(book: &XlsxDocument, out: &mut Collector) {
         let place = Some(Place::Sheet(sheet.name.clone()));
         let mut rows = Rows::new();
         for row in &sheet.rows {
-            let cells = row.cells.iter();
-            let cells = cells.map(|c| (c.reference.col + 1, book.format_cell_value(c)));
+            let cells = row.cells.iter().map(|cell| {
+                let text = book.format_cell_value(cell);
+                let number = match cell.value {
+                    CellValue::Number(n) => Some(n),
+                    _ => None,
+                };
+                (cell.reference.col + 1, Cell { text, number })
+            });
             if !out.row(&mut rows, row.index, cells) {
                 break;
             }
@@ -107,8 +114,12 @@ fn old_workbook(book: &XlsDocument, out: &mut Collector) {
         let mut rows = Rows::new();
         for row in 0..sheet.rows.len() {
             let cells = (0..sheet.rows[row].len()).filter_map(|column| {
-                let text = sheet.display_text(row, column)?;
-                Some((column as u32 + 1, text.into_owned()))
+                let text = sheet.display_text(row, column)?.into_owned();
+                let number = match sheet.rows[row][column] {
+                    OldValue::Number(n) => Some(n),
+                    _ => None,
+                };
+                Some((column as u32 + 1, Cell { text, number }))
             });
             if !out.row(&mut rows, row as u32 + 1, cells) {
                 break;

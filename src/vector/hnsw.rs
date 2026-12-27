@@ -365,8 +365,12 @@ impl HnswIndex {
     /// Scan exactly up to `max` live vectors and use the graph above that,
     /// overriding the process threshold ([`set_process_exact_scan_max`]).
     pub fn with_exact_scan_max(mut self, max: usize) -> Self {
-        self.exact_scan_max = max;
+        self.set_exact_scan_max(max);
         self
+    }
+
+    pub(super) fn set_exact_scan_max(&mut self, max: usize) {
+        self.exact_scan_max = max;
     }
 
     /// Create an index pre-loaded with vectors (e.g. from persistence).

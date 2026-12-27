@@ -27,7 +27,10 @@ pub fn document_library(memory: &Path) -> Library {
 fn open(path: &Path) -> Result<Axil> {
     let builder = Axil::open(path);
     let builder = match open_store_for_model(path, &MODEL)? {
-        ModelStore::Open(engine) => builder.with_vector_index(Box::new(engine)),
+        // Each question opens the database anew.
+        ModelStore::Open(engine) => {
+            builder.with_vector_index(Box::new(engine.with_exact_scan_max(usize::MAX)))
+        }
         ModelStore::Refused(mismatch) => {
             return Err(AxilError::plugin(mismatch.degraded(path).reason));
         }
