@@ -158,8 +158,19 @@ impl Paragraphs {
 pub(super) fn csv(text: &str, out: &mut Collector) {
     let mut values = Values::new(text, separator(text));
     let mut rows = Rows::new();
+    // A value can go over several lines, so a gap between the numbers of two
+    // rows doesn't mean that an empty one is between them.
+    let mut is_apart = false;
     while let Some(line) = values.next_row() {
-        if !out.row(&mut rows, line, (1..).zip(&mut values)) {
+        is_apart |= values.is_apart;
+        let before = rows.len();
+        let goes_on = out.row(&mut rows, line, (1..).zip(&mut values));
+        match rows.get_mut(before) {
+            Some((_, own, _)) => *own = std::mem::take(&mut is_apart),
+            // It had nothing in it.
+            None => is_apart = true,
+        }
+        if !goes_on {
             break;
         }
     }
@@ -175,6 +186,8 @@ struct Values<'a> {
     line: u32,
     last: u8,
     in_row: bool,
+    /// Whether there are empty lines above the row begun last.
+    is_apart: bool,
 }
 
 impl<'a> Values<'a> {
@@ -185,6 +198,7 @@ impl<'a> Values<'a> {
             line: 1,
             last: 0,
             in_row: false,
+            is_apart: false,
         }
     }
 
@@ -195,7 +209,9 @@ impl<'a> Values<'a> {
         }
         let ends = self.left.iter();
         let ends = ends.take_while(|b| matches!(b, b'\r' | b'\n')).count();
+        let line = self.line;
         self.pass(ends);
+        self.is_apart = self.line > line;
         self.in_row = !self.left.is_empty();
         self.in_row.then_some(self.line)
     }

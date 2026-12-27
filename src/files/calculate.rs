@@ -6,13 +6,14 @@
 //! euros, is refused, and what was left out is said.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
 use super::table::{fold, is_amount, tables_of, Column, Table, Value, NAMED};
-use super::values::{date, number, Decimals, Order};
+use super::values::{date, number, shown, Decimals};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
 
@@ -21,6 +22,9 @@ const EXAMPLES: usize = 5;
 
 /// Columns of a table that are described.
 const DESCRIBED: usize = 60;
+
+/// Units that are named, of a column that has more than one.
+const UNITS: usize = 8;
 
 /// Spans of rows a result names, before it only counts the rest.
 const SPANS: usize = 30;
@@ -339,7 +343,11 @@ fn describe_column(table: &Table, at: usize) -> ColumnInfo {
             most if most == dates.len() => "dates",
             _ => "text",
         },
-        units: units.filter(|unit| !unit.is_empty()).cloned().collect(),
+        units: units
+            .filter(|unit| !unit.is_empty())
+            .take(UNITS)
+            .cloned()
+            .collect(),
         range,
         different: Some(seen.len()).filter(|n| *n > texts.len()),
         texts,
@@ -361,7 +369,7 @@ fn spans(numbers: &[u32]) -> String {
     let mut spans: Vec<(u32, u32)> = Vec::new();
     for n in numbers {
         match spans.last_mut() {
-            Some((_, last)) if *last + 1 == *n => *last = *n,
+            Some((_, last)) if last.checked_add(1) == Some(*n) => *last = *n,
             _ => spans.push((*n, *n)),
         }
     }
@@ -412,8 +420,10 @@ struct Condition {
     /// As it was written.
     written: String,
     text: String,
-    number: Option<f64>,
+    /// With its unit, or nothing for a number of any.
+    number: Option<(f64, String)>,
     date: Option<String>,
+    note: Option<String>,
 }
 
 impl Condition {
@@ -422,23 +432,21 @@ impl Condition {
     /// it, so it ends at the first sign with the name of a column before it.
     fn read(written: &str, table: &Table) -> Result<std::result::Result<Self, String>> {
         let mut first = None;
-        for (at, _) in written.char_indices() {
-            let is_here = |sign: &str| {
-                let here = written.get(at..at + sign.len());
-                here.is_some_and(|here| here.eq_ignore_ascii_case(sign))
-            };
-            let Some((sign, op)) = SIGNS.iter().find(|(sign, _)| is_here(sign)) else {
-                continue;
-            };
+        for (at, end, op) in signs_in(written) {
             let name = written[..at].trim();
             let bare = name.trim_matches(['"', '\'', '`']);
             if let Some(column) = table.find(name).or_else(|| table.find(bare)) {
-                let value = written[at + sign.len()..].trim();
+                let value = written[end..].trim();
                 let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
                 let inner = quote.and_then(|quote| value[1..].strip_suffix(quote));
+                if inner.is_none() {
+                    // `Lyon AND Unitz > 5`: this table has no such column.
+                    if let Some(name) = joined_to(value) {
+                        return Ok(Err(name.to_owned()));
+                    }
+                }
                 let value = inner.unwrap_or(value);
-                let order = table.columns[column].order;
-                return Ok(Ok(Self::new(column, *op, written.trim(), value, order)));
+                return Ok(Ok(Self::new(table, column, op, written.trim(), value)));
             }
             first = first.or(Some(bare));
         }
@@ -455,11 +463,12 @@ impl Condition {
     /// of a value: it joins two only where a condition follows.
     fn read_all(written: &str, table: &Table) -> Result<std::result::Result<Vec<Self>, String>> {
         let (mut begin, mut found) = (0, Vec::new());
-        let small = written.to_ascii_lowercase();
+        let quoted = quoted_in(written);
         let mut ends: Vec<(usize, usize)> = Vec::new();
-        for (at, and) in small.match_indices(" and ") {
-            let next = at + and.len();
-            if matches!(Self::read(&written[next..], table), Ok(Ok(_))) {
+        for (at, next) in ands_in(written) {
+            // The first sign after it says whether a condition begins here.
+            let is_quoted = quoted.iter().any(|quoted| quoted.contains(&at));
+            if !is_quoted && Self::column_of(&written[next..], table).is_some() {
                 ends.push((at, next));
             }
         }
@@ -474,43 +483,81 @@ impl Condition {
         Ok(Ok(found))
     }
 
-    fn new(column: usize, op: Op, written: &str, value: &str, order: Order) -> Self {
-        let read = number(value, Decimals::Point).or_else(|| number(value, Decimals::Comma));
+    /// The column whose name `written` begins with, if a sign follows.
+    fn column_of(written: &str, table: &Table) -> Option<usize> {
+        signs_in(written).find_map(|(at, _, _)| {
+            let name = written[..at].trim();
+            let bare = name.trim_matches(['"', '\'', '`']);
+            table.find(name).or_else(|| table.find(bare))
+        })
+    }
+
+    fn new(table: &Table, column: usize, op: Op, written: &str, value: &str) -> Self {
+        let own = &table.columns[column];
+        // As the column writes its numbers, or else as programs do.
+        let as_own = number(value, own.decimals);
+        let other = match own.decimals {
+            Decimals::Point => Decimals::Comma,
+            Decimals::Comma => Decimals::Point,
+        };
+        let as_other = number(value, other);
+        let both = as_own.as_ref().zip(as_other.as_ref());
+        let is_number = |own: &Value| matches!(own, Value::Number(..));
+        let note = both.and_then(|(read, other)| {
+            let is_open =
+                read.value != other.value && op != Op::Contains && own.values.iter().any(is_number);
+            is_open.then(|| format!("`{written}`: {value} was read as {}", plain(read.value)))
+        });
         let is_year = value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit());
         Self {
             column,
             op,
             written: written.to_owned(),
             text: fold(value),
-            number: read.map(|n| n.value),
+            number: as_own.or(as_other).map(|n| (n.value, fold(&n.unit))),
             date: match is_year {
                 true => Some(value.to_owned()),
-                false => date(value, order),
+                false => date(value, own.order),
             },
+            note,
         }
     }
 
     /// Whether it holds for a cell. `None` where the two can't be compared,
     /// as a text with `>= 5`.
-    fn holds(&self, column: &Column, value: &Value, shown: &str) -> Option<bool> {
+    fn holds(&self, column: &Column, value: &Value, cell: &str) -> Option<bool> {
         use std::cmp::Ordering::{Equal, Greater, Less};
         let is_equality = matches!(self.op, Op::Is | Op::IsNot);
-        let order = match (value, self.number, &self.date) {
-            _ if self.op == Op::Contains => return Some(fold(shown).contains(&self.text)),
-            (Value::Number(n, _), Some(wanted), _) => {
+        let order = match (value, &self.number, &self.date) {
+            _ if self.op == Op::Contains => return Some(fold(cell).contains(&self.text)),
+            (Value::Number(n, unit), Some((wanted, wanted_unit)), _) => {
+                let unit = &column.units[*unit];
+                // A price without a sign has the sign of the others. A number
+                // without `%` is no share.
+                let is_other = !wanted_unit.is_empty()
+                    && fold(unit) != *wanted_unit
+                    && (!unit.is_empty() || wanted_unit == "%");
                 // A person asks for the number that is shown.
-                let is_shown = || number(shown, column.decimals).is_some_and(|n| n.value == wanted);
-                match is_equality && is_shown() {
-                    true => Equal,
-                    false => n.partial_cmp(&wanted)?,
+                let is_shown = || shown(cell, *n).is_some_and(|(n, _)| n.value == *wanted);
+                match is_equality {
+                    _ if is_other && !is_equality => return None,
+                    _ if is_other => Less,
+                    true if is_shown() => Equal,
+                    _ => n.partial_cmp(wanted)?,
                 }
             }
-            // `2025-03` is all of March.
-            (Value::Date(date), _, Some(wanted)) => {
-                let len = date.len().min(wanted.len());
-                date[..len].cmp(&wanted[..len])
-            }
-            _ if is_equality && fold(shown) == self.text => Equal,
+            // `2025-03` is all of March. The other way round, nothing says
+            // whether `March` is before the 15th.
+            (Value::Date(date), _, Some(wanted)) => match wanted.starts_with(date.as_str()) {
+                true if date == wanted => Equal,
+                true if is_equality => Less,
+                true => return None,
+                false => {
+                    let len = date.len().min(wanted.len());
+                    date[..len].cmp(&wanted[..len])
+                }
+            },
+            _ if is_equality && fold(cell) == self.text => Equal,
             _ if is_equality => Less,
             (Value::Empty, ..) => return Some(false),
             _ => return None,
@@ -542,6 +589,59 @@ impl Condition {
         };
         format!("no row has `{}`: {:?} {there}", self.written, info.name)
     }
+}
+
+/// The signs of conditions in `written`, with where they begin and end.
+fn signs_in(written: &str) -> impl Iterator<Item = (usize, usize, Op)> + '_ {
+    written.char_indices().filter_map(|(at, _)| {
+        let is_here = |sign: &str| {
+            let here = written.get(at..at + sign.len());
+            here.is_some_and(|here| here.eq_ignore_ascii_case(sign))
+        };
+        let (sign, op) = SIGNS.iter().find(|(sign, _)| is_here(sign))?;
+        Some((at, at + sign.len(), *op))
+    })
+}
+
+/// Where the word `AND` is in `written`, and where it goes on after it.
+fn ands_in(written: &str) -> Vec<(usize, usize)> {
+    let small = written.to_ascii_lowercase();
+    let ands = small.match_indices(" and ");
+    ands.map(|(at, and)| (at, at + and.len())).collect()
+}
+
+/// The values in quotes in `written`: they begin after a sign, and end before
+/// `AND` or with it.
+fn quoted_in(written: &str) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = Vec::new();
+    let mut ends: Vec<usize> = ands_in(written).iter().map(|(at, _)| *at).collect();
+    ends.push(written.len());
+    for (_, end, _) in signs_in(written) {
+        let begin = written.len() - written[end..].trim_start().len();
+        let quote = written[begin..].chars().next();
+        let Some(quote) = quote.filter(|c| matches!(c, '"' | '\'')) else {
+            continue;
+        };
+        let is_end = |end: &&usize| {
+            let inner = written.get(begin + 1..**end);
+            inner.is_some_and(|inner| inner.trim_end().ends_with(quote))
+        };
+        if let Some(end) = ends.iter().find(is_end) {
+            found.push(begin..*end);
+        }
+    }
+    found
+}
+
+/// The name before the sign of a condition that `AND` joins to this value.
+fn joined_to(value: &str) -> Option<&str> {
+    let last = ands_in(value).into_iter().rev();
+    let mut names = last.filter_map(|(_, next)| {
+        let (at, ..) = signs_in(&value[next..]).next()?;
+        let name = value[next..next + at].trim();
+        (!name.is_empty()).then(|| name.trim_matches(['"', '\'', '`']))
+    });
+    names.next()
 }
 
 /// A [`Calculation`] for one table: its columns by their places.
@@ -689,9 +789,14 @@ struct Run<'a> {
     groups: BTreeMap<Vec<String>, Group>,
     is_by_date: bool,
     units: BTreeMap<&'a str, Vec<String>>,
-    unused: BTreeMap<&'a str, Unused>,
+    /// Which columns have dates, as the first table with one has it.
+    are_dates: BTreeMap<&'a str, bool>,
+    /// By the column, and whether dates were looked for in it.
+    unused: BTreeMap<(&'a str, bool), Unused>,
     /// Cells that a condition can't be compared with, by its column.
     uncompared: BTreeMap<String, Unused>,
+    /// Cells without a date, by the grouping that asks for one.
+    undated: BTreeMap<String, Unused>,
     /// What to say if no row matches.
     hints: Vec<String>,
     done: Calculated,
@@ -705,14 +810,26 @@ impl<'a> Run<'a> {
             groups: BTreeMap::new(),
             is_by_date: false,
             units: BTreeMap::new(),
+            are_dates: BTreeMap::new(),
             unused: BTreeMap::new(),
             uncompared: BTreeMap::new(),
+            undated: BTreeMap::new(),
             hints: Vec::new(),
             done: Calculated::default(),
         }
     }
 
     fn take(&mut self, table: &Table, plan: &Plan) {
+        for (name, column) in self.names.iter().zip(&plan.asked) {
+            let own = &table.columns[*column];
+            if own
+                .values
+                .iter()
+                .any(|v| !matches!(v, Value::Empty | Value::Text))
+            {
+                self.are_dates.entry(name).or_insert(own.is_dates);
+            }
+        }
         let mut numbers = Vec::new();
         // For how many rows each condition holds, whatever the others do.
         let mut alone = vec![0usize; plan.filter.len()];
@@ -740,23 +857,34 @@ impl<'a> Run<'a> {
                 self.done.matching.push(matching(table, at));
             }
         }
-        if numbers.is_empty() {
-            let never = plan.filter.iter().zip(alone).filter(|(_, n)| *n == 0);
-            self.hints
-                .extend(never.map(|(condition, _)| condition.hint(table)));
-            return;
-        }
         let of_filter = plan.filter.iter().map(|condition| condition.column);
         let of_groups = plan.by.iter().map(|(column, _)| *column);
         let used = of_filter.chain(of_groups).chain(plan.asked.iter().copied());
         let used: HashSet<usize> = used.collect();
         let columns = table.columns.iter().enumerate();
         let columns = columns.filter(|(at, _)| used.contains(at));
+        // How it was read can be why no row matches.
+        let of_conditions = plan.filter.iter().filter_map(|own| own.note.as_ref());
         let notes = columns
             .flat_map(|(_, column)| &column.notes)
-            .chain(&table.notes);
-        let notes = notes.map(|note| format!("{}: {note}", table.source));
-        self.done.notes.extend(notes);
+            .chain(of_conditions);
+        let named = |note: &String| format!("{}: {note}", table.source);
+        self.done.notes.extend(notes.map(named));
+        if numbers.is_empty() {
+            let hints = plan.filter.iter().zip(alone).filter(|(_, n)| *n == 0);
+            let hints = hints.map(|(condition, _)| condition.hint(table));
+            let mut hints: Vec<String> = hints.collect();
+            if hints.is_empty() && plan.filter.len() > 1 {
+                hints.push(format!(
+                    "{}: each condition has rows, but none has all",
+                    table.source
+                ));
+            }
+            self.hints.extend(hints);
+            self.hints.extend(table.notes.iter().map(named));
+            return;
+        }
+        self.done.notes.extend(table.notes.iter().map(named));
         self.done.rows += numbers.len();
         self.done.from.push(Origin {
             source: table.source.clone(),
@@ -779,11 +907,17 @@ impl<'a> Run<'a> {
                 }
                 (Value::Empty, _) => (String::new(), Json::Null),
                 (_, Some(_)) => {
-                    let unused = self.uncompared.entry(name.clone()).or_default();
-                    unused.add(table, at, shown);
+                    let undated = self.undated.entry(name.clone()).or_default();
+                    undated.add(table, at, shown);
                     (String::new(), Json::Null)
                 }
-                (Value::Number(n, _), None) => (plain(*n).to_string(), plain(*n)),
+                (Value::Number(n, unit), None) => {
+                    let n = plain(*n);
+                    match &table.columns[*column].units[*unit] {
+                        unit if unit.is_empty() => (n.to_string(), n),
+                        unit => (format!("{n} {unit}"), format!("{n} {unit}").into()),
+                    }
+                }
                 (Value::Text, None) => (fold(shown), Json::from(shown)),
             };
             key.push(own);
@@ -796,24 +930,29 @@ impl<'a> Run<'a> {
         });
         group.rows += 1;
         for (i, (name, column)) in self.names.iter().zip(&plan.asked).enumerate() {
-            let is_added_up = i < self.what.sum.len() + self.what.average.len();
+            let added_up = self.what.sum.len() + self.what.average.len();
+            let are_dates =
+                |i: usize, name: &str| i >= added_up && self.are_dates.get(name) == Some(&true);
+            let is_dates = are_dates(i, name);
             // Asked for twice, as its sum and its average, it is noted once.
-            let is_new = !self.names[..i].contains(name);
+            let mut before = self.names[..i].iter().enumerate();
+            let is_new = !before.any(|(j, own)| own == name && are_dates(j, own) == is_dates);
             let gathered = &mut group.gathered[i];
             let own = &table.columns[*column];
             match &own.values[at] {
-                Value::Number(n, unit) => {
+                Value::Number(n, unit) if !is_dates => {
                     gathered.add(*n);
                     let units = self.units.entry(name).or_default();
-                    if !units.contains(&own.units[*unit]) {
+                    // Two are enough to know that they are mixed.
+                    if units.len() < UNITS && !units.contains(&own.units[*unit]) {
                         units.push(own.units[*unit].clone());
                     }
                 }
-                Value::Date(date) if !is_added_up => gathered.add_date(date),
+                Value::Date(date) if is_dates => gathered.add_date(date),
                 _ if !is_new => {}
-                Value::Empty => self.unused.entry(name).or_default().empty += 1,
-                Value::Date(_) | Value::Text => {
-                    let unused = self.unused.entry(name).or_default();
+                Value::Empty => self.unused.entry((name, is_dates)).or_default().empty += 1,
+                _ => {
+                    let unused = self.unused.entry((name, is_dates)).or_default();
                     unused.add(table, at, cell(table, at, *column));
                 }
             }
@@ -883,7 +1022,7 @@ impl<'a> Run<'a> {
 
         let are_of_one = self.done.from.len() < 2;
         let done = &mut self.done;
-        for (name, unused) in &self.unused {
+        for ((name, is_dates), unused) in &self.unused {
             if unused.empty > 0 {
                 let s = if unused.empty == 1 { "" } else { "s" };
                 done.notes.push(format!(
@@ -893,14 +1032,21 @@ impl<'a> Run<'a> {
             }
             if unused.count > 0 {
                 let rows = unused.rows(are_of_one);
+                let what = if *is_dates { "date" } else { "number" };
                 done.notes
-                    .push(format!("{name:?}: not counted, being no number: {rows}"));
+                    .push(format!("{name:?}: not counted, being no {what}: {rows}"));
             }
         }
         for (name, unused) in &self.uncompared {
             let rows = unused.rows(are_of_one);
             done.notes
                 .push(format!("{name:?}: can't be compared, and left out: {rows}"));
+        }
+        for (name, undated) in &self.undated {
+            let rows = undated.rows(are_of_one);
+            done.notes.push(format!(
+                "{name:?}: no date, and counted together under none: {rows}"
+            ));
         }
         if !are_of_one {
             let n = done.from.len();

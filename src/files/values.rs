@@ -3,13 +3,25 @@
 //! `1.234` is a thousand and more in one country and little more than one in
 //! the next, and `03/04/2025` is in April or in March. One cell can't say
 //! which; the others of its column mostly can. So each is read in a given way,
-//! and [`decimals_of`] and [`order_of`] say what a cell allows.
+//! and the column decides which.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// The sign before the decimals. The other one can part thousands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Decimals {
     Point,
     Comma,
+}
+
+impl Decimals {
+    pub(super) fn sign(self) -> char {
+        match self {
+            Self::Point => '.',
+            Self::Comma => ',',
+        }
+    }
 }
 
 /// Which comes first in `03/04/2025`.
@@ -31,7 +43,7 @@ pub(super) struct Number {
 /// codes of three letters.
 const MONEY: &[&str] = &[
     "fr", "fr.", "kr", "kr.", "rs", "rs.", "rp", "rp.", "rm", "zł", "kč", "ft", "лв", "руб",
-    "руб.", "s/", "s/.", "tk", "sfr", "sfr.",
+    "руб.", "s/", "s/.", "tk", "sfr", "sfr.", "bs", "bs.", "b/.", "lei", "грн",
 ];
 
 /// Where the digits of other scripts begin, each with its zero.
@@ -57,49 +69,74 @@ pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
     let text = plain(text);
     let is_digit = |c: char| c.is_ascii_digit();
     let (mut first, last) = (text.find(is_digit)?, text.rfind(is_digit)? + 1);
-    // `.5` and `-.5`, but not the point of `Fr.5`.
-    if matches!(text[..first].trim_start_matches('-'), "." | ",") {
+    // `.5` and `$.50`, but not the point of `Fr.5`.
+    let lead = text[..first].trim_end_matches(['.', ',']);
+    let is_abbreviated = lead.ends_with(char::is_alphabetic) || is_money(text[..first].trim());
+    if lead.len() + 1 == first && !is_abbreviated {
         first -= 1;
     }
     let (before, body, after) = (&text[..first], &text[first..last], &text[last..]);
+    // `20,-` is no cents, and `20-` less than nothing.
+    let point = decimals.sign();
+    let no_cents = after.strip_prefix(point).and_then(|end| {
+        let end = end.strip_prefix("--").or_else(|| end.strip_prefix('-'));
+        end.filter(|_| !body.contains(point))
+    });
+    let after = no_cents.unwrap_or(after);
+
     let in_brackets = before.contains('(') && after.contains(')');
-    let after = after.trim();
-    // `20,-` for no cents, and `20-` for less than nothing.
-    let no_cents = [",--", ".--", ",-", ".-"];
-    let after = no_cents.iter().find_map(|end| after.strip_prefix(end));
-    let after = after.unwrap_or(text[last..].trim());
-    let minuses = before.matches('-').count() + usize::from(after == "-");
-    if minuses + usize::from(in_brackets) > 1 {
+    let (before, is_less_before) = without_sign(before.trim())?;
+    // After a number, a sign belongs to it only if it stands apart from what
+    // follows: `3-day` is no number.
+    let after = after.trim_end();
+    let (after, is_less_after) = match after.trim_start().strip_prefix('-') {
+        Some(rest) if rest.is_empty() || rest.starts_with(' ') => (rest.trim(), true),
+        _ => match after.strip_suffix('-') {
+            Some(rest) if is_money(rest.trim()) => (rest.trim(), true),
+            _ => (after.trim(), false),
+        },
+    };
+    let is_less = [in_brackets, is_less_before, is_less_after];
+    if after.contains(['-', '+']) || is_less.iter().filter(|is| **is).count() > 1 {
         return None;
     }
-    let around = |part: &str| {
-        let part = part.replace(['-', '+'], "");
-        match in_brackets {
-            true => part.replace(['(', ')'], "").trim().to_owned(),
-            false => part.trim().to_owned(),
-        }
+    let around = |part: &str| match in_brackets {
+        true => part.replacen(['(', ')'], "", 1).trim().to_owned(),
+        false => part.to_owned(),
     };
     let unit = match (around(before), around(after)) {
         (unit, none) if none.is_empty() && (unit.is_empty() || is_money(&unit)) => unit,
         (none, unit) if none.is_empty() && is_unit(&unit) => unit,
+        // `$3.20/kg`
+        (unit, per) if per.starts_with('/') && is_money(&format!("{unit}{per}")) => unit + &per,
         _ => return None,
     };
     let value = digits(body, decimals)?;
-    let is_less = in_brackets || minuses == 1;
+    let is_less = is_less.contains(&true);
     Some(Number {
         value: if is_less { -value } else { value },
         unit,
     })
 }
 
-/// The only way `text` can be read as a number, if there is only one.
-pub(super) fn decimals_of(text: &str) -> Option<Decimals> {
-    let reads = |decimals| number(text, decimals).is_some();
-    match (reads(Decimals::Point), reads(Decimals::Comma)) {
-        (true, false) => Some(Decimals::Point),
-        (false, true) => Some(Decimals::Comma),
-        _ => None,
-    }
+/// What stands before a number without the sign for more or less, which comes
+/// first or last, and whether that is one for less.
+fn without_sign(before: &str) -> Option<(&str, bool)> {
+    let first = before.strip_prefix(['-', '+']);
+    let rest = first.or_else(|| before.strip_suffix(['-', '+']));
+    let rest = rest.unwrap_or(before);
+    (!rest.contains(['-', '+'])).then_some((rest.trim(), before.contains('-')))
+}
+
+/// The number that `cell` shows, where `value` is known to be what it means:
+/// of the two ways to read it the nearer one.
+pub(super) fn shown(cell: &str, value: f64) -> Option<(Number, Decimals)> {
+    let ways = [Decimals::Point, Decimals::Comma].into_iter();
+    let read = ways.filter_map(|decimals| Some((number(cell, decimals)?, decimals)));
+    read.min_by(|(a, _), (b, _)| {
+        let far = |n: &Number| (n.value - value).abs();
+        far(a).total_cmp(&far(b))
+    })
 }
 
 /// Whether a unit is one of money or a share, of which two can't be added.
@@ -108,14 +145,26 @@ pub(super) fn is_money(unit: &str) -> bool {
         matches!(c, '$' | '£' | '¥' | '¢' | '฿' | '؋' | '﷼' | '៛')
             || ('\u{20A0}'..='\u{20CF}').contains(&c)
     };
-    unit.chars().any(is_sign)
+    // `R$`, `US$` and `€/kg`, but not `over $`.
+    let (own, _) = unit.split_once('/').unwrap_or((unit, ""));
+    let own = own.trim_end();
+    let letters = own.chars().filter(|c| c.is_alphabetic()).count();
+    let is_signed = own.chars().any(is_sign)
+        && letters <= 3
+        && own.chars().all(|c| is_sign(c) || c.is_alphabetic());
+    (is_signed && is_measure(unit))
         || (unit.len() == 3 && unit.bytes().all(|b| b.is_ascii_uppercase()))
         || MONEY.contains(&unit.to_lowercase().as_str())
 }
 
 fn is_unit(unit: &str) -> bool {
     let fits = |c: char| c.is_alphabetic() || " %‰°/.²³µ".contains(c);
-    unit.is_empty() || is_money(unit) || (unit.chars().count() <= 12 && unit.chars().all(fits))
+    unit.is_empty() || is_money(unit) || (is_measure(unit) && unit.chars().all(fits))
+}
+
+/// Whether `unit` is short enough for one.
+fn is_measure(unit: &str) -> bool {
+    unit.chars().count() <= 12
 }
 
 /// `text` with the digits and signs of a plain keyboard.
@@ -144,11 +193,7 @@ fn digits(body: &str, decimals: Decimals) -> Option<f64> {
     if body.contains(['e', 'E']) {
         return body.parse().ok().filter(|n: &f64| n.is_finite());
     }
-    let point = match decimals {
-        Decimals::Point => '.',
-        Decimals::Comma => ',',
-    };
-    let (whole, part) = body.split_once(point).unwrap_or((body, ""));
+    let (whole, part) = body.split_once(decimals.sign()).unwrap_or((body, ""));
     let is_digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     if !is_digits(part) {
         return None;
@@ -158,12 +203,14 @@ fn digits(body: &str, decimals: Decimals) -> Option<f64> {
         let groups: Vec<&str> = whole.split(sign).collect();
         let (first, rest) = groups.split_first()?;
         let (last, middle) = rest.split_last()?;
+        let are_of = |len: usize| middle.iter().all(|group| group.len() == len);
+        // India counts in hundreds above the thousand.
+        let is_indian = sign == ',' && first.len() <= 2 && are_of(2);
         let fits = matches!(sign, ',' | '.' | ' ' | '\'' | '_')
             && groups.iter().all(|group| is_digits(group))
             && (1..=3).contains(&first.len())
             && last.len() == 3
-            // India counts in hundreds above the thousand.
-            && middle.iter().all(|group| matches!(group.len(), 2 | 3));
+            && (are_of(3) || is_indian);
         if !fits {
             return None;
         }
@@ -229,7 +276,7 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
         }
         ([y, m], []) if y.len() == 4 && m.len() == 2 && signs == ["-"] => (n(y)?, n(m)?, None),
         ([m, y], []) if y.len() == 4 && signs == ["/"] => (n(y)?, n(m)?, None),
-        (numbers, words) => {
+        (numbers @ ([_] | [_, _]), words) if words.len() <= 4 => {
             let mut month = None;
             for word in words {
                 match month_named(word) {
@@ -245,6 +292,7 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
                 _ => return None,
             }
         }
+        _ => return None,
     };
     let exists = (1000..3000).contains(&year)
         && (1..=12).contains(&month)
@@ -300,34 +348,69 @@ fn year_of(text: &str) -> Option<u32> {
 }
 
 /// Words that can stand in a date beside the month.
-const FILLERS: &[&str] = &["st", "nd", "rd", "th", "of", "de", "del", "den", "le", "er"];
-
-/// How the names of the months begin in English, German, French, Spanish,
-/// Italian, Portuguese and Dutch.
-const MONTHS: [&[&str]; 12] = [
-    &["jan", "jän", "ene", "gen"],
-    &["feb", "fév", "fev"],
-    &["mar", "mär", "mrt", "maa"],
-    &["apr", "avr", "abr"],
-    &["may", "mai", "mei", "mag"],
-    &["jun", "juin", "giu"],
-    &["jul", "juil", "lug"],
-    &["aug", "aoû", "aou", "ago"],
-    &["sep", "set"],
-    &["oct", "okt", "ott", "out"],
-    &["nov"],
-    &["dec", "déc", "dez", "dic"],
+const FILLERS: &[&str] = &[
+    "st", "nd", "rd", "th", "of", "de", "del", "den", "le", "er", "г", "года", "р", "року",
 ];
 
+/// The months in English, German, French, Spanish, Italian, Portuguese, Dutch,
+/// the languages of the north, Russian and Ukrainian. These can be shortened.
+const MONTHS: &[&str] = &[
+    "january february march april may june july august september october november december",
+    "januar februar märz april mai juni juli august september oktober november dezember",
+    "jänner feber maerz april mai juni juli august september oktober november dezember",
+    "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
+    "janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre",
+    "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
+    "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre",
+    "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro",
+    "januari februari maart april mei juni juli augustus september oktober november december",
+    "januari februari mrt april mei juni juli augustus september oktober november december",
+    "januari februari mars april maj juni juli augusti september oktober november december",
+    "januar februar marts april maj juni juli august september oktober november december",
+    "januar februar mars april mai juni juli august september oktober november desember",
+    "января февраля марта апреля мая июня июля августа сентября октября ноября декабря",
+    "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь",
+    "січня лютого березня квітня травня червня липня серпня вересня жовтня листопада грудня",
+    "січень лютий березень квітень травень червень липень серпень вересень жовтень листопад \
+     грудень",
+];
+
+/// And in Polish, Czech, Turkish and Indonesian. Short, they would be words of
+/// other languages: `led`, `pro` and `lip`.
+const WHOLE_MONTHS: &[&str] = &[
+    "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada \
+     grudnia",
+    "styczeń luty marzec kwiecień maj czerwiec lipiec sierpień wrzesień październik listopad \
+     grudzień",
+    "ledna února března dubna května června července srpna září října listopadu prosince",
+    "leden únor březen duben květen červen červenec srpen září říjen listopad prosinec",
+    "ocak şubat mart nisan mayıs haziran temmuz ağustos eylül ekim kasım aralık",
+    "januari februari maret april mei juni juli agustus september oktober november desember",
+];
+
+/// The month that `word` is the name of, or the beginning of its name. Not
+/// `Market`, though it begins as March does, and not `jui`, which is two.
 fn month_named(word: &str) -> Option<u32> {
-    if word.chars().count() > 10 {
-        return None;
-    }
-    let is_it = |begins: &&[&str]| begins.iter().any(|begin| word.starts_with(begin));
-    MONTHS
-        .iter()
-        .position(|m| is_it(&m))
-        .map(|at| at as u32 + 1)
+    static NAMES: OnceLock<HashMap<&str, Option<u32>>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let of = |languages: &'static [&str]| {
+            let months = languages.iter().map(|months| months.split_whitespace());
+            months.flat_map(|months| (1..).zip(months))
+        };
+        let mut found = HashMap::new();
+        for (month, name) in of(MONTHS) {
+            let ends = name.char_indices().map(|(at, _)| at).skip(3);
+            for end in ends {
+                let own = found.entry(&name[..end]).or_insert(Some(month));
+                *own = own.filter(|own| *own == month);
+            }
+        }
+        // Whole, it is that month, whatever else begins with it.
+        let whole = of(MONTHS).chain(of(WHOLE_MONTHS));
+        found.extend(whole.map(|(month, name)| (name, Some(month))));
+        found
+    });
+    *names.get(word)?
 }
 
 #[cfg(test)]
@@ -375,6 +458,18 @@ mod tests {
             ("๑,๒๓๔", Point, 1234.0, ""),
             ("１２３", Point, 123.0, ""),
             ("฿1,500", Point, 1500.0, "฿"),
+            ("$.50", Point, 0.5, "$"),
+            ("($.50)", Point, -0.5, "$"),
+            ("Fr. .50", Point, 0.5, "Fr."),
+            ("S/.5", Point, 5.0, "S/."),
+            ("$-5", Point, -5.0, "$"),
+            ("+$5", Point, 5.0, "$"),
+            ("100- €", Point, -100.0, "€"),
+            ("100 €-", Point, -100.0, "€"),
+            ("1.234,- €", Comma, 1234.0, "€"),
+            ("1,234.--", Point, 1234.0, ""),
+            ("50 € / month", Point, 50.0, "€ / month"),
+            ("$3.20/kg", Point, 3.2, "$/kg"),
         ] {
             let found = read(text, decimals);
             assert_eq!(found, Some((value, unit.into())), "{text}");
@@ -406,9 +501,29 @@ mod tests {
             "1e999",
             "#DIV/0!",
             "+49 30 1234 567",
+            "10.20.30.100",
+            "1.23.456",
+            "1,234,56,789",
+            "<$50",
+            "~$20",
+            "Over $100",
+            "3-day",
+            "10+",
+            "+-5",
+            "100--",
+            "100-%",
         ] {
             assert_eq!(read(text, Decimals::Point), None, "{text}");
             assert_eq!(read(text, Decimals::Comma), None, "{text}");
+        }
+    }
+
+    fn decimals_of(text: &str) -> Option<Decimals> {
+        let reads = |decimals| number(text, decimals).is_some();
+        match (reads(Decimals::Point), reads(Decimals::Comma)) {
+            (true, false) => Some(Decimals::Point),
+            (false, true) => Some(Decimals::Comma),
+            _ => None,
         }
     }
 
@@ -423,6 +538,8 @@ mod tests {
             ("1,234,567", Some(Decimals::Point)),
             ("1,234", None),
             ("1.234", None),
+            ("1.234,-", Some(Decimals::Comma)),
+            ("20.-", Some(Decimals::Point)),
             ("17", None),
             ("Lyon", None),
         ] {
@@ -455,6 +572,12 @@ mod tests {
             ("2025-03", Order::Day, "2025-03"),
             ("03/2025", Order::Day, "2025-03"),
             ("2025年3月", Order::Day, "2025-03"),
+            ("Set 2025", Order::Day, "2025-09"),
+            ("4 mai 2025", Order::Day, "2025-05-04"),
+            ("4 марта 2025 г.", Order::Day, "2025-03-04"),
+            ("4 lipca 2025", Order::Day, "2025-07-04"),
+            ("červen 2025", Order::Day, "2025-06"),
+            ("4 Eylül 2025", Order::Day, "2025-09-04"),
         ] {
             assert_eq!(date(text, order).as_deref(), Some(iso), "{text}");
         }
@@ -474,6 +597,12 @@ mod tests {
             "Marchioness 4 2025",
             "1/2",
             "4 Mar",
+            "Market 2025",
+            "Margin 2025",
+            "Output 2025",
+            "Main 2025",
+            "LED 2025",
+            "jui 2025",
         ] {
             assert_eq!(date(text, Order::Day), None, "{text}");
         }

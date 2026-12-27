@@ -110,11 +110,15 @@ pub struct Row {
     /// The row's number in the sheet, its line in a CSV file, or its place in
     /// the table.
     pub number: u32,
+    /// Whether an empty row is above it.
+    #[serde(skip)]
+    pub is_apart: bool,
     /// The cells as they are shown, from the table's first column to the last
     /// one that holds anything.
     pub cells: Vec<String>,
     /// The numbers of cells that show them in another form or not in full, as
-    /// `19.50` for 19.4975, each with its place in `cells`.
+    /// `19.50` for 19.4975, each with its place in `cells`. Decimals can be
+    /// written in more than one way, so numbers with some are always here.
     #[serde(skip)]
     pub exact: Vec<(u32, f64)>,
 }
@@ -411,8 +415,9 @@ impl<T: Into<String>> From<T> for Cell {
 /// The cells of a row that hold something, each with its column, from 1.
 type Cells = Vec<(u32, Cell)>;
 
-/// The rows of a table with their numbers, from 1.
-type Rows = Vec<(u32, Cells)>;
+/// The rows of a table with their numbers, from 1, and whether an empty row is
+/// above them.
+type Rows = Vec<(u32, bool, Cells)>;
 
 /// Columns a table can have: as many as Excel's.
 const COLUMNS: u32 = 16_384;
@@ -532,27 +537,28 @@ impl Collector {
             kept.push((column, Cell { text, number }));
         }
         if !kept.is_empty() && self.charge(bytes + width * CELL) {
-            rows.push((number, kept));
+            let above = rows.last().map(|(above, ..)| above.saturating_add(1));
+            rows.push((number, above.is_some_and(|next| number > next), kept));
         }
         !self.full
     }
 
     /// Add the table of `rows`, without the columns before the first used one.
     fn table(&mut self, place: Option<Place>, rows: Rows) {
-        let columns = rows.iter().flat_map(|(_, cells)| cells.iter().map(|c| c.0));
+        let columns = rows.iter().flat_map(|(.., cells)| cells.iter().map(|c| c.0));
         let Some(first_column) = columns.min() else {
             return;
         };
         let rows = rows
             .into_iter()
-            .map(|(number, cells)| {
+            .map(|(number, is_apart, cells)| {
                 let last = cells.iter().map(|(c, _)| *c).max().unwrap_or(first_column);
                 let mut row = vec![String::new(); (last - first_column) as usize + 1];
                 let mut exact = Vec::new();
                 for (column, cell) in cells {
                     let at = column - first_column;
                     if let Some(value) = cell.number.filter(|n| n.is_finite()) {
-                        if cell.text.parse() != Ok(value) {
+                        if cell.text.contains('.') || cell.text.parse() != Ok(value) {
                             exact.push((at, value));
                         }
                     }
@@ -561,6 +567,7 @@ impl Collector {
                 exact.sort_unstable_by_key(|(at, _)| *at);
                 Row {
                     number,
+                    is_apart,
                     cells: row,
                     exact,
                 }
@@ -689,6 +696,7 @@ mod tests {
         out.table(None, rows);
         let row = |number, cells: &[&str]| Row {
             number,
+            is_apart: number > 2,
             cells: cells.iter().map(|c| c.to_string()).collect(),
             exact: Vec::new(),
         };
@@ -712,7 +720,7 @@ mod tests {
         let mut out = collector(1000);
         let mut rows = Rows::new();
         assert!(out.row(&mut rows, 1, vec![cell(1, "a"), cell(COLUMNS + 1, "b")]));
-        assert_eq!(rows, [(1, vec![cell(1, "a")])]);
+        assert_eq!(rows, [(1, false, vec![cell(1, "a")])]);
         assert_eq!(out.warnings.len(), 1);
     }
 

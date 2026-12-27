@@ -60,6 +60,7 @@ axil files table sales.xlsx --where "Units > 100" --limit 50      # the rows the
 - `--sum`, `--average`, `--min`, `--max COLUMN`; `--by COLUMN` or
   `--by Date:month`; several `--where` must all hold; the number of rows always
   comes with the result.
+- Write a share in a condition as it is shown: `Share >= 20` for 20 %, not `0.2`.
 - Read `notes` and say what matters of them: rows that were left out as totals,
   cells that are no number, several tables in one result.
 - Name the source: "412 units (sales.xlsx, sheet May, rows 2-15)."

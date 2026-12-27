@@ -13,7 +13,7 @@ use std::rc::Rc;
 use unicode_normalization::UnicodeNormalization;
 
 use super::cut::widest_of;
-use super::values::{date, decimals_of, is_money, number, order_of, Decimals, Order};
+use super::values::{date, is_money, number, order_of, shown, Decimals, Number, Order};
 use super::{words, Content, Document, FileKind, Place, Row};
 
 /// Rows below a header that are looked at to tell whether it is one.
@@ -42,6 +42,8 @@ pub(super) struct Column {
     pub(super) decimals: Decimals,
     pub(super) order: Order,
     pub(super) units: Vec<String>,
+    /// Whether it has more dates than numbers.
+    pub(super) is_dates: bool,
     /// For each row of the table.
     pub(super) values: Vec<Value>,
     pub(super) notes: Vec<String>,
@@ -121,17 +123,36 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<(Option<usize>, Range<usiz
             _ => vec![(None, at..rows.len())],
         };
     }
+    let end_of = |at: usize| {
+        let gap = rows[at + 1..].iter().position(|row| row.is_apart);
+        gap.map_or(rows.len(), |gap| at + 1 + gap)
+    };
+    let is_title = |row: &Row| {
+        let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
+        texts.next().is_some_and(|text| kind(text) == Kind::Text) && texts.next().is_none()
+    };
     let mut parts: Vec<(Option<usize>, Range<usize>)> = Vec::new();
     let mut at = 0;
     while at < rows.len() {
-        let mut two = rows[at..].windows(2);
-        let gap = two.position(|two| two[1].number > two[0].number + 1);
-        let end = gap.map_or(rows.len(), |gap| at + gap + 1);
-        let names = names_at(&rows[at..end], at > 0).map(|names| at + names);
+        let mut end = end_of(at);
+        let mut names = names_at(&rows[at..end], at > 0);
+        if names.is_none() && end < rows.len() {
+            // The empty row can be right below the names.
+            let next = end_of(end);
+            let below = names_at(&rows[at..next], at > 0);
+            names = below.filter(|names| at + names + 1 == end);
+            end = names.map_or(end, |_| next);
+        }
+        let names = names.map(|names| at + names);
+        let rows_of = names.map_or(at, |names| names + 1)..end;
         match parts.last_mut() {
             // Without names of its own, it goes on with the table before.
             Some(last) if names.is_none() => last.1.end = end,
-            _ => parts.push((names, names.map_or(at, |names| names + 1)..end)),
+            // What stood before was no table, but the title of this one.
+            Some(last) if last.0.is_none() && rows[last.1.clone()].iter().all(is_title) => {
+                *last = (names, rows_of);
+            }
+            _ => parts.push((names, rows_of)),
         }
         at = end;
     }
@@ -285,6 +306,52 @@ const TOTALS: &[&str] = &[
     "총합계",
 ];
 
+/// What a row with an average is called.
+const AVERAGES: &[&str] = &[
+    "average",
+    "avg",
+    "mean",
+    "durchschnitt",
+    "mittelwert",
+    "moyenne",
+    "promedio",
+    "media",
+    "gemiddelde",
+    "genomsnitt",
+    "gennemsnit",
+    "gjennomsnitt",
+    "keskiarvo",
+    "średnia",
+    "průměr",
+    "среднее",
+    "середнє",
+    "ortalama",
+    "المتوسط",
+    "ค่าเฉลี่ย",
+    "rata-rata",
+    "trung bình",
+    "平均",
+    "平均值",
+    "평균",
+];
+
+/// What a row that isn't one of the table's own is, or is called.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sums {
+    Total,
+    Average,
+}
+
+/// What the words in a row say about it.
+#[derive(Debug, Clone, Copy)]
+struct Label {
+    sums: Sums,
+    /// Whether it is just the name for such a row.
+    is_all: bool,
+    /// The rows it needs above it, before its number can say that it is one.
+    least: usize,
+}
+
 impl Table {
     pub(super) fn row(&self, at: usize) -> &Row {
         &self.all[self.rows[at]]
@@ -328,7 +395,10 @@ impl Table {
         // A column that doesn't say how its numbers are written is taken to
         // be as the others of the table.
         let votes: Vec<Votes> = (0..width).map(|at| Votes::of(&rows, at)).collect();
-        let all = votes.iter().fold(Votes::default(), Votes::and);
+        // In a column of texts some can look like numbers.
+        let of_numbers = votes.iter().filter(|own| own.numbers * 2 > own.filled);
+        let all = of_numbers.fold(Votes::default(), Votes::and);
+        let order = votes.iter().fold(Votes::default(), Votes::and).order();
         for (at, votes) in votes.into_iter().enumerate() {
             let letter = letter(first_column + at as u32);
             let name = names.get(at).filter(|name| !name.is_empty());
@@ -338,15 +408,18 @@ impl Table {
                 decimals: votes
                     .decimals()
                     .or(all.decimals())
+                    .or(votes.exact())
+                    .or(all.exact())
                     .unwrap_or(Decimals::Point),
-                order: votes.order().or(all.order()).unwrap_or(Order::Day),
+                order: votes.order().or(order).unwrap_or(Order::Day),
                 units: Vec::new(),
+                is_dates: false,
                 values: Vec::new(),
                 notes: Vec::new(),
             };
             let is_sure = (
                 votes.decimals().or(all.decimals()).is_some(),
-                votes.order().or(all.order()).is_some(),
+                votes.order().or(order).is_some(),
             );
             column.read(&rows, at, is_sure);
             self.columns.push(column);
@@ -370,16 +443,25 @@ impl Table {
         if totals.is_empty() {
             return;
         }
-        let named = |is_right: bool| {
-            let rows = totals.iter().filter(|(_, right)| *right == is_right);
+        for (what, why) in [
+            ((Sums::Total, true), "a total of others"),
+            ((Sums::Average, true), "an average of others"),
+            (
+                (Sums::Total, false),
+                "called a total, but not the sum of the rows above",
+            ),
+            (
+                (Sums::Average, false),
+                "called an average, but not that of the rows above",
+            ),
+        ] {
+            let rows = totals.iter().filter(|(_, own)| *own == what);
             let numbers: Vec<u32> = rows.map(|(at, _)| self.row(*at).number).collect();
-            (!numbers.is_empty()).then(|| rows_named(&numbers))
-        };
-        let right = named(true).map(|rows| format!("{rows} left out: a total of others"));
-        let wrong = named(false).map(|rows| {
-            format!("{rows} left out: called a total, but not the sum of the rows above")
-        });
-        self.notes.extend(right.into_iter().chain(wrong));
+            if !numbers.is_empty() {
+                let rows = rows_named(&numbers);
+                self.notes.push(format!("{rows} left out: {why}"));
+            }
+        }
         let kept = |at: usize| totals.binary_search_by_key(&at, |(at, _)| *at).is_err();
         let mut places = 0..self.rows.len();
         self.rows.retain(|_| places.next().is_some_and(kept));
@@ -389,15 +471,16 @@ impl Table {
         }
     }
 
-    /// The places of the rows that sum up others, and whether they are right.
+    /// The places of the rows that sum up others, with what they are and
+    /// whether they are right.
     ///
-    /// Such a row has a name for it, or has fewer cells than all before it.
-    /// Its numbers are what the rows above add up to: all of them, or those
-    /// since another total.
-    fn totals(&self) -> Vec<(usize, bool)> {
-        let is_share = |unit: &usize, column: &Column| column.units[*unit] == "%";
-        let columns: Vec<&Column> = self.columns.iter().collect();
-        let names: Vec<String> = TOTALS.iter().map(|name| words::of(name)).collect();
+    /// Such a row has a name for it, or nothing but numbers and fewer cells
+    /// than all before it. Its numbers are what the rows above come to: all of
+    /// them, or those since another total.
+    fn totals(&self) -> Vec<(usize, (Sums, bool))> {
+        let names = Names::new();
+        let columns = &self.columns;
+        let is_share = |unit: usize, column: &Column| column.units[unit] == "%";
         let mut found = Vec::new();
         // The sum and the count of each column so far, and at each total.
         let mut so_far = vec![(0.0, 0usize); columns.len()];
@@ -405,38 +488,50 @@ impl Table {
         let mut fewest = usize::MAX;
         for at in 0..self.rows.len() {
             let row = self.row(at);
-            let own: Vec<Option<f64>> = columns
-                .iter()
-                .map(|column| match &column.values[at] {
-                    Value::Number(n, unit) if !is_share(unit, column) => Some(*n),
-                    _ => None,
-                })
-                .collect();
+            let numbers = columns.iter().enumerate().filter_map(|(i, column)| {
+                let Value::Number(n, unit) = column.values[at] else {
+                    return None;
+                };
+                Some((i, n, is_share(unit, column)))
+            });
+            let numbers: Vec<(usize, f64, bool)> = numbers.collect();
             let cells = filled(row);
-            let is_named = is_named_total(row, &names);
-            if (is_named || cells < fewest) && own.iter().any(Option::is_some) && at > 0 {
-                let adds_up = |mark: &Vec<(f64, usize)>| {
+            let label = self.label(at, &names).filter(|_| at > 0);
+            let is_bare = at > 0 && cells < fewest && cells == numbers.len();
+            if !numbers.is_empty() && (label.is_some() || is_bare) {
+                let sums = label.map_or(Sums::Total, |label| label.sums);
+                let least = label.map_or(2, |label| label.least);
+                // Beside amounts, shares needn't add up: `growth` doesn't.
+                let has_amounts = numbers.iter().any(|(.., is_share)| !is_share);
+                let is_right = |mark: &Vec<(f64, usize)>| {
                     let (mut right, mut wrong) = (0, 0);
-                    let least = if is_named { 1 } else { 2 };
-                    for (i, own) in own.iter().enumerate() {
-                        let Some(own) = own else { continue };
-                        let sum = so_far[i].0 - mark[i].0;
-                        let count = so_far[i].1 - mark[i].1;
-                        let shown = row.cells.get(i).map_or(0, |c| columns[i].places(c));
+                    for (i, own, is_share) in &numbers {
+                        if *is_share && has_amounts {
+                            continue;
+                        }
+                        let count = so_far[*i].1 - mark[*i].1;
+                        let sum = so_far[*i].0 - mark[*i].0;
+                        let n = match sums {
+                            Sums::Total => sum,
+                            Sums::Average => sum / count.max(1) as f64,
+                        };
+                        let shown = row.cells.get(*i).map_or(0, |cell| places(cell, *own));
                         let near = 0.6 * 10f64.powi(-(shown as i32));
-                        match count >= least && (sum - own).abs() <= near.max(own.abs() * 1e-9) {
+                        match count >= least && (n - own).abs() <= near.max(own.abs() * 1e-9) {
                             true => right += 1,
                             false => wrong += 1,
                         }
                     }
-                    right > 0 && (is_named || wrong == 0)
+                    right > 0 && (label.is_some() || wrong == 0)
                 };
-                let is_right = marks.iter().any(adds_up);
-                let next = self.rows.get(at + 1).map(|next| self.all[*next].number);
-                let is_last = next.is_none_or(|next| next > row.number + 1);
-                if is_right || (is_named && is_last && names.contains(&label(row))) {
-                    found.push((at, is_right));
-                    marks.push(so_far.clone());
+                let is_right = marks.iter().any(is_right);
+                let next = self.rows.get(at + 1);
+                let is_last = next.is_none_or(|next| self.all[*next].is_apart);
+                if is_right || (is_last && label.is_some_and(|label| label.is_all)) {
+                    found.push((at, (sums, is_right)));
+                    if sums == Sums::Total {
+                        marks.push(so_far.clone());
+                    }
                     // Totals of totals go back some, and to the beginning.
                     if marks.len() > MARKS {
                         marks.remove(1);
@@ -444,14 +539,71 @@ impl Table {
                     continue;
                 }
             }
-            for (so_far, own) in so_far.iter_mut().zip(&own) {
-                if let Some(own) = own {
-                    *so_far = (so_far.0 + own, so_far.1 + 1);
-                }
+            for (i, own, _) in numbers {
+                so_far[i] = (so_far[i].0 + own, so_far[i].1 + 1);
             }
             fewest = fewest.min(cells);
         }
+        // The total can be the first row as well, above what it sums up.
+        let is_on_top = self.len() > 2
+            && self.row(0).cells.iter().any(|cell| {
+                let name = names.find(cell, true);
+                name == Some((Sums::Total, true))
+            })
+            && columns.iter().zip(&so_far).any(|(column, (sum, count))| {
+                let Value::Number(own, _) = column.values[0] else {
+                    return false;
+                };
+                *count > 2 && (sum - own - own).abs() <= own.abs() * 1e-9
+            });
+        if is_on_top {
+            found.insert(0, (0, (Sums::Total, true)));
+        }
         found
+    }
+
+    /// What the words in the row at `at` say it sums up, if they do.
+    fn label(&self, at: usize, names: &Names) -> Option<Label> {
+        let texts_of = |at: usize| {
+            let cells = self.row(at).cells.iter().zip(&self.columns);
+            cells.filter(move |(_, column)| match &column.values[at] {
+                Value::Text => true,
+                // `2024 total`
+                Value::Number(_, unit) => !is_amount(&column.units[*unit]),
+                _ => false,
+            })
+        };
+        let mut texts = texts_of(at).map(|(cell, _)| cell);
+        let first = texts.next()?;
+        if let Some((sums, is_all)) = names.find(first, false) {
+            // `Media` is an average in Rome, and a trade elsewhere.
+            let is_media = sums == Sums::Average && fold(first) == "media";
+            return Some(Label {
+                sums,
+                is_all: is_all && !is_media,
+                least: match sums {
+                    Sums::Total => 1,
+                    Sums::Average => 2,
+                },
+            });
+        }
+        let place = texts
+            .clone()
+            .position(|cell| names.find(cell, true).is_some())?;
+        let (sums, _) = names.find(texts.nth(place)?, true)?;
+        // `North | Subtotal` below other rows of the north. Elsewhere it can
+        // be a way to pay.
+        let above = at.checked_sub(1)?;
+        let begin = texts_of(at).map(|(cell, _)| cell).take(place + 1);
+        let is_group = begin.eq(texts_of(above).map(|(cell, _)| cell).take(place + 1));
+        Some(Label {
+            sums,
+            is_all: is_group,
+            least: match (sums, is_group) {
+                (Sums::Total, true) => 1,
+                _ => 2,
+            },
+        })
     }
 
     /// The column called `name`, by its name or its letter.
@@ -471,23 +623,45 @@ impl Table {
     }
 }
 
-/// What the first cell with text in `row` says, for the word index.
-fn label(row: &Row) -> String {
-    let first = row
-        .cells
-        .iter()
-        .find(|cell| cell.contains(char::is_alphabetic));
-    first.map(|cell| words::of(cell)).unwrap_or_default()
+/// The names of [`TOTALS`] and [`AVERAGES`], as the word index has them.
+struct Names {
+    all: HashMap<String, Sums>,
+    /// Words the longest has.
+    longest: usize,
 }
 
-fn is_named_total(row: &Row, names: &[String]) -> bool {
-    let label = label(row);
-    names.iter().any(|name| {
-        let begins = label.strip_prefix(name.as_str());
-        let ends = label.strip_suffix(name.as_str());
-        begins.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-            || ends.is_some_and(|rest| rest.ends_with(' '))
-    })
+impl Names {
+    fn new() -> Self {
+        let totals = TOTALS.iter().map(|name| (words::of(name), Sums::Total));
+        let averages = AVERAGES.iter().map(|name| (words::of(name), Sums::Average));
+        let all: HashMap<String, Sums> = totals.chain(averages).collect();
+        let longest = all.keys().map(|name| name.split(' ').count()).max();
+        Self {
+            longest: longest.unwrap_or(0),
+            all,
+        }
+    }
+
+    /// Which of them `cell` is, or begins or ends with unless it has to be
+    /// `whole`; and whether it has nothing else.
+    fn find(&self, cell: &str, whole: bool) -> Option<(Sums, bool)> {
+        let text = words::of(cell);
+        if let Some(sums) = self.all.get(&text) {
+            return Some((*sums, true));
+        }
+        if whole {
+            return None;
+        }
+        let ends = text.match_indices(' ').take(self.longest);
+        let mut begins = ends.filter_map(|(at, _)| self.all.get(&text[..at]));
+        let begin = begins.next().copied();
+        let ends = || {
+            let begins = text.rmatch_indices(' ').take(self.longest);
+            let mut ends = begins.filter_map(|(at, _)| self.all.get(&text[at + 1..]));
+            ends.next().copied()
+        };
+        begin.or_else(ends).map(|sums| (sums, false))
+    }
 }
 
 /// How many cells of a column can be read in one way only, for each way.
@@ -495,21 +669,45 @@ fn is_named_total(row: &Row, names: &[String]) -> bool {
 struct Votes {
     point: usize,
     comma: usize,
+    /// The same of cells whose number the file has. These are shown as the
+    /// program does it, whatever a person has typed beside them.
+    exact_point: usize,
+    exact_comma: usize,
     day: usize,
     month: usize,
+    filled: usize,
+    numbers: usize,
 }
 
 impl Votes {
     fn of(rows: &[&Row], at: usize) -> Self {
         let mut votes = Self::default();
         for row in rows {
-            let Some(cell) = row.cells.get(at).filter(|cell| !is_exact(row, at, cell)) else {
+            let Some(cell) = row.cells.get(at).filter(|cell| !cell.is_empty()) else {
                 continue;
             };
-            match decimals_of(cell) {
-                Some(Decimals::Point) => votes.point += 1,
-                Some(Decimals::Comma) => votes.comma += 1,
-                None => match order_of(cell) {
+            votes.filled += 1;
+            let exact = exact(row, at);
+            if exact.is_none() && cell.bytes().all(|b| b.is_ascii_digit()) {
+                votes.numbers += 1;
+                continue;
+            }
+            let ways = [Decimals::Point, Decimals::Comma].map(|way| number(cell, way));
+            votes.numbers += usize::from(exact.is_some() || ways.iter().any(Option::is_some));
+            let only = match &ways {
+                [Some(_), None] => Some(Decimals::Point),
+                [None, Some(_)] => Some(Decimals::Comma),
+                [Some(a), Some(b)] if a.value != b.value => {
+                    exact.and_then(|n| Some(meant(cell, n)?.1))
+                }
+                _ => None,
+            };
+            match (only, exact) {
+                (Some(Decimals::Point), None) => votes.point += 1,
+                (Some(Decimals::Comma), None) => votes.comma += 1,
+                (Some(Decimals::Point), Some(_)) => votes.exact_point += 1,
+                (Some(Decimals::Comma), Some(_)) => votes.exact_comma += 1,
+                (None, _) => match order_of(cell).filter(|_| exact.is_none()) {
                     Some(Order::Day) => votes.day += 1,
                     Some(Order::Month) => votes.month += 1,
                     None => {}
@@ -523,27 +721,35 @@ impl Votes {
         Self {
             point: self.point + other.point,
             comma: self.comma + other.comma,
+            exact_point: self.exact_point + other.exact_point,
+            exact_comma: self.exact_comma + other.exact_comma,
             day: self.day + other.day,
             month: self.month + other.month,
+            filled: self.filled + other.filled,
+            numbers: self.numbers + other.numbers,
         }
     }
 
     fn decimals(&self) -> Option<Decimals> {
-        match self.point.cmp(&self.comma) {
-            std::cmp::Ordering::Less => Some(Decimals::Comma),
-            std::cmp::Ordering::Greater => Some(Decimals::Point),
-            // As many of each: the point, as programs write it.
-            std::cmp::Ordering::Equal => (self.point > 0).then_some(Decimals::Point),
-        }
+        // As many of each: the point, as programs write it.
+        more_of((self.point, Decimals::Point), (self.comma, Decimals::Comma))
+    }
+
+    fn exact(&self) -> Option<Decimals> {
+        let point = (self.exact_point, Decimals::Point);
+        more_of(point, (self.exact_comma, Decimals::Comma))
     }
 
     fn order(&self) -> Option<Order> {
-        match self.day.cmp(&self.month) {
-            std::cmp::Ordering::Less => Some(Order::Month),
-            std::cmp::Ordering::Greater => Some(Order::Day),
-            std::cmp::Ordering::Equal => (self.day > 0).then_some(Order::Day),
-        }
+        more_of((self.day, Order::Day), (self.month, Order::Month))
     }
+}
+
+/// What there is more of, the first between equals, or nothing if there is
+/// none of both.
+fn more_of<T>(first: (usize, T), second: (usize, T)) -> Option<T> {
+    let (count, what) = if second.0 > first.0 { second } else { first };
+    (count > 0).then_some(what)
 }
 
 /// The number the file has for a cell, whatever it shows.
@@ -557,14 +763,32 @@ fn is_exact(row: &Row, at: usize, cell: &str) -> bool {
     cell.bytes().all(|b| b.is_ascii_digit()) || exact(row, at).is_some()
 }
 
+/// What `cell` shows, and how, where the file has `n` for it: `12 %` for 0.12.
+fn meant(cell: &str, n: f64) -> Option<(Number, Decimals)> {
+    let found = shown(cell, n)?;
+    match found.0.unit == "%" {
+        true => shown(cell, n * 100.0),
+        false => Some(found),
+    }
+}
+
+/// How many decimals `cell` shows, where its number is `n`.
+fn places(cell: &str, n: f64) -> usize {
+    let sign = shown(cell, n).map(|(_, decimals)| decimals.sign());
+    let after = sign.and_then(|sign| cell.rsplit_once(sign));
+    let after = after.map_or("", |(_, after)| after);
+    after.bytes().take_while(u8::is_ascii_digit).count()
+}
+
 impl Column {
     /// Read the cells at `at` of `rows`. Where `is_sure` says that nothing
     /// told how numbers and dates are written, and that matters, it is noted.
     fn read(&mut self, rows: &[&Row], at: usize, is_sure: (bool, bool)) {
         let none = String::new();
+        let mut units = HashMap::new();
         for row in rows {
             let cell = row.cells.get(at).unwrap_or(&none);
-            let value = self.value(row, at, cell);
+            let value = self.value(row, at, cell, &mut units);
             self.values.push(value);
         }
         // `5 kg` and `7 kg` are numbers; `12 May` and `3 June` are not.
@@ -577,6 +801,7 @@ impl Column {
                 }
             }
         }
+        self.settle_dates(rows, at);
         let cells = rows.iter().filter_map(|row| {
             let cell = row.cells.get(at)?;
             (!is_exact(row, at, cell)).then_some(cell)
@@ -605,7 +830,40 @@ impl Column {
         }
     }
 
-    fn value(&mut self, row: &Row, at: usize, cell: &str) -> Value {
+    /// Tell the dates from what only looks like one, or doesn't.
+    fn settle_dates(&mut self, rows: &[&Row], at: usize) {
+        let count = |is_it: fn(&Value) -> bool| self.values.iter().filter(|v| is_it(v)).count();
+        let filled = count(|value| *value != Value::Empty);
+        let dates = count(|value| matches!(value, Value::Date(_)));
+        let numbers = count(|value| matches!(value, Value::Number(..)));
+        self.is_dates = dates > numbers;
+        for (value, row) in self.values.iter_mut().zip(rows) {
+            match value {
+                // `Mart 2025` between other shops is one of them.
+                Value::Date(date) if date.len() == 7 && dates * 2 <= filled => {
+                    if row.cells[at].contains(char::is_alphabetic) {
+                        *value = Value::Text;
+                    }
+                }
+                // `2025` between days is a year.
+                Value::Number(n, _) if self.is_dates => {
+                    let cell = &row.cells[at];
+                    if cell.len() == 4 && (1000.0..3000.0).contains(n) {
+                        *value = Value::Date(cell.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn value(
+        &mut self,
+        row: &Row,
+        at: usize,
+        cell: &str,
+        units: &mut HashMap<String, usize>,
+    ) -> Value {
         if cell.is_empty() {
             return Value::Empty;
         }
@@ -616,42 +874,32 @@ impl Column {
             .then(|| cell.parse().ok())
             .flatten()
         {
-            return Value::Number(n, self.unit(""));
+            return Value::Number(n, self.unit("", units));
         }
         if let Some(date) = date(cell, self.order) {
             return Value::Date(date);
         }
-        let shown = number(cell, self.decimals);
-        match (exact, shown) {
-            (Some(n), shown) => {
-                // How Excel shows a number doesn't depend on the column.
-                let shown = shown.or_else(|| number(cell, Decimals::Point));
-                let unit = shown.map(|shown| shown.unit).unwrap_or_default();
-                let n = if unit == "%" { n * 100.0 } else { n };
-                Value::Number(n, self.unit(&unit))
-            }
-            (None, Some(shown)) => Value::Number(shown.value, self.unit(&shown.unit)),
+        let shown = match exact {
+            Some(n) => meant(cell, n).map(|(shown, _)| shown),
+            None => number(cell, self.decimals),
+        };
+        let unit = shown.as_ref().map_or("", |shown| &shown.unit);
+        match (exact, &shown) {
+            (Some(n), _) if unit == "%" => Value::Number(n * 100.0, self.unit(unit, units)),
+            (Some(n), _) => Value::Number(n, self.unit(unit, units)),
+            (None, Some(shown)) => Value::Number(shown.value, self.unit(unit, units)),
             (None, None) => Value::Text,
         }
     }
 
     /// The place of `unit`, which is added if it is new.
-    fn unit(&mut self, unit: &str) -> usize {
-        let place = self.units.iter().position(|own| own == unit);
-        place.unwrap_or_else(|| {
-            self.units.push(unit.to_owned());
-            self.units.len() - 1
-        })
-    }
-
-    /// How many decimals `cell` shows.
-    fn places(&self, cell: &str) -> usize {
-        let sign = match self.decimals {
-            Decimals::Point => '.',
-            Decimals::Comma => ',',
-        };
-        let after = cell.rsplit_once(sign).map_or("", |(_, after)| after);
-        after.bytes().take_while(u8::is_ascii_digit).count()
+    fn unit(&mut self, unit: &str, places: &mut HashMap<String, usize>) -> usize {
+        if let Some(place) = places.get(unit) {
+            return *place;
+        }
+        self.units.push(unit.to_owned());
+        places.insert(unit.to_owned(), self.units.len() - 1);
+        self.units.len() - 1
     }
 }
 
@@ -686,6 +934,7 @@ mod tests {
     fn row(number: u32, cells: &[&str], exact: &[(u32, f64)]) -> Row {
         Row {
             number,
+            is_apart: false,
             cells: cells.iter().map(|cell| cell.to_string()).collect(),
             exact: exact.to_vec(),
         }
@@ -721,6 +970,39 @@ mod tests {
             (table.header, table.columns[0].letter.as_str()),
             (Some(1), "B")
         );
+    }
+
+    #[test]
+    fn a_sheet_shows_its_numbers_as_its_country_does() {
+        let table = table(vec![
+            row(1, &["Ort", "Umsatz", "Anteil", "Preis"], &[]),
+            row(
+                2,
+                &["Kiel", "1.234,57", "12,5 %", "1.234,50 €"],
+                &[(1, 1234.567), (2, 0.125), (3, 1234.5)],
+            ),
+            row(
+                3,
+                &["Bonn", "2.000", "1.200 %", "500,50 $"],
+                &[(1, 2000.0), (2, 12.0), (3, 500.5)],
+            ),
+            // Typed as a text, beside numbers the file knows.
+            row(4, &["Jena", "3,5", "7,5 %", "10.5"], &[(3, 10.5)]),
+        ]);
+        let read = |at: usize| {
+            let column = &table.columns[at];
+            let value = |value: &Value| match value {
+                Value::Number(n, unit) => (*n, column.units[*unit].clone()),
+                other => panic!("{other:?}"),
+            };
+            column.values.iter().map(value).collect::<Vec<_>>()
+        };
+        let of = |unit: &str, numbers: [f64; 3]| numbers.map(|n| (n, unit.to_string())).to_vec();
+        assert_eq!(read(1), of("", [1234.567, 2000.0, 3.5]));
+        assert_eq!(read(2), of("%", [12.5, 1200.0, 7.5]));
+        let prices = [(1234.5, "€"), (500.5, "$"), (10.5, "")];
+        assert_eq!(read(3), prices.map(|(n, unit)| (n, unit.to_string())));
+        assert_eq!(table.columns[1].decimals, Decimals::Comma);
     }
 
     #[test]

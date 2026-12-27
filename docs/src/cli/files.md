@@ -142,12 +142,17 @@ a PDF only says where letters stand on a page.
   their letter.
 - Dates in conditions are written `2025-05-31`, `2025-05` or `2025`, whatever
   the table has: `Date = 2025-05` is all of May.
+- Numbers in conditions can be written as in the table or as `1234.5`, and a
+  share as it is shown: `Share >= 20` for 20 %. With a unit, as in
+  `Price >= €4`, only amounts in it count.
+- Conditions can be joined with `AND`. A value with that word and a sign in it
+  goes in quotes: `Name = "salt and pepper = 5"`.
 - Numbers are read as the table writes them: `1.234,50 €`, `1,234.50`, `(35)`
   and `12 %`. If nothing tells whether `1,234` has decimals, a note says how it
   was read. Excel's own numbers are used in full, not as they are rounded on
   the screen.
-- A row that sums up others is left out, and named in `notes`. So are rows with
-  a single text, such as a remark.
+- A row with the total or the average of others is left out, and named in
+  `notes`. So are rows with a single text, such as a remark.
 - Cells that are empty or no number are not counted, and `notes` says which.
 - Amounts in different currencies are not added up. Take one of them with
   `--where "Price contains €"`.

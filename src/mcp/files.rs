@@ -43,7 +43,7 @@ fn table_definition() -> ToolDefinition {
                 "file": {"type": "string", "description": "A part of the path; several files are taken together"},
                 "sheet": {"type": "string", "description": "Only this sheet, or `table 2` or `slide 5`"},
                 "header": {"type": "integer", "description": "The row with the column names, if the wrong one was taken"},
-                "where": columns("Conditions that must all hold: `City = Lyon`, `Unit price >= 12.5`, `Date = 2025-03`, `Name contains ltd`"),
+                "where": columns("Conditions that must all hold: `City = Lyon`, `Unit price >= 12.5`, `Date = 2025-03`, `Name contains ltd`; 20 % is written `20`"),
                 "sum": columns("Columns to add up"),
                 "average": columns("Columns to average"),
                 "min": columns("Smallest number or first date"),

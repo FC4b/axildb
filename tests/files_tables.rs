@@ -267,10 +267,57 @@ fn small_errors_do_not_add_up() {
     let found = run(&[files.write("b.csv", "Fee\n0.1\n0.2\n")], "sum=Fee");
     assert_eq!(values(&found), json!([[2, 0.3]]));
     let found = run(
-        &[files.write("c.csv", "N\n9007199254740993\n1\n1e300\n-1e300\n")],
-        "sum=N",
+        &[files.write("c.csv", "N\n1e16\n1\n-1e16\n")],
+        "sum=N; average=N",
     );
-    assert_eq!(found.results[0].rows, 4);
+    assert_eq!(values(&found), json!([[3, 1, 0.333333333333333]]));
+}
+
+#[test]
+fn a_line_end_in_a_cell_parts_no_table() {
+    let files = Files::new();
+    let broken = "\"City\nName\",Units,Note\nLyon,10,\"a\n\nb\"\nOsaka,n/a,pending\nKiel,5,\n";
+    let broken = [files.write("broken.csv", broken)];
+    let found = run(&broken, "sum=Units");
+    assert_eq!(values(&found), json!([[3, 15]]));
+    assert_eq!(found.from[0].rows, "3, 6-7");
+    // A firm called Total, with a remark of two lines.
+    let firms = "Firm,Litres,Note\nShell,10,x\nTotal,70,\"a\nb\"\nAral,20,x\n";
+    let found = run(&[files.write("firms.csv", firms)], "sum=Litres");
+    assert_eq!(values(&found), json!([[3, 100]]));
+}
+
+#[test]
+fn an_empty_row_can_be_anywhere() {
+    let files = Files::new();
+    for (name, text, units) in [
+        (
+            "below.csv",
+            "City,Units\n\nKiel,3\nLund,4\n",
+            json!([[2, 7]]),
+        ),
+        (
+            "title.csv",
+            "Boats of 2025,\n,\nCity,Units\n,\nKiel,3\n\nLund,4\n",
+            json!([[2, 7]]),
+        ),
+        // Two tables, both with the names of their columns.
+        (
+            "two.csv",
+            "City,Units\nKiel,3\n\nCity,Units\n\nLund,4\n",
+            json!([[2, 7]]),
+        ),
+        // A total after an empty row, and what is no total.
+        (
+            "total.csv",
+            "City,Units\nKiel,3\nLund,4\n\nTotal,7\n",
+            json!([[2, 7]]),
+        ),
+    ] {
+        let found = run(&[files.write(name, text)], "sum=Units");
+        assert_eq!(values(&found), units, "{name}: {found:?}");
+        assert!(!has(&found.notes, "no number"), "{name}: {found:?}");
+    }
 }
 
 #[test]
@@ -294,6 +341,144 @@ fn different_units_are_not_added() {
     let sizes = "What,Size\nRope,5 m\nNet,7 kg\n";
     let found = run(&[files.write("sizes.csv", sizes)], "sum=Size");
     assert_eq!(values(&found), json!([[2, null]]));
+
+    // Nor are they in one group, or as large as each other.
+    let same = "What,Price,Units\nRope,$5,10\nNet,€5,20\n";
+    let same = [files.write("same.csv", same)];
+    let found = run(&same, "sum=Units; by=Price");
+    assert_eq!(values(&found), json!([["5 €", 1, 20], ["5 $", 1, 10]]));
+    let found = run(&same, "sum=Units; where=Price = €5");
+    assert_eq!(values(&found), json!([[1, 20]]));
+    let found = run(&same, "sum=Units; where=Price >= €4");
+    assert_eq!(values(&found), json!([[1, 20]]));
+    assert!(has(&found.notes, "can't be compared"), "{found:?}");
+    let found = run(&same, "sum=Units; where=Price >= 4");
+    assert_eq!(values(&found), json!([[2, 30]]));
+}
+
+#[test]
+fn a_condition_is_read_as_its_column_is() {
+    let files = Files::new();
+    let german = "Ort;Umsatz\nKiel;1.234,50 €\nBonn;2.000\nJena;999,5\n";
+    let german = [files.write("umsatz.csv", german)];
+    for (condition, rows) in [
+        ("Umsatz = 2.000", "3"),
+        ("Umsatz >= 1.500", "3"),
+        ("Umsatz >= 1234.5", "2-3"),
+        ("Umsatz < 1.234,5", "4"),
+    ] {
+        let found = run(&german, &format!("where={condition}"));
+        assert_eq!(found.from[0].rows, rows, "{condition}");
+        // Read in the other way it would be another number.
+        let is_open = condition.ends_with("00");
+        assert_eq!(has(&found.notes, "was read as"), is_open, "{condition}");
+    }
+}
+
+#[test]
+fn a_missing_column_is_never_a_part_of_a_value() {
+    let files = Files::new();
+    let sales = files.write("sales.csv", "City,Units,Year\nLyon,1,2025\nKiel,2,2025\n");
+    let old = files.write("old.csv", "City,Units\nLyon,10\nKiel,20\n");
+    let asked = "sum=Units; where=City != Lyon AND Year = 2025";
+    let found = run(&[sales.clone(), old], asked);
+    assert_eq!(values(&found), json!([[1, 2]]));
+    assert!(has(&found.notes, "old.csv was not used"), "{found:?}");
+    let sales = [sales];
+    let why = fails(&sales, "where=City != Lyon AND Unitz > 5");
+    assert!(why.contains("\"Unitz\""), "{why}");
+
+    // In quotes it is one, whatever it says.
+    let names = "Rock and Roll,Units\nsalt and Units > 5,1\nsalt,2\n";
+    let names = [files.write("names.csv", names)];
+    for (condition, rows) in [
+        ("Rock and Roll = \"salt and Units > 5\"", "2"),
+        ("Rock and Roll contains 'and Units > 5' AND Units < 2", "2"),
+        ("Rock and Roll = salt AND Units > 1", "3"),
+        ("Units > 1 and Rock and Roll = salt", "3"),
+    ] {
+        let found = run(&names, &format!("where={condition}"));
+        assert_eq!(found.from[0].rows, rows, "{condition}");
+    }
+}
+
+#[test]
+fn dates_and_what_only_looks_like_one() {
+    let files = Files::new();
+    let lines = "Line,Amount\nMarket 2025,100\nMargin 2025,200\nMart 2025,1\n";
+    let found = run(&[files.write("lines.csv", lines)], "sum=Amount; by=Line");
+    assert_eq!(found.results.len(), 3, "{found:?}");
+    assert_eq!(found.results[0].by["Line"], json!("Margin 2025"));
+
+    // A year between days is one, and what is no date is said.
+    let days = "Day,Paid\n2025-01-14,1\n2024,2\nTBD,4\n2025-03-01,8\n,16\n";
+    let days = [files.write("days.csv", days)];
+    let found = run(&days, "min=Day; max=Day");
+    assert_eq!(values(&found), json!([[5, "2024", "2025-03-01"]]));
+    assert!(has(&found.notes, "no date: row 4 (\"TBD\")"), "{found:?}");
+    let found = run(&days, "sum=Paid; by=Day:month");
+    assert_eq!(found.results[0].by["Day:month"], Value::Null);
+    assert_eq!((found.results[0].rows, found.rows), (2, 5));
+    assert!(has(&found.notes, "no date, and counted together"));
+    // A date among numbers isn't passed over in silence.
+    let mixed = [files.write("mixed.csv", "N\n10\n20\n2025-01-01\n")];
+    let found = run(&mixed, "min=N; max=N");
+    assert_eq!(values(&found), json!([[3, 10, 20]]));
+    assert!(has(&found.notes, "no number: row 4"), "{found:?}");
+
+    // March as a whole is neither before nor after its 15th.
+    let months = "Month,Units\nFeb 2025,1\nMar 2025,2\nApr 2025,4\n";
+    let months = [files.write("months.csv", months)];
+    for (condition, rows) in [
+        ("Month >= 2025-03-15", "4"),
+        ("Month != 2025-03-15", "2-4"),
+        ("Month = 2025-03", "3"),
+        ("Month <= 2025", "2-4"),
+    ] {
+        let found = run(&months, &format!("where={condition}"));
+        assert_eq!(found.from[0].rows, rows, "{condition}");
+    }
+    let found = run(&months, "where=Month >= 2025-03-15");
+    assert!(has(&found.notes, "can't be compared"), "{found:?}");
+}
+
+#[test]
+fn a_table_without_a_match_says_how_it_was_read() {
+    let files = Files::new();
+    let first = files.write("first.csv", "Day,Paid\n4/15/2025,100\n");
+    let second = files.write("second.csv", "Day,Paid\n4/3/2025,200\n");
+    let found = run(&[first, second.clone()], "sum=Paid; where=Day = 2025-04");
+    assert_eq!(values(&found), json!([[1, 100]]));
+    assert!(
+        has(&found.notes, "second.csv: Day: nothing tells"),
+        "{found:?}"
+    );
+    let two = files.write("two.csv", "City,Units\nKiel,1\nLund,2\n");
+    let found = run(&[two], "where=City = Kiel; where=Units = 2");
+    assert!(has(&found.notes, "none has all"), "{found:?}");
+}
+
+#[test]
+fn addresses_and_versions_are_no_numbers() {
+    let files = Files::new();
+    let hosts = "IP,Amount\n10.20.30.40,\"1,234\"\n192.168.100.101,\"2,500\"\n10.0.0.1,\"3,000\"\n";
+    let found = run(&[files.write("hosts.csv", hosts)], "sum=Amount");
+    assert_eq!(values(&found), json!([[3, 6734]]));
+    // A column of a hundred thousand streets takes no longer than others.
+    let streets: String = (0..100_000)
+        .map(|n| {
+            let letter = |n: usize| char::from(b'a' + (n % 26) as u8);
+            let name = [n, n / 26, n / 676, n / 17_576].map(letter);
+            format!("{n} {},1\n", name.iter().collect::<String>())
+        })
+        .collect();
+    let streets = files.write("streets.csv", &format!("Street,Units\n{streets}"));
+    let begun = std::time::Instant::now();
+    assert_eq!(
+        values(&run(&[streets], "sum=Units")),
+        json!([[100_000, 100_000]])
+    );
+    assert!(begun.elapsed().as_secs() < 60, "{:?}", begun.elapsed());
 }
 
 #[test]
@@ -338,7 +523,32 @@ fn totals_are_not_counted_twice() {
     assert_eq!(values(&found), json!([[2, 3]]));
     assert!(has(&found.notes, "not the sum"), "{found:?}");
 
-    // What only looks like one stays: numbers in a row, and a firm of that name.
+    // The name can stand beside that of the group, or the total above all.
+    for table in [
+        "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nNorth,Subtotal,30\n\
+         South,Nice,48\nSouth,Subtotal,48\n",
+        "Region,City,Units\nTotal,,78\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\n",
+        "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\nAverage,,26\n\
+         Total,,78\n",
+    ] {
+        let found = run(&[files.write("y.csv", table)], "sum=Units; by=Region");
+        let right = json!([["South", 1, 48], ["North", 2, 30]]);
+        assert_eq!(values(&found), right, "{table}: {found:?}");
+    }
+    // Shares add up as well, if there is nothing else.
+    let shares = "Category,Share\nRent,40%\nFood,60%\nTotal,100%\n";
+    let found = run(&[files.write("shares.csv", shares)], "sum=Share; max=Share");
+    assert_eq!(values(&found), json!([[2, 100, 60]]));
+
+    // What only looks like one stays: a row without a remark, a way to pay,
+    // numbers in a row, and a firm of that name.
+    let paid = "Day,City,Paid,Note\n2025-01-01,Lyon,10,late\n2025-01-02,Osaka,20,late\n\
+                2025-01-03,Kiel,30,\n";
+    let found = run(&[files.write("paid.csv", paid)], "sum=Paid");
+    assert_eq!(values(&found), json!([[3, 60]]));
+    let ways = "City,Paid,Kind\nLyon,5,total\nKiel,5,total\nLund,4,partial\nNice,7,total\n";
+    let found = run(&[files.write("ways.csv", ways)], "sum=Paid");
+    assert_eq!(values(&found), json!([[4, 21]]));
     let rows = "No,Units\n1,1\n2,2\n3,3\n6,6\n";
     let found = run(&[files.write("rows.csv", rows)], "sum=Units");
     assert_eq!(values(&found), json!([[4, 12]]));
@@ -370,14 +580,17 @@ fn a_header_is_found_where_it_is() {
     let table = one(&bare);
     assert_eq!(table.header, None);
     assert_eq!(table.columns[2].name, "C");
-    assert_eq!(values(&run(&[bare.clone()], "sum=C")), json!([[2, 4]]));
+    assert_eq!(
+        values(&run(std::slice::from_ref(&bare), "sum=C")),
+        json!([[2, 4]])
+    );
     // A person can say better.
     let found = run(&[bare], "sum=3; header=1");
     assert_eq!(values(&found), json!([[1, 4]]));
 
     // The same name twice.
     let twice = files.write("twice.csv", "City,Units,Units\nKiel,1,2\nLund,3,4\n");
-    assert!(fails(&[twice.clone()], "sum=Units").contains("Units (B), Units (C)"));
+    assert!(fails(std::slice::from_ref(&twice), "sum=Units").contains("Units (B), Units (C)"));
     assert_eq!(values(&run(&[twice], "sum=Units (C)")), json!([[2, 6]]));
 }
 
@@ -386,7 +599,7 @@ fn rows_that_are_none_are_left_out() {
     let files = Files::new();
     let long = "City,Boats,Fee\nKiel,3,1\nCity,Boats,Fee\nLund,4,2\nPrices without tax,,\n";
     let long = files.write("long.csv", long);
-    let found = run(&[long.clone()], "sum=Boats");
+    let found = run(std::slice::from_ref(&long), "sum=Boats");
     assert_eq!(values(&found), json!([[2, 7]]));
     assert!(has(&found.notes, "row 5 left out"), "{found:?}");
     let table = one(&long);

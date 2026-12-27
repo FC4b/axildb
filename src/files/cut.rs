@@ -329,6 +329,7 @@ mod tests {
     fn rows(rows: &[(u32, &[&str])]) -> Content {
         let row = |(number, cells): &(u32, &[&str])| Row {
             number: *number,
+            is_apart: false,
             cells: cells.iter().map(|c| c.to_string()).collect(),
             exact: Vec::new(),
         };

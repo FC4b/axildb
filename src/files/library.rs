@@ -555,6 +555,7 @@ impl Library {
             shelf.insert(id, doc);
         }
         if is_last {
+            let moved: HashSet<&String> = report.moved.iter().collect();
             // For each document, how many of its files are where one is gone.
             let mut moves: HashMap<usize, usize> = HashMap::new();
             // Some can be back since the run began.
@@ -565,9 +566,7 @@ impl Library {
                 };
                 let left = moves.entry(at).or_insert_with(|| {
                     let files = shelf.docs[at].1.files.iter();
-                    files
-                        .filter(|file| report.moved.contains(&file.path))
-                        .count()
+                    files.filter(|file| moved.contains(&file.path)).count()
                 });
                 match left.checked_sub(1) {
                     Some(less) => *left = less,
@@ -715,8 +714,11 @@ impl Stored {
 impl Copy {
     /// Whether the file is as it was when it was looked at.
     fn is_as_it_was(&self) -> bool {
-        let now = std::fs::metadata(&self.path).map(|meta| Found::of(&meta));
-        now.is_ok_and(|now| now.bytes == self.bytes && now.modified == self.modified)
+        // A link in its place would lead elsewhere.
+        std::fs::symlink_metadata(&self.path).is_ok_and(|meta| {
+            let now = Found::of(&meta);
+            meta.is_file() && now.bytes == self.bytes && now.modified == self.modified
+        })
     }
 }
 
@@ -759,7 +761,10 @@ impl Shelf {
         for file in &doc.files {
             self.by_path.insert(file.path.clone(), at);
         }
-        self.by_hash.entry(doc.hash.clone()).or_default().push(at);
+        // One without a file is left from a run that was stopped, and goes.
+        if !doc.files.is_empty() {
+            self.by_hash.entry(doc.hash.clone()).or_default().push(at);
+        }
         self.docs.push((id, doc));
         self.changed.insert(at);
     }
@@ -814,7 +819,7 @@ impl Shelf {
                 ..doc.clone()
             };
             doc.files.clear();
-            let old = std::mem::replace(id, RecordId::new());
+            let old = std::mem::take(id);
             let mut words = Vec::new();
             for passage in &doc.passages {
                 let Some(record) = db.get(passage)? else {
@@ -1031,12 +1036,16 @@ fn is_gone(path: &str, sources: &[String]) -> bool {
         true => Path::new(source).parent(),
         false => Some(Path::new(source)),
     };
-    // Below the source no link is followed: what became one is gone as well.
+    // Below the source no link is followed: what became one is gone as well. So
+    // is a file that became a folder, and what was in a folder that became a
+    // file.
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     let within = Path::new(path).ancestors();
     let mut within = within.take_while(|part| *part != Path::new(source));
     let is_gone = |part: &Path| match std::fs::symlink_metadata(part) {
-        Ok(meta) => meta.is_symlink(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) if part == Path::new(path) => !meta.is_file(),
+        Ok(meta) => !meta.is_dir(),
+        Err(e) => matches!(e.kind(), NotFound | NotADirectory),
     };
     let is_gone = match source == path {
         true => is_gone(Path::new(path)),

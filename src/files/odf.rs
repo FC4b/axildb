@@ -244,6 +244,7 @@ impl Page {
             }
             "table-cell" | "covered-table-cell" => {
                 if let Some(sheet) = self.tables.last_mut() {
+                    sheet.commented = None;
                     sheet.cell_times = times(tag, "table:number-columns-repeated");
                     sheet.text.clear();
                     let number = attribute(tag, "office:value");
@@ -308,7 +309,7 @@ impl Page {
                     Some(outer) => {
                         // It is paid for with that cell.
                         out.left += sheet.paid;
-                        for (_, cells) in sheet.rows {
+                        for (.., cells) in sheet.rows {
                             let cells = cells.into_iter().map(|(_, cell)| cell.text);
                             let cells: Vec<String> = cells.collect();
                             outer.text.push_str(&cells.join(" | "));
@@ -356,7 +357,7 @@ impl Page {
             self.paragraph(&text, false, out);
         }
         while !self.tables.is_empty() {
-            ["table-cell", "table-row", "table"]
+            ["annotation", "table-cell", "table-row", "table"]
                 .iter()
                 .for_each(|tag| self.end(tag, out));
         }
@@ -628,6 +629,16 @@ mod tests {
             ["1.234,57", "2026-05-04 10:30:00", "7", "b", "2026-05-05"]
         );
         assert_eq!(table.rows[0].exact, [(0, 1234.567)]);
+    }
+
+    #[test]
+    fn a_comment_cut_off_by_damage_is_not_the_cell() {
+        let found = read(
+            "<office:spreadsheet><table:table><table:table-row><table:table-cell>\
+             <text:p>100</text:p><office:annotation><text:p>Check",
+            &Limits::default(),
+        );
+        assert_eq!(rows(&found), [(1, "100".into())]);
     }
 
     #[test]

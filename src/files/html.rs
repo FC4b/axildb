@@ -3,7 +3,7 @@
 //! Tolerant like a browser: a tag that never closes, or closes twice, costs
 //! nothing but itself.
 
-use super::{tidy, Collector, Grid, ReadError, Rows, CELL, COLUMNS};
+use super::{tidy, Cells, Collector, Grid, ReadError, Rows, CELL, COLUMNS};
 
 /// Tags that begin a new line.
 const BREAKS: &str =
@@ -237,7 +237,7 @@ struct Page {
     /// The level of the heading being read.
     heading: Option<u8>,
     /// Rows of the innermost table being read, those with text in them.
-    table: Option<Rows>,
+    table: Option<Vec<(u32, Cells)>>,
     /// Bytes `table` will take.
     size: usize,
     grid: Grid,
@@ -290,7 +290,7 @@ impl Page {
                 self.end_cell(out);
                 self.flatten_table(out);
                 self.end_text(out);
-                self.table = Some(Rows::new());
+                self.table = Some(Vec::new());
                 self.grid = Grid::default();
             }
             ("table", true) => {

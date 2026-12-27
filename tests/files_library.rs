@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use axildb::files::{Answers, Library, Question, Report};
+use axildb::files::{Answers, Failure, Library, Question, Report};
 use axildb::fts::FtsEngine;
 use axildb::plugin::{TextEmbedder, VectorIndex};
 use axildb::vector::VectorEngine;
@@ -517,8 +517,26 @@ fn a_file_deleted_while_it_was_read_does_not_come_back() {
     let report = report.unwrap();
     assert_eq!(held(&room), [("b.txt".into(), 1)]);
     assert_eq!(room.having("spring").len(), 0);
-    assert!(report.failed[0].why.contains("changed"), "{report:?}");
+    let is_told =
+        |failed: &Failure| failed.path.ends_with("b.txt") && failed.why.contains("changed");
+    assert!(report.failed.iter().any(is_told), "{report:?}");
     assert_eq!(names(&room.sync().changed), ["b.txt"]);
+}
+
+#[test]
+fn a_file_that_became_a_folder_is_gone() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven.");
+    room.write("sub/b.txt", "Boats are painted in spring.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    fs::remove_file(room.path("a.txt")).unwrap();
+    room.write("a.txt/c.txt", "The kitchen closes at nine.");
+    fs::remove_dir_all(room.path("sub")).unwrap();
+    room.write("sub", "no longer a folder");
+    let report = room.sync();
+    assert_eq!(names(&report.gone), ["a.txt", "b.txt"]);
+    assert_eq!(room.having("quay").len() + room.having("spring").len(), 0);
 }
 
 #[cfg(unix)]
