@@ -100,8 +100,9 @@ fn tokens(source: &str) -> Vec<String> {
         } else if is_word(at(i)) {
             let word: String = c[i..].iter().take_while(|c| is_word(**c)).collect();
             i += word.chars().count();
-            // The `b` of `b"…"` and `br"…"` is no word of its own.
-            if at(i) == '"' && word == "br" {
+            // `br#"…"#` is the raw string its `r` begins.
+            let hashes = c[i..].iter().take_while(|c| **c == '#').count();
+            if matches!(word.as_str(), "br" | "cr") && at(i + hashes) == '"' {
                 i -= 1;
             } else {
                 found.push(word);
@@ -127,35 +128,41 @@ fn uses(source: &str, depth: usize) -> Vec<String> {
     let t = tokens(source);
     let is = |i: usize, what: &str| t.get(i).is_some_and(|t| t == what);
     let mut found = Vec::new();
-    // Braces open now, and how many were where each `mod name {` began.
-    let (mut braces, mut inline) = (0, Vec::new());
+    // Braces open now, and how many were where each `mod name {` and the
+    // outermost `path::{` began.
+    let (mut braces, mut inline, mut list) = (0, Vec::new(), None);
     for i in 0..t.len() {
         match t[i].as_str() {
             "{" => {
                 if i >= 2 && is(i - 2, "mod") {
                     inline.push(braces);
                 }
+                if i >= 1 && is(i - 1, "::") {
+                    list = list.or(Some(braces));
+                }
                 braces += 1;
             }
             "}" => {
                 braces -= 1;
                 inline.pop_if(|began| *began == braces);
+                list = list.filter(|began| *began != braces);
             }
             _ => {}
         }
-        if i > 0 && is(i - 1, "::") {
+        // Only where a path begins, not further along it.
+        if list.is_some() || (i > 0 && is(i - 1, "::")) {
             continue;
         }
         // Where the path goes on after what leads to the root, if it does.
         let mut next = i;
         let mut below = depth + inline.len();
-        if is(i, "crate") {
+        if is(i, "crate") && is(i + 1, "::") {
             (next, below) = (i + 2, 0);
         } else {
             if is(next, "self") && is(next + 1, "::") {
                 next += 2;
             }
-            while below > 0 && is(next, "super") {
+            while below > 0 && is(next, "super") && is(next + 1, "::") {
                 (next, below) = (next + 2, below - 1);
             }
         }
@@ -193,6 +200,8 @@ fn it_sees_every_way_to_name_a_module() {
         /* crate::fts /* nested */ crate::fts */
         const S: [&str; 3] = ["https://x", "crate::fts \" crate::fts", r#"" crate::fts"#];
         const C: [char; 3] = ['"', '\'', '{'];
+        const R: &[u8] = br#"C:\"#;
+        struct W(pub(crate) sync::Mutex<()>, pub(super) sync::Arc<()>);
         pub(crate) fn f<'a>() { crate :: ql::run(b"crate::fts") }
         use super::{hnsw, judge::{a, b}};
     "##;
@@ -200,8 +209,9 @@ fn it_sees_every_way_to_name_a_module() {
     let source = "use super::super::mcp; use super::cache; use super::super::{sync, docs::x};
         mod tests { use super::super::graph; use super::super::super::{fts}; } use super::super::ql;";
     assert_eq!(uses(source, 2), ["mcp", "sync", "docs", "fts", "ql"]);
-    let source = "pub mod fts; use mcp::Server; fn f() { self::ql::run(); a::graph::b() }";
-    assert_eq!(uses(source, 0), ["mcp", "ql", "a"]);
+    let source = "pub mod fts; use std::{path::Path, sync::{mpsc, Arc}}; use mcp::Server;
+        fn f() { self::ql::run(); a::graph::b() }";
+    assert_eq!(uses(source, 0), ["std", "mcp", "ql", "a"]);
 }
 
 #[test]
