@@ -14,7 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::cut::widest_of;
 use super::values::{
-    date, is_money, number, order_of, plain, shown, Decimals, Number, Order, TIME,
+    date, is_code, is_money, number, order_of, plain, shown, Decimals, Number, Order, TIME,
 };
 use super::{words, Content, Document, FileKind, Place, Row};
 
@@ -51,6 +51,8 @@ pub(super) struct Column {
     pub(super) name: String,
     letter: String,
     pub(super) decimals: Decimals,
+    /// The same for cells whose number the file has.
+    exact_decimals: Decimals,
     pub(super) order: Order,
     pub(super) units: Vec<String>,
     /// Whether it has more dates than numbers.
@@ -578,7 +580,7 @@ enum Kind {
 
 fn kind(text: &str) -> Kind {
     let is_date = |order| date(text, order).is_some();
-    let is_number = |decimals| number(text, decimals).is_some();
+    let is_number = |decimals| number(text, decimals).is_some() || is_code(text);
     if is_date(Order::Day) || is_date(Order::Month) {
         Kind::Date
     } else if is_number(Decimals::Point) || is_number(Decimals::Comma) {
@@ -905,6 +907,7 @@ impl Table {
                     .or(votes.exact())
                     .or(all.exact())
                     .unwrap_or(Decimals::Point),
+                exact_decimals: votes.exact().or(all.exact()).unwrap_or(Decimals::Point),
                 order: votes.order().or(order).unwrap_or(Order::Day),
                 units: Vec::new(),
                 scales: HashSet::new(),
@@ -1490,7 +1493,8 @@ impl Votes {
         for (row, cell) in cells {
             votes.filled += 1;
             let exact = exact(row, at);
-            if exact.is_none() && cell.bytes().all(|b| b.is_ascii_digit()) {
+            let is_plain = cell.bytes().all(|b| b.is_ascii_digit());
+            if exact.is_none() && is_plain && !is_code(cell) {
                 votes.numbers += 1;
                 continue;
             }
@@ -1499,9 +1503,10 @@ impl Votes {
             let only = match &ways {
                 [Some(_), None] => Some(Decimals::Point),
                 [None, Some(_)] => Some(Decimals::Comma),
-                [Some(a), Some(b)] if a.value != b.value => {
-                    exact.and_then(|n| Some(meant(cell, n)?.1))
-                }
+                // `1.500 k€` fits both ways.
+                [Some(a), Some(b)] if a.value != b.value => exact
+                    .filter(|_| without_scale(&a.unit, false) == a.unit)
+                    .and_then(|n| Some(meant(cell, n)?.1)),
                 _ => None,
             };
             match (only, exact) {
@@ -1737,7 +1742,7 @@ impl Column {
         }
         let exact = exact(row, at);
         // Most numbers are plain ones.
-        let is_plain = cell.len() < 16 && cell.bytes().all(|b| b.is_ascii_digit());
+        let is_plain = cell.bytes().all(|b| b.is_ascii_digit()) && !is_code(cell);
         if let Some(n) = (is_plain && exact.is_none())
             .then(|| cell.parse().ok())
             .flatten()
@@ -1748,7 +1753,7 @@ impl Column {
             return Value::Date(date);
         }
         if let Some(n) = exact {
-            let own = OfSheet::read(cell, n);
+            let own = OfSheet::read(cell, n, self.exact_decimals);
             self.scales.extend(own.scale);
             return Value::Number(own.value, self.unit(&own.unit, units));
         }
@@ -1801,7 +1806,7 @@ impl OfSheet {
     /// The number `n` that is shown as `cell`. It counts as the file has it,
     /// and in full, but as a person reads it: 0.125 as `12.5 %`, and half a
     /// day as `12:00`.
-    fn read(cell: &str, n: f64) -> Self {
+    fn read(cell: &str, n: f64, decimals: Decimals) -> Self {
         let of = |value: f64, unit: &str| Self {
             value,
             unit: unit.to_owned(),
@@ -1837,13 +1842,17 @@ impl OfSheet {
                 n => of(n * 24.0, TIME),
             };
         }
-        // `1.021K` can be read as 1021 of something.
-        if is_near(own.value, n) && !matches!(&own.unit[..], "k" | "K") {
-            return of(n, &own.unit);
-        }
         let text = plain(cell);
         let is_in_front = text[..number_in(&text)].contains(&own.unit);
         let unit = without_scale(&own.unit, is_in_front);
+        let has_scale = unit != own.unit && (!unit.is_empty() || is_scale(&own.unit));
+        // `1.500 k€` is 1500 of these, or 1500 €: that is for the sign of the
+        // decimals to say. `1.021K` is never 1021 of something.
+        let read = number(cell, decimals).filter(|_| has_scale);
+        let value = read.map_or(own.value, |read| read.value);
+        if is_near(value, n) && !matches!(&own.unit[..], "k" | "K") {
+            return of(n, &own.unit);
+        }
         Self {
             value: n,
             scale: (unit != own.unit).then_some(own.unit),
@@ -1884,7 +1893,7 @@ fn share_in(cell: &str, n: f64) -> Option<f64> {
         let cell = part.trim();
         // Without a number in it, reading it would come back to here.
         shown(cell, n)?;
-        let own = OfSheet::read(cell, n.abs()).value;
+        let own = OfSheet::read(cell, n.abs(), Decimals::Point).value;
         let (shown, _) = shown(cell, own)?;
         is_rounded(cell, shown.value, own).then_some(own.copysign(n))
     })
@@ -1894,6 +1903,15 @@ fn share_in(cell: &str, n: f64) -> Option<f64> {
 /// for `TEUR`. Nothing is left of a unit that isn't money.
 fn without_scale(unit: &str, is_in_front: bool) -> String {
     let unit = unit.trim();
+    // `k€/t`
+    if let Some((unit, per)) = unit.split_once('/') {
+        let own = without_scale(unit, is_in_front);
+        return if own.is_empty() {
+            own
+        } else {
+            format!("{own}/{per}")
+        };
+    }
     // `RMB` has no billions in it.
     if is_money(unit) && unit.chars().all(char::is_alphabetic) {
         return unit.to_owned();
@@ -1915,6 +1933,10 @@ fn without_scale(unit: &str, is_in_front: bool) -> String {
 
 /// What stands before `$` where that has letters for thousands before it.
 const DOLLARS: &[&str] = &["", "US", "R", "A", "C", "S", "AU", "CA", "HK", "NT", "NZ"];
+
+fn is_scale(unit: &str) -> bool {
+    SCALES.contains(&unit)
+}
 
 /// Letters for thousands, millions and more.
 const SCALES: &[&str] = &[
@@ -2077,8 +2099,29 @@ mod tests {
             ("-", 0.0, 0.0, OF_OTHERS),
             ("1.2E+03", 1234.0, 1234.0, ""),
         ] {
-            let own = OfSheet::read(cell, n);
+            let own = OfSheet::read(cell, n, Decimals::Point);
             assert_eq!((own.value, &own.unit[..]), (value, unit), "{cell}");
+        }
+        // One sign is for decimals, and the other between thousands.
+        for (cell, n, point, comma) in [
+            ("1.500 k€", 1500.0, "€", "k€"),
+            ("1,500 k€", 1500.0, "k€", "€"),
+            ("T€ 1.500", 1500.0, "€", "T€"),
+            ("1.500 TEUR", 1500.0, "EUR", "TEUR"),
+            ("1.500 Tsd.", 1500.0, "", "Tsd."),
+            ("1,500 k€/t", 1500.0, "k€/t", "€/t"),
+            ("900 k€", 900.0, "k€", "k€"),
+            ("900 k€", 900_400.0, "€", "€"),
+            ("1.500 kg", 1500.0, "kg", "kg"),
+        ] {
+            for (decimals, unit) in [(Decimals::Point, point), (Decimals::Comma, comma)] {
+                let own = OfSheet::read(cell, n, decimals);
+                assert_eq!(
+                    (own.value, &own.unit[..]),
+                    (n, unit),
+                    "{cell}: {decimals:?}"
+                );
+            }
         }
         // A zero in millions is known by the others.
         let table = table(vec![

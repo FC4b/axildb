@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
 use super::table::{fold, is_rounded, is_share, tables_of, Column, Table, Value, NAMED};
-use super::values::{date, is_money, number, shown, time, Decimals, Order, TIME};
+use super::values::{date, is_code, is_money, number, shown, time, Decimals, Order, TIME};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
 
@@ -1008,6 +1008,8 @@ impl<'a> Run<'a> {
                     undated.add(table, at, shown);
                     (String::new(), Json::Null)
                 }
+                // `01067`, which a sheet has as 1067.
+                (Value::Number(..), None) if is_code(shown) => (fold(shown), Json::from(shown)),
                 (Value::Number(n, unit), None) => {
                     let unit = &table.columns[*column].units[*unit];
                     let sign = sign.as_ref().filter(|_| unit.is_empty());

@@ -154,6 +154,8 @@ a PDF only says where letters stand on a page.
   was read. Excel's own numbers are used in full, not as they are rounded on
   the screen or shown in millions (`1.5M`). A number that is stored as text in
   a sheet is counted too, with a note: Excel's own sum leaves it out.
+- A number that begins with a zero or has more than 15 digits is a name, as a
+  postcode `01067` or an order: `--where "Zip = 01067"` finds just that one.
 - Hours such as `7:30` are added as a clock counts: `41:45`, with the unit
   `h:mm`. Conditions take them too: `Start >= 9:00`.
 - A row with the total or the average of others is left out, and named in

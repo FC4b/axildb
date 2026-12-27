@@ -700,6 +700,36 @@ fn a_table_without_a_match_says_how_it_was_read() {
     assert!(has(&found.notes, "none has all"), "{found:?}");
 }
 
+/// Postcodes, orders and cards are named with digits.
+#[test]
+fn a_name_made_of_digits_keeps_all_of_them() {
+    let files = Files::new();
+    let codes = "Zip,Units\n01067,5\n10115,7\n1067,3\n01067,4\n";
+    let codes = [files.write("codes.csv", codes)];
+    let found = run(&codes, "sum=Units; by=Zip");
+    let right = json!([["01067", 2, 9], [10115, 1, 7], [1067, 1, 3]]);
+    assert_eq!(values(&found), right, "{found:?}");
+    for (condition, units) in [("Zip = 01067", 9), ("Zip = 1067", 3), ("Zip != 01067", 10)] {
+        let found = run(&codes, &format!("sum=Units; where={condition}"));
+        assert_eq!(found.results[0].sum["Units"], json!(units), "{condition}");
+    }
+    for (one, other) in [
+        ("100000000000000001", "100000000000000002"),
+        ("4111111111111111", "4111111111111112"),
+    ] {
+        let orders = format!("Order,Paid\n{one},50\n{other},80\n");
+        let orders = [files.write("orders.csv", &orders)];
+        let found = run(&orders, &format!("sum=Paid; where=Order = {one}"));
+        assert_eq!(values(&found), json!([[1, 50]]), "{found:?}");
+        let found = run(&orders, "sum=Paid; by=Order");
+        assert_eq!(values(&found), json!([[other, 1, 80], [one, 1, 50]]));
+    }
+    // After an empty row they are no names of columns either.
+    let parted = "City,Zip,Units\nKiel,24103,5\n\nPirna,01796,7\nBonn,53111,3\n";
+    let found = run(&[files.write("parted.csv", parted)], "sum=Units");
+    assert_eq!(values(&found), json!([[3, 15]]), "{found:?}");
+}
+
 #[test]
 fn addresses_and_versions_are_no_numbers() {
     let files = Files::new();

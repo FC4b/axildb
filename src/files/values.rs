@@ -74,12 +74,22 @@ fn has_digits(text: &str) -> bool {
 /// Bytes a number or date has at most, with all that stands around it.
 const LONGEST: usize = 100;
 
+/// Whether `text` is a name made of digits: `01067` is not 1067, and of more
+/// than 15 digits a number would lose the last ones.
+pub(super) fn is_code(text: &str) -> bool {
+    let is_long = text.len() > 15 || (text.len() > 1 && text.starts_with('0'));
+    is_long && text.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The number `text` is.
 pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
     if !has_digits(text) {
         return None;
     }
     let text = plain(text);
+    if is_code(&text) {
+        return None;
+    }
     if text.contains(':') {
         return hours(&text).map(|value| Number {
             value,
