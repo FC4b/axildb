@@ -207,19 +207,23 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         gap.map_or(rows.len(), |gap| at + 1 + gap)
     };
     // A list has nothing but single texts, from its name on. Lines such as
-    // `Report: | Harbour` can stand above that, and below the list.
+    // `Report: | Harbour` can stand above that, and below the list, and so can
+    // the day it was made.
     let is_single = rows.iter().all(is_text_alone);
     let has_date = |row: &Row| row.cells.iter().any(|cell| kind(cell) == Kind::Date);
-    let has_dates = rows.iter().any(|row| !is_remark(row) && has_date(row));
-    let is_list = is_single && !has_dates;
-    let has_list = |at: &usize| {
-        let below = rows[at + 1..].iter().filter(|row| !is_remark(row));
-        is_remark(&rows[*at]) && below.count() > 1
-    };
-    let list = match is_list {
-        true => (0..rows.len()).rev().find(has_list).map_or(0, |at| at + 1),
-        false => rows.len(),
-    };
+    let (mut lead, mut below) = (0, 0);
+    for (at, row) in rows.iter().enumerate().rev().take_while(|_| is_single) {
+        if !is_remark(row) && !has_date(row) {
+            below += 1;
+        } else if below > 1 {
+            lead = at + 1;
+            break;
+        }
+    }
+    // But a list of days has them as its rows.
+    let days = rows[lead..].iter().filter(|row| is_single && has_date(row));
+    let is_list = is_single && days.count() * 2 < rows.len() - lead;
+    let list = if is_list { lead } else { rows.len() };
     let mut parts: Vec<Part> = Vec::new();
     let mut at = 0;
     while at < rows.len() {
@@ -396,14 +400,15 @@ fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
         cells.all(|cell| is_name(cell) && !cell.ends_with(':'))
     };
     if are_named(widest) == Some(true) {
-        // `Date | 2025-01-01` can stand above the names.
-        let is_next = !has_names(&rows[widest])
-            && rows.get(widest + 1).is_some_and(|next| {
-                let is_text = |cell: &String| kind(cell) == Kind::Text;
-                filled(next) >= filled(&rows[widest]) && next.cells.iter().all(is_text)
-            })
-            && are_named(widest + 1) == Some(true);
-        return Some(widest + usize::from(is_next));
+        // `Date | 2025-01-01` can stand above the names, and more such lines.
+        let below = widest + 1..rows.len().min(widest + 1 + LINES_OF_TITLE);
+        let next = below.into_iter().find(|at| has_names(&rows[*at]));
+        let next = next.filter(|at| {
+            !has_names(&rows[widest])
+                && filled(&rows[*at]) >= filled(&rows[widest])
+                && are_named(*at) == Some(true)
+        });
+        return Some(next.unwrap_or(widest));
     }
     let mut above: Vec<usize> = (0..widest).filter(|at| filled(&rows[*at]) > 1).collect();
     above.sort_by_key(|at| std::cmp::Reverse(filled(&rows[*at])));
@@ -417,6 +422,9 @@ fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
     // Nothing but texts: the first row that isn't `Source: harbour`.
     above.sort_unstable();
     above.push(widest);
+    // The day it was made can stand above the name of a list.
+    let is_day = |at: usize| rows[at].cells.iter().any(|cell| kind(cell) == Kind::Date);
+    above.extend((is_day(widest) && widest + 1 < rows.len()).then_some(widest + 1));
     let named = above.iter().copied().filter(|at| has_names(&rows[*at]));
     let mut places = named.chain([widest]);
     places.find(|at| are_named(*at).is_some())

@@ -398,6 +398,15 @@ fn an_empty_row_can_be_anywhere() {
         ("City\nKiel\n\nLund\n\nNice\n", Some(1), 3),
         ("Made:,today\n\nCity\nKiel\nLund\n", Some(3), 2),
         ("City\nKiel\nLund\n\nSource:,harbour\n", Some(1), 2),
+        ("2025-03-01\n\nCity\nKiel\n\nNice\nBari\n", Some(3), 3),
+        ("2025-03-01\nCity\nKiel\n\nNice\nBari\n", Some(2), 3),
+        (
+            "2025-03-01\n\nCity\nKiel\nLund\n\nSource:,harbour\n",
+            Some(3),
+            2,
+        ),
+        ("City\nKiel\nLund\n\n2025-03-01\n", Some(1), 3),
+        ("Day\n2025-03-01\n2025-03-02\n\n2025-03-05\n", Some(1), 3),
     ] {
         let found = one(&files.write("list.csv", list));
         assert_eq!((found.header, found.count), (header, count), "{list}");
@@ -429,6 +438,13 @@ fn one_wide_row_costs_no_more_than_it_has() {
     let begun = std::time::Instant::now();
     let found = run(&[wide], "sum=Units");
     assert_eq!(values(&found), json!([[200_000, 1_400_000]]));
+    assert!(begun.elapsed().as_secs() < 60, "{:?}", begun.elapsed());
+
+    // Nor many lines of the same kind.
+    let lines = "Boats:,1\n".repeat(200_000);
+    let begun = std::time::Instant::now();
+    let found = run(&[files.write("lines.csv", &lines)], "sum=B");
+    assert_eq!(values(&found), json!([[200_000, 200_000]]));
     assert!(begun.elapsed().as_secs() < 60, "{:?}", begun.elapsed());
 
     // Nor do many wide ones, with a total to leave out.
@@ -1117,6 +1133,8 @@ fn names_can_have_numbers() {
         ",Sales Report\nCity,2024,2025\nKiel,3,5\nLund,4,6\n",
         ",Sales Report\nCity,2024,2024 Units\nKiel,3,5\nLund,4,6\n",
         "Company,Acme Corp,Q1\n\nCity,2024,2025\nKiel,3,5\nLund,4,6\n",
+        "Period,2025-01-01,2025-03-31\nCity,2024,2025\nKiel,3,5\nLund,4,6\n",
+        "Period,2025-01-01,2025-03-31\nMade,2025-04-01\nCity,2024,2025\nKiel,3,5\nLund,4,6\n",
     ] {
         let found = run(&[files.write("one.csv", text)], "sum=2024");
         assert_eq!(values(&found), json!([[2, 7]]), "{text}{found:?}");

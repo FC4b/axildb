@@ -205,16 +205,18 @@ pub fn calculate(files: &[PathBuf], what: &Calculation) -> Result<Calculated> {
         // What it has says whether it is another table, or was read as one.
         let names: Vec<&str> = table.columns.iter().map(|c| &c.name[..]).collect();
         let more = if names.len() > NAMED { ", …" } else { "" };
-        let names = names[..names.len().min(NAMED)].join(", ");
-        let rows = match (0..table.len()).map(|at| table.row(at).number) {
-            rows if rows.len() > 1 => {
-                let (first, last) = (rows.clone().min(), rows.max());
-                format!("rows {}-{}", first.unwrap_or(0), last.unwrap_or(0))
-            }
-            mut rows => format!("row {}", rows.next().unwrap_or(0)),
+        let has = match names.is_empty() {
+            true => String::new(),
+            false => format!(", but {}{more}", names[..names.len().min(NAMED)].join(", ")),
+        };
+        let numbers = || (0..table.len()).map(|at| table.row(at).number);
+        let rows = match (numbers().min(), numbers().max()) {
+            (Some(first), Some(last)) if first < last => format!("rows {first}-{last}"),
+            (Some(first), _) => format!("row {first}"),
+            _ => "no rows".to_owned(),
         };
         notes.push(format!(
-            "{} was not used ({rows}): it has no column {name:?}, but {names}{more}",
+            "{} was not used ({rows}): it has no column {name:?}{has}",
             table.source
         ));
     }
