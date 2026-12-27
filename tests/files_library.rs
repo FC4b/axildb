@@ -180,7 +180,7 @@ fn a_changed_file_replaces_what_it_was() {
 }
 
 #[test]
-fn a_moved_file_keeps_its_passages_and_a_renamed_one_is_read_again() {
+fn a_moved_file_keeps_its_passages_and_a_renamed_one_gets_new_ones() {
     let room = Room::new();
     room.write("a.txt", "The quay opens at seven every day.");
     room.library.add(&[room.path("")]).unwrap();
@@ -215,8 +215,8 @@ fn a_moved_file_keeps_its_passages_and_a_renamed_one_is_read_again() {
     fs::remove_file(room.path("old/a.txt")).unwrap();
     fs::rename(room.path("copy of a.txt"), room.path("opening.txt")).unwrap();
     let report = room.sync();
-    assert_eq!(names(&report.added), ["opening.txt"]);
-    assert_eq!(report.gone.len(), 2);
+    assert_eq!(names(&report.moved), ["opening.txt"]);
+    assert_eq!((report.gone.len(), report.passages), (1, 0));
     assert_ne!(room.having("quay"), same);
     assert_eq!(room.having("opening").len(), 1);
     assert_eq!(room.counts(), [1, 1, 0]);
@@ -369,7 +369,6 @@ fn files_that_change_places_are_all_kept() {
     fs::rename(room.path("c"), room.path("b.txt")).unwrap();
     room.sync();
     assert_eq!(held(&room), [("a.txt".into(), 1), ("b.txt".into(), 1)]);
-    room.sync();
     assert_eq!(
         (room.having("quay").len(), room.having("boats").len()),
         (1, 1)
@@ -385,7 +384,8 @@ fn files_that_change_places_are_all_kept() {
     assert_eq!(held(&room).len(), 3);
     assert_eq!(room.having("spring").len(), 1);
     assert_eq!(room.having("autumn").len(), 1);
-    room.sync();
+    // The copy is found by its own name now.
+    assert_eq!(room.having("copy").len(), 1);
     assert_eq!(room.sync().unchanged, 3);
     assert_eq!(room.counts()[..2], [3, 3]);
 }
@@ -398,18 +398,22 @@ fn a_copy_is_not_found_by_the_name_of_a_file_that_is_gone() {
         "The quay opens at seven every day.",
     );
     room.write("two/public.txt", "The quay opens at seven every day.");
-    room.library
-        .add(&[room.path("one"), room.path("two")])
-        .unwrap();
-    assert_eq!(room.sync().copies.len(), 1);
-    room.library.remove(&room.path("one")).unwrap();
+    room.library.add(&[room.path("one")]).unwrap();
     room.sync();
+    room.library.add(&[room.path("two")]).unwrap();
+    assert_eq!(room.sync().copies.len(), 1);
+    assert_eq!(room.having("secret").len(), 1);
+    // At once, and without the file.
+    fs::rename(room.path("two"), room.path("away")).unwrap();
+    room.library.remove(&room.path("one")).unwrap();
     assert_eq!(
         (room.having("secret").len(), room.having("public").len()),
         (0, 1)
     );
     assert_eq!(held(&room), [("public.txt".into(), 1)]);
-    assert_eq!(room.sync().unchanged, 1);
+    fs::rename(room.path("away"), room.path("two")).unwrap();
+    assert_eq!((room.sync().unchanged, room.embed()), (1, 1));
+    assert_eq!(room.counts(), [1, 1, 1]);
 }
 
 #[test]
@@ -494,6 +498,29 @@ fn a_stopped_deletion_harms_no_search_and_is_finished_by_the_next_run() {
     assert_eq!((docs, passages, vectors), (2, 2, 1));
 }
 
+#[test]
+fn a_file_deleted_while_it_was_read_does_not_come_back() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven.");
+    room.write("b.txt", "Boats are painted in spring.");
+    room.library.add(&[room.path("")]).unwrap();
+    let mut is_done = false;
+    let report = room.library.sync(&mut |_| {
+        if !std::mem::replace(&mut is_done, true) {
+            room.sync();
+            fs::remove_file(room.path("a.txt")).unwrap();
+            room.write("b.txt", "Boats are painted in the late autumn.");
+            room.sync();
+            room.write("b.txt", "Boats are not painted any more.");
+        }
+    });
+    let report = report.unwrap();
+    assert_eq!(held(&room), [("b.txt".into(), 1)]);
+    assert_eq!(room.having("spring").len(), 0);
+    assert!(report.failed[0].why.contains("changed"), "{report:?}");
+    assert_eq!(names(&room.sync().changed), ["b.txt"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_leads_nowhere() {
@@ -510,6 +537,11 @@ fn a_link_leads_nowhere() {
         (vec!["a.txt"], 2)
     );
     assert_eq!(room.having("nobody").len(), 0);
+    // Nor does one in the place of a file that was read.
+    fs::remove_file(room.path("a.txt")).unwrap();
+    std::os::unix::fs::symlink(&secret, room.path("a.txt")).unwrap();
+    assert_eq!(room.sync().gone.len(), 1);
+    assert_eq!(room.having("quay").len(), 0);
 }
 
 /// The sources of the hits, the best first.

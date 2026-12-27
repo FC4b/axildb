@@ -1,0 +1,941 @@
+//! Calculating with the tables of documents.
+//!
+//! What was sold in May stands in no passage; it takes every row of May. So
+//! the rows are read from the file itself, each time anew, and a result names
+//! those it comes from. A result that would mislead, as a sum of dollars and
+//! euros, is refused, and what was left out is said.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde_json::{Map, Value as Json};
+
+use super::table::{fold, is_amount, tables_of, Column, Table, Value, NAMED};
+use super::values::{date, number, Decimals, Order};
+use super::{FileKind, Limits};
+use crate::{AxilError, Result};
+
+/// Texts of a column that are shown to say what it holds.
+const EXAMPLES: usize = 5;
+
+/// Columns of a table that are described.
+const DESCRIBED: usize = 60;
+
+/// Spans of rows a result names, before it only counts the rest.
+const SPANS: usize = 30;
+
+/// What to calculate, and from which rows. Columns are named as in the table,
+/// or by their letter.
+#[derive(Debug, Default, Clone)]
+pub struct Calculation {
+    /// Only in the sheet of this name, or in `table 2` or `slide 5` of a
+    /// document.
+    pub sheet: Option<String>,
+    /// The number of the row with the names of the columns, where the wrong
+    /// one was taken for it.
+    pub header: Option<u32>,
+    /// Only rows for which all of these hold: `City = Lyon`,
+    /// `Unit price >= 12.5`, `Date = 2025-03`, `Name contains ltd`.
+    pub filter: Vec<String>,
+    pub sum: Vec<String>,
+    pub average: Vec<String>,
+    pub min: Vec<String>,
+    pub max: Vec<String>,
+    /// A result for each value of these columns; for each month or year of a
+    /// date with `Date:month` or `Date:year`.
+    pub by: Vec<String>,
+    /// The most results, rows, or tables that are described.
+    pub limit: usize,
+}
+
+impl Calculation {
+    /// Whether there is nothing to calculate, and no rows to look for.
+    pub fn is_empty(&self) -> bool {
+        self.filter.is_empty() && self.by.is_empty() && names_in(self).next().is_none()
+    }
+}
+
+/// What a table holds: enough to say what to calculate.
+#[derive(Debug, Clone, Serialize)]
+pub struct Description {
+    pub source: String,
+    pub path: String,
+    /// The number of the row with the names of the columns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<u32>,
+    /// The numbers of its first and last row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<(u32, u32)>,
+    pub count: usize,
+    pub columns: Vec<ColumnInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// What a column holds.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ColumnInfo {
+    pub name: String,
+    /// `numbers`, `dates`, `text` or `nothing`: what most of its cells are.
+    pub holds: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<String>,
+    /// The smallest and the largest number, or the first and the last date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<(Json, Json)>,
+    /// Some of its texts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<String>,
+    /// How many different texts it has, where not all are given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub different: Option<usize>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub empty: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// What came out of a [`Calculation`].
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Calculated {
+    /// One, or one for each group: the largest first, or by date.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<Outcome>,
+    /// The rows themselves, if there was nothing to calculate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matching: Vec<Matching>,
+    /// How many groups there are, where not all are given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<usize>,
+    /// The unit of the numbers in a column.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub units: BTreeMap<String, String>,
+    /// How many rows matched.
+    pub rows: usize,
+    /// Where these rows are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<Origin>,
+    /// What to know before relying on it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// A row that matches, as it is shown.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Matching {
+    /// `sales.xlsx, sheet May, row 7`.
+    pub source: String,
+    /// `City: Lyon | Units: 12`.
+    pub text: String,
+}
+
+/// The result for all rows, or for a group of them.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct Outcome {
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub by: Map<String, Json>,
+    pub rows: usize,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub sum: Map<String, Json>,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub average: Map<String, Json>,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub min: Map<String, Json>,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub max: Map<String, Json>,
+}
+
+/// The rows of one table that went into a result.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Origin {
+    pub source: String,
+    pub path: String,
+    /// Their numbers in the sheet, or lines of a CSV file: `2-14, 17`.
+    pub rows: String,
+    pub count: usize,
+}
+
+/// Say which tables `files` have, and what is in them.
+pub fn describe(files: &[PathBuf], what: &Calculation) -> Result<Vec<Description>> {
+    let (tables, mut notes) = tables_in(files, what)?;
+    let limit = what.limit.max(1);
+    let shown = tables.iter().take(limit);
+    let mut found: Vec<Description> = shown.map(describe_table).collect();
+    if tables.len() > limit {
+        notes.push(format!(
+            "{} more tables are not shown",
+            tables.len() - limit
+        ));
+    }
+    if let Some(first) = found.first_mut() {
+        first.notes.extend(notes);
+    }
+    Ok(found)
+}
+
+/// Calculate with the rows of all tables in `files` that have the columns
+/// which `what` names.
+pub fn calculate(files: &[PathBuf], what: &Calculation) -> Result<Calculated> {
+    let (tables, mut notes) = tables_in(files, what)?;
+    let mut run = Run::new(what);
+    let mut missing: Vec<(&Table, String)> = Vec::new();
+    for table in &tables {
+        match Plan::of(what, table)? {
+            Ok(plan) => run.take(table, &plan),
+            Err(name) => missing.push((table, name)),
+        }
+    }
+    if missing.len() == tables.len() {
+        let have = missing.iter().take(NAMED).map(|(table, _)| {
+            let names: Vec<&str> = table.columns.iter().map(|c| &c.name[..]).collect();
+            format!("{} has {}", table.source, names.join(", "))
+        });
+        let have: Vec<String> = have.collect();
+        let name = missing.first().map_or("", |(_, name)| name);
+        return invalid(format!("there is no column {name:?}: {}", have.join("; ")));
+    }
+    for (table, name) in missing.iter().take(NAMED) {
+        notes.push(format!(
+            "{} was not used: it has no column {name:?}",
+            table.source
+        ));
+    }
+    if missing.len() > NAMED {
+        let more = missing.len() - NAMED;
+        notes.push(format!(
+            "{more} more tables without one of the columns were not used"
+        ));
+    }
+    run.finish(notes)
+}
+
+fn invalid<T>(why: String) -> Result<T> {
+    Err(AxilError::InvalidQuery(why))
+}
+
+/// The tables of `files` that `what` is about, and what couldn't be read.
+fn tables_in(files: &[PathBuf], what: &Calculation) -> Result<(Vec<Table>, Vec<String>)> {
+    let (mut tables, mut notes) = (Vec::new(), Vec::new());
+    let (mut pdfs, mut failed) = (0, None);
+    for file in files {
+        if FileKind::of(file) == Some(FileKind::Pdf) {
+            pdfs += 1;
+            continue;
+        }
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        match super::read(file, &Limits::default()) {
+            Ok(document) => {
+                let warnings = document.warnings.iter();
+                notes.extend(warnings.map(|warning| format!("{name}: {warning}")));
+                tables.extend(tables_of(file, document, what.header));
+            }
+            Err(e) => {
+                let why = format!("{name} can't be read: {e}");
+                notes.push(why.clone());
+                failed = failed.or(Some(why));
+            }
+        }
+    }
+    if tables.is_empty() {
+        return invalid(match (failed, pdfs) {
+            (Some(why), _) => why,
+            (None, 0) => "there is no table in it".into(),
+            (None, _) => {
+                "the tables of a PDF can't be calculated with: search for the numbers".into()
+            }
+        });
+    }
+    if pdfs > 0 {
+        notes.push(format!(
+            "{pdfs} PDF left out: their tables can't be calculated with"
+        ));
+    }
+    if let Some(sheet) = &what.sheet {
+        let wanted = fold(sheet);
+        let is_it = |table: &Table| fold(&table.part) == wanted;
+        let is_like_it = |table: &Table| fold(&table.part).contains(&wanted);
+        let parts: Vec<String> = tables.iter().map(|table| table.part.clone()).collect();
+        match tables.iter().any(is_it) {
+            true => tables.retain(is_it),
+            false => tables.retain(is_like_it),
+        }
+        if tables.is_empty() {
+            let mut parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+            parts.dedup();
+            return invalid(match parts[..] {
+                [""] => "a CSV file has no sheets".into(),
+                _ => format!("there is no sheet {sheet:?}, only: {}", parts.join(", ")),
+            });
+        }
+    }
+    Ok((tables, notes))
+}
+
+fn describe_table(table: &Table) -> Description {
+    let mut notes = table.notes.clone();
+    notes.extend(
+        table
+            .columns
+            .iter()
+            .flat_map(|column| column.notes.iter().cloned()),
+    );
+    let last = table.len().checked_sub(1);
+    let columns = 0..table.columns.len().min(DESCRIBED);
+    if table.columns.len() > DESCRIBED {
+        let more = table.columns.len() - DESCRIBED;
+        notes.push(format!("{more} more columns are not shown"));
+    }
+    Description {
+        source: table.source.clone(),
+        path: table.path.clone(),
+        header: table.header,
+        rows: last.map(|last| (table.row(0).number, table.row(last).number)),
+        count: table.len(),
+        columns: columns.map(|at| describe_column(table, at)).collect(),
+        notes,
+    }
+}
+
+fn describe_column(table: &Table, at: usize) -> ColumnInfo {
+    let column = &table.columns[at];
+    let (mut empty, mut numbers, mut dates) = (0, Vec::new(), Vec::new());
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut texts = Vec::new();
+    for (row, value) in column.values.iter().enumerate() {
+        match value {
+            Value::Empty => empty += 1,
+            Value::Number(n, _) => numbers.push(*n),
+            Value::Date(date) => dates.push(date.as_str()),
+            Value::Text => {
+                let text = table.row(row).cells[at].as_str();
+                if seen.insert(text) && texts.len() < EXAMPLES {
+                    texts.push(text.to_owned());
+                }
+            }
+        }
+    }
+    let other = column.values.len() - empty - numbers.len() - dates.len();
+    let range = if !numbers.is_empty() && numbers.len() >= dates.len() {
+        let least = numbers.iter().copied().reduce(f64::min);
+        least
+            .zip(numbers.iter().copied().reduce(f64::max))
+            .map(|(a, b)| (plain(a), plain(b)))
+    } else {
+        let first = dates.iter().min().map(|date| Json::from(*date));
+        first.zip(dates.iter().max().map(|date| Json::from(*date)))
+    };
+    let units = column
+        .units
+        .iter()
+        .filter(|unit| is_amount(unit) || other == 0);
+    ColumnInfo {
+        name: column.name.clone(),
+        holds: match numbers.len().max(dates.len()).max(other) {
+            0 => "nothing",
+            most if most == numbers.len() => "numbers",
+            most if most == dates.len() => "dates",
+            _ => "text",
+        },
+        units: units.filter(|unit| !unit.is_empty()).cloned().collect(),
+        range,
+        different: Some(seen.len()).filter(|n| *n > texts.len()),
+        texts,
+        empty,
+    }
+}
+
+/// A number for people: with the 15 digits that are sure, as Excel has them.
+fn plain(n: f64) -> Json {
+    let n: f64 = format!("{n:.14e}").parse().unwrap_or(n);
+    match n.fract() == 0.0 && n.abs() < 9e15 {
+        true => Json::from(n as i64),
+        false => Json::from(n),
+    }
+}
+
+/// `2-14, 17` for the numbers of rows, which are in order.
+fn spans(numbers: &[u32]) -> String {
+    let mut spans: Vec<(u32, u32)> = Vec::new();
+    for n in numbers {
+        match spans.last_mut() {
+            Some((_, last)) if *last + 1 == *n => *last = *n,
+            _ => spans.push((*n, *n)),
+        }
+    }
+    let shown = spans
+        .iter()
+        .take(SPANS)
+        .map(|(first, last)| match first == last {
+            true => first.to_string(),
+            false => format!("{first}-{last}"),
+        });
+    let shown = shown.collect::<Vec<_>>().join(", ");
+    match spans.get(SPANS) {
+        Some((first, _)) => format!("{shown} and more from {first} on"),
+        None => shown,
+    }
+}
+
+/// How much of a date is the same for each year, month or day.
+const STEPS: &[(&str, usize)] = &[("year", 4), ("month", 7), ("day", 10)];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op {
+    Is,
+    IsNot,
+    Below,
+    AtMost,
+    Above,
+    AtLeast,
+    Contains,
+}
+
+/// How conditions are written, longer signs before those they begin with.
+const SIGNS: &[(&str, Op)] = &[
+    (">=", Op::AtLeast),
+    ("<=", Op::AtMost),
+    ("!=", Op::IsNot),
+    ("<>", Op::IsNot),
+    ("==", Op::Is),
+    ("=", Op::Is),
+    ("<", Op::Below),
+    (">", Op::Above),
+    (" contains ", Op::Contains),
+];
+
+struct Condition {
+    column: usize,
+    op: Op,
+    /// As it was written.
+    written: String,
+    text: String,
+    number: Option<f64>,
+    date: Option<String>,
+}
+
+impl Condition {
+    /// Read a condition as `Unit price >= 12.5`, or give the name of the
+    /// column that `table` doesn't have. A name may have blanks and signs in
+    /// it, so it ends at the first sign with the name of a column before it.
+    fn read(written: &str, table: &Table) -> Result<std::result::Result<Self, String>> {
+        let mut first = None;
+        for (at, _) in written.char_indices() {
+            let is_here = |sign: &str| {
+                let here = written.get(at..at + sign.len());
+                here.is_some_and(|here| here.eq_ignore_ascii_case(sign))
+            };
+            let Some((sign, op)) = SIGNS.iter().find(|(sign, _)| is_here(sign)) else {
+                continue;
+            };
+            let name = written[..at].trim();
+            let bare = name.trim_matches(['"', '\'', '`']);
+            if let Some(column) = table.find(name).or_else(|| table.find(bare)) {
+                let value = written[at + sign.len()..].trim();
+                let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
+                let inner = quote.and_then(|quote| value[1..].strip_suffix(quote));
+                let value = inner.unwrap_or(value);
+                let order = table.columns[column].order;
+                return Ok(Ok(Self::new(column, *op, written.trim(), value, order)));
+            }
+            first = first.or(Some(bare));
+        }
+        match first {
+            Some(name) if !name.is_empty() => Ok(Err(name.to_owned())),
+            _ => invalid(format!(
+                "{written:?} is no condition: write it as `City = Lyon`, with =, !=, <, <=, >, >= \
+                 or contains"
+            )),
+        }
+    }
+
+    /// Read conditions that are joined by `AND`. The word can also be a part
+    /// of a value: it joins two only where a condition follows.
+    fn read_all(written: &str, table: &Table) -> Result<std::result::Result<Vec<Self>, String>> {
+        let (mut begin, mut found) = (0, Vec::new());
+        let small = written.to_ascii_lowercase();
+        let mut ends: Vec<(usize, usize)> = Vec::new();
+        for (at, and) in small.match_indices(" and ") {
+            let next = at + and.len();
+            if matches!(Self::read(&written[next..], table), Ok(Ok(_))) {
+                ends.push((at, next));
+            }
+        }
+        ends.push((written.len(), written.len()));
+        for (end, next) in ends {
+            match Self::read(&written[begin..end], table)? {
+                Ok(condition) => found.push(condition),
+                Err(name) => return Ok(Err(name)),
+            }
+            begin = next;
+        }
+        Ok(Ok(found))
+    }
+
+    fn new(column: usize, op: Op, written: &str, value: &str, order: Order) -> Self {
+        let read = number(value, Decimals::Point).or_else(|| number(value, Decimals::Comma));
+        let is_year = value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit());
+        Self {
+            column,
+            op,
+            written: written.to_owned(),
+            text: fold(value),
+            number: read.map(|n| n.value),
+            date: match is_year {
+                true => Some(value.to_owned()),
+                false => date(value, order),
+            },
+        }
+    }
+
+    /// Whether it holds for a cell. `None` where the two can't be compared,
+    /// as a text with `>= 5`.
+    fn holds(&self, column: &Column, value: &Value, shown: &str) -> Option<bool> {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let is_equality = matches!(self.op, Op::Is | Op::IsNot);
+        let order = match (value, self.number, &self.date) {
+            _ if self.op == Op::Contains => return Some(fold(shown).contains(&self.text)),
+            (Value::Number(n, _), Some(wanted), _) => {
+                // A person asks for the number that is shown.
+                let is_shown = || number(shown, column.decimals).is_some_and(|n| n.value == wanted);
+                match is_equality && is_shown() {
+                    true => Equal,
+                    false => n.partial_cmp(&wanted)?,
+                }
+            }
+            // `2025-03` is all of March.
+            (Value::Date(date), _, Some(wanted)) => {
+                let len = date.len().min(wanted.len());
+                date[..len].cmp(&wanted[..len])
+            }
+            _ if is_equality && fold(shown) == self.text => Equal,
+            _ if is_equality => Less,
+            (Value::Empty, ..) => return Some(false),
+            _ => return None,
+        };
+        Some(match self.op {
+            Op::Is => order == Equal,
+            Op::IsNot => order != Equal,
+            Op::Below => order == Less,
+            Op::AtMost => order != Greater,
+            Op::Above => order == Greater,
+            Op::AtLeast | Op::Contains => order != Less,
+        })
+    }
+
+    /// What to know if no row fits: what there is.
+    fn hint(&self, table: &Table) -> String {
+        let info = describe_column(table, self.column);
+        let there = match (&info.range, info.texts.is_empty()) {
+            (_, false) => {
+                let more = info.different.map_or(0, |all| all - info.texts.len());
+                let more = match more {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                format!("has {}{more}", info.texts.join(", "))
+            }
+            (Some((first, last)), true) => format!("goes from {first} to {last}").replace('"', ""),
+            (None, true) => "is empty".into(),
+        };
+        format!("no row has `{}`: {:?} {there}", self.written, info.name)
+    }
+}
+
+/// A [`Calculation`] for one table: its columns by their places.
+struct Plan {
+    filter: Vec<Condition>,
+    /// With how much of a date makes a group.
+    by: Vec<(usize, Option<usize>)>,
+    /// In the order of [`names_in`].
+    asked: Vec<usize>,
+}
+
+impl Plan {
+    /// The plan, or the name of a column that `table` doesn't have.
+    fn of(what: &Calculation, table: &Table) -> Result<std::result::Result<Self, String>> {
+        let mut plan = Self {
+            filter: Vec::new(),
+            by: Vec::new(),
+            asked: Vec::new(),
+        };
+        for written in &what.filter {
+            match Condition::read_all(written, table)? {
+                Ok(conditions) => plan.filter.extend(conditions),
+                Err(name) => return Ok(Err(name)),
+            }
+        }
+        for written in &what.by {
+            let step = || {
+                let (name, step) = written.rsplit_once(':')?;
+                let (_, len) = STEPS.iter().find(|(own, _)| *own == step.trim())?;
+                Some((table.find(name)?, Some(*len)))
+            };
+            match table.find(written).map(|at| (at, None)).or_else(step) {
+                Some(by) => plan.by.push(by),
+                None => return Ok(Err(written.clone())),
+            }
+        }
+        for name in names_in(what) {
+            match table.find(name) {
+                Some(at) => plan.asked.push(at),
+                None => return Ok(Err(name.clone())),
+            }
+        }
+        Ok(Ok(plan))
+    }
+}
+
+/// The columns `what` calculates with, those that are added up first.
+fn names_in(what: &Calculation) -> impl Iterator<Item = &String> {
+    let first = what.sum.iter().chain(&what.average);
+    first.chain(&what.min).chain(&what.max)
+}
+
+/// What is known of the values of a column in a group.
+#[derive(Debug, Default, Clone)]
+struct Gathered {
+    count: usize,
+    sum: f64,
+    /// What the additions to `sum` have lost.
+    lost: f64,
+    least: Option<f64>,
+    most: Option<f64>,
+    first: Option<String>,
+    last: Option<String>,
+}
+
+impl Gathered {
+    fn add(&mut self, n: f64) {
+        self.count += 1;
+        let sum = self.sum + n;
+        self.lost += match self.sum.abs() >= n.abs() {
+            true => (self.sum - sum) + n,
+            false => (n - sum) + self.sum,
+        };
+        self.sum = sum;
+        self.least = Some(self.least.map_or(n, |least| least.min(n)));
+        self.most = Some(self.most.map_or(n, |most| most.max(n)));
+    }
+
+    fn add_date(&mut self, date: &str) {
+        if self.first.as_deref().is_none_or(|first| date < first) {
+            self.first = Some(date.to_owned());
+        }
+        if self.last.as_deref().is_none_or(|last| date > last) {
+            self.last = Some(date.to_owned());
+        }
+    }
+
+    fn sum(&self) -> Option<f64> {
+        (self.count > 0).then_some(self.sum + self.lost)
+    }
+
+    fn average(&self) -> Option<f64> {
+        self.sum().map(|sum| sum / self.count as f64)
+    }
+}
+
+#[derive(Default)]
+struct Group {
+    by: Map<String, Json>,
+    rows: usize,
+    /// For each of [`names_in`].
+    gathered: Vec<Gathered>,
+}
+
+/// Cells of a column that couldn't be used.
+#[derive(Default)]
+struct Unused {
+    empty: usize,
+    count: usize,
+    /// The first of them: the table, the row and what is there.
+    named: Vec<(String, u32, String)>,
+}
+
+impl Unused {
+    fn add(&mut self, table: &Table, at: usize, cell: &str) {
+        self.count += 1;
+        if self.named.len() < NAMED {
+            let number = table.row(at).number;
+            self.named
+                .push((table.source.clone(), number, cell.to_owned()));
+        }
+    }
+
+    fn rows(&self, are_of_one: bool) -> String {
+        let named = self
+            .named
+            .iter()
+            .map(|(source, row, cell)| match are_of_one {
+                true => format!("row {row} ({cell:?})"),
+                false => format!("{source}, row {row} ({cell:?})"),
+            });
+        let named = named.collect::<Vec<_>>().join("; ");
+        match self.count - self.named.len() {
+            0 => named,
+            more => format!("{named} and {more} more"),
+        }
+    }
+}
+
+/// Gathers what the rows of one table after another give.
+struct Run<'a> {
+    what: &'a Calculation,
+    names: Vec<&'a String>,
+    /// By what is the same for all rows of a group.
+    groups: BTreeMap<Vec<String>, Group>,
+    is_by_date: bool,
+    units: BTreeMap<&'a str, Vec<String>>,
+    unused: BTreeMap<&'a str, Unused>,
+    /// Cells that a condition can't be compared with, by its column.
+    uncompared: BTreeMap<String, Unused>,
+    /// What to say if no row matches.
+    hints: Vec<String>,
+    done: Calculated,
+}
+
+impl<'a> Run<'a> {
+    fn new(what: &'a Calculation) -> Self {
+        Self {
+            what,
+            names: names_in(what).collect(),
+            groups: BTreeMap::new(),
+            is_by_date: false,
+            units: BTreeMap::new(),
+            unused: BTreeMap::new(),
+            uncompared: BTreeMap::new(),
+            hints: Vec::new(),
+            done: Calculated::default(),
+        }
+    }
+
+    fn take(&mut self, table: &Table, plan: &Plan) {
+        let mut numbers = Vec::new();
+        // For how many rows each condition holds, whatever the others do.
+        let mut alone = vec![0usize; plan.filter.len()];
+        for at in 0..table.len() {
+            let mut fits = true;
+            for (condition, alone) in plan.filter.iter().zip(&mut alone) {
+                let column = &table.columns[condition.column];
+                let shown = cell(table, at, condition.column);
+                let holds = condition.holds(column, &column.values[at], shown);
+                if holds.is_none() {
+                    let unused = self.uncompared.entry(column.name.clone()).or_default();
+                    unused.add(table, at, shown);
+                }
+                let holds = holds == Some(true);
+                *alone += usize::from(holds);
+                fits &= holds;
+            }
+            if !fits {
+                continue;
+            }
+            numbers.push(table.row(at).number);
+            if !self.names.is_empty() || !plan.by.is_empty() {
+                self.add(table, plan, at);
+            } else if self.done.matching.len() < self.what.limit {
+                self.done.matching.push(matching(table, at));
+            }
+        }
+        if numbers.is_empty() {
+            let never = plan.filter.iter().zip(alone).filter(|(_, n)| *n == 0);
+            self.hints
+                .extend(never.map(|(condition, _)| condition.hint(table)));
+            return;
+        }
+        let of_filter = plan.filter.iter().map(|condition| condition.column);
+        let of_groups = plan.by.iter().map(|(column, _)| *column);
+        let used = of_filter.chain(of_groups).chain(plan.asked.iter().copied());
+        let used: HashSet<usize> = used.collect();
+        let columns = table.columns.iter().enumerate();
+        let columns = columns.filter(|(at, _)| used.contains(at));
+        let notes = columns
+            .flat_map(|(_, column)| &column.notes)
+            .chain(&table.notes);
+        let notes = notes.map(|note| format!("{}: {note}", table.source));
+        self.done.notes.extend(notes);
+        self.done.rows += numbers.len();
+        self.done.from.push(Origin {
+            source: table.source.clone(),
+            path: table.path.clone(),
+            rows: spans(&numbers),
+            count: numbers.len(),
+        });
+    }
+
+    /// Add the row at `at` to its group.
+    fn add(&mut self, table: &Table, plan: &Plan, at: usize) {
+        let (mut key, mut by) = (Vec::new(), Map::new());
+        for ((column, step), name) in plan.by.iter().zip(&self.what.by) {
+            let shown = cell(table, at, *column);
+            let (own, value) = match (&table.columns[*column].values[at], step) {
+                (Value::Date(date), step) => {
+                    self.is_by_date = true;
+                    let len = step.unwrap_or(date.len()).min(date.len());
+                    (date[..len].to_owned(), Json::from(&date[..len]))
+                }
+                (Value::Empty, _) => (String::new(), Json::Null),
+                (_, Some(_)) => {
+                    let unused = self.uncompared.entry(name.clone()).or_default();
+                    unused.add(table, at, shown);
+                    (String::new(), Json::Null)
+                }
+                (Value::Number(n, _), None) => (plain(*n).to_string(), plain(*n)),
+                (Value::Text, None) => (fold(shown), Json::from(shown)),
+            };
+            key.push(own);
+            by.insert(name.clone(), value);
+        }
+        let group = self.groups.entry(key).or_insert_with(|| Group {
+            by,
+            rows: 0,
+            gathered: vec![Gathered::default(); self.names.len()],
+        });
+        group.rows += 1;
+        for (i, (name, column)) in self.names.iter().zip(&plan.asked).enumerate() {
+            let is_added_up = i < self.what.sum.len() + self.what.average.len();
+            // Asked for twice, as its sum and its average, it is noted once.
+            let is_new = !self.names[..i].contains(name);
+            let gathered = &mut group.gathered[i];
+            let own = &table.columns[*column];
+            match &own.values[at] {
+                Value::Number(n, unit) => {
+                    gathered.add(*n);
+                    let units = self.units.entry(name).or_default();
+                    if !units.contains(&own.units[*unit]) {
+                        units.push(own.units[*unit].clone());
+                    }
+                }
+                Value::Date(date) if !is_added_up => gathered.add_date(date),
+                _ if !is_new => {}
+                Value::Empty => self.unused.entry(name).or_default().empty += 1,
+                Value::Date(_) | Value::Text => {
+                    let unused = self.unused.entry(name).or_default();
+                    unused.add(table, at, cell(table, at, *column));
+                }
+            }
+        }
+    }
+
+    fn finish(mut self, notes: Vec<String>) -> Result<Calculated> {
+        let what = self.what;
+        for (name, units) in &self.units {
+            let unit = units.iter().find(|unit| !unit.is_empty());
+            // A price without a sign has the sign of the others. A number
+            // without `%` is no share.
+            let are_mixed = units.iter().filter(|unit| !unit.is_empty()).count() > 1
+                || (units.len() > 1 && units.iter().any(|unit| unit == "%"));
+            if let Some(unit) = unit {
+                if are_mixed {
+                    let named = units.iter().map(|unit| match unit.is_empty() {
+                        true => "none",
+                        false => unit,
+                    });
+                    let named: Vec<&str> = named.collect();
+                    return invalid(format!(
+                        "{name:?} has numbers of different units: {}. Take those of one, with a \
+                         condition as `{name} contains {unit}`",
+                        named.join(", ")
+                    ));
+                }
+                self.done.units.insert(name.to_string(), unit.clone());
+            }
+        }
+
+        let first = |group: &Group| {
+            let own = group.gathered.first();
+            match own {
+                None => Some(group.rows as f64),
+                Some(own) if !what.sum.is_empty() => own.sum(),
+                Some(own) if !what.average.is_empty() => own.average(),
+                Some(own) if !what.min.is_empty() => own.least,
+                Some(own) => own.most,
+            }
+        };
+        let mut groups: Vec<Group> = self.groups.into_values().collect();
+        if !self.is_by_date {
+            let of = |group: &Group| first(group).unwrap_or(f64::NEG_INFINITY);
+            groups.sort_by(|a, b| of(b).total_cmp(&of(a)));
+        }
+        let limit = what.limit.max(1);
+        self.done.groups = Some(groups.len()).filter(|n| *n > limit);
+        groups.truncate(limit);
+        let results = groups.into_iter().map(|group| {
+            let Group { by, rows, gathered } = group;
+            let mut gathered = gathered.iter();
+            let mut next = |names: &[String], value: fn(&Gathered) -> Json| {
+                let own = names.iter().zip(&mut gathered);
+                own.map(|(name, own)| (name.clone(), value(own))).collect()
+            };
+            Outcome {
+                by,
+                rows,
+                sum: next(&what.sum, |own| own.sum().map_or(Json::Null, plain)),
+                average: next(&what.average, |own| own.average().map_or(Json::Null, plain)),
+                min: next(&what.min, |own| number_or_date(own.least, &own.first)),
+                max: next(&what.max, |own| number_or_date(own.most, &own.last)),
+            }
+        });
+        self.done.results = results.collect();
+
+        let are_of_one = self.done.from.len() < 2;
+        let done = &mut self.done;
+        for (name, unused) in &self.unused {
+            if unused.empty > 0 {
+                let s = if unused.empty == 1 { "" } else { "s" };
+                done.notes.push(format!(
+                    "{name:?}: {} empty cell{s} not counted",
+                    unused.empty
+                ));
+            }
+            if unused.count > 0 {
+                let rows = unused.rows(are_of_one);
+                done.notes
+                    .push(format!("{name:?}: not counted, being no number: {rows}"));
+            }
+        }
+        for (name, unused) in &self.uncompared {
+            let rows = unused.rows(are_of_one);
+            done.notes
+                .push(format!("{name:?}: can't be compared, and left out: {rows}"));
+        }
+        if !are_of_one {
+            let n = done.from.len();
+            done.notes.push(format!(
+                "the rows are from {n} tables: see that none repeats another, as a summary does"
+            ));
+        }
+        if done.rows == 0 {
+            self.hints.truncate(NAMED);
+            done.notes.append(&mut self.hints);
+        }
+        done.notes.extend(notes);
+        Ok(self.done)
+    }
+}
+
+fn number_or_date(n: Option<f64>, date: &Option<String>) -> Json {
+    let date = date.as_deref().map_or(Json::Null, Json::from);
+    n.map_or(date, plain)
+}
+
+fn cell(table: &Table, at: usize, column: usize) -> &str {
+    table.row(at).cells.get(column).map_or("", String::as_str)
+}
+
+fn matching(table: &Table, at: usize) -> Matching {
+    let cells = table.columns.iter().enumerate();
+    let cells = cells.map(|(column, own)| (&own.name, cell(table, at, column)));
+    let cells = cells.filter(|(_, cell)| !cell.is_empty());
+    let cells: Vec<String> = cells
+        .map(|(name, cell)| format!("{name}: {cell}"))
+        .collect();
+    let what = if table.part.is_empty() { "line" } else { "row" };
+    Matching {
+        source: format!("{}, {what} {}", table.source, table.row(at).number),
+        text: cells.join(" | "),
+    }
+}

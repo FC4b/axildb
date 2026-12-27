@@ -584,7 +584,9 @@ pub fn dispatch(db: &Axil, tool_name: &str, args: &Value) -> ToolCallResult {
         "code_search" => handle_code_search(db, args),
         "code_context" => handle_code_context(db, args),
         #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
-        crate::mcp::files::NAME => crate::mcp::files::search(db, args),
+        crate::mcp::files::SEARCH => crate::mcp::files::search(db, args),
+        #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+        crate::mcp::files::TABLE => crate::mcp::files::table(db, args),
         // `dep_docs` / `deps_status` are handled by DocsExtension via
         // `dispatch_mcp` above — no fallback arm needed.
         _ => ToolCallResult::error(format!("unknown tool: {tool_name}")),

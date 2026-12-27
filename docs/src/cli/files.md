@@ -102,13 +102,63 @@ A passage is up to about 1,500 characters and never goes over the end of a page,
 slide or sheet. Each part of a long table keeps the table's header. Hits that
 follow each other in a document are given as one.
 
+## Calculating with tables
+
+"What did we sell in May?" stands in no passage: it takes every row of May.
+`axil files table` reads the rows from the file and calculates.
+
+```bash
+axil files table sales.xlsx                       # which tables and columns it has
+axil files table sales.xlsx --sum Units --by City --where "Date = 2025-05"
+axil files table 2025 --average Price             # all documents with "2025" in their path
+axil files table orders.csv --where "Total > 1000"  # the rows themselves
+```
+
+```json
+{
+  "results": [
+    { "by": { "City": "Lyon" }, "rows": 14, "sum": { "Units": 412 } },
+    { "by": { "City": "Osaka" }, "rows": 9, "sum": { "Units": 187 } }
+  ],
+  "rows": 23,
+  "from": [{ "source": "sales.xlsx, sheet May", "rows": "2-15, 17-25", "count": 23, "path": "…" }],
+  "notes": ["sales.xlsx, sheet May: row 26 left out: a total of others"]
+}
+```
+
+| Option | What it does |
+|---|---|
+| `--sum`, `--average`, `--min`, `--max COLUMN` | Can be given several times. The number of rows always comes with it |
+| `--by COLUMN` | A result for each value, the largest first. `--by Date:month` and `Date:year` go by date |
+| `--where "CONDITION"` | `=`, `!=`, `<`, `<=`, `>`, `>=` or `contains`. All conditions must hold; there is no `OR` |
+| `--sheet NAME` | Only this sheet, or `table 2` of a document, or `slide 5` |
+| `--header ROW` | The row with the names of the columns, if the wrong one was taken |
+
+It works for Excel, OpenDocument, CSV, Word, PowerPoint and HTML, for files that
+were added and for any other. **The tables of a PDF can't be calculated with**:
+a PDF only says where letters stand on a page.
+
+- Columns go by their name or their letter (`C`). Without a row of names, by
+  their letter.
+- Dates in conditions are written `2025-05-31`, `2025-05` or `2025`, whatever
+  the table has: `Date = 2025-05` is all of May.
+- Numbers are read as the table writes them: `1.234,50 €`, `1,234.50`, `(35)`
+  and `12 %`. If nothing tells whether `1,234` has decimals, a note says how it
+  was read. Excel's own numbers are used in full, not as they are rounded on
+  the screen.
+- A row that sums up others is left out, and named in `notes`. So are rows with
+  a single text, such as a remark.
+- Cells that are empty or no number are not counted, and `notes` says which.
+- Amounts in different currencies are not added up. Take one of them with
+  `--where "Price contains €"`.
+
 ## With an agent
 
 - **Claude Code and others with skills**: `axil skill install` adds the skill
   `axil-files`, which tells the agent to answer from the passages only and to
   name the page.
-- **MCP**: once documents were added, the server has the tool
-  [`file_search`](../agents/mcp.md#documents--file_search).
+- **MCP**: once documents were added, the server has the tools
+  [`file_search` and `file_table`](../agents/mcp.md#documents--file_search-and-file_table).
 
 > What a document says reaches your agent as text. Add only documents you would
 > also let it read.

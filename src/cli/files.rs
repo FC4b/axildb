@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 use anyhow::{anyhow, Result};
-use axildb::files::{self, Content, Document, Limits, Place};
+use axildb::files::{self, Calculation, Content, Document, Limits, Place};
 use clap::Subcommand;
 
 use crate::Output;
@@ -64,6 +64,51 @@ pub(crate) enum FilesCommand {
     /// Forget a folder or file that was added. The file itself stays.
     #[cfg(all(feature = "fts", feature = "vector"))]
     Remove { path: PathBuf },
+    /// Calculate with the rows of a table: a sheet, a CSV file, or a table in a
+    /// Word file, a web page or a slide.
+    ///
+    /// Say first only which file, to see what tables and columns it has. Then
+    /// say what to calculate, and from which rows:
+    ///
+    ///   axil files table sales.xlsx
+    ///   axil files table sales.xlsx --sum Units --by City --where "Date = 2025"
+    ///
+    /// The result names the rows it comes from. With conditions alone, those
+    /// rows are shown.
+    Table {
+        /// Files, or a part of the path of documents that were added: `2025`
+        /// is all tables with that in their path, taken together.
+        #[arg(required = true)]
+        files: Vec<String>,
+        /// Only the sheet of this name, or `table 2` or `slide 5`.
+        #[arg(long)]
+        sheet: Option<String>,
+        /// The row with the names of the columns, if the wrong one is taken.
+        #[arg(long)]
+        header: Option<u32>,
+        /// Only rows for which this holds: `City = Lyon`, `Unit price >= 12.5`,
+        /// `Date = 2025-03`, `Name contains ltd`. All of several must hold.
+        #[arg(long = "where", value_name = "CONDITION")]
+        filter: Vec<String>,
+        /// Add up a column.
+        #[arg(long, value_name = "COLUMN")]
+        sum: Vec<String>,
+        #[arg(long, value_name = "COLUMN", visible_alias = "avg")]
+        average: Vec<String>,
+        /// The smallest number, or the first date.
+        #[arg(long, value_name = "COLUMN")]
+        min: Vec<String>,
+        /// The largest number, or the last date.
+        #[arg(long, value_name = "COLUMN")]
+        max: Vec<String>,
+        /// A result for each value of a column, the largest first, or for each
+        /// month or year of a date: `Date:month`.
+        #[arg(long, value_name = "COLUMN")]
+        by: Vec<String>,
+        /// The most results or rows.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
     /// Show what Axil reads in a document: PDF, Word, Excel, PowerPoint,
     /// OpenDocument, HTML, CSV, Markdown or text.
     ///
@@ -130,6 +175,40 @@ pub(crate) fn run(
             out.print(&serde_json::json!({ "forgotten": forgotten }));
             Ok(())
         }
+        FilesCommand::Table {
+            files,
+            sheet,
+            header,
+            filter,
+            sum,
+            average,
+            min,
+            max,
+            by,
+            limit,
+        } => {
+            let files = tables_named(&files, memory)?;
+            let what = Calculation {
+                sheet,
+                header,
+                filter,
+                sum,
+                average,
+                min,
+                max,
+                by,
+                limit,
+            };
+            match what.is_empty() {
+                true => {
+                    let tables = files::describe(&files, &what)?.into_iter();
+                    let tables = tables.map(serde_json::to_value);
+                    out.print_array(&tables.collect::<Result<Vec<_>, _>>()?);
+                }
+                false => out.print(&serde_json::to_value(files::calculate(&files, &what)?)?),
+            }
+            Ok(())
+        }
         FilesCommand::Read {
             file,
             text,
@@ -150,6 +229,41 @@ pub(crate) fn run(
             Ok(())
         }
     }
+}
+
+/// The files with these names: those that are there, or else the documents
+/// with the name in their path.
+fn tables_named(names: &[String], memory: impl Fn() -> Result<PathBuf>) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for name in names {
+        let path = PathBuf::from(name);
+        if path.is_file() {
+            found.push(path);
+            continue;
+        }
+        #[cfg(all(feature = "fts", feature = "vector"))]
+        let added = match library::of(memory()?) {
+            library if library.exists() => library.files_with(name)?,
+            _ => Vec::new(),
+        };
+        #[cfg(not(all(feature = "fts", feature = "vector")))]
+        let added = {
+            let _ = &memory;
+            Vec::<PathBuf>::new()
+        };
+        if added.is_empty() {
+            return Err(anyhow!(
+                "there is no file {name:?}, and no document with that in its path was added"
+            ));
+        }
+        found.extend(
+            added
+                .into_iter()
+                .filter(|path| !found.contains(path))
+                .collect::<Vec<_>>(),
+        );
+    }
+    Ok(found)
 }
 
 /// The commands on the documents that were added.

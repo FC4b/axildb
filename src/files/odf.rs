@@ -10,7 +10,8 @@ use std::path::Path;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-use super::{tidy, Cell, Cells, Collector, Place, ReadError, Rows, CELL, COLUMNS};
+use super::table::letter;
+use super::{tidy, Cell, Cells, Collector, Content, Place, ReadError, Rows, BLOCK, CELL, COLUMNS};
 
 /// Elements whose text is about the text: who changed it when, the number of a
 /// note, and what was deleted. A date or a name in a sentence has other tags.
@@ -176,6 +177,10 @@ struct Sheet {
     /// The number or date the cell stands for.
     number: Option<f64>,
     date: Option<String>,
+    /// The text of the cell, while a comment on it is read.
+    commented: Option<String>,
+    /// Comments on cells, which come after the table, as those of Excel do.
+    comments: Vec<String>,
     /// Bytes in `cells`.
     size: usize,
     /// Bytes `rows` took from the limit.
@@ -232,13 +237,19 @@ impl Page {
                     sheet.column = 0;
                 }
             }
+            "annotation" if self.is_sheets => {
+                if let [sheet] = &mut self.tables[..] {
+                    sheet.commented = Some(std::mem::take(&mut sheet.text));
+                }
+            }
             "table-cell" | "covered-table-cell" => {
                 if let Some(sheet) = self.tables.last_mut() {
                     sheet.cell_times = times(tag, "table:number-columns-repeated");
                     sheet.text.clear();
                     let number = attribute(tag, "office:value");
                     sheet.number = number.and_then(|n| n.parse().ok());
-                    sheet.date = attribute(tag, "office:date-value");
+                    let date = attribute(tag, "office:date-value");
+                    sheet.date = date.filter(|date| !date.is_empty());
                 }
             }
             _ => {}
@@ -267,6 +278,11 @@ impl Page {
                     );
                 }
             }
+            "annotation" => {
+                if let Some(sheet) = self.tables.last_mut() {
+                    sheet.end_comment(out);
+                }
+            }
             "table-cell" | "covered-table-cell" => {
                 if let Some(sheet) = self.tables.last_mut() {
                     sheet.end_cell(out);
@@ -282,7 +298,12 @@ impl Page {
                     return;
                 };
                 match self.tables.last_mut() {
-                    None => out.table(self.place.clone(), sheet.rows),
+                    None => {
+                        out.table(self.place.clone(), sheet.rows);
+                        for comment in sheet.comments {
+                            out.push(self.place.clone(), Content::Text(comment));
+                        }
+                    }
                     // A table in a cell is text of that cell.
                     Some(outer) => {
                         // It is paid for with that cell.
@@ -349,6 +370,20 @@ impl Page {
 }
 
 impl Sheet {
+    /// Keep a comment apart from the cell it is on.
+    fn end_comment(&mut self, out: &mut Collector) {
+        let Some(text) = self.commented.take() else {
+            return;
+        };
+        let comment = std::mem::replace(&mut self.text, text);
+        let comment = comment.trim();
+        if !comment.is_empty() && out.charge(comment.len() + BLOCK) {
+            let cell = letter(self.column.saturating_add(1));
+            let row = self.row.saturating_add(1);
+            self.comments.push(format!("{cell}{row}: {comment}"));
+        }
+    }
+
     /// Take the cell as often as it repeats.
     fn end_cell(&mut self, out: &mut Collector) {
         let mut text = tidy(&std::mem::take(&mut self.text));
@@ -566,19 +601,31 @@ mod tests {
                 "4. Mai",
             ),
             cell("office:value-type=\"float\" office:value=\"7\"", "7"),
-            cell("", "b"),
+            cell("office:date-value=\"\"", "b"),
+            "<table:table-cell office:date-value=\"2026-05-05\"><text:p>5. Mai</text:p>\
+             <office:annotation><dc:creator>Jo</dc:creator><text:p>Late, by storm</text:p>\
+             </office:annotation></table:table-cell>"
+                .into(),
         ];
         let row = format!("<table:table-row>{}</table:table-row>", cells.concat());
         let found = read(
-            &format!("<table:table>{row}</table:table></office:body>"),
+            &format!(
+                "<office:spreadsheet><table:table>{row}</table:table></office:spreadsheet>\
+                 </office:body>"
+            ),
             &Limits::default(),
+        );
+        // A comment is not lost with the date as it was shown.
+        assert_eq!(
+            found.blocks[1].content,
+            Content::Text("E1: Late, by storm".into())
         );
         let Content::Table(table) = &found.blocks[0].content else {
             panic!("{found:?}");
         };
         assert_eq!(
             table.rows[0].cells,
-            ["1.234,57", "2026-05-04 10:30:00", "7", "b"]
+            ["1.234,57", "2026-05-04 10:30:00", "7", "b", "2026-05-05"]
         );
         assert_eq!(table.rows[0].exact, [(0, 1234.567)]);
     }

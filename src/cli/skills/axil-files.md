@@ -26,7 +26,7 @@ axil files sync             # later: reads what is new or changed
 
 A folder of 100 long PDFs can take an hour, so run `add` in the background. The
 documents can be searched by their words while it runs. The first `add`
-downloads the model for documents, about 230 MB; say so before you start it.
+downloads the model for documents, 223 MB; say so before you start it.
 
 ## 2. Search
 
@@ -46,7 +46,27 @@ and often a `quote`, the sentence that fits the question best.
   right answer among documents that look alike, such as reports of several years.
 - If the first hits don't answer it, search again in other words before you give up.
 
-## 3. Answer
+## 3. Totals, averages, counts: calculate, don't guess
+
+Search finds passages, not whole tables. Never add up numbers from hits. For
+sheets, CSV files and tables in Word files, web pages and slides:
+
+```bash
+axil files table sales.xlsx                    # first: which tables and columns there are
+axil files table sales.xlsx --sum Units --by City --where "Date = 2025-05"
+axil files table sales.xlsx --where "Units > 100" --limit 50      # the rows themselves
+```
+
+- `--sum`, `--average`, `--min`, `--max COLUMN`; `--by COLUMN` or
+  `--by Date:month`; several `--where` must all hold; the number of rows always
+  comes with the result.
+- Read `notes` and say what matters of them: rows that were left out as totals,
+  cells that are no number, several tables in one result.
+- Name the source: "412 units (sales.xlsx, sheet May, rows 2-15)."
+- It can't read tables in a PDF. Search for the row, and say that you read the
+  number from the text.
+
+## 4. Answer
 
 - Use only what the hits say. Name the source of every fact, as in
   "The warranty is two years (warranty.pdf, page 4)."

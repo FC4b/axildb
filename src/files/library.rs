@@ -9,7 +9,7 @@
 //! A document is known by its content, not by where it is. A file that was
 //! moved, or lies in two folders, is read once.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -41,6 +41,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// comes first: so much is lost at most when the program is stopped.
 const STEP_PASSAGES: usize = 2000;
 const STEP_TIME: Duration = Duration::from_secs(10);
+
+const CHANGED: &str = "it was changed while it was read";
 
 /// Folders whose content is no one's document.
 const NOT_LOOKED_INTO: &[&str] = &[
@@ -329,12 +331,7 @@ impl Library {
         let mut work = Vec::new();
         for (path, now) in found {
             let is_known = shelf.file(&path).is_some_and(|(doc, file)| {
-                doc.reader == READER
-                    && file.bytes == now.bytes
-                    && file.modified == now.modified
-                    // Its passages are found by a name: that of another file,
-                    // if this is a copy.
-                    && doc.has_its_name(&gone)
+                doc.reader == READER && file.bytes == now.bytes && file.modified == now.modified
             });
             match is_known {
                 true => report.unchanged += 1,
@@ -354,10 +351,10 @@ impl Library {
             // Moved in: with the receiver gone after an error, senders stop.
             let receive = receive;
             for _ in 0..threads {
-                let (send, next, work, shelf, gone) = (send.clone(), &next, &work, &shelf, &gone);
+                let (send, next, work, shelf) = (send.clone(), &next, &work, &shelf);
                 scope.spawn(move || {
                     while let Some(file) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        if send.send(self.look_at(file, shelf, gone)).is_err() {
+                        if send.send(self.look_at(file, shelf)).is_err() {
                             break;
                         }
                     }
@@ -387,7 +384,7 @@ impl Library {
             }
             if !again.is_empty() {
                 let shelf = Shelf::of(&self.open()?)?;
-                let again = again.iter().map(|file| self.look_at(file, &shelf, &gone));
+                let again = again.iter().map(|file| self.look_at(file, &shelf));
                 // What another process takes away now is for the next run.
                 self.store(again.collect(), &gone, false, &mut report)?;
             }
@@ -412,7 +409,7 @@ impl Library {
     }
 
     /// Read one file, if its content isn't known.
-    fn look_at(&self, file: &Copy, shelf: &Shelf, gone: &HashSet<String>) -> Change {
+    fn look_at(&self, file: &Copy, shelf: &Shelf) -> Change {
         let path = Path::new(&file.path);
         let change = |hash: String, what| Change {
             file: file.clone(),
@@ -430,14 +427,12 @@ impl Library {
             Ok(hash) => hash,
             Err(e) => return change(String::new(), What::NotNow(e.to_string())),
         };
-        if shelf.with_content(&hash, &file.path, gone).is_some() {
+        if shelf.with_content(&hash, &file.path).is_some() {
             return change(hash, What::Known);
         }
         let read = super::read(path, &self.limits);
-        let is_same = |now: Found| now.bytes == file.bytes && now.modified == file.modified;
-        if !std::fs::metadata(path).is_ok_and(|m| is_same(Found::of(&m))) {
-            let why = "it was changed while it was read";
-            return change(hash, What::NotNow(why.into()));
+        if !file.is_as_it_was() {
+            return change(hash, What::NotNow(CHANGED.into()));
         }
         match read {
             Ok(document) => {
@@ -471,16 +466,22 @@ impl Library {
                 report.failed.push(Failure { path, why });
                 continue;
             }
-            // Another run can have been faster, and seen the file later.
-            let is_newer = shelf.file(&path).is_some_and(|(_, known)| {
-                let is_now =
-                    |now: Found| now.bytes == known.bytes && now.modified == known.modified;
-                known != &file && std::fs::metadata(&path).is_ok_and(|m| is_now(Found::of(&m)))
-            });
-            if is_newer || !sources.iter().any(|source| covers(source, &path)) {
+            // It can be changed or deleted since it was read, and another run
+            // can have seen that already.
+            if !file.is_as_it_was() {
+                let is_seen = shelf
+                    .file(&path)
+                    .is_some_and(|(_, known)| known.is_as_it_was());
+                if !is_seen && Path::new(&path).exists() {
+                    let why = CHANGED.into();
+                    report.failed.push(Failure { path, why });
+                }
                 continue;
             }
-            let known = shelf.with_content(&hash, &path, gone);
+            if !sources.iter().any(|source| covers(source, &path)) {
+                continue;
+            }
+            let known = shelf.with_content(&hash, &path);
             if known.is_none() && matches!(what, What::Known) {
                 again.push(file);
                 continue;
@@ -541,11 +542,8 @@ impl Library {
                             n,
                             passage,
                         };
-                        let record = Record::new(PASSAGES, serde_json::to_value(&stored)?);
+                        let (record, words) = stored.record(&doc.name)?;
                         doc.passages.push(record.id.clone());
-                        let mut words = words::of(&with_context(&doc.name, &stored.passage));
-                        words.push(' ');
-                        words.push_str(&mark(&id));
                         new.push((record, words));
                     }
                     match is_new {
@@ -557,17 +555,25 @@ impl Library {
             shelf.insert(id, doc);
         }
         if is_last {
+            // For each document, how many of its files are where one is gone.
+            let mut moves: HashMap<usize, usize> = HashMap::new();
             // Some can be back since the run began.
-            for path in gone.iter().filter(|path| is_gone(path, &sources)) {
-                // A file that was moved is not gone.
-                let is_moved = shelf.file(path).is_some_and(|(doc, _)| {
-                    doc.files
-                        .iter()
-                        .any(|file| report.moved.contains(&file.path))
+            let gone = gone.iter().filter(|path| is_gone(path, &sources));
+            for path in gone.collect::<BTreeSet<_>>() {
+                let Some(at) = shelf.by_path.get(path).copied() else {
+                    continue;
+                };
+                let left = moves.entry(at).or_insert_with(|| {
+                    let files = shelf.docs[at].1.files.iter();
+                    files
+                        .filter(|file| report.moved.contains(&file.path))
+                        .count()
                 });
-                if shelf.take(path).is_some() && !is_moved {
-                    report.gone.push(path.clone());
+                match left.checked_sub(1) {
+                    Some(less) => *left = less,
+                    None => report.gone.push(path.clone()),
                 }
+                shelf.take(path);
             }
         }
 
@@ -655,6 +661,20 @@ impl Library {
         Ok(paths)
     }
 
+    /// The files with `part` in their path, in whatever case: one of each
+    /// document, however many copies there are.
+    pub fn files_with(&self, part: &str) -> Result<Vec<PathBuf>> {
+        let part = part.to_lowercase();
+        let docs = rows::<Doc>(&self.open()?, DOCS)?.into_iter();
+        let files = docs.filter_map(|(_, doc)| {
+            let mut paths = doc.files.into_iter().map(|file| file.path);
+            paths.find(|path| path.to_lowercase().contains(&part))
+        });
+        let mut files: Vec<PathBuf> = files.map(PathBuf::from).collect();
+        files.sort_unstable();
+        Ok(files)
+    }
+
     /// The documents, by their first file.
     pub fn list(&self) -> Result<Vec<Entry>> {
         let db = self.open()?;
@@ -681,13 +701,30 @@ impl Library {
     }
 }
 
+impl Stored {
+    /// The record of the passage, and the words it is found by in a file
+    /// called `name`.
+    fn record(&self, name: &str) -> Result<(Record, String)> {
+        let mut words = words::of(&with_context(name, &self.passage));
+        words.push(' ');
+        words.push_str(&mark(&self.doc));
+        Ok((Record::new(PASSAGES, serde_json::to_value(self)?), words))
+    }
+}
+
+impl Copy {
+    /// Whether the file is as it was when it was looked at.
+    fn is_as_it_was(&self) -> bool {
+        let now = std::fs::metadata(&self.path).map(|meta| Found::of(&meta));
+        now.is_ok_and(|now| now.bytes == self.bytes && now.modified == self.modified)
+    }
+}
+
 impl Doc {
-    /// Whether one of its files has the name its passages are embedded with.
-    fn has_its_name(&self, gone: &HashSet<String>) -> bool {
-        let files = self.files.iter().filter(|file| !gone.contains(&file.path));
-        files
-            .map(|file| name_of(&file.path))
-            .any(|name| name == self.name)
+    /// Whether one of its files has the name its passages are found by.
+    fn has_its_name(&self) -> bool {
+        let mut names = self.files.iter().map(|file| name_of(&file.path));
+        names.any(|name| name == self.name)
     }
 }
 
@@ -733,21 +770,15 @@ impl Shelf {
     }
 
     /// The document with this content that the file at `path` can share: one
-    /// that was read as the same kind of file, and whose passages are embedded
-    /// with a name that is still in use. After a new name the file is read
-    /// again.
-    fn with_content(&self, hash: &str, path: &str, gone: &HashSet<String>) -> Option<usize> {
+    /// that was read as the same kind of file.
+    fn with_content(&self, hash: &str, path: &str) -> Option<usize> {
         if hash.is_empty() {
             return None;
         }
         let same = self.by_hash.get(hash)?.iter().copied();
         let mut same = same.filter(|at| self.docs[*at].1.reader == READER);
         let kind = FileKind::of(Path::new(path));
-        same.find(|at| {
-            let doc = &self.docs[*at].1;
-            FileKind::of(Path::new(&doc.name)) == kind
-                && (doc.name == name_of(path) || doc.has_its_name(gone))
-        })
+        same.find(|at| FileKind::of(Path::new(&self.docs[*at].1.name)) == kind)
     }
 
     fn put(&mut self, at: usize, file: Copy) {
@@ -766,9 +797,49 @@ impl Shelf {
         Some(doc.hash.clone())
     }
 
+    /// Put documents whose name went with a file under that of another one:
+    /// their passages are found by it. They are made anew from what is stored,
+    /// and get their vectors with the next [`Library::embed`].
+    fn rename(&mut self, db: &Axil) -> Result<()> {
+        for at in 0..self.docs.len() {
+            let (id, doc) = &mut self.docs[at];
+            if doc.files.is_empty() || doc.has_its_name() {
+                continue;
+            }
+            let first = doc.files.iter().map(|file| &file.path).min();
+            let name = first.map_or("", |path| name_of(path)).to_owned();
+            let mut new = Doc {
+                name,
+                passages: Vec::new(),
+                ..doc.clone()
+            };
+            doc.files.clear();
+            let old = std::mem::replace(id, RecordId::new());
+            let mut words = Vec::new();
+            for passage in &doc.passages {
+                let Some(record) = db.get(passage)? else {
+                    continue;
+                };
+                let mut stored: Stored = serde_json::from_value(record.data)?;
+                stored.doc = id.clone();
+                let (record, text) = stored.record(&new.name)?;
+                new.passages.push(record.id.clone());
+                words.push((record.id.clone(), text));
+                self.new.push(record);
+            }
+            let words = words.iter().map(|(id, text)| (id, &text[..]));
+            db.index_text_batch(FIELD, &words.collect::<Vec<_>>())?;
+            let new_id = std::mem::replace(id, old);
+            self.insert(new_id, new);
+            self.changed.insert(at);
+        }
+        Ok(())
+    }
+
     /// Store the changes. Documents without a file are deleted, after they
     /// were stored as such: stopped in between, the next run finds them.
-    fn store(self, db: &Axil) -> Result<()> {
+    fn store(mut self, db: &Axil) -> Result<()> {
+        self.rename(db)?;
         let mut records = self.new;
         for at in self.changed {
             let (id, doc) = &self.docs[at];
@@ -960,9 +1031,18 @@ fn is_gone(path: &str, sources: &[String]) -> bool {
         true => Path::new(source).parent(),
         false => Some(Path::new(source)),
     };
-    let meta = std::fs::metadata(path);
-    meta.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        && folder.is_some_and(Path::is_dir)
+    // Below the source no link is followed: what became one is gone as well.
+    let within = Path::new(path).ancestors();
+    let mut within = within.take_while(|part| *part != Path::new(source));
+    let is_gone = |part: &Path| match std::fs::symlink_metadata(part) {
+        Ok(meta) => meta.is_symlink(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let is_gone = match source == path {
+        true => is_gone(Path::new(path)),
+        false => within.any(is_gone),
+    };
+    is_gone && folder.is_some_and(Path::is_dir)
 }
 
 /// Whether `path` is `source` or in it.

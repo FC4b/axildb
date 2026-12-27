@@ -12,6 +12,7 @@
 //! otherwise good file is in [`Document::warnings`]: it is never dropped in
 //! silence.
 
+mod calculate;
 mod cut;
 mod html;
 mod library;
@@ -19,7 +20,9 @@ mod odf;
 mod office;
 mod pdf;
 mod search;
+mod table;
 mod text;
+mod values;
 mod words;
 
 use std::path::Path;
@@ -27,6 +30,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use calculate::{
+    calculate, describe, Calculated, Calculation, ColumnInfo, Description, Matching, Origin,
+    Outcome,
+};
 pub use cut::Passage;
 pub use library::{Entry, Failure, Library, Opener, Progress, Report};
 pub use search::{Answers, Hit, Question};
@@ -544,13 +551,14 @@ impl Collector {
                 let mut exact = Vec::new();
                 for (column, cell) in cells {
                     let at = column - first_column;
-                    if let Some(value) = cell.number {
+                    if let Some(value) = cell.number.filter(|n| n.is_finite()) {
                         if cell.text.parse() != Ok(value) {
                             exact.push((at, value));
                         }
                     }
                     row[at as usize] = cell.text;
                 }
+                exact.sort_unstable_by_key(|(at, _)| *at);
                 Row {
                     number,
                     cells: row,

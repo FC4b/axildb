@@ -580,7 +580,7 @@ impl McpServer {
         }
         #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
         if files::is_served(&self.db) {
-            tools.push(files::definition());
+            tools.extend(files::definitions());
         }
         tools.retain(|t| self.profile.allows(&t.name));
         let result = ToolsListResult { tools };

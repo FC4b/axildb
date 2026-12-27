@@ -1,20 +1,24 @@
-//! The `file_search` tool: questions about the documents that were added with
-//! `axil files add`.
+//! The tools `file_search` and `file_table`: questions about the documents that
+//! were added with `axil files add`, and calculations with their tables.
 //!
-//! Only a memory with documents serves it. Every tool costs the model tokens
-//! in every request, and this one is of no use without them.
+//! Only a memory with documents serves them. Every tool costs the model tokens
+//! in every request, and these are of no use without documents.
 
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
 use crate::bundle::{document_embedder, document_library, has_document_model};
-use crate::files::Question;
+use crate::files::{self, Calculation, Question};
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
 use crate::plugin::TextEmbedder;
 use crate::Axil;
 
-pub(super) const NAME: &str = "file_search";
+pub(super) const SEARCH: &str = "file_search";
+pub(super) const TABLE: &str = "file_table";
+
+const NONE_ADDED: &str =
+    "no documents were added: `axil files add <folder>` reads those in a folder";
 
 /// The model, which takes a second to load, kept from the first question on.
 static EMBEDDER: Mutex<Option<Arc<dyn TextEmbedder>>> = Mutex::new(None);
@@ -23,9 +27,84 @@ pub(super) fn is_served(db: &Axil) -> bool {
     document_library(db.path()).exists()
 }
 
-pub(super) fn definition() -> ToolDefinition {
+pub(super) fn definitions() -> [ToolDefinition; 2] {
+    [search_definition(), table_definition()]
+}
+
+fn table_definition() -> ToolDefinition {
+    let columns =
+        |what: &str| json!({"type": "array", "items": {"type": "string"}, "description": what});
     ToolDefinition {
-        name: NAME.into(),
+        name: TABLE.into(),
+        description: "Calculate with the rows of tables in the user's documents (Excel, CSV, Word, HTML, slides; not PDF). Use it for totals, averages, counts and lists of rows: never add up numbers from file_search. Call it with `file` alone first to see the tables and their columns. The result names the rows it is from; read its `notes`.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "file": {"type": "string", "description": "A part of the path; several files are taken together"},
+                "sheet": {"type": "string", "description": "Only this sheet, or `table 2` or `slide 5`"},
+                "header": {"type": "integer", "description": "The row with the column names, if the wrong one was taken"},
+                "where": columns("Conditions that must all hold: `City = Lyon`, `Unit price >= 12.5`, `Date = 2025-03`, `Name contains ltd`"),
+                "sum": columns("Columns to add up"),
+                "average": columns("Columns to average"),
+                "min": columns("Smallest number or first date"),
+                "max": columns("Largest number or last date"),
+                "by": columns("One result for each value of a column; `Date:month`, `Date:year`"),
+                "limit": {"type": "integer", "description": "Most results or rows (default 20)", "default": 20}
+            },
+            "required": ["file"]
+        }),
+    }
+}
+
+pub(super) fn table(db: &Axil, args: &Value) -> ToolCallResult {
+    let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::to_owned);
+    let Some(file) = text("file") else {
+        return ToolCallResult::error("missing required parameter: file");
+    };
+    let library = document_library(db.path());
+    if !library.exists() {
+        return ToolCallResult::error(NONE_ADDED);
+    }
+    // One column is often given as a text and not as a list.
+    let list = |name: &str| match args.get(name) {
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(all)) => {
+            let all = all.iter().filter_map(Value::as_str);
+            all.map(str::to_owned).collect()
+        }
+        _ => Vec::new(),
+    };
+    let number = |name: &str| args.get(name).and_then(Value::as_u64);
+    let what = Calculation {
+        sheet: text("sheet"),
+        header: number("header").and_then(|n| n.try_into().ok()),
+        filter: list("where"),
+        sum: list("sum"),
+        average: list("average"),
+        min: list("min"),
+        max: list("max"),
+        by: list("by"),
+        limit: number("limit").unwrap_or(20) as usize,
+    };
+    let done = library.files_with(&file).and_then(|files| {
+        if files.is_empty() {
+            let why = format!("no document has {file:?} in its path");
+            return Err(crate::AxilError::InvalidQuery(why));
+        }
+        Ok(match what.is_empty() {
+            true => serde_json::to_value(files::describe(&files, &what)?)?,
+            false => serde_json::to_value(files::calculate(&files, &what)?)?,
+        })
+    });
+    match done {
+        Ok(done) => ToolCallResult::json(&done),
+        Err(e) => ToolCallResult::error(e.to_string()),
+    }
+}
+
+fn search_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: SEARCH.into(),
         description: "Search the user's documents (PDF, Word, Excel, PowerPoint, HTML, CSV, text) for what they say about a question, in any language. Each hit has its `source` (file with page, slide, sheet and rows, or lines) and `text`: answer from the text only, and name the source.".into(),
         input_schema: json!({
             "type": "object",
@@ -54,9 +133,7 @@ fn search_with(
     };
     let library = document_library(db.path());
     if !library.exists() {
-        return ToolCallResult::error(
-            "no documents were added: `axil files add <folder>` reads those in a folder",
-        );
+        return ToolCallResult::error(NONE_ADDED);
     }
     let number = |name: &str| args.get(name).and_then(Value::as_u64).map(|n| n as usize);
     let question = Question {
@@ -69,7 +146,7 @@ fn search_with(
     match found.map(serde_json::to_value) {
         Ok(Ok(answers)) => ToolCallResult::json(&answers),
         Ok(Err(e)) => ToolCallResult::error(e.to_string()),
-        Err(e) => ToolCallResult::error(format!("{NAME} failed: {e}")),
+        Err(e) => ToolCallResult::error(format!("{SEARCH} failed: {e}")),
     }
 }
 
@@ -93,7 +170,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Axil::open(dir.path().join("memory.axil")).build().unwrap();
         assert!(!is_served(&db));
-        let found = dispatch(&db, NAME, &json!({ "question": "x" }));
+        let found = dispatch(&db, SEARCH, &json!({ "question": "x" }));
         assert_eq!(found.is_error, Some(true));
         assert!(found.content[0].text.contains("axil files add"));
         // Asking makes no database.
@@ -114,7 +191,7 @@ mod tests {
         let db = Axil::open(path).build().unwrap();
         assert!(is_served(&db));
         assert_eq!(
-            dispatch(&db, NAME, &json!({})).content[0].text,
+            dispatch(&db, SEARCH, &json!({})).content[0].text,
             "missing required parameter: question"
         );
         let ask = |args: Value| {
@@ -146,5 +223,46 @@ mod tests {
             ask(json!({ "question": "quay", "file": "nowhere" })).0,
             Some(true)
         );
+    }
+
+    #[test]
+    fn a_table_is_described_and_calculated_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.axil");
+        let fees = dir.path().join("fees.csv");
+        std::fs::write(&fees, "Quay,Fee\nLow,3\nHigh,4.5\nLow,2\n").unwrap();
+        let library = document_library(&path);
+        library.add(&[fees]).unwrap();
+        library.sync(&mut |_| {}).unwrap();
+        let db = Axil::open(path).build().unwrap();
+        let ask = |args: Value| {
+            let answer = dispatch(&db, TABLE, &args);
+            let text = answer.content[0].text.clone();
+            match answer.is_error {
+                Some(true) => json!(text),
+                _ => serde_json::from_str(&text).unwrap(),
+            }
+        };
+        let tables = ask(json!({ "file": "FEES" }));
+        assert_eq!(tables[0]["columns"][1]["name"], "Fee");
+        let all = json!({ "file": "fees", "sum": "Fee", "by": ["Quay"], "where": ["Fee > 2"], "limit": 1 });
+        let done = ask(all);
+        assert_eq!(
+            done["results"],
+            json!([{ "by": { "Quay": "High" }, "rows": 1, "sum": { "Fee": 4.5 } }])
+        );
+        assert_eq!(
+            (&done["groups"], &done["from"][0]["rows"]),
+            (&json!(2), &json!("2-3"))
+        );
+        assert!(ask(json!({ "file": "fees", "sum": ["Tax"] }))
+            .as_str()
+            .unwrap()
+            .contains("Quay, Fee"));
+        assert!(ask(json!({ "file": "nowhere" }))
+            .as_str()
+            .unwrap()
+            .contains("nowhere"));
+        assert!(ask(json!({})).as_str().unwrap().contains("file"));
     }
 }
