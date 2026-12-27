@@ -357,6 +357,17 @@ fn an_empty_row_can_be_anywhere() {
             "City,Units\nKiel:,3\nLund:,4\n\nNice:,5\n",
             json!([[3, 12]]),
         ),
+        // Only what stands apart is a remark.
+        (
+            "first.csv",
+            "City,Units\n\nItem A:,3\nItem B:,4\nOther,5\n",
+            json!([[3, 12]]),
+        ),
+        (
+            "after.csv",
+            "City,Units\nKiel,3\n\nLund,4\nRate:,1.15\n",
+            json!([[3, 8.15]]),
+        ),
         // `2000` is no name, though it could be a year.
         (
             "groups.csv",
@@ -386,6 +397,7 @@ fn an_empty_row_can_be_anywhere() {
         ("City\nKiel\nLund\n\nNice\nBari\n", Some(1), 4),
         ("City\nKiel\n\nLund\n\nNice\n", Some(1), 3),
         ("Made:,today\n\nCity\nKiel\nLund\n", Some(3), 2),
+        ("City\nKiel\nLund\n\nSource:,harbour\n", Some(1), 2),
     ] {
         let found = one(&files.write("list.csv", list));
         assert_eq!((found.header, found.count), (header, count), "{list}");
@@ -394,6 +406,9 @@ fn an_empty_row_can_be_anywhere() {
     let found = run(&[files.write("list.csv", list)], "sum=Units");
     let note = "rows 1, 2, 3, 4 left out: above the names";
     assert!(has(&found.notes, note), "{found:?}");
+    let titled = files.write("titled.csv", "Boats of 2025\n\nKiel,3\nLund,4\n");
+    let found = run(&[titled], "sum=B");
+    assert_eq!(values(&found), json!([[2, 7]]), "{found:?}");
     // Right below the others it can be one, or not.
     let near = "City,Units\nKiel,3\nLund,4\nRate:,1.15\n";
     let found = run(&[files.write("near.csv", near)], "sum=Units");
@@ -963,6 +978,119 @@ fn a_header_is_found_where_it_is() {
     let twice = files.write("twice.csv", "City,Units,Units\nKiel,1,2\nLund,3,4\n");
     assert!(fails(std::slice::from_ref(&twice), "sum=Units").contains("Units (B), Units (C)"));
     assert_eq!(values(&run(&[twice], "sum=Units (C)")), json!([[2, 6]]));
+}
+
+/// Names with numbers in them, and rows that only look like names.
+#[test]
+fn names_can_have_numbers() {
+    let files = Files::new();
+    for names in [
+        "Company,2024 Revenue,2025 Revenue",
+        "Fund,1Y Return,5Y Return",
+        "Fund,1M,3M,1Y",
+        "City,30 days,60 days",
+        "City,30d,60d",
+        "City,1. Quartal,2. Quartal",
+        "City,1st,2nd",
+        "City,24h Change",
+        "City,2024 A,2025 E",
+        "City,2024年,2025年",
+        "City,1月,2月",
+        "City,2024 год",
+        "City,2024 €,2025 €",
+        "City,2025,2024",
+        "City,2024 total",
+        "Item,5 kg,10 kg",
+        "Room,8:00,9:00",
+        "City,10%,20%",
+        "Day,1,2,3",
+        ",1,2,3",
+        "Hour,8,9,10,11",
+        "City,Q1,Q2",
+        "City,#,%",
+        "City,№,€",
+        "City,2024/25,2025/26",
+        "City,Jan 2024,Feb 2024",
+        "City,2024-01,2024-02",
+    ] {
+        let width = names.matches(',').count();
+        let row = |name: &str, n: usize| format!("{name}{}\n", format!(",{n}").repeat(width));
+        let text = format!(
+            "{names}\n{}{}{}",
+            row("Kiel", 700),
+            row("Lund", 14),
+            row("Bari", 6)
+        );
+        let table = one(&files.write("names.csv", &text));
+        assert_eq!((table.header, table.count), (Some(1), 3), "{text}{table:?}");
+        assert_eq!(table.notes, [""; 0], "{text}");
+    }
+    // Without one it is said, as the row can be both.
+    let note = "no names of columns found: if row 1 has them, say so with `header`";
+    for rows in [
+        "Kiel,3,1.5\nLund,4,2.5\n",
+        "Rope,5 kg\nNet,7 kg\n",
+        "Flour,500 g\nMilk,2 l\nEggs,3 pcs\n",
+        "Kiel,$10\nLund,20\nNice,30\n",
+        "Kiel,$2000,$1950\nLund,1800,1700\n",
+        "Kiel,12%\nLund,5\nNice,7\n",
+        "Kiel,5K\nLund,900\nNice,800\n",
+        "Kiel,8:30\nLund,9\nNice,10\n",
+        "A,1,2,3\nB,2,3,4\nC,3,4,5\n",
+        "1,2,3,4\n6,5,9,8\n7,9,1,2\n",
+        "Kiel,n/a\nLund,4\nNice,5\n",
+        "Kiel,---\nLund,4\nNice,5\n",
+        "City,1,2\nKiel,30,4\nLund,5,6\n",
+    ] {
+        let table = one(&files.write("bare.csv", rows));
+        let count = rows.lines().count();
+        assert_eq!(
+            (table.header, table.count),
+            (None, count),
+            "{rows}{table:?}"
+        );
+        assert!(has(&table.notes, note), "{rows}{table:?}");
+    }
+    let bare = files.write("bare.csv", "Kiel,3,1.5\nLund,4,2.5\n");
+    let found = run(&[bare], "max=B");
+    assert!(has(&found.notes, note), "{found:?}");
+    // What stands above them, with an empty row between.
+    for (above, first) in [
+        ("2025 Summary\n\n", 3),
+        ("2025\n\n", 3),
+        ("2025-03-01\n\n", 3),
+        ("Company,Acme Corp\n\n", 3),
+        ("Company,Acme Corp\nMade by,Anna\n\n", 4),
+        ("Date,2025-01-01\n\n", 3),
+        ("Date,2025-01-01\n", 2),
+        ("Rate,1.5\n\n", 3),
+    ] {
+        let text = format!("{above}City,Units\nKiel,3\nLund,4\n");
+        let found = run(&[files.write("above.csv", &text)], "sum=Units");
+        assert_eq!(values(&found), json!([[2, 7]]), "{text}");
+        let rows = format!("{}-{}", first + 1, first + 2);
+        assert_eq!(found.from[0].rows, rows, "{text}");
+        let texts = format!("{above}City,Country\nLyon,France\nOsaka,Japan\n");
+        if above.starts_with("2025") {
+            let table = one(&files.write("texts.csv", &texts));
+            assert_eq!((table.header, table.count), (Some(first), 2), "{texts}");
+        }
+    }
+    for text in [
+        "Company,Acme Corp\n\nCity,Units\n\nKiel,3\nLund,4\n",
+        "City,Units,Sold\nKiel,3,1\n\nLund,4,2\n\nRate:,1.15\n",
+        "Company,Acme Corp\n\nCity,Units,2024,2025\n\nKiel,3,1,2\nLund,4,3,5\n",
+        "City,Units\n\nKiel,3 boats\nLund,4\n",
+        "Item,Units\nBoats:,3\nCrew:,4\n",
+    ] {
+        let found = run(&[files.write("one.csv", text)], "sum=Units");
+        assert_eq!(values(&found), json!([[2, 7]]), "{text}{found:?}");
+    }
+    let one_column = files.write("one.csv", "Sales 2025\n\nUnits\n10\n20\n");
+    assert_eq!(values(&run(&[one_column], "sum=Units")), json!([[2, 30]]));
+    let goals = "Name,2024 Goal,2025 Goal\nAnna,Learn French,Write\nBo,Run,Sing\n";
+    let table = one(&files.write("goals.csv", goals));
+    assert_eq!((table.header, table.count), (Some(1), 2));
 }
 
 #[test]

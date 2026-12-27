@@ -140,6 +140,13 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
                 ));
             }
             table.leave_out_remarks(names);
+            // Without a word, the names would be counted as a row.
+            if let (None, Some(first)) = (names, table.rows.first()) {
+                let first = all[*first].number;
+                table.notes.push(format!(
+                    "no names of columns found: if row {first} has them, say so with `header`"
+                ));
+            }
             table.read_columns(names, first_column);
             table.leave_out_totals();
             table.note_remarks();
@@ -186,9 +193,15 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         let gap = rows[at + 1..].iter().position(|row| row.is_apart);
         gap.map_or(rows.len(), |gap| at + 1 + gap)
     };
-    // A list has nothing but single texts, from its name on.
-    let list = match rows.iter().all(is_text_alone) {
-        true => rows.iter().rposition(is_remark).map_or(0, |at| at + 1),
+    // A list has nothing but single texts, from its name on. Lines such as
+    // `Report: | Harbour` can stand above that, and below the list.
+    let is_list = rows.iter().all(is_text_alone);
+    let has_list = |at: &usize| {
+        let below = rows[at + 1..].iter().filter(|row| !is_remark(row));
+        is_remark(&rows[*at]) && below.count() > 1
+    };
+    let list = match is_list {
+        true => (0..rows.len()).rev().find(has_list).map_or(0, |at| at + 1),
         false => rows.len(),
     };
     let mut parts: Vec<Part> = Vec::new();
@@ -208,7 +221,23 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
             let next = end_of(end);
             let are_titles =
                 is_title && next < rows.len() && rows[end..next].iter().all(is_text_alone);
-            let below = match are_titles {
+            // `Company | Acme` stands above `City | Units`, not the numbers.
+            // That can have an empty row below it as well.
+            let own = names_at(&rows[end..next], true).or_else(|| {
+                let far = if next < rows.len() {
+                    end_of(next)
+                } else {
+                    next
+                };
+                names_at(&rows[end..far], true).filter(|names| end + names + 1 == next)
+            });
+            let has_own = own.is_some_and(|names| {
+                let cells = &rows[end + names].cells;
+                // `Kiel | 12 boats` can be one of the rows.
+                let others = cells.iter().filter(|cell| kind(cell) != Kind::Text);
+                cells.iter().all(|cell| is_name(cell)) && others.count() != 1
+            });
+            let below = match are_titles || has_own {
                 true => None,
                 false => names_at(&rows[at..next], !is_below_title),
             };
@@ -221,8 +250,8 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         let title = parts.last().filter(|last| last.is_title);
         let begin = title.map_or(at, |title| title.rows.start);
         let above = names.map_or(at..at, |names| begin..names);
-        let is_long = above.len() > LINES_OF_TITLE;
-        let has_number = |row: &Row| row.cells.iter().any(|cell| kind(cell) != Kind::Text);
+        let is_long = is_list || above.len() > LINES_OF_TITLE;
+        let has_number = |row: &Row| row.cells.iter().any(|cell| !is_name(cell));
         let is_told = |row: &Row| is_long || filled(row) > 1 || has_number(row);
         let above = above.filter(|at| is_told(&rows[*at]));
         let above: Vec<u32> = above.map(|at| rows[at].number).collect();
@@ -273,9 +302,14 @@ const LINES_OF_TITLE: usize = 3;
 /// Whether `row` has nothing but a text, or is a line such as `Report: | 7`.
 fn is_text_alone(row: &Row) -> bool {
     let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
-    let is_alone =
-        texts.next().is_some_and(|text| kind(text) == Kind::Text) && texts.next().is_none();
+    let is_alone = texts.next().is_some_and(|text| is_line(text)) && texts.next().is_none();
     is_alone || is_remark(row)
+}
+
+/// Whether `cell` can stand alone above a table: `Boats of 2025`, `2025`, or
+/// the day it was made.
+fn is_line(cell: &str) -> bool {
+    is_name(cell) || kind(cell) == Kind::Date
 }
 
 /// Whether `row` is a line such as `Report: | Harbour`.
@@ -310,37 +344,59 @@ fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
         return below.or_else(|| is_names().then_some(remark));
     }
     let widest = widest_of(rows)?;
-    let is_name = |at: usize| are_names(&rows[at], &rows[at + 1..]);
-    if is_name(widest) == Some(true) {
-        return Some(widest);
+    let are_named = |at: usize| are_names(&rows[at], &rows[at + 1..]);
+    let has_names = |row: &Row| {
+        let mut cells = row.cells.iter();
+        cells.all(|cell| is_name(cell) && !cell.ends_with(':'))
+    };
+    if are_named(widest) == Some(true) {
+        // `Date | 2025-01-01` can stand above the names.
+        let is_next = !has_names(&rows[widest])
+            && rows.get(widest + 1).is_some_and(|next| {
+                let is_text = |cell: &String| kind(cell) == Kind::Text;
+                filled(next) >= filled(&rows[widest]) && next.cells.iter().all(is_text)
+            })
+            && are_named(widest + 1) == Some(true);
+        return Some(widest + usize::from(is_next));
     }
     let mut above: Vec<usize> = (0..widest).filter(|at| filled(&rows[*at]) > 1).collect();
     above.sort_by_key(|at| std::cmp::Reverse(filled(&rows[*at])));
-    let sure = above.iter().copied().find(|at| is_name(*at) == Some(true));
+    let sure = above
+        .iter()
+        .copied()
+        .find(|at| are_named(*at) == Some(true));
     if sure.is_some() || must_be_sure {
         return sure;
     }
     // Nothing but texts: the first row that isn't `Source: harbour`.
-    let has_names = |row: &Row| {
-        let mut cells = row.cells.iter();
-        cells.all(|cell| kind(cell) == Kind::Text && !cell.ends_with(':'))
-    };
     above.sort_unstable();
     above.push(widest);
     let named = above.iter().copied().filter(|at| has_names(&rows[*at]));
     let mut places = named.chain([widest]);
-    places.find(|at| is_name(*at).is_some())
+    places.find(|at| are_named(*at).is_some())
 }
 
 /// Whether `row` can have the names of the columns of the rows `below`, and
 /// whether it surely has: there is a name above numbers or dates.
 fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
     let below = &below[..below.len().min(LOOKED_AT)];
+    // `Rate: | 1.25` says nothing about the row above it, unless it is one of
+    // many such lines.
+    let (lines, others): (Vec<&Row>, Vec<&Row>) = below.iter().partition(|row| is_remark(row));
+    let below = match others.is_empty() && filled(row) == 2 {
+        true => lines,
+        false => others,
+    };
     if below.is_empty() {
         return None;
     }
     let (mut is_sure, mut is_like) = (false, false);
-    let mut years: Vec<i32> = Vec::new();
+    // Numbers that are names if there are several of them: 2023 and 2024, also
+    // with a sign of money, 1 to 12, `5 kg` and `10 kg`.
+    let (mut years, mut prices): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+    let mut counted: Vec<(usize, f64)> = Vec::new();
+    let (mut measures, mut scales) = (0, 0);
+    let mut has_nothing = false;
     let named = row.cells.iter().enumerate();
     for (at, name) in named.filter(|(_, name)| !name.is_empty()) {
         let cells = below.iter().filter_map(|row| row.cells.get(at));
@@ -350,20 +406,103 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
         let Some(most) = [Kind::Number, Kind::Date].into_iter().find(is_most) else {
             continue;
         };
-        // `2024` above amounts is a name.
-        let year = |cell: &str| cell.parse().ok().filter(|n| (1900..=2100).contains(n));
-        match (kind(name) == most, year(name)) {
-            (false, _) => is_sure = true,
-            (true, None) => return None,
-            (true, Some(_)) if cells.clone().all(|cell| year(cell).is_some()) => is_like = true,
-            (true, Some(year)) => years.push(year),
+        if is_nothing(name) {
+            has_nothing = true;
+            continue;
+        }
+        if kind(name) != most {
+            is_sure = true;
+            continue;
+        }
+        // Numbers above numbers, and dates above dates.
+        let own = number_of(name).filter(|_| most == Kind::Number)?;
+        let is_year = is_year(&own);
+        let units: Vec<String> = cells
+            .clone()
+            .filter_map(|cell| Some(number_of(cell)?.unit))
+            .collect();
+        let has_words = units.iter().filter(|unit| !is_amount(unit)).count() * 2 > units.len();
+        // `kg`, but not `年`.
+        let is_short = own.unit.chars().count() <= 3
+            && own
+                .unit
+                .chars()
+                .all(|c| c.is_lowercase() || c.is_uppercase());
+        match &own.unit[..] {
+            // `2024` above amounts is a name.
+            "" if is_year => match cells.clone().all(|cell| is_plain_year(cell)) {
+                true => is_like = true,
+                false => years.push(own.value),
+            },
+            "" => counted.push((at, own.value)),
+            unit if is_year && is_money(unit) => prices.push(own.value),
+            // One of them, as `5 kg` above `7 kg`, or `500 g` above `2 l`.
+            unit if has_words || units.iter().any(|other| other == unit) => return None,
+            "%" | TIME => measures += 1,
+            unit if SCALES.contains(&unit) => scales += 1,
+            unit if is_amount(unit) => return None,
+            _ if is_year || !is_short => is_sure = true,
+            _ => measures += 1,
         }
     }
+    let are_in_order = |numbers: &[f64]| {
+        let is_step = |step: f64| numbers.windows(2).all(|two| two[1] - two[0] == step);
+        numbers.len() > 1 && (is_step(1.0) || is_step(-1.0))
+    };
+    if !counted.is_empty() {
+        // `Day | 1 | 2 | 3`, but not above `Lund | 2 | 3 | 4`.
+        let own: Vec<f64> = counted.iter().map(|(_, n)| *n).collect();
+        let next = counted.iter().map(|(at, _)| below[0].cells.get(*at));
+        let next: Option<Vec<f64>> = next.map(|cell| Some(number_of(cell?)?.value)).collect();
+        let least = if matches!(own[0], 0.0 | 1.0) { 3 } else { 4 };
+        let first = row.cells.first().map(String::as_str);
+        let has_name = first.is_none_or(|first| first.is_empty() || kind(first) == Kind::Text);
+        let are_all = own.len() >= least && own[1] > own[0] && are_in_order(&own);
+        if !has_name || !are_all || next.is_some_and(|next| are_in_order(&next)) {
+            return None;
+        }
+        is_sure = true;
+    }
     // One can be a number as those below, `2023` beside `2024` is a name.
-    let are_in_order = |step: i32| years.windows(2).all(|two| two[1] - two[0] == step);
-    let is_sure = is_sure || (years.len() > 1 && (are_in_order(1) || are_in_order(-1)));
+    is_sure |= are_in_order(&years) || are_in_order(&prices);
+    is_sure |= measures > 0 && measures + scales > 1;
+    if !is_sure && (has_nothing || measures + scales > 0 || !prices.is_empty()) {
+        return None;
+    }
     // `Kiel | 2023` above other cities and years is one of them.
     (is_sure || !is_like).then_some(is_sure)
+}
+
+/// The number that `cell` is, whichever way it is written.
+fn number_of(cell: &str) -> Option<Number> {
+    number(cell, Decimals::Point).or_else(|| number(cell, Decimals::Comma))
+}
+
+fn is_year(number: &Number) -> bool {
+    number.value.fract() == 0.0 && (1900.0..=2100.0).contains(&number.value)
+}
+
+fn is_plain_year(cell: &str) -> bool {
+    number_of(cell).is_some_and(|own| own.unit.is_empty() && is_year(&own))
+}
+
+/// Whether `cell` can be a name or a title: `Sales`, `2025`, `2024 Sales`.
+fn is_name(cell: &str) -> bool {
+    let is_own = |own: &Number| !is_amount(&own.unit) && !SCALES.contains(&&own.unit[..]);
+    kind(cell) == Kind::Text || is_plain_year(cell) || number_of(cell).is_some_and(|n| is_own(&n))
+}
+
+/// Whether `cell` says that there is no value: `n/a`, or `---`.
+fn is_nothing(cell: &str) -> bool {
+    const NOTHING: &[&str] = &[
+        "n/a", "#n/a", "na", "n.a.", "nan", "null", "none", "nil", "tbd", "k.a.", "k. a.", "s/d",
+        "n/d", "н/д", "無", "无",
+    ];
+    // `#`, `%` and `€` are names.
+    let is_line = plain(cell)
+        .chars()
+        .all(|c| " -\u{2014}\u{2015}_.\u{2026}?*".contains(c));
+    is_line || NOTHING.contains(&&fold(cell)[..])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -592,10 +731,16 @@ impl Table {
         let names = names.map(|at| &all[at].cells);
         let blocks = self.rows.chunk_by(|_, next| !all[*next].is_apart);
         let mut apart: HashSet<usize> = HashSet::new();
-        for block in blocks.filter(|block| all[block[0]].is_apart) {
+        for (place, block) in blocks.enumerate() {
+            // Right below the names, it is one of the rows.
+            let is_first = place == 0 && names.is_some() && !all[block[0]].is_apart;
             let is_alone = block.iter().all(|at| is_text_alone(&all[*at]));
-            let own = block.iter().filter(|at| is_alone || is_remark(&all[**at]));
-            apart.extend(own);
+            let lines = block.iter().take_while(|at| is_remark(&all[**at]));
+            match is_alone {
+                true if !is_first => apart.extend(block),
+                false if place > 0 => apart.extend(lines),
+                _ => {}
+            }
         }
         let others = || self.rows.iter().filter(|at| !apart.contains(at));
         // Where the others have such a line as well, it is one of them.
@@ -612,9 +757,12 @@ impl Table {
             let row = &all[*at];
             let is_apart = apart.contains(at);
             let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
-            let first = texts.next().map_or(Kind::Text, |cell| kind(cell));
-            let is_one_of_many = widest > Some(2) || (is_apart && widest_other > Some(1));
-            if is_one_of_many && texts.next().is_none() && first == Kind::Text {
+            let first = texts.next();
+            let is_line = match is_apart {
+                true => widest_other > Some(1) && first.is_some_and(|cell| is_line(cell)),
+                false => widest > Some(2) && first.is_none_or(|cell| kind(cell) == Kind::Text),
+            };
+            if is_line && texts.next().is_none() {
                 alone.push(row.number);
                 return false;
             }
@@ -628,7 +776,7 @@ impl Table {
         });
         for (rows, why) in [
             (alone, "a single text and nothing else"),
-            (remarks, "a remark, with an empty row before it"),
+            (remarks, "a remark, with an empty row between it and others"),
         ] {
             if !rows.is_empty() {
                 let rows = rows_named(&rows);

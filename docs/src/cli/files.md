@@ -138,8 +138,9 @@ It works for Excel, OpenDocument, CSV, Word, PowerPoint and HTML, for files that
 were added and for any other. **The tables of a PDF can't be calculated with**:
 a PDF only says where letters stand on a page.
 
-- Columns go by their name or their letter (`C`), the name first. Without a row
-  of names, by their letter.
+- Columns go by their name or their letter (`C`), the name first. If no row
+  has names, by their letter, and a note says so: `--header 1` if the first row
+  has them after all.
 - Dates in conditions are written `2025-05-31`, `2025-05` or `2025`, whatever
   the table has: `Date = 2025-05` is all of May.
 - Numbers in conditions can be written as in the table or as `1234.5`, and a

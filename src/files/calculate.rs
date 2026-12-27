@@ -1184,8 +1184,9 @@ fn cell(table: &Table, at: usize, column: usize) -> &str {
 }
 
 fn matching(table: &Table, at: usize) -> Matching {
-    let cells = table.columns.iter().enumerate();
-    let cells = cells.map(|(column, own)| (&own.name, cell(table, at, column)));
+    // Not those of all columns: a row can end long before the last one.
+    let cells = table.columns.iter().zip(&table.row(at).cells);
+    let cells = cells.map(|(own, cell)| (&own.name, cell));
     let cells = cells.filter(|(_, cell)| !cell.is_empty());
     let cells: Vec<String> = cells
         .map(|(name, cell)| format!("{name}: {cell}"))
