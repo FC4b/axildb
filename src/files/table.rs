@@ -13,7 +13,7 @@ use std::rc::Rc;
 use unicode_normalization::UnicodeNormalization;
 
 use super::cut::widest_of;
-use super::values::{date, is_money, number, order_of, shown, Decimals, Number, Order};
+use super::values::{date, is_money, number, order_of, shown, Decimals, Number, Order, TIME};
 use super::{words, Content, Document, FileKind, Place, Row};
 
 /// Rows below a header that are looked at to tell whether it is one.
@@ -44,6 +44,8 @@ pub(super) struct Column {
     pub(super) units: Vec<String>,
     /// Whether it has more dates than numbers.
     pub(super) is_dates: bool,
+    /// How many numbers it has.
+    numbers: usize,
     pub(super) notes: Vec<String>,
 }
 
@@ -95,6 +97,7 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
         for Part {
             names,
             rows,
+            above,
             doubtful,
             ..
         } in parts_of(&all, header)
@@ -110,6 +113,12 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
                 values: Vec::new(),
                 notes: Vec::new(),
             };
+            if !above.is_empty() {
+                table.notes.push(format!(
+                    "{} left out: above the names of the columns",
+                    rows_named(&above)
+                ));
+            }
             if !doubtful.is_empty() {
                 table.notes.push(format!(
                     "{} counted as one of the rows, but could be the names of another table",
@@ -132,6 +141,8 @@ struct Part {
     rows: Range<usize>,
     /// Whether it has nothing but single texts.
     is_title: bool,
+    /// The numbers of rows above the names that have more than such a text.
+    above: Vec<u32>,
     /// The numbers of rows after an empty one that could be names as well.
     doubtful: Vec<u32>,
 }
@@ -143,6 +154,7 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         names,
         rows,
         is_title: false,
+        above: Vec::new(),
         doubtful: Vec::new(),
     };
     if let Some(header) = header {
@@ -171,15 +183,24 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
             false => names_at(&rows[at..end], !is_below_title),
         };
         if names.is_none() && end < rows.len() {
-            // The empty row can be right below the names.
+            // The empty row can be right below the names. But between titles
+            // there can be one as well.
             let next = end_of(end);
-            let below = names_at(&rows[at..next], !is_below_title);
+            let are_titles =
+                is_title && next < rows.len() && rows[end..next].iter().all(is_text_alone);
+            let below = match are_titles {
+                true => None,
+                false => names_at(&rows[at..next], !is_below_title),
+            };
             names = below.filter(|names| at + names + 1 == end);
             end = names.map_or(end, |_| next);
         }
         let is_doubtful = names.is_none() && names_at(&rows[at..end], false) == Some(0);
         let names = names.map(|names| at + names);
         let rows_of = names.map_or(at, |names| names + 1)..end;
+        let above = names.map_or(at..at, |names| at..names);
+        let above = above.filter(|at| filled(&rows[*at]) > 1);
+        let above: Vec<u32> = above.map(|at| rows[at].number).collect();
         match parts.last_mut() {
             // Without names of its own, it goes on with the table before.
             Some(last) if names.is_none() => {
@@ -188,9 +209,15 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
                 last.doubtful.extend(is_doubtful.then_some(rows[at].number));
             }
             // What stood before was no table, but the title of this one.
-            Some(last) if last.is_title => *last = part(names, rows_of),
+            Some(last) if last.is_title => {
+                *last = Part {
+                    above,
+                    ..part(names, rows_of)
+                }
+            }
             _ => parts.push(Part {
                 is_title: is_title && names.is_none(),
+                above,
                 ..part(names, rows_of)
             }),
         }
@@ -202,15 +229,29 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
 /// The place of the row with the names of the columns. After an empty row
 /// that has to be sure: a total or a remark can stand there as well.
 fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
+    // Names can be missing over a column or two, and a remark beside a row of
+    // values makes it the widest. So the names are there or above.
     let widest = widest_of(rows)?;
-    // Names can be missing over a column or two. Then the first row of values
-    // is the widest.
-    let above = widest.checked_sub(1).filter(|at| filled(&rows[*at]) > 1);
-    let mut places = [Some(widest), above].into_iter().flatten();
-    places.find(|at| match are_names(&rows[*at], &rows[at + 1..]) {
-        Some(is_sure) => is_sure || !must_be_sure,
-        None => false,
-    })
+    let is_name = |at: usize| are_names(&rows[at], &rows[at + 1..]);
+    if is_name(widest) == Some(true) {
+        return Some(widest);
+    }
+    let mut above: Vec<usize> = (0..widest).filter(|at| filled(&rows[*at]) > 1).collect();
+    above.sort_by_key(|at| std::cmp::Reverse(filled(&rows[*at])));
+    let sure = above.iter().copied().find(|at| is_name(*at) == Some(true));
+    if sure.is_some() || must_be_sure {
+        return sure;
+    }
+    // Nothing but texts: the first row that isn't `Source: harbour`.
+    let has_names = |row: &Row| {
+        let mut cells = row.cells.iter();
+        cells.all(|cell| kind(cell) == Kind::Text && !cell.ends_with(':'))
+    };
+    above.sort_unstable();
+    above.push(widest);
+    let named = above.iter().copied().filter(|at| has_names(&rows[*at]));
+    let mut places = named.chain([widest]);
+    places.find(|at| is_name(*at).is_some())
 }
 
 /// Whether `row` can have the names of the columns of the rows `below`, and
@@ -388,6 +429,9 @@ enum Sums {
     Average,
 }
 
+/// The place of a row that sums up others, what it is, and whether it is right.
+type Summed = (usize, (Sums, bool));
+
 /// What the words in a row say about it.
 #[derive(Debug, Clone, Copy)]
 struct Label {
@@ -488,6 +532,7 @@ impl Table {
                 order: votes.order().or(order).unwrap_or(Order::Day),
                 units: Vec::new(),
                 is_dates: false,
+                numbers: 0,
                 notes: Vec::new(),
             };
             let is_sure = (
@@ -559,13 +604,17 @@ impl Table {
     /// Such a row has a name for it, or nothing but numbers and fewer cells
     /// than all before it. Its numbers are what the rows above come to: all of
     /// them, or those since another total; or what the rows below it do.
-    fn totals(&self) -> (Vec<(usize, (Sums, bool))>, Vec<usize>) {
+    fn totals(&self) -> (Vec<Summed>, Vec<usize>) {
         let names = Names::new();
         let mut found = Vec::new();
         // Rows with the name of a total that isn't that of the rows above.
         let mut open: Vec<(usize, Label)> = Vec::new();
-        // The sum and the count of each column so far, and at each total.
-        let mut so_far = vec![(0.0, 0usize); self.columns.len()];
+        // The sum and the count of each column so far, and at each total. Only
+        // of those with two numbers: one alone sums up nothing.
+        let several = self.columns.iter().enumerate();
+        let several = several.filter(|(_, column)| column.numbers > 1);
+        let places: HashMap<usize, usize> = several.map(|(i, _)| i).zip(0..).collect();
+        let mut so_far = vec![(0.0, 0usize); places.len()];
         let mut marks = vec![so_far.clone()];
         let mut fewest = usize::MAX;
         for at in 0..self.rows.len() {
@@ -575,8 +624,9 @@ impl Table {
             let is_bare = cells < fewest && cells == numbers.len();
             if at > 0 && !numbers.is_empty() && (label.is_some() || is_bare) {
                 let is_right = marks.iter().any(|mark| {
-                    self.comes_to(at, label, |i| {
-                        (so_far[i].0 - mark[i].0, so_far[i].1 - mark[i].1)
+                    self.comes_to(at, label, |i| match places.get(&i) {
+                        Some(i) => (so_far[*i].0 - mark[*i].0, so_far[*i].1 - mark[*i].1),
+                        None => (0.0, 0),
                     })
                 });
                 let next = self.rows.get(at + 1);
@@ -600,12 +650,16 @@ impl Table {
                     // Below a total of all, the next ones begin anew.
                     marks.push(so_far.clone());
                     for (i, own, _) in &numbers {
-                        marks[1][*i] = (*own, 1);
+                        if let Some(i) = places.get(i) {
+                            marks[1][*i] = (*own, 1);
+                        }
                     }
                 }
             }
             for (i, own, _) in numbers {
-                so_far[i] = (so_far[i].0 + own, so_far[i].1 + 1);
+                if let Some(i) = places.get(&i) {
+                    so_far[*i] = (so_far[*i].0 + own, so_far[*i].1 + 1);
+                }
             }
             fewest = fewest.min(cells);
         }
@@ -615,11 +669,7 @@ impl Table {
 
     /// Find the totals that stand above the rows they sum up, among those that
     /// are `open`. Returns the rest.
-    fn totals_above(
-        &self,
-        open: Vec<(usize, Label)>,
-        found: &mut Vec<(usize, (Sums, bool))>,
-    ) -> Vec<usize> {
+    fn totals_above(&self, open: Vec<(usize, Label)>, found: &mut Vec<Summed>) -> Vec<usize> {
         let mut out: HashSet<usize> = found.iter().map(|(at, _)| *at).collect();
         let is_out: HashSet<usize> = open.iter().map(|(at, _)| *at).chain(out.clone()).collect();
         let sums_of = |rows: Range<usize>, out: &HashSet<usize>| {
@@ -710,7 +760,9 @@ impl Table {
             let shown = cell.map_or(0, |cell| places(cell, *own));
             let near = (0.6 * 10f64.powi(-(shown as i32))).max(own.abs() * 1e-9);
             // `3` after 1 and 2 can be the number of the row.
-            let is_running = *own == (count + 1) as f64 && sum == (count * (count + 1) / 2) as f64;
+            let count_of_all = count as f64;
+            let is_running =
+                *own == count_of_all + 1.0 && sum == count_of_all * (count_of_all + 1.0) / 2.0;
             if count < least || (n - own).abs() > near {
                 wrong += 1;
             } else if *own == 0.0 || is_running {
@@ -874,7 +926,7 @@ impl Votes {
                 (Some(Decimals::Comma), None) => votes.comma += 1,
                 (Some(Decimals::Point), Some(_)) => votes.exact_point += 1,
                 (Some(Decimals::Comma), Some(_)) => votes.exact_comma += 1,
-                (None, _) => match order_of(cell).filter(|_| exact.is_none()) {
+                (None, _) => match order_of(cell) {
                     Some(Order::Day) => votes.day += 1,
                     Some(Order::Month) => votes.month += 1,
                     None => {}
@@ -941,6 +993,10 @@ fn meant(cell: &str, n: f64) -> Option<(Number, Decimals)> {
 
 /// How many decimals `cell` shows, where its number is `n`.
 fn places(cell: &str, n: f64) -> usize {
+    if cell.contains(':') {
+        // A minute is more than a hundredth of an hour.
+        return 2;
+    }
     let sign = shown(cell, n).map(|(_, decimals)| decimals.sign());
     let after = sign.and_then(|sign| cell.rsplit_once(sign));
     let after = after.map_or("", |(_, after)| after);
@@ -956,10 +1012,18 @@ impl Column {
         let values = cells.iter();
         let values = values.map(|(row, cell)| self.value(row, at, cell, &mut units));
         let mut values: Vec<Value> = values.collect();
-        // `5 kg` and `7 kg` are numbers; `12 May` and `3 June` are not.
-        let others = self.units.iter().filter(|unit| !is_amount(unit));
-        if others.count() > 1 {
-            let units = &self.units;
+        // `5 kg` and `7 kg` are numbers; `12 May` and `3 June` are not. Nor is
+        // `5 pending` among numbers without a word.
+        let units = &self.units;
+        let others = units.iter().filter(|unit| !is_amount(unit)).count();
+        let count = |is_it: fn(&str) -> bool| {
+            let own = values.iter().filter(|value| match value {
+                Value::Number(_, unit) => is_it(&units[*unit]),
+                _ => false,
+            });
+            own.count()
+        };
+        if others > 1 || (others == 1 && count(|unit| !is_amount(unit)) < count(str::is_empty)) {
             for value in &mut values {
                 if matches!(value, Value::Number(_, unit) if !is_amount(&units[*unit])) {
                     *value = Value::Text;
@@ -967,6 +1031,8 @@ impl Column {
             }
         }
         self.settle_dates(cells, &mut values);
+        let numbers = values.iter().filter(|v| matches!(v, Value::Number(..)));
+        self.numbers = numbers.count();
         let open = cells.iter().filter(|(row, cell)| !is_exact(row, at, cell));
         for (_, cell) in open {
             if !is_sure.0 && self.notes.is_empty() {
@@ -1055,6 +1121,8 @@ impl Column {
         let unit = shown.as_ref().map_or("", |shown| &shown.unit);
         match (exact, &shown) {
             (Some(n), _) if unit == "%" => Value::Number(n * 100.0, self.unit(unit, units)),
+            // Excel has times as parts of a day.
+            (Some(n), _) if unit == TIME => Value::Number(n * 24.0, self.unit(unit, units)),
             (Some(n), _) => Value::Number(n, self.unit(unit, units)),
             (None, Some(shown)) => Value::Number(shown.value, self.unit(unit, units)),
             (None, None) => Value::Text,
@@ -1075,7 +1143,7 @@ impl Column {
 /// Whether two of these can't be added, while `kg` beside `m` means that the
 /// column has no numbers at all.
 pub(super) fn is_amount(unit: &str) -> bool {
-    unit.is_empty() || unit == "%" || is_money(unit)
+    unit.is_empty() || unit == "%" || unit == TIME || is_money(unit)
 }
 
 #[cfg(test)]

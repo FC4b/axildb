@@ -46,6 +46,19 @@ const MONEY: &[&str] = &[
     "руб.", "s/", "s/.", "tk", "sfr", "sfr.", "bs", "bs.", "b/.", "lei", "грн",
 ];
 
+/// The codes of currencies. Without those that are English words: `TOP 10`.
+const CODES: &str = "AED AFN AMD ANG AOA ARS ATS AUD AWG AZN BAM BBD BDT BEF BGN BHD BIF BMD BND \
+    BOB BRL BSD BTC BTN BWP BYN BZD CAD CDF CHF CLP CNH CNY COP CRC CVE CZK DEM DJF DKK DOP DZD \
+    EGP ERN ESP ETB ETH EUR FIM FJD FKP FRF GBP GEL GHS GIP GMD GNF GRD GTQ GYD HKD HNL HRK HTG \
+    HUF IDR IEP ILS INR IQD IRR ISK ITL JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP \
+    LKR LRD LSL LTL LVL LYD MAD MDL MGA MKD MMK MNT MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NLG \
+    NOK NPR NTD NZD OMR PAB PEN PGK PHP PKR PLN PTE PYG QAR RMB RON RSD RUB RWF SAR SBD SCR SDG \
+    SEK SGD SHP SKK SLE SRD SSP STN SVC SYP SZL THB TJS TMT TND TRY TTD TWD TZS UAH UGX USD UYU \
+    UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWG ZWL";
+
+/// The unit of times, which are counted in hours.
+pub(super) const TIME: &str = "h:mm";
+
 /// Where the digits of other scripts begin, each with its zero.
 const ZEROS: &[u32] = &[
     0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66,
@@ -67,6 +80,12 @@ pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
         return None;
     }
     let text = plain(text);
+    if text.contains(':') {
+        return hours(&text).map(|value| Number {
+            value,
+            unit: TIME.into(),
+        });
+    }
     let is_digit = |c: char| c.is_ascii_digit();
     let (mut first, last) = (text.find(is_digit)?, text.rfind(is_digit)? + 1);
     // `.5` and `$.50`, but not the point of `Fr.5`.
@@ -86,11 +105,12 @@ pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
 
     let in_brackets = before.contains('(') && after.contains(')');
     let (before, sign) = without_sign(before.trim())?;
-    // After a number, a sign belongs to it only if it stands apart from what
-    // follows: `3-day` is no number.
+    // After a number, a sign belongs to it only right behind it or its unit:
+    // `3-day` and `5 - late` are no numbers.
     let after = after.trim_end();
-    let (after, is_less_after) = match after.trim_start().strip_prefix('-') {
-        Some(rest) if rest.is_empty() || rest.starts_with(' ') => (rest.trim(), true),
+    let (after, is_less_after) = match after.strip_prefix('-') {
+        Some("") => ("", true),
+        Some(rest) if rest.starts_with(' ') && is_money(rest.trim()) => (rest.trim(), true),
         _ => match after.strip_suffix('-') {
             Some(rest) if is_money(rest.trim()) => (rest.trim(), true),
             _ => (after.trim(), false),
@@ -141,6 +161,63 @@ pub(super) fn shown(cell: &str, value: f64) -> Option<(Number, Decimals)> {
     })
 }
 
+/// `8:30`, `26:00:15` or `9:05 PM` in hours.
+fn hours(text: &str) -> Option<f64> {
+    let rest = text.strip_prefix('-').unwrap_or(text);
+    let end = rest.find(|c: char| !c.is_ascii_digit() && !matches!(c, ':' | '.'));
+    let (time, after) = rest.split_at(end.unwrap_or(rest.len()));
+    let mut parts = time.split(':');
+    let (hour, minute) = (parts.next()?, parts.next()?);
+    let second = parts.next().unwrap_or("0");
+    let is_whole = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if !(1..=6).contains(&hour.len()) || !is_whole(hour) || minute.len() != 2 || !is_whole(minute) {
+        return None;
+    }
+    let (minute, second): (u32, f64) = (minute.parse().ok()?, second.parse().ok()?);
+    if minute > 59 || second >= 60.0 || parts.next().is_some() {
+        return None;
+    }
+    let hour = match half_of_day(after) {
+        _ if after.trim().is_empty() => hour.parse().ok()?,
+        Some(half) => in_day(hour.parse().ok()?, half)?,
+        None => return None,
+    };
+    let hours = f64::from(hour) + f64::from(minute) / 60.0 + second / 3600.0;
+    Some(if rest.len() < text.len() {
+        -hours
+    } else {
+        hours
+    })
+}
+
+/// Hours as `8:30`, with the seconds if there are some.
+pub(super) fn time(hours: f64) -> String {
+    let seconds = (hours * 3600.0).round();
+    let sign = if seconds < 0.0 { "-" } else { "" };
+    let all = seconds.abs() as u64;
+    let (hour, minute, second) = (all / 3600, all / 60 % 60, all % 60);
+    match second {
+        0 => format!("{sign}{hour}:{minute:02}"),
+        _ => format!("{sign}{hour}:{minute:02}:{second:02}"),
+    }
+}
+
+/// Whether `after` begins with `PM`, or with `AM`.
+fn half_of_day(after: &str) -> Option<bool> {
+    let word = after.split_whitespace().next()?;
+    match word.replace('.', "").to_lowercase().as_str() {
+        "pm" => Some(true),
+        "am" => Some(false),
+        _ => None,
+    }
+}
+
+/// The hour of the day that `hour` is in its first or second half.
+fn in_day(hour: u32, is_second: bool) -> Option<u32> {
+    let half = if is_second { 12 } else { 0 };
+    (1..=12).contains(&hour).then_some(hour % 12 + half)
+}
+
 /// Whether a unit is one of money or a share, of which two can't be added.
 pub(super) fn is_money(unit: &str) -> bool {
     let is_sign = |c: char| {
@@ -155,7 +232,7 @@ pub(super) fn is_money(unit: &str) -> bool {
         && letters <= 3
         && own.chars().all(|c| is_sign(c) || c.is_alphabetic());
     (is_signed && is_measure(unit))
-        || (unit.len() == 3 && unit.bytes().all(|b| b.is_ascii_uppercase()))
+        || (unit.len() == 3 && !unit.contains(' ') && CODES.contains(unit))
         || MONEY.contains(&unit.to_lowercase().as_str())
 }
 
@@ -288,7 +365,7 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
         (numbers @ ([_] | [_, _]), words) if words.len() <= 4 => {
             // `$10 / May` is a price.
             let is_date = |sign: &&str| matches!(*sign, "" | "-" | "/" | "." | "," | "'");
-            if !signs.iter().all(|sign| is_date(sign)) {
+            if !signs.iter().all(is_date) {
                 return None;
             }
             let (mut month, mut place) = (None, 0);
@@ -344,9 +421,10 @@ fn clock(text: &str) -> Option<String> {
     let (Some(Ok(hour)), Some(Ok(minute))) = (parts.next(), parts.next()) else {
         return None;
     };
-    let hour = match after.trim().replace('.', "").as_str() {
-        "pm" if hour < 12 => hour + 12,
-        "am" if hour == 12 => 0,
+    // `9:05:07.25 PM EST`
+    let after = after.trim_start_matches(|c: char| c == '.' || c == ',' || c.is_ascii_digit());
+    let hour = match half_of_day(after) {
+        Some(half) if hour <= 12 => in_day(hour, half)?,
         _ => hour,
     };
     let second = parts.next().transpose().ok()?;
@@ -479,6 +557,10 @@ mod tests {
             ("๑,๒๓๔", Point, 1234.0, ""),
             ("１２３", Point, 123.0, ""),
             ("฿1,500", Point, 1500.0, "฿"),
+            ("8:30", Comma, 8.5, "h:mm"),
+            ("-26:15", Point, -26.25, "h:mm"),
+            ("0:00:36", Point, 0.01, "h:mm"),
+            ("9:45 p.m.", Point, 21.75, "h:mm"),
             ("$.50", Point, 0.5, "$"),
             ("($.50)", Point, -0.5, "$"),
             ("Fr. .50", Point, 0.5, "Fr."),
@@ -510,7 +592,15 @@ mod tests {
             "Room 204",
             "<5",
             "~20",
-            "12:30",
+            "12:3",
+            "12:60",
+            "13:30 PM",
+            "5 - late",
+            "1 - High",
+            "5 –",
+            "ERR 500",
+            "JAN 15",
+            "TOP 10",
             "3-5",
             "10/2025",
             "2025-03-14",
@@ -575,6 +665,19 @@ mod tests {
     }
 
     #[test]
+    fn hours_are_written_as_a_clock_shows_them() {
+        for (hours, text) in [
+            (8.5, "8:30"),
+            (41.75, "41:45"),
+            (-0.25, "-0:15"),
+            (0.01, "0:00:36"),
+            (7.999_999_999, "8:00"),
+        ] {
+            assert_eq!(time(hours), text);
+        }
+    }
+
+    #[test]
     fn dates_as_they_are_written_in_many_places() {
         for (text, order, iso) in [
             ("2025-03-04", Order::Month, "2025-03-04"),
@@ -586,6 +689,12 @@ mod tests {
             ("2025-03-04T09:05:07Z", Order::Day, "2025-03-04 09:05:07"),
             ("2025-03-04 09:05", Order::Day, "2025-03-04 09:05"),
             ("3/4/2025 9:05 PM", Order::Month, "2025-03-04 21:05"),
+            ("2025-03-04 9:05 PM EST", Order::Day, "2025-03-04 21:05"),
+            (
+                "2025-03-04 12:15:07.500 AM",
+                Order::Day,
+                "2025-03-04 00:15:07",
+            ),
             ("2025年3月4日", Order::Day, "2025-03-04"),
             ("2025년 3월 4일", Order::Day, "2025-03-04"),
             ("4 March 2025", Order::Month, "2025-03-04"),

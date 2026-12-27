@@ -338,6 +338,9 @@ fn an_empty_row_can_be_anywhere() {
     let offices = "Office Locations\n\nCity,Country\nLyon,France\nOsaka,Japan\n";
     let table = one(&files.write("offices.csv", offices));
     assert_eq!((table.header, table.count), (Some(3), 2));
+    let offices = "Company Directory\n\nEurope Offices\n\nCity,Country\nLyon,France\nOsaka,Japan\n";
+    let table = one(&files.write("offices.csv", offices));
+    assert_eq!((table.header, table.count), (Some(5), 2));
     let list = one(&files.write("list.csv", "City\n\nKiel\nLund\n"));
     assert_eq!((list.header, list.count), (Some(1), 2));
 }
@@ -388,6 +391,28 @@ fn different_units_are_not_added() {
     assert!(has(&found.notes, "can't be compared"), "{found:?}");
     let found = run(&same, "sum=Units; where=Price >= 4");
     assert_eq!(values(&found), json!([[2, 30]]));
+
+    // Without a sign it can be of any, if there are two.
+    let bare = "What,Price\nRope,$5\nNet,€7\nBuoy,10\n";
+    let found = run(
+        &[files.write("bare.csv", bare)],
+        "sum=Price; where=Price >= €4",
+    );
+    assert_eq!(values(&found), json!([[1, 7]]));
+    let bare = "What,Price\nNet,€7\nBuoy,10\n";
+    let found = run(
+        &[files.write("bare.csv", bare)],
+        "sum=Price; where=Price >= €4",
+    );
+    assert_eq!(values(&found), json!([[2, 17]]));
+
+    // A number with a word is none among numbers without.
+    for odd in ["5 - pending", "5 pending", "ERR 500", "EST 50"] {
+        let odd = format!("Item,Units\nA,10\nB,20\nC,{odd}\n");
+        let found = run(&[files.write("odd.csv", &odd)], "sum=Units");
+        assert_eq!(values(&found), json!([[3, 30]]), "{odd}");
+        assert!(has(&found.notes, "no number: row 4"), "{odd}: {found:?}");
+    }
 }
 
 #[test]
@@ -478,6 +503,14 @@ fn dates_and_what_only_looks_like_one() {
         let found = run(&months, &format!("where={condition}"));
         assert_eq!(found.from[0].rows, rows, "{condition}");
     }
+    // A day in a condition can be written in any order that is one.
+    let isos = "Day,Units\n2025-03-04,1\n2025-04-03,2\n2025-03-20,4\n";
+    let isos = [files.write("isos.csv", isos)];
+    let found = run(&isos, "sum=Units; where=Day = 3/20/2025");
+    assert_eq!(values(&found), json!([[1, 4]]));
+    let found = run(&isos, "sum=Units; where=Day = 3/4/2025");
+    assert_eq!(values(&found), json!([[1, 2]]));
+    assert!(has(&found.notes, "was read as 2025-04-03"), "{found:?}");
     let found = run(&months, "where=Month >= 2025-03-15");
     assert!(has(&found.notes, "can't be compared"), "{found:?}");
 }
@@ -640,6 +673,28 @@ fn a_header_is_found_where_it_is() {
     let found = run(&[years], "sum=2024; where=A = Sales");
     assert_eq!(values(&found), json!([[1, 20]]));
 
+    // A remark makes a row of values the widest, and not a row of names.
+    for (name, text, count) in [
+        (
+            "people.csv",
+            "Name,City\nAlice,Lyon\nBob,Kiel\nCarol,Nice,moved\nDave,Paris\n",
+            4,
+        ),
+        (
+            "units.csv",
+            "City,Units\nLyon,10\nKiel,20,note\nNice,30\n",
+            3,
+        ),
+        ("na.csv", "City,Units\nLyon,n/a\nKiel,20,note\nNice,30\n", 3),
+    ] {
+        let table = one(&files.write(name, text));
+        assert_eq!((table.header, table.count), (Some(1), count), "{table:?}");
+    }
+    let made = "Made:,2025-01-01\nCity,Boats,Fee\nKiel,3,1\nLund,4,2\n";
+    let table = one(&files.write("made.csv", made));
+    assert_eq!((table.header, table.count), (Some(2), 2));
+    assert!(has(&table.notes, "row 1 left out: above the names"));
+
     // Without one, columns go by their letters.
     let bare = files.write("bare.csv", "Kiel,3,1.5\nLund,4,2.5\n");
     let table = one(&bare);
@@ -722,6 +777,42 @@ fn sheets_give_the_numbers_behind_what_they_show() {
     assert_eq!(values(&old), json!([[1, 7.5, "1999-05-04"]]));
     let why = fails(&[fixture("tides.pdf")], "sum=Units");
     assert!(why.contains("PDF"), "{why}");
+}
+
+#[test]
+fn hours_are_added_as_a_clock_counts() {
+    let files = Files::new();
+    let typed = "Shift,Start,Worked\nEarly,8:30,7:30\nLate,14:15,8:15\nWeek,9:00,26:00\n";
+    let typed = files.write("hours.csv", typed);
+    for file in [fixture("hours.xlsx"), fixture("hours.xls"), typed] {
+        let file = [file];
+        let found = run(&file, "sum=Worked; average=Worked; min=Start; max=Start");
+        // 7:30 + 8:15 + 26:00
+        assert_eq!(
+            values(&found),
+            json!([[3, "41:45", "13:55", "8:30", "14:15"]]),
+            "{file:?}"
+        );
+        assert_eq!(found.units["Worked"], "h:mm");
+        for (condition, rows) in [
+            ("Start >= 9:00", 2),
+            ("Worked = 8:15", 1),
+            ("Worked > 8", 2),
+            ("Start < 2:15 PM", 2),
+        ] {
+            let found = run(&file, &format!("where={condition}"));
+            assert_eq!(found.rows, rows, "{file:?} {condition}");
+        }
+        let table = one(&file[0]);
+        let worked = column(&table, "Worked").range.clone();
+        assert_eq!(worked, Some((json!("7:30"), json!("26:00"))));
+    }
+    let days = run(&[fixture("hours.xlsx")], "max=Day");
+    assert_eq!(values(&days), json!([[3, "2026-03-04 08:30:00"]]));
+    // `8` beside `7:30` can be hours or days.
+    let mixed = [files.write("mixed.csv", "Worked\n7:30\n8\n")];
+    let why = fails(&mixed, "sum=Worked");
+    assert!(why.contains("Worked contains :"), "{why}");
 }
 
 #[test]

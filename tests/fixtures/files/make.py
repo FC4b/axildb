@@ -39,6 +39,19 @@ w = xlwt.Workbook(); a = w.add_sheet('Tolls'); day = xlwt.easyxf(num_format_str=
 for c, x in enumerate(('Gate', 'Since', 'Toll')): a.write(2, c, x)
 a.write(3, 0, 'Süd'); a.write(3, 1, datetime.date(1999, 5, 4), day); a.write(3, 2, 7.5); w.save('tolls.xls')
 
+# Hours as Excel has them: parts of a day, and more than one day for `26:00`.
+hours = (('Early', 8.5, 7.5), ('Late', 14.25, 8.25), ('Week', 9, 26))
+w = openpyxl.Workbook(); a = w.active; a.title = 'Hours'; a.append(['Shift', 'Start', 'Worked', 'Day'])
+for r, (x, start, worked) in enumerate(hours, 2):
+    a.append([x, start/24, worked/24, datetime.datetime(2026, 3, r, 8, 30)])
+    a.cell(r, 2).number_format = 'h:mm'; a.cell(r, 3).number_format = '[h]:mm'; a.cell(r, 4).number_format = 'yyyy-mm-dd h:mm'
+w.save('hours.xlsx')
+w = xlwt.Workbook(); a = w.add_sheet('Hours')
+for c, x in enumerate(('Shift', 'Start', 'Worked')): a.write(0, c, x)
+for r, (x, start, worked) in enumerate(hours, 1):
+    a.write(r, 0, x); a.write(r, 1, start/24, xlwt.easyxf(num_format_str='h:mm')); a.write(r, 2, worked/24, xlwt.easyxf(num_format_str='[h]:mm:ss'))
+w.save('hours.xls')
+
 from odf import draw, office, presentation, style, table, text
 from odf.opendocument import OpenDocumentPresentation, OpenDocumentSpreadsheet, OpenDocumentText
 P = lambda x, **k: text.P(text=x, **k)

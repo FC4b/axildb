@@ -545,7 +545,9 @@ impl Collector {
 
     /// Add the table of `rows`, without the columns before the first used one.
     fn table(&mut self, place: Option<Place>, rows: Rows) {
-        let columns = rows.iter().flat_map(|(.., cells)| cells.iter().map(|c| c.0));
+        let columns = rows
+            .iter()
+            .flat_map(|(.., cells)| cells.iter().map(|c| c.0));
         let Some(first_column) = columns.min() else {
             return;
         };

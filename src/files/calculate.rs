@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
 use super::table::{fold, is_amount, tables_of, Column, Table, Value, NAMED};
-use super::values::{date, number, shown, Decimals};
+use super::values::{date, number, shown, time, Decimals, Order, TIME};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
 
@@ -324,10 +324,12 @@ fn describe_column(table: &Table, at: usize) -> ColumnInfo {
     }
     let other = table.len() - empty - numbers.len() - dates.len();
     let range = if !numbers.is_empty() && numbers.len() >= dates.len() {
+        let are_times = column.units.iter().all(|unit| unit == TIME);
+        let unit = if are_times { TIME } else { "" };
         let least = numbers.iter().copied().reduce(f64::min);
         least
             .zip(numbers.iter().copied().reduce(f64::max))
-            .map(|(a, b)| (plain(a), plain(b)))
+            .map(|(a, b)| (written(a, unit), written(b, unit)))
     } else {
         let first = dates.iter().min().map(|date| Json::from(*date));
         first.zip(dates.iter().max().map(|date| Json::from(*date)))
@@ -362,6 +364,14 @@ fn plain(n: f64) -> Json {
     match n.fract() == 0.0 && n.abs() < 9e15 {
         true => Json::from(n as i64),
         false => Json::from(n),
+    }
+}
+
+/// The number `n` of a column with this unit: hours as `41:45`.
+fn written(n: f64, unit: &str) -> Json {
+    match unit == TIME {
+        true => time(n).into(),
+        false => plain(n),
     }
 }
 
@@ -421,8 +431,12 @@ struct Condition {
     /// As it was written.
     written: String,
     text: String,
-    /// With its unit, or nothing for a number of any.
-    number: Option<(f64, String)>,
+    number: Option<f64>,
+    /// The unit of the number, or nothing for one of any.
+    unit: String,
+    /// Whether the column has no other unit. Then its numbers without one are
+    /// in it too.
+    is_only_unit: bool,
     date: Option<String>,
     note: Option<String>,
 }
@@ -510,15 +524,33 @@ impl Condition {
             is_open.then(|| format!("`{written}`: {value} was read as {}", plain(read.value)))
         });
         let is_year = value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit());
+        // The same for the order of `3/4/2025`.
+        let other_order = match own.order {
+            Order::Day => Order::Month,
+            Order::Month => Order::Day,
+        };
+        let (day, other_day) = (date(value, own.order), date(value, other_order));
+        let note = note.or_else(|| {
+            let read = day.as_ref()?;
+            let is_date = |own: &Value| matches!(own, Value::Date(_));
+            let is_open = other_day.is_some() && day != other_day && op != Op::Contains;
+            (is_open && table.has(column, is_date))
+                .then(|| format!("`{written}`: {value} was read as {read}"))
+        });
+        let read = as_own.or(as_other);
+        let unit = read.as_ref().map_or(String::new(), |n| fold(&n.unit));
+        let mut units = own.units.iter().filter(|unit| !unit.is_empty());
         Self {
             column,
             op,
             written: written.to_owned(),
             text: fold(value),
-            number: as_own.or(as_other).map(|n| (n.value, fold(&n.unit))),
+            number: read.map(|n| n.value),
+            is_only_unit: units.all(|own| fold(own) == unit),
+            unit,
             date: match is_year {
                 true => Some(value.to_owned()),
-                false => date(value, own.order),
+                false => day.or(other_day),
             },
             note,
         }
@@ -531,13 +563,13 @@ impl Condition {
         let is_equality = matches!(self.op, Op::Is | Op::IsNot);
         let order = match (value, &self.number, &self.date) {
             _ if self.op == Op::Contains => return Some(fold(cell).contains(&self.text)),
-            (Value::Number(n, unit), Some((wanted, wanted_unit)), _) => {
+            (Value::Number(n, unit), Some(wanted), _) => {
                 let unit = &column.units[*unit];
                 // A price without a sign has the sign of the others. A number
-                // without `%` is no share.
-                let is_other = !wanted_unit.is_empty()
-                    && fold(unit) != *wanted_unit
-                    && (!unit.is_empty() || wanted_unit == "%");
+                // without `%` is no share, and one without `:` no time.
+                let is_one_of_them =
+                    unit.is_empty() && self.is_only_unit && self.unit != "%" && self.unit != TIME;
+                let is_other = !self.unit.is_empty() && fold(unit) != self.unit && !is_one_of_them;
                 // A person asks for the number that is shown.
                 let is_shown = || shown(cell, *n).is_some_and(|(n, _)| n.value == *wanted);
                 match is_equality {
@@ -911,10 +943,11 @@ impl<'a> Run<'a> {
                     (String::new(), Json::Null)
                 }
                 (Value::Number(n, unit), None) => {
-                    let n = plain(*n);
-                    match &table.columns[*column].units[*unit] {
-                        unit if unit.is_empty() => (n.to_string(), n),
-                        unit => (format!("{n} {unit}"), format!("{n} {unit}").into()),
+                    let unit = &table.columns[*column].units[*unit];
+                    let n = written(*n, unit);
+                    match unit.is_empty() || unit == TIME {
+                        true => (n.to_string(), n),
+                        false => (format!("{n} {unit}"), format!("{n} {unit}").into()),
                     }
                 }
                 (Value::Text, None) => (fold(shown), Json::from(shown)),
@@ -963,9 +996,9 @@ impl<'a> Run<'a> {
         for (name, units) in &self.units {
             let unit = units.iter().find(|unit| !unit.is_empty());
             // A price without a sign has the sign of the others. A number
-            // without `%` is no share.
+            // without `%` is no share, and one without `:` no time.
             let are_mixed = units.iter().filter(|unit| !unit.is_empty()).count() > 1
-                || (units.len() > 1 && units.iter().any(|unit| unit == "%"));
+                || (units.len() > 1 && units.iter().any(|unit| unit == "%" || unit == TIME));
             if let Some(unit) = unit {
                 if are_mixed {
                     let named = units.iter().map(|unit| match unit.is_empty() {
@@ -973,6 +1006,7 @@ impl<'a> Run<'a> {
                         false => unit,
                     });
                     let named: Vec<&str> = named.collect();
+                    let unit = if unit == TIME { ":" } else { unit };
                     return invalid(format!(
                         "{name:?} has numbers of different units: {}. Take those of one, with a \
                          condition as `{name} contains {unit}`",
@@ -1001,20 +1035,28 @@ impl<'a> Run<'a> {
         let limit = what.limit.max(1);
         self.done.groups = Some(groups.len()).filter(|n| *n > limit);
         groups.truncate(limit);
+        let units = &self.done.units;
         let results = groups.into_iter().map(|group| {
             let Group { by, rows, gathered } = group;
             let mut gathered = gathered.iter();
-            let mut next = |names: &[String], value: fn(&Gathered) -> Json| {
+            type Of = fn(&Gathered) -> (Option<f64>, &Option<String>);
+            let mut next = |names: &[String], value: Of| {
                 let own = names.iter().zip(&mut gathered);
-                own.map(|(name, own)| (name.clone(), value(own))).collect()
+                own.map(|(name, own)| {
+                    let unit = units.get(name).map_or("", String::as_str);
+                    let (n, date) = value(own);
+                    let date = date.as_deref().map_or(Json::Null, Json::from);
+                    (name.clone(), n.map_or(date, |n| written(n, unit)))
+                })
+                .collect()
             };
             Outcome {
                 by,
                 rows,
-                sum: next(&what.sum, |own| own.sum().map_or(Json::Null, plain)),
-                average: next(&what.average, |own| own.average().map_or(Json::Null, plain)),
-                min: next(&what.min, |own| number_or_date(own.least, &own.first)),
-                max: next(&what.max, |own| number_or_date(own.most, &own.last)),
+                sum: next(&what.sum, |own| (own.sum(), &None)),
+                average: next(&what.average, |own| (own.average(), &None)),
+                min: next(&what.min, |own| (own.least, &own.first)),
+                max: next(&what.max, |own| (own.most, &own.last)),
             }
         });
         self.done.results = results.collect();
@@ -1061,11 +1103,6 @@ impl<'a> Run<'a> {
         done.notes.extend(notes);
         Ok(self.done)
     }
-}
-
-fn number_or_date(n: Option<f64>, date: &Option<String>) -> Json {
-    let date = date.as_deref().map_or(Json::Null, Json::from);
-    n.map_or(date, plain)
 }
 
 fn cell(table: &Table, at: usize, column: usize) -> &str {

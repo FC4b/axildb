@@ -1,5 +1,6 @@
 //! Word, Excel and PowerPoint, the formats of today and those of before 2007.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use office_oxide::ir::{DocumentIR, Element, HeaderFooter, InlineContent, List};
@@ -8,6 +9,7 @@ use office_oxide::xlsx::cell::CellValue;
 use office_oxide::xlsx::XlsxDocument;
 use office_oxide::Document as Office;
 
+use super::values::{date, time, Order};
 use super::{Cell, Collector, Grid, Place, ReadError, Rows};
 
 pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, ReadError> {
@@ -43,7 +45,54 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
     Ok(ir.metadata.title)
 }
 
+/// Days from which on a time is taken for one with a date that isn't shown.
+/// Excel has times as parts of a day, and counts days from 1900 on.
+const LONGEST_TIME: f64 = 367.0;
+
+/// The number of days `n` as `8:30` or `26:00`, unless it has to be a date.
+fn time_of(n: f64) -> Option<String> {
+    (n.abs() < LONGEST_TIME).then(|| time(n * 24.0))
+}
+
+/// Whether a number format shows times without a date: that of `id`, if the
+/// file has no `code` for it.
+fn is_time(id: u32, code: Option<&str>) -> bool {
+    let Some(code) = code else {
+        return matches!(id, 18..=21 | 32 | 33 | 45..=47);
+    };
+    let (mut has_time, mut has_date) = (false, false);
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match c.to_ascii_lowercase() {
+            // What follows is shown as it is, or is as wide as the blank.
+            '\\' | '_' | '*' => drop(chars.next()),
+            '"' => drop(chars.by_ref().find(|c| *c == '"')),
+            // `[h]` counts on after a day; `[Red]` and `[$-409]` are no times.
+            '[' => {
+                let inner: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                let inner = inner.to_ascii_lowercase();
+                has_time |= matches!(inner.trim_matches(['h', 'm', 's']), "") && !inner.is_empty();
+            }
+            // Another format, for numbers below zero.
+            ';' => break,
+            'h' | 's' => has_time = true,
+            'y' | 'd' => has_date = true,
+            _ => {}
+        }
+    }
+    has_time && !has_date
+}
+
 fn workbook(book: &XlsxDocument, out: &mut Collector) {
+    let mut times: HashMap<u32, bool> = HashMap::new();
+    let mut is_time = |style: u32| {
+        *times.entry(style).or_insert_with(|| {
+            let styles = book.styles.as_ref();
+            let id = styles.and_then(|styles| styles.number_format_id_for(style));
+            let code = styles.and_then(|styles| styles.number_format_override_for(style));
+            id.is_some_and(|id| is_time(id, code))
+        })
+    };
     for sheet in &book.worksheets {
         if out.full() {
             break;
@@ -52,11 +101,13 @@ fn workbook(book: &XlsxDocument, out: &mut Collector) {
         let mut rows = Rows::new();
         for row in &sheet.rows {
             let cells = row.cells.iter().map(|cell| {
-                let text = book.format_cell_value(cell);
                 let number = match cell.value {
                     CellValue::Number(n) => Some(n),
                     _ => None,
                 };
+                let time = number.filter(|_| cell.style_index.is_some_and(&mut is_time));
+                let time = time.and_then(time_of);
+                let text = time.unwrap_or_else(|| book.format_cell_value(cell));
                 (cell.reference.col + 1, Cell { text, number })
             });
             if !out.row(&mut rows, row.index, cells) {
@@ -111,13 +162,28 @@ fn old_workbook(book: &XlsDocument, out: &mut Collector) {
             return;
         }
         let place = Some(Place::Sheet(sheet.name.clone()));
+        // The formats themselves are not to be had, but what they make of a
+        // day in 2023 is. Of the year 1900 there are times, and no dates.
+        let mut times: HashMap<u16, bool> = HashMap::new();
+        let mut is_time = |format: u16| {
+            *times.entry(format).or_insert_with(|| {
+                let shown = sheet.formats.display(&OldValue::Number(45_000.0), format);
+                date(&shown, Order::Day).is_some()
+            })
+        };
         let mut rows = Rows::new();
         for row in 0..sheet.rows.len() {
             let cells = (0..sheet.rows[row].len()).filter_map(|column| {
-                let text = sheet.display_text(row, column)?.into_owned();
                 let number = match sheet.rows[row][column] {
                     OldValue::Number(n) => Some(n),
                     _ => None,
+                };
+                let format = sheet.xf.get(row).and_then(|formats| formats.get(column));
+                let time = number.filter(|n| n.abs() < LONGEST_TIME);
+                let time = time.filter(|_| format.is_some_and(|format| is_time(*format)));
+                let text = match time.and_then(time_of) {
+                    Some(time) => time,
+                    None => sheet.display_text(row, column)?.into_owned(),
                 };
                 Some((column as u32 + 1, Cell { text, number }))
             });

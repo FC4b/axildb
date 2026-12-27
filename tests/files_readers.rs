@@ -159,6 +159,24 @@ fn excel_of_before_2007() {
 }
 
 #[test]
+fn excel_has_times_as_a_clock_shows_them() {
+    let new = [
+        "Hours: 1) Shift | Start | Worked | Day",
+        "Hours: 2) Early | 8:30 | 7:30 | 2026-03-02 08:30:00",
+        "Hours: 3) Late | 14:15 | 8:15 | 2026-03-03 08:30:00",
+        "Hours: 4) Week | 9:00 | 26:00 | 2026-03-04 08:30:00",
+    ];
+    assert_eq!(lines(&doc("hours.xlsx")), new);
+    let old = [
+        "Hours: 1) Shift | Start | Worked",
+        "Hours: 2) Early | 8:30 | 7:30",
+        "Hours: 3) Late | 14:15 | 8:15",
+        "Hours: 4) Week | 9:00 | 26:00",
+    ];
+    assert_eq!(lines(&doc("hours.xls")), old);
+}
+
+#[test]
 fn open_document() {
     let mill = doc("mill.odt");
     assert_eq!(mill.kind, FileKind::Document);
