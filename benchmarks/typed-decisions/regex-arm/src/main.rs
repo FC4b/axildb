@@ -1,7 +1,7 @@
 //! Production pattern arms on the U5 and U3 sets, without the model crates.
 //!
 //! * `--entities <u5.jsonl> [--project-dir <dir>]` prints what `heuristic
-//!   --entities` prints: the entities `axil_core::extract_entities` finds in
+//!   --entities` prints: the entities `axildb::extract_entities` finds in
 //!   each text, capped at the number `Axil::auto_link` keeps. With
 //!   `--project-dir`, extraction uses the gazetteer `Axil::auto_link` builds
 //!   for a database under `<dir>/.axil/` (`Gazetteer::for_project_dir`; a
@@ -26,9 +26,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::time::Instant;
 
-use axil_core::auto_capture::{analyze, capture_to_record};
-use axil_core::importance::compute_importance;
-use axil_core::{extract_entities, extract_entities_with, EntityType, Gazetteer, Record};
+use axildb::auto_capture::{analyze, capture_to_record};
+use axildb::importance::compute_importance;
+use axildb::{extract_entities, extract_entities_with, EntityType, Gazetteer, Record};
 use serde_json::{json, Value};
 
 /// `Axil::auto_link` keeps at most this many entities per record.
@@ -85,7 +85,7 @@ fn entities(path: &str, project_dir: Option<&std::path::Path>) {
     for row in &rows {
         let record = Record::new("decisions", json!({ "summary": row["text"] }));
         let t = Instant::now();
-        let text = axil_core::util::record_text(&record);
+        let text = axildb::util::record_text(&record);
         let mut found = match &gazetteer {
             Some(g) => extract_entities_with(&text, g),
             None => extract_entities(&text),
@@ -178,7 +178,7 @@ fn records(path: &str, project_dir: Option<&std::path::Path>) {
             obj.retain(|k, _| !k.starts_with('_'));
         }
         let record = Record::new(table, data.clone());
-        let text = axil_core::util::record_text(&record);
+        let text = axildb::util::record_text(&record);
         let mut found = match &gazetteer {
             Some(g) => extract_entities_with(&text, g),
             None => extract_entities(&text),
@@ -192,7 +192,7 @@ fn records(path: &str, project_dir: Option<&std::path::Path>) {
                 "table": table,
                 "importance": compute_importance(&data),
                 "entities": found.len(),
-                "pure_entities": extract_entities(&axil_core::util::value_text(&data)).len(),
+                "pure_entities": extract_entities(&axildb::util::value_text(&data)).len(),
             })
         )
         .expect("write");

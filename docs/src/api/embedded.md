@@ -5,10 +5,10 @@ Use Axil as a Rust library for direct embedding in your application.
 ## Basic usage
 
 ```rust
-use axil_core::{Axil, Op};
-use axil_vector::{models::EmbeddingModel, AxilBuilderVectorExt};
-use axil_graph::AxilBuilderGraphExt;
-use axil_fts::AxilBuilderFtsExt;
+use axildb::{Axil, Op};
+use axildb::vector::{models::EmbeddingModel, AxilBuilderVectorExt};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::fts::AxilBuilderFtsExt;
 use serde_json::json;
 
 // Open with engines
@@ -59,7 +59,7 @@ let results = db.query()
 ## With agent memory
 
 ```rust
-use axil_memory::AgentMemory;
+use axildb::memory::AgentMemory;
 
 let mem = AgentMemory::new(&db);
 

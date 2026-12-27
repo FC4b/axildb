@@ -37,7 +37,7 @@
 #
 # Build first (the default binary and example are the release builds):
 #   cargo build --release -p axildb --bin axil
-#   cargo build --release -p axil-indexer --example freshness_timing
+#   cargo build --release --example freshness_timing
 #
 # Exit: 0 all samples ran their lookup; 1 setup error; 3 a lookup failed.
 set -euo pipefail
@@ -142,14 +142,14 @@ PROMPTS = [
 ]
 # The hook passes `--timeout-ms 1800` to its prompt recall.
 RECALL_DEADLINE_MS = 1800
-EDIT_FILE = os.path.join(proj, "crates/adapters/axil-cli/src/hook_brain.rs")
-EDIT_REL = "crates/adapters/axil-cli/src/hook_brain.rs"
+EDIT_FILE = os.path.join(proj, "src/cli/hook_brain.rs")
+EDIT_REL = "src/cli/hook_brain.rs"
 CODE_QUERY = "stale_file_paths"
 FTS_QUERY = "drain lock"
 STOP_FILES = [
-    "crates/adapters/axil-cli/src/main.rs",
-    "crates/adapters/axil-cli/src/hook_brain.rs",
-    "crates/extensions/axil-indexer/src/freshness.rs",
+    "src/cli/main.rs",
+    "src/cli/hook_brain.rs",
+    "src/indexer/freshness.rs",
 ]
 
 
@@ -293,7 +293,7 @@ if fbin and os.access(fbin, os.X_OK):
     p = subprocess.run([fbin, db, proj, "20"], capture_output=True, env=env)
     if p.returncode == 0:
         freshness = json.loads(p.stdout)
-        freshness["method"] = ("crates/extensions/axil-indexer/examples/freshness_timing.rs "
+        freshness["method"] = ("examples/freshness_timing.rs "
                                "on the same copy and tree: the calls recall "
                                "(stale_file_paths) and boot (check_freshness) make")
     else:

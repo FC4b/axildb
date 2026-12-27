@@ -56,17 +56,17 @@ before you push.
 Some surfaces must not drift apart silently. These tests fail the build if they
 do:
 
-- **CLI ↔ MCP parity** — [`crates/adapters/axil-mcp/tests/parity.rs`](../../crates/adapters/axil-mcp/tests/parity.rs).
+- **CLI ↔ MCP parity** — [`tests/mcp_parity.rs`](../../tests/mcp_parity.rs).
   If you add an MCP tool, mirror its CLI counterpart (and vice versa).
 - **MCP doc ↔ runtime drift** — the drift guard in
-  [`crates/adapters/axil-mcp/src/lib.rs`](../../crates/adapters/axil-mcp/src/lib.rs)
+  [`src/mcp/mod.rs`](../../src/mcp/mod.rs)
   asserts the documented tool list matches the assembled runtime surface.
 - **Extension audit** — new `Extension`s are picked up automatically by the
   extension-audit test; a missing registration fails it.
 
 ## Fuzzing
 
-`axil_ql::parse` is the one genuinely untrusted byte surface in Axil — an
+`axildb::ql::parse` is the one genuinely untrusted byte surface in Axil — an
 AxilQL query string can arrive verbatim from an external client. The
 [`fuzz/`](../../fuzz/) crate holds a [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
 target that asserts the parser never panics, aborts, OOMs, or hangs on
@@ -81,7 +81,7 @@ cargo +nightly fuzz run ql_parse
 
 The seed corpus under `fuzz/corpus/ql_parse/` mirrors the adversarial inputs
 already asserted panic-free in
-[`crates/adapters/axil-ql/tests/comprehensive.rs`](../../crates/adapters/axil-ql/tests/comprehensive.rs)
+[`tests/ql_comprehensive.rs`](../../tests/ql_comprehensive.rs)
 (the `f0*` fuzz-safety tests: garbage bytes, a 100K string, null bytes,
 unicode). A nightly, warn-only CI step (`nightly-bench.yml` → `ql-fuzz`) runs a
 short bounded smoke; findings land as reproducible artifacts under
@@ -95,5 +95,5 @@ most easily missed:
 - **No task/phase tags in code comments.** Comments explain *why the code is the
   way it is*; which phase shipped it is git-history noise. Phase numbers belong
   in commit messages and Axil memory, not the source.
-- `thiserror` in library crates, `anyhow` in binary crates (CLI, MCP server).
+- `thiserror` in the library, `anyhow` in the program and the MCP server.
   Public APIs get doc comments.

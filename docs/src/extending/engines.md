@@ -14,14 +14,14 @@ This guide covers what writing a new Engine looks like. Read [the three-tier ove
 - You don't need a separate file for write-concurrency or independent I/O.
 - You're adding a new query pattern, not a new index type.
 
-**Today the realistic path for a new Engine is upstream contribution.** There is no stable ABI for out-of-tree Engines. The trait surface is `pub` and you can write an Engine in your own crate, but `axil-cli` and the master coordinator are compiled with a fixed set of Engines today. If your Engine is broadly useful, the path is a PR to the main repo; if it's narrow, fork `axil-cli` and depend on your crate.
+**Today the realistic path for a new Engine is upstream contribution.** There is no stable ABI for out-of-tree Engines. The trait surface is `pub` and you can write an Engine in your own crate, but the `axil` program is compiled with a fixed set of Engines today. If your Engine is broadly useful, the path is a PR to the main repo; if it's narrow, fork the repo and add it there.
 
 ## The trait surface
 
-Every Engine implements `Engine` plus zero or one index trait. The index traits live in `crates/axil-core/src/plugin.rs`.
+Every Engine implements `Engine` plus zero or one index trait. The index traits live in `src/plugin.rs`.
 
 ```rust
-use axil_core::{Engine, Capability, Record, RecordId, Result};
+use axildb::{Engine, Capability, Record, RecordId, Result};
 
 pub struct MyEngine { /* … */ }
 
@@ -70,13 +70,13 @@ Every Engine owns a single file (or directory) derived from the base database pa
 | `.fts/` | FTS | Directory (tantivy segments) |
 | `.ts` | Time-series | Single redb file |
 
-Pick a *new*, unique suffix. Update `COMPANION_SUFFIXES` in [crates/axil-core/src/db.rs](../../../crates/axil-core/src/db.rs) so `axil doctor` and database-discovery code recognize your companion file.
+Pick a *new*, unique suffix. Update `COMPANION_SUFFIXES` in [src/db.rs](../../../src/db.rs) so `axil doctor` and database-discovery code recognize your companion file.
 
 Open your companion file from a builder extension trait that mirrors the existing pattern:
 
 ```rust
-// crates/axil-myengine/src/lib.rs
-use axil_core::AxilBuilder;
+// src/myengine/mod.rs
+use crate::{AxilBuilder, Result};
 
 pub trait AxilBuilderMyEngineExt {
     fn with_my_engine(self) -> Result<Self> where Self: Sized;
@@ -84,7 +84,7 @@ pub trait AxilBuilderMyEngineExt {
 
 impl AxilBuilderMyEngineExt for AxilBuilder {
     fn with_my_engine(self) -> Result<Self> {
-        let companion = axil_core::companion_path(self.path(), ".myengine");
+        let companion = crate::companion_path(self.path(), ".myengine");
         let engine = MyEngine::open(&companion)?;
         Ok(self.with_engine(Box::new(engine)))
     }
@@ -107,20 +107,19 @@ Implications:
 
 ## Vector re-embedding is not automatic
 
-If your Engine holds vectors derived from text fields (like `axil-vector` does), be aware that the master coordinator **does not** automatically re-embed on `on_record_update`. Callers must explicitly call `db.embed_field()` after updating records with embedded fields. This is intentional — Path A (the agent orchestrates the embed pipeline) lets the agent batch embeds across many updates.
+If your Engine holds vectors derived from text fields (like `vector` does), be aware that the master coordinator **does not** automatically re-embed on `on_record_update`. Callers must explicitly call `db.embed_field()` after updating records with embedded fields. This is intentional — Path A (the agent orchestrates the embed pipeline) lets the agent batch embeds across many updates.
 
 If your Engine has the same property, document it the same way.
 
 ## Cargo-feature gating
 
-Engines are opt-in via Cargo features on the umbrella crate or on `axil-cli`:
+Engines are opt-in via Cargo features. The feature gates the module in `src/lib.rs` and lists the packages only it needs:
 
 ```toml
-# crates/axil-cli/Cargo.toml
+# Cargo.toml
 [features]
-default = ["vector", "graph", "fts", "deps"]
-myengine = ["dep:axil-myengine"]
-full = ["vector", "graph", "fts", "deps", "myengine"]
+myengine = ["dep:some-index"]
+full = ["vector", "graph", "fts", "myengine"]   # and the others
 ```
 
 A minimal `core` build should still compile without your Engine. Test this by running `cargo check -p axildb --no-default-features --features core`.
@@ -142,9 +141,9 @@ The master coordinator picks them up automatically when your Engine is registere
 
 Every Engine ships with:
 
-- **Unit tests** in the crate (`crates/axil-myengine/tests/`).
-- **Criterion benchmark** in `crates/axil-myengine/benches/` covering the hot path (add, query, delete).
-- **Integration test** in `crates/axil-tests/` that exercises insert → engine update → query end-to-end through `Axil::open(…).with_my_engine()`.
+- **Unit tests** in the module, and larger ones in `tests/myengine_*.rs`, each starting with `#![cfg(feature = "myengine")]`.
+- **Criterion benchmark** in `benches/myengine_benchmarks.rs` covering the hot path (add, query, delete).
+- **Integration test** in `tests/` that exercises insert → engine update → query end-to-end through `Axil::open(…).with_my_engine()`.
 
 The benchmark must run as part of `scripts/bench-check.sh`, so the nightly latency watch flags a regression above 5% (as a warning: Criterion on shared CI runners is too noisy to block on).
 
@@ -152,19 +151,19 @@ The benchmark must run as part of `scripts/bench-check.sh`, so the nightly laten
 
 The four built-in Engines are the canonical examples:
 
-- **Vector**: [crates/engines/axil-vector/](../../../crates/engines/axil-vector/) — `hnsw_rs` incremental HNSW + ONNX embedding.
-- **Graph**: [crates/engines/axil-graph/](../../../crates/engines/axil-graph/) — pure-Rust edge storage in redb.
-- **FTS**: [crates/engines/axil-fts/](../../../crates/engines/axil-fts/) — tantivy wrapper with code tokenizer, fuzzy matching, field boosting.
-- **Time-series**: [crates/engines/axil-timeseries/](../../../crates/engines/axil-timeseries/) — redb-backed bucketed ranges.
+- **Vector**: [src/vector/](../../../src/vector/) — `hnsw_rs` incremental HNSW + ONNX embedding.
+- **Graph**: [src/graph/](../../../src/graph/) — pure-Rust edge storage in redb.
+- **FTS**: [src/fts/](../../../src/fts/) — tantivy wrapper with code tokenizer, fuzzy matching, field boosting.
+- **Time-series**: [src/timeseries/](../../../src/timeseries/) — redb-backed bucketed ranges.
 
-Start by reading `axil-fts` if you want the simplest end-to-end example, or `axil-vector` if you need the embedding-pipeline pattern.
+Start by reading `src/fts/` if you want the simplest end-to-end example, or `src/vector/` if you need the embedding-pipeline pattern.
 
 ## When *not* to write an Engine
 
 If your storage need is any of these, you want an [Extension](extensions.md), not an Engine:
 
 - "I need a new table for tracking X" → Extension with its own `_x_…` prefixed tables in core storage.
-- "I need to ingest Y from disk and query it" → Extension, e.g. how `axil-docs` ingests dependency docs.
+- "I need to ingest Y from disk and query it" → Extension, e.g. how `docs` ingests dependency docs.
 - "I need to surface a new CLI subcommand or MCP tool" → Extension's CLI/MCP surface.
 - "I need to expose Axil over HTTP / GraphQL / gRPC" → [Adapter](adapters.md).
 

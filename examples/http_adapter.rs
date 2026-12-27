@@ -12,12 +12,12 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
-use axil_core::{Adapter, AxilError, Protocol, Result};
+use axildb::{Adapter, AxilError, Protocol, Result};
 
 /// An `Adapter` that serves recall over HTTP/1.1.
 struct HttpAdapter {
     addr: String,
-    db: Option<Arc<axil_core::Axil>>,
+    db: Option<Arc<axildb::Axil>>,
 }
 
 impl Adapter for HttpAdapter {
@@ -29,7 +29,7 @@ impl Adapter for HttpAdapter {
         Protocol::Http
     }
 
-    fn bind(&mut self, db: Arc<axil_core::Axil>) -> Result<()> {
+    fn bind(&mut self, db: Arc<axildb::Axil>) -> Result<()> {
         // The Adapter takes a shared handle so several adapters can run against
         // the same database. Here we just stash it for `run`.
         self.db = Some(db);
@@ -55,7 +55,7 @@ impl Adapter for HttpAdapter {
     }
 }
 
-fn handle(mut stream: TcpStream, db: &axil_core::Axil) {
+fn handle(mut stream: TcpStream, db: &axildb::Axil) {
     let mut reader = BufReader::new(&stream);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
@@ -77,7 +77,7 @@ fn handle(mut stream: TcpStream, db: &axil_core::Axil) {
 }
 
 /// Route a request path to a JSON response using only the public `Axil` API.
-fn route(db: &axil_core::Axil, path: &str) -> Result<String> {
+fn route(db: &axildb::Axil, path: &str) -> Result<String> {
     let Some(query) = path.strip_prefix("/recall") else {
         return Ok(serde_json::json!({ "routes": ["/recall?q=<query>&k=<n>"] }).to_string());
     };
@@ -117,7 +117,7 @@ fn url_decode(s: &str) -> String {
 fn main() -> Result<()> {
     // Seed a self-contained temp database so the example runs standalone.
     let dir = tempfile::tempdir().map_err(|e| AxilError::plugin(e.to_string()))?;
-    let db = axil_core::Axil::open(dir.path().join("http-demo.axil")).build()?;
+    let db = axildb::Axil::open(dir.path().join("http-demo.axil")).build()?;
     db.insert(
         "decisions",
         serde_json::json!({ "summary": "Chose redb for ACID single-file storage" }),

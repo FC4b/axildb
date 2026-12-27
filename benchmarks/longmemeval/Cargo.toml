@@ -8,26 +8,21 @@ publish = false
 
 [features]
 default = []
-rerank = ["axil-indexer/rerank"]
+rerank = ["axildb/rerank"]
 # Generic GPU acceleration. Enables both CUDA and DirectML EP attempts; at
 # runtime the embedder tries CUDA first (best perf when cuDNN is present)
 # then DirectML (works on any DX12 GPU on Windows without CUDA Toolkit),
-# then falls back to CPU. See axil-vector::embed::build_session.
-gpu = ["axil-vector/cuda", "axil-vector/directml"]
-gpu-directml = ["axil-vector/directml"]
-gpu-cuda = ["axil-vector/cuda"]
+# then falls back to CPU. See axildb::vector::embed::build_session.
+gpu = ["axildb/cuda", "axildb/directml"]
+gpu-directml = ["axildb/directml"]
+gpu-cuda = ["axildb/cuda"]
 
 [[bin]]
 name = "longmemeval-bench"
 path = "src/main.rs"
 
 [dependencies]
-axil-core = { path = "../../crates/axil-core" }
-axil-vector = { path = "../../crates/engines/axil-vector", features = ["embed"] }
-axil-fts = { path = "../../crates/engines/axil-fts" }
-axil-graph = { path = "../../crates/engines/axil-graph" }
-axil-indexer = { path = "../../crates/extensions/axil-indexer" }
-axil-memory = { path = "../../crates/extensions/axil-memory" }
+axildb = { path = "../..", default-features = false, features = ["embed", "fts", "graph", "indexer", "memory"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }

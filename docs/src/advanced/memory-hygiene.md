@@ -75,7 +75,7 @@ the file's length (`size_bytes_*`, what `ls` shows) and disk use
 (`disk_bytes_*`, what `du` shows) before and after, or why it was
 skipped. The threshold is there because redb doubles a packed file's
 length when it closes it: compacting a mostly full file gives back little
-disk and leaves it longer (see `compact_graph_store` in `axil-graph`).
+disk and leaves it longer (see `axildb::graph::compact_graph_store`).
 Compaction needs the file to itself, so while another process has it
 open (an MCP server, a hook) it is skipped and reported as such.
 

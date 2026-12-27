@@ -1,6 +1,6 @@
 #![no_main]
 
-//! Fuzz target for `axil_ql::parse` — the one genuinely untrusted byte surface
+//! Fuzz target for `axildb::ql::parse` — the one genuinely untrusted byte surface
 //! in Axil.
 //!
 //! An AxilQL query string can arrive verbatim from an external client (the
@@ -14,7 +14,7 @@
 //! fine — libFuzzer flags a finding only on a panic, an abort, an OOM, or a
 //! timeout (the run-away cases). Seed corpus lives in `fuzz/corpus/ql_parse/`,
 //! mirroring the adversarial inputs already asserted panic-free in
-//! `crates/adapters/axil-ql/tests/comprehensive.rs` (the `f0*` fuzz-safety
+//! `tests/ql_comprehensive.rs` (the `f0*` fuzz-safety
 //! tests).
 //!
 //! Run (nightly + libFuzzer required):
@@ -30,6 +30,6 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(input) = std::str::from_utf8(data) {
         // Discard the result: the property under test is "does not panic / OOM
         // / hang", not the parse outcome. Both `Ok` and `Err` are correct.
-        let _ = axil_ql::parse(input);
+        let _ = axildb::ql::parse(input);
     }
 });

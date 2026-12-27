@@ -38,7 +38,7 @@ Bypass Axil only for a user-named exact file/line, a command/test output you jus
 | If you are… | Start here |
 |---|---|
 | Adding a storage index / capability / protocol surface | [Three-tier overview](docs/src/extending/overview.md) → Engine / Extension / Adapter |
-| Adding or changing an MCP tool | [MCP reference](docs/src/agents/mcp.md) + the parity test (`crates/adapters/axil-mcp/tests/parity.rs`) |
+| Adding or changing an MCP tool | [MCP reference](docs/src/agents/mcp.md) + the parity test (`tests/mcp_parity.rs`) |
 | Surfacing any savings / speed / % number | [Numbers integrity policy](docs/src/advanced/context-economics.md#numbers-integrity-policy) |
 | Touching recall ranking or quality | [Agent guides → verification gates](docs/agent-guides/README.md#verification-gates-run-the-one-your-change-touches) |
 | Fuzzing the untrusted parse surface | [`fuzz/`](fuzz/) — `cargo +nightly fuzz run ql_parse` |

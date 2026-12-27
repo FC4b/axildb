@@ -1,6 +1,6 @@
 # Extending Axil — The Three Tiers
 
-Axil is built from a small core (`axil-core`) plus a fan of pluggable crates. To keep the architecture legible, the project distinguishes **three tiers** of extensibility, each with its own contract, conventions, and authoring guide.
+Axil is one package, `axildb`: a small core (the files directly in `src/`) plus a module per engine, extension and adapter, each behind a Cargo feature. To keep the architecture legible, the project distinguishes **three tiers** of extensibility, each with its own contract, conventions, and authoring guide.
 
 | Tier | Name | What it is | Owns | 3rd-party? |
 |---|---|---|---|---|
@@ -8,27 +8,33 @@ Axil is built from a small core (`axil-core`) plus a fan of pluggable crates. To
 | 2 | **[Extension](extensions.md)** | Capability built on Engines. Owns prefixed tables in the core `.axil` file, optionally registers CLI subcommands, MCP tools, brain hooks, and drift-refresh logic. | Prefixed tables (`_dep_docs`, `_dep_manifests`, `_scip_aliases`, …) | **Yes — designed for it** |
 | 3 | **[Adapter](adapters.md)** | Interface to the outside world. Translates an external protocol (CLI argv, MCP stdio, HTTP, AxilQL) to/from `Axil::query()`. | A protocol surface | **Yes — designed for it** |
 
-The taxonomy is **the** organizing principle of the codebase. Every `axil-*` crate fits exactly one tier.
+The taxonomy is **the** organizing principle of the codebase. Every module fits exactly one tier, and `tests/module_layers.rs` fails the build when one uses another it may not.
 
 > **Naming note:** *Engine* is the canonical industry term for the substrate layer (SQLite/MySQL storage engines, Tantivy search engine, V8 JavaScript engine), and the Tier-1 trait is named `Engine` in code to match.
 
-## Crate classification
+## Which module is what
 
-| Crate | Tier | Companion file / Tables |
+| Module | Tier | Companion file / Tables |
 |---|---|---|
-| `axil-core` (`crates/axil-core/`) | Host (not a tier) | `*.axil` (core), traits, builder |
-| `axil-vector` (`crates/engines/`) | Engine | `*.axil.vec` |
-| `axil-graph` (`crates/engines/`) | Engine | `*.axil.graph` |
-| `axil-fts` (`crates/engines/`) | Engine | `*.axil.fts/` |
-| `axil-timeseries` (`crates/engines/`) | Engine | `*.axil.ts` |
-| `axil-memory` (`crates/extensions/`) | Extension | agent memory patterns (TTL, supersede, recency) |
-| `axil-indexer` (`crates/extensions/`) | Extension | project source indexer + section splitters; cross-encoder reranker in `src/rerank.rs` behind the `rerank` feature (no tables — pure compute) |
-| `axil-scip` (`crates/extensions/`) | Extension | `_scip_*`, `_entities`, `_entity_aliases` |
-| `axil-docs` (`crates/extensions/`) | Extension *(reference impl)* | `_dep_manifests`, `_deps`, `_dep_docs` |
-| `axil-workspace` (`crates/extensions/`) | Extension | `.axil-workspace.toml` + federation tables |
-| `axil-cli` (`crates/adapters/`) | Adapter | (none — process boundary) |
-| `axil-mcp` (`crates/adapters/`) | Adapter | (none — stdio JSON-RPC) |
-| `axil-ql` (`crates/adapters/`) | Adapter | (none — query string → QueryBuilder) |
+| the core (`src/*.rs`) | Host (not a tier) | `*.axil` (core), traits, builder |
+| `vector` (`src/vector/`) | Engine | `*.axil.vec` |
+| `graph` (`src/graph/`) | Engine | `*.axil.graph` |
+| `fts` (`src/fts/`) | Engine | `*.axil.fts/` |
+| `timeseries` (`src/timeseries/`) | Engine | `*.axil.ts` |
+| `memory` (`src/memory/`) | Extension | agent memory patterns (TTL, supersede, recency) |
+| `indexer` (`src/indexer/`) | Extension | project source indexer + section splitters; cross-encoder reranker in `src/indexer/rerank.rs` behind the `rerank` feature (no tables — pure compute) |
+| `scip` (`src/scip/`) | Extension | `_scip_*`, `_entities`, `_entity_aliases` |
+| `docs` (`src/docs/`) | Extension *(reference impl)* | `_dep_manifests`, `_deps`, `_dep_docs` |
+| `workspace` (`src/workspace/`) | Extension | `.axil-workspace.toml` + federation tables |
+| `checkpoint` (`src/checkpoint/`) | Extension | `_checkpoint_records` |
+| `cache` (`src/cache/`) | Extension | `_cache_*` |
+| `judge` (`src/judge/`) | Extension | (none — a local model that core asks) |
+| `sync`, `atlas_proto` | Extension | (none — client of the Atlas server and its wire format) |
+| `bundle` (`src/bundle/`) | Registry | lists the built-in Extensions for the adapters |
+| `runtime` (`src/runtime/`) | Adapter | (none — hosts WASM plugins) |
+| the `axil` program (`src/cli/`) | Adapter | (none — process boundary) |
+| `mcp` (`src/mcp/`) | Adapter | (none — stdio JSON-RPC) |
+| `ql` (`src/ql/`) | Adapter | (none — query string → QueryBuilder) |
 
 ## Why three tiers?
 
@@ -71,8 +77,8 @@ or time-series)?
 ## Authoring guides
 
 - [Authoring Engines](engines.md) — Tier 1, the storage substrate.
-- [Authoring Extensions](extensions.md) — Tier 2, capability extensions. `axil-docs` is the reference implementation.
-- [Authoring Adapters](adapters.md) — Tier 3, protocol adapters. `axil-cli` and `axil-mcp` are the reference implementations.
+- [Authoring Extensions](extensions.md) — Tier 2, capability extensions. `src/docs/` is the reference implementation.
+- [Authoring Adapters](adapters.md) — Tier 3, protocol adapters. `src/cli/` and `src/mcp/` are the reference implementations.
 
 ## Stability — the 1.0 SPI
 
@@ -84,7 +90,7 @@ The extensibility surface is split into a **stable outer SPI** and an **unstable
 | `Adapter`, `Protocol`, `dispatch_cli` / `dispatch_mcp`, `compose_cli_surface` / `compose_mcp_surface`, the `Axil` builder + query API | **Stable** — semver-locked at 1.0 | Adapter authors (Tier 3) |
 | `Engine`, `VectorIndex`, `GraphIndex`, `SearchIndex`, `TimeSeriesIndex`, `TextEmbedder`, `Capability` | **Unstable** — no semver guarantee, may change in any release | Engine authors (Tier 1 — upstream-or-fork) |
 
-The full stable set is enumerated in one place: the crate-level docs of `axil-core` (`lib.rs`).
+The full stable set is enumerated in one place: the crate-level docs of `axildb` (`src/lib.rs`).
 
 ## How to extend Axil — compile-time and runtime
 
@@ -92,9 +98,9 @@ There are now **two** ways to add an Extension, and you pick by whether you cont
 
 **Compile-time (native, in-tree):**
 
-- **One-line built-in registration.** `axil-bundle` is the single registry the CLI, the MCP server, and the workspace audit test all derive their Extension set from. Adding a built-in Extension is one line there, not three hand-wired sites.
+- **One-line built-in registration.** `src/bundle/` is the single registry the CLI, the MCP server, and the audit test all derive their Extension set from. Adding a built-in Extension is one line there, not three hand-wired sites.
 - **Runtime enable/disable, no rebuild.** `axil extensions list` shows every compiled-in Extension and its state; `axil extensions disable <id>` / `enable <id>` toggle it via `[extensions] disabled` in `axil.toml`.
-- **Zero CLI code.** A CLI-facing Extension's declared `CliSurface` is dispatched generically — no per-command code in `axil-cli`.
+- **Zero CLI code.** A CLI-facing Extension's declared `CliSurface` is dispatched generically — no per-command code in `src/cli/`.
 - **Clean Engine removal.** `axil compact --drop-engine <vector|graph|timeseries|fts>` deletes the orphaned companion file when an Engine is removed.
 
 **Runtime (WASM, out-of-tree) — the `wasm-host` build:**

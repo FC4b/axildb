@@ -233,373 +233,49 @@ dependencies = [
 ]
 
 [[package]]
-name = "axil-atlas-proto"
-version = "2.1.1"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "axil-bundle"
-version = "3.0.0"
-dependencies = [
- "axil-cache",
- "axil-checkpoint",
- "axil-core",
- "axil-docs",
- "tempfile",
-]
-
-[[package]]
-name = "axil-cache"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "axil-checkpoint"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "axil-core"
-version = "3.0.0"
-dependencies = [
- "chacha20poly1305",
- "chrono",
- "crc32fast",
- "criterion",
- "flate2",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "parking_lot",
- "proptest",
- "redb",
- "regex",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.24",
- "tokenizers",
- "toml",
- "ulid",
- "ureq",
-]
-
-[[package]]
-name = "axil-decide"
-version = "0.1.0"
-dependencies = [
- "axil-core",
- "axil-graph",
- "axil-vector",
- "ort",
- "parking_lot",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.24",
- "tokenizers",
- "ureq",
-]
-
-[[package]]
-name = "axil-docs"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.24",
- "toml",
- "ureq",
-]
-
-[[package]]
-name = "axil-fts"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "criterion",
- "parking_lot",
- "serde",
- "serde_json",
- "tantivy",
- "tempfile",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "axil-graph"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
- "criterion",
- "parking_lot",
- "redb",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.24",
- "ulid",
-]
-
-[[package]]
-name = "axil-indexer"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
- "ignore",
- "ort",
- "regex",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.24",
- "tokenizers",
- "tokio",
- "toml",
- "walkdir",
-]
-
-[[package]]
-name = "axil-mcp"
-version = "3.0.0"
-dependencies = [
- "anyhow",
- "axil-bundle",
- "axil-cache",
- "axil-checkpoint",
- "axil-core",
- "axil-docs",
- "axil-fts",
- "axil-graph",
- "axil-indexer",
- "axil-ql",
- "axil-timeseries",
- "axil-vector",
- "axil-workspace",
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "axil-memory"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "axil-ql"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "axil-graph",
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "axil-runtime"
-version = "3.0.0"
-dependencies = [
- "anyhow",
- "axil-core",
- "serde_json",
- "sha2",
- "tempfile",
- "wasmtime",
- "wasmtime-wasi",
- "wat",
-]
-
-[[package]]
-name = "axil-scip"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "axil-graph",
- "chrono",
- "prost",
- "redb",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "axil-sync"
-version = "3.0.0"
-dependencies = [
- "axil-atlas-proto",
- "axil-core",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.24",
- "ureq",
-]
-
-[[package]]
-name = "axil-tests"
-version = "2.1.0"
-dependencies = [
- "axil-bundle",
- "axil-checkpoint",
- "axil-core",
- "axil-docs",
- "axil-fts",
- "axil-graph",
- "axil-indexer",
- "axil-mcp",
- "axil-memory",
- "axil-ql",
- "axil-timeseries",
- "axil-vector",
- "chrono",
- "proptest",
- "redb",
- "serde_json",
- "tempfile",
- "toml",
-]
-
-[[package]]
-name = "axil-timeseries"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
- "parking_lot",
- "redb",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "axil-vector"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
- "criterion",
- "hnsw_rs",
- "ort",
- "parking_lot",
- "redb",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.24",
- "tokenizers",
- "ureq",
-]
-
-[[package]]
-name = "axil-workspace"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.24",
- "toml",
- "ulid",
-]
-
-[[package]]
 name = "axildb"
 version = "3.0.0"
 dependencies = [
  "anyhow",
- "axil-bundle",
- "axil-cache",
- "axil-checkpoint",
- "axil-core",
- "axil-decide",
- "axil-docs",
- "axil-fts",
- "axil-graph",
- "axil-indexer",
- "axil-mcp",
- "axil-memory",
- "axil-ql",
- "axil-runtime",
- "axil-scip",
- "axil-timeseries",
- "axil-vector",
- "axil-workspace",
  "axum 0.8.9",
+ "chacha20poly1305",
  "chrono",
  "clap",
+ "crc32fast",
+ "criterion",
+ "flate2",
+ "hnsw_rs",
  "http-body-util",
+ "ignore",
  "indicatif",
  "libc",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "ort",
+ "parking_lot",
+ "proptest",
  "prost",
  "redb",
+ "regex",
  "rustyline",
  "serde",
  "serde_json",
+ "sha2",
+ "tantivy",
  "tempfile",
+ "thiserror 2.0.24",
+ "tokenizers",
  "tokio",
  "toml",
  "tower 0.5.3",
  "tower-http",
+ "ulid",
+ "ureq",
  "walkdir",
-]
-
-[[package]]
-name = "axildb-umbrella"
-version = "1.1.0"
-dependencies = [
- "anyhow",
- "axil-core",
- "axil-graph",
- "axil-memory",
- "axil-vector",
- "chrono",
- "serde_json",
- "tempfile",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wat",
 ]
 
 [[package]]

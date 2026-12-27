@@ -7,7 +7,7 @@ Version-over-version performance log. **Append a new section every release** so 
 1. Build the release binary on the target hardware: `cargo build --release -p axildb`.
 2. Run all three layers (or copy-paste the script in [Reproducing](#reproducing)):
    - `axil bench --format pretty` (built-in micro-bench, fresh temp DB)
-   - Criterion suites for `axil-core`, `axil-vector`, `axil-graph`, `axil-fts`
+   - Criterion suites `core`, `vector`, `graph`, `fts` (`benches/`)
    - `scripts/code-recall-gate.sh --fixture --compare` and `--dogfood --compare`
 3. Add a new `## vX.Y.Z — YYYY-MM-DD` section at the **top** of the [History](#history) list, copying the table layout below.
 4. Note any methodology deviations (`--sample-size`, skipped benches, hardware) under **Notes** — comparisons across rows are only meaningful when methodology matches.
@@ -23,9 +23,8 @@ TMP=$(mktemp -d)
 
 # Criterion (sample-size 10 keeps wall-clock tractable; drop the flag for the
 # full 100-sample statistical run when you have ~1h to spare)
-for c in axil-core axil-vector axil-graph axil-fts; do
-  bench=${c#axil-}_benchmarks
-  cargo bench -p "$c" --bench "$bench" -- --sample-size 10 --warm-up-time 1 --measurement-time 3
+for c in core vector graph fts; do
+  cargo bench --bench "${c}_benchmarks" -- --sample-size 10 --warm-up-time 1 --measurement-time 3
 done
 
 # Code-recall gates
@@ -36,9 +35,8 @@ scripts/code-recall-gate.sh --dogfood --compare
 The Criterion comparison column (`change vs prior`) is auto-emitted by Criterion when a baseline already exists in `target/criterion/` from the previous run on this machine. To make a row directly comparable to the next release, save a baseline at tag time:
 
 ```bash
-for c in axil-core axil-vector axil-graph axil-fts; do
-  bench=${c#axil-}_benchmarks
-  cargo bench -p "$c" --bench "$bench" -- --save-baseline vX.Y.Z
+for c in core vector graph fts; do
+  cargo bench --bench "${c}_benchmarks" -- --save-baseline vX.Y.Z
 done
 ```
 
@@ -55,7 +53,7 @@ Cross-engine comparisons live alongside the per-release in-tree numbers. Same wo
 
 > **Reproducibility caveat.** The harness crates that drive these comparisons (`benchmarks/sqlite-compare/`, `benchmarks/vector-latency/`, `benchmarks/locomo/`, `benchmarks/longmemeval/`) are **workspace-excluded but tracked in git** since 2026-05-16 (Phase 15 R5). The crate *sources* are in the tree; what stays gitignored is per-bench `data/` (HF datasets, ~265 MB for LongMemEval-S), `target/`, `out/`, and `Cargo.lock`. Bootstrap each bench from its own README — `benchmarks/longmemeval/README.md` documents the HF dataset fetch and the gate-script workflow, and each harness crate's README has the full how-to-run commands; the schema below is what you append to this log once a run completes.
 >
-> Plain `cargo bench` from the workspace root runs only the in-tree Criterion suites (`axil-core`/`vector`/`graph`/`fts`) and does **not** touch competitors.
+> Plain `cargo bench` from the repository root runs only the in-tree Criterion suites in `benches/` and does **not** touch competitors.
 
 ### Vector search — Axil vs sqlite-vec
 

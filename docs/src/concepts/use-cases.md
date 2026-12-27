@@ -93,7 +93,7 @@ let hits = db.recall("how do I configure SSL?", 10, Some(cfg))?;
 Use Axil's SCIP integration to give a coding agent fast retrieval over a codebase: not just "files matching this query" but "calls/refs/impls of this symbol."
 
 **What you store**
-- Source files via `axil-indexer`
+- Source files via the indexer (`axil index`)
 - A SCIP index — easiest path is `axil scip refresh` (auto-detects language, runs the right indexer, ingests in one step). Manual path: `axil ingest-scip path/to/index.scip`
 
 **What you retrieve**

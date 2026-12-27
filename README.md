@@ -176,10 +176,10 @@ axil ql 'RECALL "auth error" TOP 5'                   # AxilQL one-shot
 <summary><b>Use it from Rust</b> (embed the engine directly)</summary>
 
 ```rust
-use axil_core::Axil;
-use axil_vector::{models::EmbeddingModel, AxilBuilderVectorExt};
-use axil_graph::AxilBuilderGraphExt;
-use axil_fts::AxilBuilderFtsExt;
+use axildb::Axil;
+use axildb::vector::{models::EmbeddingModel, AxilBuilderVectorExt};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::fts::AxilBuilderFtsExt;
 
 let db = Axil::open("./memory.axil")
     .with_embedder_model(EmbeddingModel::BgeSmall)?  // Engine: vector

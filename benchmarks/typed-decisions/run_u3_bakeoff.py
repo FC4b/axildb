@@ -384,7 +384,7 @@ def run_production(args):
     lat = [raw[i]["analyze_us"] / 1000 for i in test]
     out = {
         "arm": "production",
-        "what": "axil_core::auto_capture::analyze(text, \"bash\"), then capture_to_record and "
+        "what": "axildb::auto_capture::analyze(text, \"bash\"), then capture_to_record and "
                 "compute_importance on each capture, as `axil auto-capture` stores them",
         "binary": str(HEURISTIC_BIN.relative_to(HERE)),
         "raw": raw,

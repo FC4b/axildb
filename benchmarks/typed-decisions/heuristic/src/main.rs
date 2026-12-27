@@ -17,13 +17,13 @@
 use std::io::{BufRead, BufReader, Write};
 use std::time::Instant;
 
-use axil_core::auto_capture::{analyze, capture_to_record};
-use axil_core::importance::compute_importance;
-use axil_core::{
+use axildb::auto_capture::{analyze, capture_to_record};
+use axildb::importance::compute_importance;
+use axildb::{
     check_conflict, extract_entities, judge_conflict, ConflictResult, EntityType, Record,
 };
-use axil_vector::embed::Embedder;
-use axil_vector::models::EmbeddingModel;
+use axildb::vector::embed::Embedder;
+use axildb::vector::models::EmbeddingModel;
 use serde_json::{json, Value};
 
 /// `Axil::auto_link` keeps at most this many entities per record.
@@ -124,8 +124,8 @@ fn main() {
 /// end, all of them from insert-time near-duplicate handling of the old
 /// texts, since nothing on the judge path can supersede.
 fn full_path(path: &str, judge: bool) {
-    use axil_core::Axil;
-    use axil_vector::AxilBuilderVectorExt;
+    use axildb::Axil;
+    use axildb::vector::AxilBuilderVectorExt;
 
     let rows: Vec<Value> = BufReader::new(std::fs::File::open(path).expect("open set"))
         .lines()
@@ -142,7 +142,7 @@ fn full_path(path: &str, judge: bool) {
         .expect("open db");
 
     // One record per distinct old text; pairs can share an old record.
-    let mut old_ids: std::collections::HashMap<String, axil_core::RecordId> =
+    let mut old_ids: std::collections::HashMap<String, axildb::RecordId> =
         std::collections::HashMap::new();
     for row in &rows {
         let text = row["old"].as_str().unwrap_or_default().to_string();
@@ -155,7 +155,7 @@ fn full_path(path: &str, judge: bool) {
     }
 
     let u1 = judge.then(|| {
-        use axil_decide::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
+        use axildb::judge::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
         let dir = U1.default_dir().expect("home directory");
         U1.download(&dir).expect("U1 model");
         PairClassifier::load(&U1, &dir, Calibration::u1()).expect("load U1")
@@ -208,7 +208,7 @@ fn full_path(path: &str, judge: bool) {
             .list("decisions")
             .expect("list")
             .iter()
-            .filter(|r| axil_core::is_superseded_record(r))
+            .filter(|r| axildb::is_superseded_record(r))
             .count();
         writeln!(out, "{}", json!({ "superseded": superseded })).expect("write");
     }
@@ -241,7 +241,7 @@ fn entities(path: &str) {
     for row in &rows {
         let record = Record::new("decisions", json!({ "summary": row["text"] }));
         let t = Instant::now();
-        let text = axil_core::util::record_text(&record);
+        let text = axildb::util::record_text(&record);
         let mut found = extract_entities(&text);
         found.truncate(MAX_AUTO_LINK_ENTITIES);
         let extract_us = t.elapsed().as_secs_f64() * 1e6;
@@ -362,7 +362,7 @@ fn embed_rows(path: &str) {
     let mut out = stdout.lock();
     for row in &rows {
         let text = match row.get("data") {
-            Some(data) => axil_core::util::searchable_text(data),
+            Some(data) => axildb::util::searchable_text(data),
             None => row["text"].as_str().unwrap_or_default().to_string(),
         };
         let t = Instant::now();

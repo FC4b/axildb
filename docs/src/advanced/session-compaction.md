@@ -41,7 +41,7 @@ context — active tasks, tool outputs, open files. They are deliberately
 short-lived: ending the session clears them.
 
 The implementation lives in
-[`crates/extensions/axil-memory/src/session.rs`](../../../crates/extensions/axil-memory/src/session.rs).
+[`src/memory/session.rs`](../../../src/memory/session.rs).
 
 ### 2. Episode — the durable summary
 
@@ -96,7 +96,7 @@ stale copy).
 
 Checkpoints live in `_checkpoint_records`. The full write/derive/render
 logic is in
-[`crates/extensions/axil-checkpoint/src/lib.rs`](../../../crates/extensions/axil-checkpoint/src/lib.rs).
+[`src/checkpoint/mod.rs`](../../../src/checkpoint/mod.rs).
 
 ### 4. Boot replay — resume instead of re-discover
 
@@ -143,7 +143,7 @@ layers a hard token cap on top of that: results are emitted in ranked
 order and dropped once the running total would exceed the ceiling. The
 library `remember()` API exposes the same cap via
 `RecallOptions.max_tokens`
-([`crates/extensions/axil-memory/src/recall.rs`](../../../crates/extensions/axil-memory/src/recall.rs)).
+([`src/memory/recall.rs`](../../../src/memory/recall.rs)).
 
 ### Bounding a boot context
 
@@ -177,11 +177,11 @@ longer produced and is an error. The four load-bearing sections (scope,
 constraints, decisions, failures) are never dropped, but the budget holds
 inside them too: their rows are cut once it is spent. A lower-priority
 section with no row left is dropped and named in `dropped_sections`. The contract lives in
-[`crates/axil-core/src/boot.rs`](../../../crates/axil-core/src/boot.rs).
+[`src/boot.rs`](../../../src/boot.rs).
 `scripts/boot-tokens.py` measures each boot surface on a database copy.
 
 Token estimation is a pluggable seam
-([`crates/axil-core/src/token.rs`](../../../crates/axil-core/src/token.rs)):
+([`src/token.rs`](../../../src/token.rs)):
 the default is the dependency-free `~4 bytes/token` heuristic, with an
 optional tokenizer-backed estimator behind the `real-tokenizer` feature
 for callers that need exact counts. All budget figures are estimates —
@@ -202,7 +202,7 @@ old record is marked superseded and a `supersedes` graph edge is created
 from new to old. Superseded records are excluded from recall by default
 but retained for history and migration questions. This requires a vector
 index; without embeddings, no superseding happens. See
-[`crates/extensions/axil-memory/src/supersede.rs`](../../../crates/extensions/axil-memory/src/supersede.rs).
+[`src/memory/supersede.rs`](../../../src/memory/supersede.rs).
 
 ### Consolidation — merge a fact timeline
 

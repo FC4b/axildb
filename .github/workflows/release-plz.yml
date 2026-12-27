@@ -11,7 +11,7 @@ permissions:
   actions: write
 
 jobs:
-  # Publish crates + create tags/GitHub releases once the release PR is merged.
+  # Publish axildb + create the tag and GitHub release once the release PR is merged.
   release:
     name: release-plz release
     runs-on: ubuntu-latest

@@ -47,7 +47,7 @@ axil checkpoint '{
     "should /axil-learn skill be updated in the same commit?"
   ],
   "references": [
-    {"kind": "file", "ref": "crates/extensions/axil-checkpoint/src/lib.rs", "note": "crate root"},
+    {"kind": "file", "ref": "src/checkpoint/mod.rs", "note": "the module's front page"},
     {"kind": "record", "ref": "01KSENA7S0QPRGM94RCQADGSQH", "note": "in-flight decision"}
   ]
 }'
