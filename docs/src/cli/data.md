@@ -15,6 +15,32 @@ Options: `--agent <name>`, `--entities '<json array>'`, `--llm`,
 shot — see [Vectors & Similarity](./vectors.md); mutually exclusive with
 `--embed`)
 
+## ingest
+
+`axil ingest <dir>` stores the text files of a folder as records, cut into
+chunks, so that `recall` and `fts` find them:
+
+```bash
+axil ingest ./notes                      # md, txt, org and markdown, into `notes`
+axil ingest ./handbook --table policies --ext md,csv
+axil ingest ./notes --watch              # again every 2 seconds
+```
+
+Run it again after files change. New and changed files are stored, unchanged
+ones are skipped, and a changed file's new chunks replace its old ones. The
+records say what is stored, so this also holds without
+`ingest.state.json`, which only saves reading unchanged files again.
+
+- A database that `ingest` creates gets the same engines as `axil init`
+  creates, except those `axil.toml` turns off.
+- Chunks of a file that is gone from the folder stay, and the report counts
+  them (`files_gone`). `--prune` removes them, unless the folder has no files
+  at all: that is what an unplugged drive looks like.
+- `--force` stores every file again, for a new `--chunk-bytes` for example.
+- It reads UTF-8 text. The report names text files it could not read
+  (`unreadable`) and counts documents of other kinds, such as PDF and Excel
+  (`files_other_kinds`).
+
 ## query
 
 Filter a table by field predicates — range and equality filters over the

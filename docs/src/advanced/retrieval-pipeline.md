@@ -19,8 +19,8 @@ builds, so read them as history, not as a head-to-head:
 | Path (500 questions, top-5) | avg recall | Build | Source |
 |------|------|------|--------|
 | `vector` (raw vector only) | 0.936 | initial release | [`baseline-500.json`](../../../benchmarks/results/baseline-500.json) |
-| `recall-qtc` (full hybrid pipeline) | 0.935 | 2026-06-27 rerun | [`qtc-500.json`](../../../benchmarks/results/qtc-500.json) |
-| `recall` (fusion without query-time chunks) | 0.915 | 2026-06-27 rerun | [`fusion-500.json`](../../../benchmarks/results/fusion-500.json) |
+| `recall-qtc` (full hybrid pipeline) | 0.963 | 3.0.0 (2026-12-26) | [`qtc-500.json`](../../../benchmarks/results/qtc-500.json) |
+| `recall` (fusion without query-time chunks) | 0.927 | 3.0.0 (2026-12-26) | [`fusion-500.json`](../../../benchmarks/results/fusion-500.json) |
 
 The harness is in-tree at [`benchmarks/longmemeval/`](../../../benchmarks/longmemeval/)
 and needs the dataset downloaded separately; see its README.

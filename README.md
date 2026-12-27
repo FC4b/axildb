@@ -238,19 +238,19 @@ Everything below normally means standing up a vector DB **and** Neo4j **and** El
 
 ## Benchmarks
 
-**Top-tier retrieval recall — with no LLM and no server.** On LongMemEval retrieval recall@5, Axil is the strongest *structured* memory among no-LLM, no-server systems — within ~3 points of MemPalace (a verbatim-text + ChromaDB config near the retrieval ceiling) and ahead of Memvid — from a file you embed. The LLM/server systems (Hindsight, Mem0, Zep) report end-to-end QA accuracy, a different and always-lower metric, so they're landscape context, not a head-to-head. SQLite-shaped accuracy, no daemon to run.
+**Top-tier retrieval recall — with no LLM and no server.** On LongMemEval retrieval recall@5, Axil is the strongest *structured* memory among no-LLM, no-server systems — 96.3%, 0.3 points below the published figure of MemPalace (a verbatim-text + ChromaDB config near the retrieval ceiling) and ahead of Memvid — from a file you embed. The LLM/server systems (Hindsight, Mem0, Zep) report end-to-end QA accuracy, a different and always-lower metric, so they're landscape context, not a head-to-head. SQLite-shaped accuracy, no daemon to run.
 
 **LongMemEval** — 500 questions, grouped by metric (recall@5 is always higher than QA accuracy — compare within a metric, not across):
 
 <div align="center">
-  <img src="assets/longmemeval-recall.png" alt="LongMemEval (500 questions), grouped by metric. Retrieval recall@5, no LLM: MemPalace 96.6, Axil Recall-QTC 93.5, Axil Recall-fusion 91.5, Memvid 85.7. End-to-end QA accuracy, LLM+server: Hindsight 91.4, Mem0 68.4, Zep 66.0." width="840">
+  <img src="assets/longmemeval-recall.png" alt="LongMemEval (500 questions), grouped by metric. Retrieval recall@5, no LLM: MemPalace 96.6, Axil Recall-QTC 96.3, Axil Recall-fusion 92.7, Memvid 85.7. End-to-end QA accuracy, LLM+server: Hindsight 91.4, Mem0 68.4, Zep 66.0." width="840">
 </div>
 
 | System | Score | Metric | No LLM | No server |
 |--------|------:|--------|:------:|:--------:|
 | MemPalace | 96.6% | recall@5 | ✅ | ✅ |
-| **Axil — Recall-QTC** | **93.5%** | recall@5 | ✅ | ✅ |
-| **Axil — Recall (fusion)** | **91.5%** | recall@5 | ✅ | ✅ |
+| **Axil — Recall-QTC** | **96.3%** | recall@5 | ✅ | ✅ |
+| **Axil — Recall (fusion)** | **92.7%** | recall@5 | ✅ | ✅ |
 | Memvid | 85.7% | recall@5 | ✅ | ✅ |
 | Hindsight | 91.4% | QA accuracy | ❌ | ❌ (PostgreSQL) |
 | Mem0 | 68.4% | QA accuracy | ❌ | ❌ (3 DBs) |
@@ -265,7 +265,7 @@ And it's small and fast where it counts:
 - Competitive recall at a fraction of the per-query token budget *(estimate — assumes ~950 tokens/query; see [methodology](docs/src/advanced/benchmarks.md))*.
 - **One offline binary** — no LLM call, no network hop, no daemon to keep running.
 
-> *Competitor figures (MemPalace, Hindsight, Mem0, Zep, Memvid) are cited from the published LongMemEval landscape as of April 2026 — recall@5 for the no-LLM systems, end-to-end QA accuracy for the LLM/server ones — not measured by Axil.* Axil's LongMemEval harness is **in-tree** at [`benchmarks/longmemeval`](benchmarks/longmemeval); both Axil figures are committed 500-question baselines — Recall-QTC **93.5%** ([`qtc-500.json`](benchmarks/results/qtc-500.json)) and Recall-fusion **91.5%** ([`fusion-500.json`](benchmarks/results/fusion-500.json)) — re-measured 2026-06-27 on the current build (`bge-small`, top-k 5, ONNX Runtime CUDA on an RTX 3080). The LongMemEval-S dataset is out-of-tree, so the CI gate skips-loud (a green run never means it re-verified); re-run locally with the dataset present. Search is an exact scan below 20k vectors (100k in a one-shot CLI call), so a rerun reproduces these figures. The `sqlite-compare`, **needle-recall**, and Criterion hot-path harnesses are all in-tree (the first two CI-gated). → Full tables, per-category breakdown, and methodology: **[Benchmarks](docs/src/advanced/benchmarks.md)**.
+> *Competitor figures (MemPalace, Hindsight, Mem0, Zep, Memvid) are cited from the published LongMemEval landscape as of April 2026 — recall@5 for the no-LLM systems, end-to-end QA accuracy for the LLM/server ones — not measured by Axil.* Axil's LongMemEval harness is **in-tree** at [`benchmarks/longmemeval`](benchmarks/longmemeval); both Axil figures are committed 500-question baselines — Recall-QTC **96.3%** ([`qtc-500.json`](benchmarks/results/qtc-500.json)) and Recall-fusion **92.7%** ([`fusion-500.json`](benchmarks/results/fusion-500.json)) — re-measured 2026-12-26 on the 3.0.0 code (`bge-small`, top-k 5, ONNX Runtime CUDA on an RTX 3080). Recall-QTC is what `axil recall` and the MCP tools use. The LongMemEval-S dataset is out-of-tree, so the CI gate skips-loud (a green run never means it re-verified); re-run locally with the dataset present. Search is an exact scan below 20k vectors (100k in a one-shot CLI call), so a rerun reproduces these figures. The `sqlite-compare`, **needle-recall**, and Criterion hot-path harnesses are all in-tree (the first two CI-gated). → Full tables, per-category breakdown, and methodology: **[Benchmarks](docs/src/advanced/benchmarks.md)**.
 
 ## How it works
 

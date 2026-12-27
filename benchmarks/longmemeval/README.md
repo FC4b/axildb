@@ -63,7 +63,7 @@ The gate exit codes:
 | 0    | Pass (or dataset missing → skip) |
 | 1    | Bench binary failed / usage error |
 | 2    | No baseline on disk; re-run with `--save` |
-| 3    | `overall.avg_recall` regressed beyond `--tolerance` (default 2 %) |
+| 3    | `overall.avg_recall` or `ndcg_at_10` regressed beyond `--tolerance` (default 2 %) |
 
 ## Direct bench invocation
 
@@ -95,20 +95,22 @@ this command it looks like the committed
 
 ## Published numbers
 
-The Recall-QTC row is the headline baseline: recall@5 **0.935**, which backs the
-README's **93.5 %** figure. It is committed at `benchmarks/results/qtc-500.json`
+The Recall-QTC row is the headline baseline: recall@5 **0.963**, which backs the
+README's **96.3 %** figure. It is committed at `benchmarks/results/qtc-500.json`
 and copied verbatim to `benchmarks/longmemeval/baseline.jsonl`, the gate
 baseline, so the gate compares a QTC run against it when the dataset is
-present. Both 2026-06-27 rows come from one re-run of the suite (`795f1e9`):
-bge-small, top-k 5, ONNX Runtime CUDA on an RTX 3080. The older rows are kept
-for reference and history.
+present. Both 2026-12-26 rows were measured on the 3.0.0 code (`45b2a10`):
+bge-small, top-k 5, ONNX Runtime 1.22 with CUDA on an RTX 3080. The older rows
+are kept for reference and history.
 
 | Run | Strategy | Questions | recall@5 | hit rate | precision@5 | Source | Notes |
 |-----|----------|-----------|----------|----------|-------------|--------|-------|
-| 2026-06-27 | **recall-qtc** | **500 (full `s`)** | **0.935** | 96.4 % | 31.7 % | [`results/qtc-500.json`](../results/qtc-500.json) | **Gate baseline** (= `baseline.jsonl`). Backs the README 93.5 %. |
-| 2026-06-27 | recall (fusion) | 500 (full `s`) | 0.915 | 96.2 % | 30.4 % | [`results/fusion-500.json`](../results/fusion-500.json) | Backs the README 91.5 %. |
+| 2026-12-26 | **recall-qtc** | **500 (full `s`)** | **0.963** | 98.2 % | 32.5 % | [`results/qtc-500.json`](../results/qtc-500.json) | **Gate baseline** (= `baseline.jsonl`). Backs the README 96.3 %. |
+| 2026-12-26 | recall (fusion) | 500 (full `s`) | 0.927 | 97.0 % | 30.9 % | [`results/fusion-500.json`](../results/fusion-500.json) | Backs the README 92.7 %. |
+| 2026-06-27 | recall-qtc | 500 (full `s`) | 0.935 | 96.4 % | 31.7 % | `git show 795f1e9:benchmarks/results/qtc-500.json` | Superseded by the 2026-12-26 run. |
+| 2026-06-27 | recall (fusion) | 500 (full `s`) | 0.915 | 96.2 % | 30.4 % | `git show 795f1e9:benchmarks/results/fusion-500.json` | Superseded by the 2026-12-26 run. |
 | initial release (`f363ffa`) | vector | 500 (full `s`) | 0.936 | 96.4 % | 32.0 % | [`results/baseline-500.json`](../results/baseline-500.json) | Reference. bge-small. |
-| initial release (`f363ffa`) | recall-qtc | 500 (full `s`) | 0.945 | 97.2 % | 31.9 % | `git show f363ffa:benchmarks/results/qtc-500.json` | **Historical, superseded** by the 2026-06-27 re-run, which re-based the published figure to 93.5 %. |
+| initial release (`f363ffa`) | recall-qtc | 500 (full `s`) | 0.945 | 97.2 % | 31.9 % | `git show f363ffa:benchmarks/results/qtc-500.json` | **Historical, superseded** by the 2026-06-27 re-run. |
 | 2026-09-28 | recall | 20 | 0.900 | 90.0 % | 18.0 % | [`baselines/s-recall-k5-n20.json`](baselines/s-recall-k5-n20.json) | PR smoke baseline (see CI integration). |
 
 To refresh a row, re-run its configuration; `--save` after a clean pass
@@ -144,11 +146,9 @@ Every report also carries:
 | `tokens_compact`, `tokens_full` | Tokens (bytes / 4) of the top-k hits in each form |
 | `evidence_per_1k_tokens_*` | Answer turns found per 1,000 tokens shown |
 
-`avg_recall` is always gated. `ndcg_at_10` is gated only when both the
-baseline and the run carry it: the per-configuration baselines in `baselines/`
-do (including the PR smoke's `s-recall-k5-n20.json`), but `baseline.jsonl`, the
-500-question run, predates the metric, so the nightly full gate checks
-`avg_recall` alone until that baseline is re-seeded. The rest is printed.
+`avg_recall` is always gated. `ndcg_at_10` is gated when both the baseline and
+the run carry it, as every committed baseline does since `baseline.jsonl` was
+re-seeded on 2026-12-26. The rest is printed.
 
 The gap between `turn_recall_compact` and `turn_recall_full` is the cost of
 showing a hit's opening lines instead of the part that matched: on the first

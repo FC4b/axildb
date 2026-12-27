@@ -370,7 +370,7 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 >   without it the gate emits a loud `::warning` skip (a green run never means
 >   it verified anything). It compares against
 >   `benchmarks/longmemeval/baseline.jsonl` (a copy of
->   `benchmarks/results/qtc-500.json`, which backs the 93.5% Recall-QTC
+>   `benchmarks/results/qtc-500.json`, which backs the 96.3% Recall-QTC
 >   figure) or the per-configuration file in `benchmarks/longmemeval/baselines/`.
 > - **Local only, no CI gate:** LoCoMo (run its harness with its dataset) and
 >   the code-recall gate (`scripts/code-recall-gate.sh`, which needs the

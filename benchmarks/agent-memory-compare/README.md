@@ -131,8 +131,8 @@ cargo run --release --manifest-path benchmarks/longmemeval/Cargo.toml -- \
 ```
 
 The headline Axil baseline is the **recall-qtc** strategy (recency-blended),
-committed at `benchmarks/results/qtc-500.json` (recall@5 = 0.935 — the
-README's 93.5% Recall-QTC figure). Its recency-aware analog on the AMS side is
+committed at `benchmarks/results/qtc-500.json` (recall@5 = 0.963 — the
+README's 96.3% Recall-QTC figure). Its recency-aware analog on the AMS side is
 `--recency-boost`. Run whichever pair you intend to compare — and label the
 report with which strategy pair it is.
 
