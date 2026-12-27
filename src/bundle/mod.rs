@@ -28,9 +28,15 @@
 //! separate concern handled by the generic Engine lifecycle; it is intentionally
 //! not centralized here yet.
 
+#[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+mod documents;
+
 use std::sync::Arc;
 
 use crate::{AxilBuilder, AxilConfig, CliSurface, Extension, McpSurface};
+
+#[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+pub use documents::{document_embedder, document_library, has_document_model};
 
 /// Every compiled-in built-in Extension, **ignoring** the `[extensions] disabled`
 /// filter.

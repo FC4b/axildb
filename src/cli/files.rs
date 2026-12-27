@@ -11,6 +11,59 @@ use crate::Output;
 
 #[derive(Subcommand)]
 pub(crate) enum FilesCommand {
+    /// Add folders or files to ask questions about, and read them.
+    ///
+    /// They are kept beside the memory, in a database of their own. A folder
+    /// stays added: `axil files sync` finds what is new in it. Everything can
+    /// be found by its words as soon as it is read, and by its meaning once it
+    /// is embedded, which takes longer. If that is stopped, `axil files sync`
+    /// goes on with it.
+    #[cfg(all(feature = "fts", feature = "vector"))]
+    Add {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Read only, and embed later with `axil files sync`.
+        #[arg(long)]
+        words_only: bool,
+    },
+    /// Read what is new or changed in the folders and files that were added,
+    /// and forget what is gone.
+    #[cfg(all(feature = "fts", feature = "vector"))]
+    Sync {
+        /// Read only, and embed later.
+        #[arg(long)]
+        words_only: bool,
+    },
+    /// Find what the documents say about a question.
+    ///
+    /// Each hit names its source: the file with its page, slide, sheet and
+    /// rows, or lines.
+    #[cfg(all(feature = "fts", feature = "vector"))]
+    Search {
+        question: String,
+        /// The most hits.
+        #[arg(long, visible_alias = "top-k", default_value_t = 5)]
+        limit: usize,
+        /// Only in files with this in their path.
+        #[arg(long)]
+        file: Option<String>,
+        /// Stop before the hits have more tokens than this, counted as four
+        /// bytes each. The first hit is always given.
+        #[arg(long)]
+        max_tokens: Option<usize>,
+        /// Look for the words only, without the model.
+        #[arg(long)]
+        words_only: bool,
+    },
+    /// List the documents, with what couldn't be read of them.
+    #[cfg(all(feature = "fts", feature = "vector"))]
+    List,
+    /// Show what was added, and how much of it can be found.
+    #[cfg(all(feature = "fts", feature = "vector"))]
+    Status,
+    /// Forget a folder or file that was added. The file itself stays.
+    #[cfg(all(feature = "fts", feature = "vector"))]
+    Remove { path: PathBuf },
     /// Show what Axil reads in a document: PDF, Word, Excel, PowerPoint,
     /// OpenDocument, HTML, CSV, Markdown or text.
     ///
@@ -22,12 +75,66 @@ pub(crate) enum FilesCommand {
         /// Plain text to look through, in place of JSON.
         #[arg(long)]
         text: bool,
+        /// The passages it is cut into, as they are found, in place of its
+        /// content.
+        #[arg(long, conflicts_with = "text")]
+        passages: bool,
     },
 }
 
-pub(crate) fn run(command: FilesCommand, out: &Output) -> Result<()> {
+/// Run `command` on the documents of the memory at `memory`.
+pub(crate) fn run(
+    command: FilesCommand,
+    memory: impl Fn() -> Result<PathBuf>,
+    out: &Output,
+) -> Result<()> {
     match command {
-        FilesCommand::Read { file, text } => {
+        #[cfg(all(feature = "fts", feature = "vector"))]
+        FilesCommand::Add { paths, words_only } => {
+            let library = library::of(memory()?);
+            library.add(&paths)?;
+            library::sync(&library, words_only, out)
+        }
+        #[cfg(all(feature = "fts", feature = "vector"))]
+        FilesCommand::Sync { words_only } => {
+            library::sync(&library::existing(memory()?)?, words_only, out)
+        }
+        #[cfg(all(feature = "fts", feature = "vector"))]
+        FilesCommand::Search {
+            question,
+            limit,
+            file,
+            max_tokens,
+            words_only,
+        } => {
+            let question = files::Question {
+                text: &question,
+                limit,
+                file: file.as_deref(),
+                bytes: max_tokens.map(|tokens| tokens.saturating_mul(4)),
+            };
+            library::search(&library::existing(memory()?)?, &question, words_only, out)
+        }
+        #[cfg(all(feature = "fts", feature = "vector"))]
+        FilesCommand::List => {
+            let list = library::existing(memory()?)?.list()?;
+            let list = list.iter().map(serde_json::to_value);
+            out.print_array(&list.collect::<Result<Vec<_>, _>>()?);
+            Ok(())
+        }
+        #[cfg(all(feature = "fts", feature = "vector"))]
+        FilesCommand::Status => library::status(&library::existing(memory()?)?, out),
+        #[cfg(all(feature = "fts", feature = "vector"))]
+        FilesCommand::Remove { path } => {
+            let forgotten = library::existing(memory()?)?.remove(&path)?;
+            out.print(&serde_json::json!({ "forgotten": forgotten }));
+            Ok(())
+        }
+        FilesCommand::Read {
+            file,
+            text,
+            passages,
+        } => {
             let document = files::read(&file, &Limits::default())
                 .map_err(|e| anyhow!("{} can't be read: {e}", file.display()))?;
             if text {
@@ -35,12 +142,186 @@ pub(crate) fn run(command: FilesCommand, out: &Output) -> Result<()> {
                     out.status(&format!("warning: {warning}"));
                 }
                 outln!("{}", as_text(&document));
+            } else if passages {
+                out.print(&serde_json::to_value(document.passages())?);
             } else {
                 out.print(&serde_json::to_value(&document)?);
             }
+            Ok(())
         }
     }
-    Ok(())
+}
+
+/// The commands on the documents that were added.
+#[cfg(all(feature = "fts", feature = "vector"))]
+mod library {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use anyhow::{bail, Result};
+    use axildb::bundle::{document_embedder, document_library, has_document_model};
+    use axildb::files::{Library, Progress, Question};
+    use serde_json::json;
+
+    use crate::{cli_io, Output, OutputFormat};
+
+    /// How often a run that nobody watches says how far it is.
+    const SAY: Duration = Duration::from_secs(30);
+
+    pub(super) fn of(memory: PathBuf) -> Library {
+        document_library(&memory)
+    }
+
+    pub(super) fn existing(memory: PathBuf) -> Result<Library> {
+        let library = of(memory);
+        if !library.exists() {
+            bail!("no documents yet: `axil files add <folder>` reads those in a folder");
+        }
+        Ok(library)
+    }
+
+    pub(super) fn sync(library: &Library, words_only: bool, out: &Output) -> Result<()> {
+        let mut show = Show::new(out);
+        let report = library.sync(&mut |progress| show.show(progress))?;
+        show.clear();
+        let mut summary = json!({
+            "added": report.added.len(),
+            "changed": report.changed.len(),
+            "moved": report.moved.len(),
+            "gone": report.gone.len(),
+            "unchanged": report.unchanged,
+            "passages": report.passages,
+        });
+        if !words_only && cfg!(feature = "embed") {
+            // The model isn't loaded, nor downloaded, for nothing.
+            let waits = library
+                .list()?
+                .iter()
+                .any(|doc| doc.embedded < doc.passages);
+            let mut embedded = 0;
+            if waits {
+                let embedder = document_embedder()?;
+                embedded = library.embed(&*embedder, &mut |progress| show.show(progress))?;
+                show.clear();
+            }
+            summary["embedded"] = json!(embedded);
+        }
+        if !report.failed.is_empty() {
+            summary["failed"] = json!(report.failed);
+        }
+        if !report.warnings.is_empty() {
+            summary["warnings"] = json!(report.warnings);
+        }
+        if !report.other_kinds.is_empty() {
+            summary["other_kinds"] = json!(report.other_kinds);
+        }
+        out.print(&summary);
+        Ok(())
+    }
+
+    pub(super) fn search(
+        library: &Library,
+        question: &Question,
+        words_only: bool,
+        out: &Output,
+    ) -> Result<()> {
+        let embedder = match words_only || !has_document_model() {
+            true => None,
+            false => Some(document_embedder()?),
+        };
+        if embedder.is_none() && !words_only {
+            out.status("the model for documents is not installed, so this looks for words only");
+        }
+        let answers = library.search(question, embedder.as_deref())?;
+        if answers.not_embedded > 0 {
+            out.status(&format!(
+                "{} passages can't be found by their meaning yet: run `axil files sync`",
+                answers.not_embedded
+            ));
+        }
+        match out.format {
+            OutputFormat::Table => {
+                for hit in &answers.hits {
+                    outln!("{:.3}  {}", hit.score, hit.source);
+                    if let Some(quote) = &hit.quote {
+                        outln!("       {quote}");
+                    }
+                }
+            }
+            _ => out.print(&serde_json::to_value(&answers)?),
+        }
+        Ok(())
+    }
+
+    pub(super) fn status(library: &Library, out: &Output) -> Result<()> {
+        let list = library.list()?;
+        let sum = |count: fn(&axildb::files::Entry) -> usize| list.iter().map(count).sum::<usize>();
+        out.print(&json!({
+            "database": library.path(),
+            "sources": library.sources()?,
+            "documents": list.len(),
+            "not_read": sum(|doc| doc.error.is_some() as usize),
+            "read_in_part": sum(|doc| !doc.warnings.is_empty() as usize),
+            "passages": sum(|doc| doc.passages),
+            "embedded": sum(|doc| doc.embedded),
+        }));
+        Ok(())
+    }
+
+    /// Shows how far a run is: a bar for someone who watches, a line now and
+    /// then for a log.
+    struct Show<'a> {
+        out: &'a Output,
+        bar: Option<indicatif::ProgressBar>,
+        said: Instant,
+    }
+
+    impl<'a> Show<'a> {
+        fn new(out: &'a Output) -> Self {
+            Self {
+                out,
+                bar: None,
+                said: Instant::now(),
+            }
+        }
+
+        fn show(&mut self, progress: Progress) {
+            let (done, of, what) = match progress {
+                Progress::Reading { done, of, path } => {
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                    (done, of, format!("files read, {name}"))
+                }
+                Progress::Embedding { done, of } => (done, of, "passages embedded".into()),
+            };
+            if self.out.quiet {
+                return;
+            }
+            if !cli_io::stderr_is_terminal() {
+                if self.said.elapsed() >= SAY {
+                    self.said = Instant::now();
+                    self.out.status(&format!("{done} of {of} {what}"));
+                }
+                return;
+            }
+            let bar = self.bar.get_or_insert_with(|| {
+                let bar = indicatif::ProgressBar::new(0);
+                let style = "  {bar:30.cyan/blue} {pos}/{len} {msg}  ({eta} left)";
+                if let Ok(style) = indicatif::ProgressStyle::with_template(style) {
+                    bar.set_style(style.progress_chars("=> "));
+                }
+                bar
+            });
+            bar.set_length(of as u64);
+            bar.set_position(done as u64);
+            bar.set_message(what);
+        }
+
+        fn clear(&mut self) {
+            if let Some(bar) = self.bar.take() {
+                bar.finish_and_clear();
+            }
+        }
+    }
 }
 
 /// The document for a person to look through: a line for each new place, then

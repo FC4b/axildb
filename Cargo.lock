@@ -320,6 +320,7 @@ dependencies = [
  "tower 0.5.3",
  "tower-http",
  "ulid",
+ "unicode-normalization",
  "ureq",
  "walkdir",
  "wasmtime",

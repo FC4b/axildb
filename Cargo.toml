@@ -123,7 +123,7 @@ checkpoint = []
 cache = []
 # Reads documents (PDF, Office, OpenDocument, HTML, CSV, text) with the page,
 # slide or row of everything they say. Most of its size is the PDF reader.
-files = ["dep:chardetng", "dep:csv-core", "dep:encoding_rs", "dep:htmlescape", "dep:office_oxide", "dep:pdf_oxide", "dep:quick-xml", "dep:zip"]
+files = ["dep:chardetng", "dep:csv-core", "dep:encoding_rs", "dep:htmlescape", "dep:office_oxide", "dep:pdf_oxide", "dep:quick-xml", "dep:unicode-normalization", "dep:zip"]
 # "Possible contradiction" review: a small local NLI model (opt-in download,
 # ~96 MB) judges new decisions/context/rules against the older records they
 # may replace and flags pairs for review; it never supersedes anything.
@@ -219,6 +219,7 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt", "rt-mu
 tower-http = { version = "0.6", features = ["cors"], optional = true }
 # Model downloads, LLM calls and other HTTP; blocking, no async runtime.
 ureq = { version = "3", optional = true }
+unicode-normalization = { version = "0.1", optional = true }
 walkdir = { version = "2", optional = true }
 wasmtime = { version = "27", default-features = false, features = ["runtime", "cranelift", "component-model"], optional = true }
 # WASI is linked with a DENY-BY-DEFAULT context (no fs/net/env access) — present

@@ -14715,7 +14715,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
         #[cfg(feature = "files")]
         Command::Files(command) => {
-            files::run(command, out)?;
+            files::run(command, || require_db(&db_opt), out)?;
             Ok(EXIT_OK)
         }
 

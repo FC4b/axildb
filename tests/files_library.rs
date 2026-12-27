@@ -1,0 +1,479 @@
+//! The library of documents: what it holds stays true to the files, whatever
+//! happens to them.
+
+#![cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use axildb::files::{Answers, Library, Question, Report};
+use axildb::fts::FtsEngine;
+use axildb::plugin::TextEmbedder;
+use axildb::vector::VectorEngine;
+use axildb::{Axil, AxilError};
+
+const WIDTH: usize = 64;
+
+/// Texts that share words get vectors close to each other.
+#[derive(Default)]
+struct Words {
+    calls: AtomicUsize,
+    /// Refuses texts with this in them.
+    refuses: Option<&'static str>,
+}
+
+impl TextEmbedder for Words {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if self.refuses.is_some_and(|word| text.contains(word)) {
+            return Err(AxilError::plugin("no"));
+        }
+        let mut vector = vec![0.01; WIDTH];
+        for word in text.split(|c: char| !c.is_alphanumeric()) {
+            let word = word.to_lowercase();
+            let hash = word
+                .bytes()
+                .fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
+            vector[hash % WIDTH] += 1.0;
+        }
+        let length = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+        vector.iter_mut().for_each(|v| *v /= length);
+        Ok(vector)
+    }
+}
+
+struct Room {
+    dir: tempfile::TempDir,
+    library: Library,
+}
+
+fn open(path: &Path) -> axildb::Result<Axil> {
+    Axil::open(path)
+        .with_vector_index(Box::new(VectorEngine::open(path, WIDTH)?))
+        .with_fts_index(Arc::new(FtsEngine::open(path)?))
+        .build()
+}
+
+impl Room {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("papers")).unwrap();
+        let library = Library::new(dir.path().join("files.axil"), Box::new(open));
+        Self { dir, library }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join("papers").join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn sync(&self) -> Report {
+        self.library.sync(&mut |_| {}).unwrap()
+    }
+
+    fn embed(&self) -> usize {
+        let embedder = Words::default();
+        self.library.embed(&embedder, &mut |_| {}).unwrap()
+    }
+
+    fn ask(&self, text: &str) -> Answers {
+        let question = Question {
+            text,
+            limit: 5,
+            file: None,
+            bytes: None,
+        };
+        let embedder = Words::default();
+        self.library.search(&question, Some(&embedder)).unwrap()
+    }
+
+    /// The ids of the passages that have `word`.
+    fn having(&self, word: &str) -> HashSet<String> {
+        let db = open(self.library.path()).unwrap();
+        let found = db.search_text(word, 100).unwrap();
+        found.into_iter().map(|(record, _)| record.id.0).collect()
+    }
+
+    /// How many documents, passages and vectors there are.
+    fn counts(&self) -> [usize; 3] {
+        let db = open(self.library.path()).unwrap();
+        let count = |table| db.count(table).unwrap();
+        [
+            count("_files_docs"),
+            count("_files_passages"),
+            db.vector_count().unwrap(),
+        ]
+    }
+}
+
+/// The file names in a list of paths.
+fn names(paths: &[String]) -> Vec<&str> {
+    let name = |path| Path::new(path).file_name()?.to_str();
+    paths.iter().filter_map(name).collect()
+}
+
+#[test]
+fn what_did_not_change_is_not_read_again() {
+    let room = Room::new();
+    room.write("a.md", "# Port\n\nThe quay opens at seven.");
+    room.write("deep/b.txt", "Boats are painted in spring.");
+    room.write("c.rtf", "no");
+    room.write(".hidden/d.txt", "secret");
+    room.write("~$a.docx", "lock");
+    room.library.add(&[room.path("")]).unwrap();
+
+    let first = room.sync();
+    assert_eq!(names(&first.added), ["a.md", "b.txt"]);
+    assert_eq!(
+        first.other_kinds.into_iter().collect::<Vec<_>>(),
+        [(".rtf".into(), 1)]
+    );
+    assert_eq!((first.passages, first.failed.len()), (2, 0));
+    assert_eq!(room.having("quay").len(), 1);
+    assert_eq!(room.having("secret").len(), 0);
+    assert_eq!(room.embed(), 2);
+
+    let before = (room.having("quay"), room.counts());
+    let second = room.sync();
+    assert_eq!((second.unchanged, second.passages), (2, 0));
+    assert!(second.added.is_empty() && second.changed.is_empty() && second.gone.is_empty());
+    assert_eq!(room.embed(), 0);
+    assert_eq!((room.having("quay"), room.counts()), before);
+    assert_eq!(room.counts(), [2, 2, 2]);
+}
+
+#[test]
+fn a_changed_file_replaces_what_it_was() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven.");
+    room.write("b.txt", "Boats are painted in spring.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    room.embed();
+    room.write("a.txt", "The quay is closed for good.");
+    let report = room.sync();
+    assert_eq!(
+        (names(&report.changed), report.unchanged),
+        (vec!["a.txt"], 1)
+    );
+    assert_eq!(room.having("seven").len(), 0);
+    assert_eq!(room.having("closed").len(), 1);
+    assert_eq!(room.counts(), [2, 2, 1]);
+    assert_eq!(room.embed(), 1);
+    assert_eq!(room.counts(), [2, 2, 2]);
+
+    // Written again as it is: a new time, the same document.
+    let same = room.having("closed");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    room.write("a.txt", "The quay is closed for good.");
+    let report = room.sync();
+    assert_eq!((report.changed.len(), report.unchanged), (0, 2));
+    assert_eq!(room.having("closed"), same);
+}
+
+#[test]
+fn a_moved_file_keeps_its_passages_and_a_renamed_one_is_read_again() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven every day.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    room.embed();
+    let same = room.having("quay");
+
+    fs::create_dir(room.path("old")).unwrap();
+    fs::rename(room.path("a.txt"), room.path("old/a.txt")).unwrap();
+    let report = room.sync();
+    assert_eq!(
+        (names(&report.moved), report.gone.len()),
+        (vec!["a.txt"], 0)
+    );
+    assert_eq!(
+        (room.having("quay"), room.counts()),
+        (same.clone(), [1, 1, 1])
+    );
+
+    // A copy, under whatever name.
+    fs::copy(room.path("old/a.txt"), room.path("copy of a.txt")).unwrap();
+    let report = room.sync();
+    assert_eq!(names(&report.moved), ["copy of a.txt"]);
+    assert_eq!(
+        (room.having("quay"), room.counts()),
+        (same.clone(), [1, 1, 1])
+    );
+    assert_eq!(room.library.list().unwrap()[0].files.len(), 2);
+
+    // The name is a part of what a passage is found by.
+    fs::remove_file(room.path("old/a.txt")).unwrap();
+    fs::rename(room.path("copy of a.txt"), room.path("opening.txt")).unwrap();
+    let report = room.sync();
+    assert_eq!(names(&report.added), ["opening.txt"]);
+    assert_eq!(report.gone.len(), 2);
+    assert_ne!(room.having("quay"), same);
+    assert_eq!(room.having("opening").len(), 1);
+    assert_eq!(room.counts(), [1, 1, 0]);
+}
+
+#[test]
+fn a_deleted_file_goes_but_not_with_its_drive() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven.");
+    room.write("b.txt", "Boats are painted in spring.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    fs::remove_file(room.path("a.txt")).unwrap();
+    let report = room.sync();
+    assert_eq!((names(&report.gone), report.unchanged), (vec!["a.txt"], 1));
+    assert_eq!(room.counts(), [1, 1, 0]);
+
+    let away = room.dir.path().join("away");
+    fs::rename(room.path(""), &away).unwrap();
+    let report = room.sync();
+    assert_eq!((report.gone.len(), report.warnings.len()), (0, 1));
+    assert_eq!(room.having("spring").len(), 1);
+    fs::rename(&away, room.path("")).unwrap();
+    assert_eq!(room.sync().unchanged, 1);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_says_so_once_and_is_tried_when_it_changes() {
+    let room = Room::new();
+    room.write("a.pdf", "not a PDF");
+    room.write("b.txt", "Boats are painted in spring.");
+    room.library.add(&[room.path("")]).unwrap();
+    let report = room.sync();
+    assert_eq!(
+        (report.failed.len(), names(&report.added)),
+        (1, vec!["b.txt"])
+    );
+    assert!(report.failed[0].why.contains("no PDF in it"));
+    assert_eq!(room.sync().failed.len(), 0);
+    let list = room.library.list().unwrap();
+    assert!(list[0].error.as_ref().unwrap().contains("no PDF in it"));
+
+    let tides = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/files/tides.pdf");
+    fs::copy(tides, room.path("a.pdf")).unwrap();
+    let report = room.sync();
+    assert_eq!(names(&report.changed), ["a.pdf"]);
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].why.contains("picture"));
+    assert_eq!(room.having("Marine").len(), 1);
+    // Japanese is found by a part of a sentence.
+    let list = room.library.list().unwrap();
+    assert_eq!((list[0].passages, list[0].error.is_none()), (4, true));
+}
+
+#[test]
+fn only_what_was_added_can_be_removed() {
+    let room = Room::new();
+    room.write("one/a.txt", "The quay opens at seven.");
+    room.write("two/b.txt", "Boats are painted in spring.");
+    room.library.add(&[room.path("one/a.txt")]).unwrap();
+    room.library
+        .add(&[room.path("one"), room.path("two")])
+        .unwrap();
+    // The folder took in its file, and has it once.
+    assert_eq!(names(&room.library.sources().unwrap()), ["one", "two"]);
+    room.library
+        .add(&[room.path("one/a.txt"), room.path("two")])
+        .unwrap();
+    assert_eq!(room.library.sources().unwrap().len(), 2);
+    assert_eq!(room.sync().added.len(), 2);
+
+    let why = room.library.remove(&room.path("one/a.txt")).unwrap_err();
+    assert!(why.to_string().contains("was added with"), "{why}");
+    let why = room.library.remove(&room.path("three")).unwrap_err();
+    assert!(why.to_string().contains("was not added"), "{why}");
+    assert_eq!(room.library.remove(&room.path("one")).unwrap(), 1);
+    assert_eq!((room.having("quay").len(), room.counts()), (0, [1, 1, 0]));
+    assert!(room.path("one/a.txt").exists());
+    assert_eq!(room.sync().unchanged, 1);
+
+    let missing = room.library.add(&[room.path("three")]).unwrap_err();
+    assert!(missing.to_string().contains("three"), "{missing}");
+    room.write("d.rtf", "x");
+    let kind = room.library.add(&[room.path("d.rtf")]).unwrap_err();
+    assert!(kind.to_string().contains(".rtf"), "{kind}");
+}
+
+#[test]
+fn a_text_the_model_refuses_stops_nothing() {
+    let room = Room::new();
+    for n in 0..5 {
+        room.write(
+            &format!("{n}.txt"),
+            &format!("Boat {n} is painted in spring."),
+        );
+    }
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    let picky = Words {
+        refuses: Some("Boat 0"),
+        ..Words::default()
+    };
+    assert_eq!(room.library.embed(&picky, &mut |_| {}).unwrap(), 4);
+    assert_eq!(picky.calls.load(Ordering::Relaxed), 5);
+    let broken = Words {
+        refuses: Some("Boat"),
+        ..Words::default()
+    };
+    room.write("6.txt", "Boat 6");
+    room.write("7.txt", "Boat 7");
+    room.sync();
+    assert!(room.library.embed(&broken, &mut |_| {}).is_err());
+    assert_eq!(room.embed(), 3);
+}
+
+/// The sources of the hits, the best first.
+fn sources(answers: &Answers) -> Vec<&str> {
+    answers.hits.iter().map(|hit| hit.source.as_str()).collect()
+}
+
+#[test]
+fn every_hit_names_its_source() {
+    let room = Room::new();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/files");
+    for name in ["tides.pdf", "sales.xlsx", "budget.pptx", "harbor.docx"] {
+        fs::copy(fixtures.join(name), room.path(name)).unwrap();
+    }
+    let lines: Vec<String> = (1..=70)
+        .map(|n| {
+            format!(
+                "Day {n}: {} boats came in with the tide of the morning.",
+                n * 7 + 1000
+            )
+        })
+        .collect();
+    room.write("log.txt", &lines.join("\n"));
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    room.embed();
+
+    let water = room.ask("How high was the highest water at Port Elna?");
+    let best = &water.hits[0];
+    assert_eq!(best.source, "tides.pdf, page 1");
+    assert_eq!(
+        best.quote.as_deref(),
+        Some("The highest water at Port Elna was 6.4 metres on 21 March.")
+    );
+    assert_eq!((water.documents, water.not_embedded), (5, 0));
+
+    // Two parts of a file that follow each other are one answer.
+    let days = room.ask(
+        "On which day of the tide came in 1420 boats with the morning, on which day 1427 boats?",
+    );
+    let best = &days.hits[0];
+    assert_eq!(best.source, "log.txt, lines 1-70");
+    assert_eq!(best.text.lines().count(), 70);
+    assert_eq!(
+        best.quote.as_deref(),
+        Some("Day 60: 1420 boats came in with the tide of the morning.")
+    );
+    assert_eq!(
+        sources(&days)
+            .iter()
+            .filter(|s| s.starts_with("log"))
+            .count(),
+        1
+    );
+
+    let only = Question {
+        text: "boats",
+        limit: 5,
+        file: Some("TIDES"),
+        bytes: None,
+    };
+    let embedder = Words::default();
+    let hits = room.library.search(&only, Some(&embedder)).unwrap();
+    assert_eq!(hits.documents, 1);
+    assert!(hits
+        .hits
+        .iter()
+        .all(|hit| hit.source.starts_with("tides.pdf")));
+    let none = Question {
+        file: Some("nowhere"),
+        ..only.clone()
+    };
+    let why = room.library.search(&none, None).unwrap_err().to_string();
+    assert!(why.contains("nowhere"), "{why}");
+    let short = Question {
+        file: None,
+        bytes: Some(200),
+        ..only
+    };
+    let hits = room.library.search(&short, Some(&embedder)).unwrap();
+    let bytes: usize = hits.hits.iter().map(|hit| hit.text.len()).sum();
+    assert!(
+        !hits.hits.is_empty() && (bytes <= 200 || hits.hits.len() == 1),
+        "{bytes}"
+    );
+}
+
+#[test]
+fn what_was_just_read_can_be_asked_about() {
+    let room = Room::new();
+    room.write("a.txt", "The quay opens at seven every day.");
+    room.write("b.txt", "Boats are painted in spring.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    // Without the model, by its words.
+    let question = Question {
+        text: "quay?",
+        limit: 5,
+        file: None,
+        bytes: None,
+    };
+    let found = room.library.search(&question, None).unwrap();
+    assert_eq!(sources(&found), ["a.txt, line 1"]);
+    assert_eq!(found.not_embedded, 2);
+    // With it, the passage gets its vector now.
+    let found = room.ask("When does the quay open?");
+    assert_eq!(sources(&found), ["a.txt, line 1"]);
+    // The words alone would give it 0.1.
+    assert!(found.hits[0].score > 0.2, "{found:?}");
+    assert_eq!(found.not_embedded, 1);
+    assert_eq!(room.embed(), 1);
+
+    // A question of signs alone, and one with what the index has as signs.
+    room.ask("???");
+    room.ask("id:1 \"AND (quay OR");
+    assert!(room.library.search(&question, None).is_ok());
+}
+
+#[test]
+fn many_languages_are_found_by_their_words() {
+    let room = Room::new();
+    room.write("ja.txt", "港は毎朝七時に開きます。船は春に塗ります。");
+    room.write("th.txt", "ท่าเรือเปิดทุกวันเวลาเจ็ดโมงเช้า เรือทาสีในฤดูใบไม้ผลิ");
+    room.write("ko.txt", "항구는 매일 아침 일곱 시에 문을 엽니다.");
+    room.write("ru.txt", "Порт открывается каждый день в семь утра.");
+    room.write("ar.txt", "يفتح الميناء كل يوم في الساعة السابعة صباحًا.");
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    for (question, file) in [
+        ("毎朝何時に開きますか", "ja.txt"),
+        ("ท่าเรือเปิดกี่โมง", "th.txt"),
+        ("항구 아침", "ko.txt"),
+        ("ПОРТ", "ru.txt"),
+        ("الميناء", "ar.txt"),
+    ] {
+        let question = Question {
+            text: question,
+            limit: 1,
+            file: None,
+            bytes: None,
+        };
+        let found = room.library.search(&question, None).unwrap();
+        assert!(
+            sources(&found)[0].starts_with(file),
+            "{question:?} {found:?}"
+        );
+    }
+}

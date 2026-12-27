@@ -12,16 +12,24 @@
 //! otherwise good file is in [`Document::warnings`]: it is never dropped in
 //! silence.
 
+mod cut;
 mod html;
+mod library;
 mod odf;
 mod office;
 mod pdf;
+mod search;
 mod text;
+mod words;
 
 use std::path::Path;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+pub use cut::Passage;
+pub use library::{Entry, Failure, Library, Opener, Progress, Report};
+pub use search::{Answers, Hit, Question};
 
 /// What a file says, in reading order.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -34,6 +42,13 @@ pub struct Document {
     /// What of the file could not be read, for the person who added it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+impl Document {
+    /// The document cut into pieces that can be found, and understood, alone.
+    pub fn passages(&self) -> Vec<Passage> {
+        cut::cut(self)
+    }
 }
 
 /// One heading, text or table, and where it is.
@@ -62,7 +77,7 @@ pub enum Content {
 }
 
 /// Where in its file a [`Block`] is. Numbers begin at 1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
     /// The page as a viewer counts it, which can differ from the printed one.
@@ -94,7 +109,7 @@ pub struct Row {
 }
 
 /// The kinds of files [`read`] knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileKind {
     Pdf,

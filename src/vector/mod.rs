@@ -323,18 +323,7 @@ impl VectorEngine {
         if !self.check_model(&model) {
             return Ok(self);
         }
-        if !matches!(model, EmbeddingModel::Custom { .. })
-            && !crate::vector::download::is_model_available(&model)
-        {
-            crate::diagln!(
-                "Model {} is not installed or does not match its pinned files — downloading ({})...",
-                model.name(),
-                model.approx_size(),
-            );
-            crate::vector::download::download_model(&model)?;
-        }
-        let embedder = Embedder::new(model)?;
-        Ok(self.with_embedder(embedder))
+        Ok(self.with_embedder(with_files(model)?))
     }
 
     /// Number of vectors currently indexed.
@@ -691,6 +680,29 @@ impl TextEmbedder for VectorEngine {
     fn detached(&self) -> Option<Arc<dyn TextEmbedder>> {
         self.model_embedder().ok()?.detached()
     }
+}
+
+/// `model`, its files downloaded if they aren't there.
+fn with_files(model: EmbeddingModel) -> Result<Embedder, String> {
+    if !matches!(model, EmbeddingModel::Custom { .. })
+        && !crate::vector::download::is_model_available(&model)
+    {
+        crate::diagln!(
+            "Model {} is not installed or does not match its pinned files — downloading ({})...",
+            model.name(),
+            model.approx_size(),
+        );
+        crate::vector::download::download_model(&model)?;
+    }
+    Embedder::new(model)
+}
+
+/// An embedding model without a store, for someone who embeds while no
+/// database is open. Its files are downloaded if they aren't there, and the
+/// first text loads it.
+pub fn load_embedder(model: EmbeddingModel) -> crate::Result<Arc<dyn TextEmbedder>> {
+    let embedder = with_files(model).map_err(AxilError::plugin)?;
+    Ok(Arc::new(ModelEmbedder(Arc::new(embedder))))
 }
 
 /// An embedding model on its own: what a [`VectorEngine`] embeds with, and

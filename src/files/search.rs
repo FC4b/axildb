@@ -1,0 +1,391 @@
+//! Finding the passages that answer a question.
+//!
+//! By their meaning first; the words they share with the question decide
+//! between those that are about as close. Names, numbers and years are what a
+//! vector blurs, and what people ask for.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::Serialize;
+
+use super::library::{name_of, rows, with_context, Doc, Library, Stored, DOCS};
+use super::{words, Passage, Place};
+use crate::plugin::TextEmbedder;
+use crate::{Axil, AxilError, Record, RecordId, Result};
+
+/// How much the words count beside the meaning, which goes from 0 to 1.
+///
+/// On 171 questions about 74 PDFs (the tuning half of MMLongBench-Doc) the
+/// right page was among the first three for 68.4% without, and for 74.9% with
+/// it; between 0.1 and 0.4 there was no clear difference.
+const WORDS: f32 = 0.1;
+
+/// Passages looked at more closely, by meaning and by words each.
+const CANDIDATES: usize = 200;
+
+/// Passages without a vector yet that get one while the question waits.
+const EMBED_NOW: usize = 8;
+
+/// Passages that follow each other are one answer, up to this many.
+const JOINED: usize = 3;
+
+/// The most words of a question that are looked for.
+const QUESTION: usize = 64;
+
+/// What to look for.
+#[derive(Debug, Clone)]
+pub struct Question<'a> {
+    pub text: &'a str,
+    /// The most hits.
+    pub limit: usize,
+    /// Only in files with this in their path, in whatever case.
+    pub file: Option<&'a str>,
+    /// The most bytes of text in all hits. One hit is always given.
+    pub bytes: Option<usize>,
+}
+
+/// What was found for a [`Question`].
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Answers {
+    /// The best first.
+    pub hits: Vec<Hit>,
+    /// Documents that were searched.
+    pub documents: usize,
+    /// Passages that can't be found by their meaning yet: `axil files sync`
+    /// didn't get to them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub not_embedded: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// A passage, or some that follow each other, with all it takes to quote it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Hit {
+    /// How to name it as a source: `report.pdf, page 12`.
+    pub source: String,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    /// The first and the last line of a text file, or row of a sheet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<(u32, u32)>,
+    /// The headings it stands under.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<String>,
+    /// How close it is to the question, by meaning and words: about 0 to 1.1.
+    #[serde(serialize_with = "rounded")]
+    pub score: f32,
+    /// The part that shares most words with the question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    pub text: String,
+}
+
+fn rounded<S: serde::Serializer>(score: &f32, to: S) -> std::result::Result<S::Ok, S::Error> {
+    to.serialize_f64((f64::from(*score) * 1000.0).round() / 1000.0)
+}
+
+/// A passage that may answer the question.
+#[derive(Default, Clone, Copy)]
+struct Candidate {
+    /// `None` without a vector.
+    meaning: Option<f32>,
+    words: f32,
+}
+
+/// A hit being put together: passages `first..=last` of a document.
+struct Run {
+    doc: RecordId,
+    first: usize,
+    last: usize,
+    score: f32,
+    parts: Vec<Passage>,
+}
+
+impl Library {
+    /// Find the passages that answer `question`. Without an `embedder`, by
+    /// their words alone.
+    pub fn search(
+        &self,
+        question: &Question,
+        embedder: Option<&dyn TextEmbedder>,
+    ) -> Result<Answers> {
+        // Before the database is open: the first call loads the model.
+        let vector = embedder.map(|e| e.embed_query(question.text)).transpose()?;
+        let db = self.open()?;
+        let docs: HashMap<RecordId, Doc> = rows::<Doc>(&db, DOCS)?
+            .into_iter()
+            .filter(|(_, doc)| !doc.files.is_empty())
+            .collect();
+        let wanted = question.file.map(str::to_lowercase);
+        let is_wanted = |doc: &Doc| {
+            let mut paths = doc.files.iter().map(|file| file.path.to_lowercase());
+            wanted
+                .as_ref()
+                .is_none_or(|part| paths.any(|path| path.contains(part)))
+        };
+        let within: Vec<&Doc> = docs.values().filter(|doc| is_wanted(doc)).collect();
+        if within.is_empty() && !docs.is_empty() {
+            return Err(AxilError::InvalidQuery(format!(
+                "no document has {:?} in its path",
+                question.file.unwrap_or_default()
+            )));
+        }
+        let only: Option<HashSet<&RecordId>> = wanted
+            .is_some()
+            .then(|| within.iter().flat_map(|doc| &doc.passages).collect());
+
+        let mut found = candidates(&db, question.text, vector.as_deref(), only.as_ref())?;
+        if let (Some(embedder), Some(vector)) = (embedder, &vector) {
+            embed_now(&db, &docs, &mut found, embedder, vector)?;
+        }
+        let most = found
+            .values()
+            .map(|c| c.words)
+            .fold(f32::MIN_POSITIVE, f32::max);
+        // Without a vector only the words speak for a passage: it goes behind
+        // those that are known to be close.
+        let mut ranked: Vec<(RecordId, f32)> = found
+            .into_iter()
+            .map(|(id, c)| (id, c.meaning.unwrap_or(0.0) + WORDS * c.words / most))
+            .collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let words = question_words(question.text);
+        let missing = |id: &&RecordId| !db.has_embedding(id);
+        let passages = within.iter().flat_map(|doc| &doc.passages);
+        Ok(Answers {
+            hits: runs(&db, ranked, question)?
+                .into_iter()
+                .filter_map(|run| hit(&docs[&run.doc], run, &wanted, &words))
+                .collect(),
+            documents: within.len(),
+            not_embedded: passages.filter(missing).count(),
+        })
+    }
+}
+
+/// The passages closest to the question, and those with its words.
+fn candidates(
+    db: &Axil,
+    question: &str,
+    vector: Option<&[f32]>,
+    only: Option<&HashSet<&RecordId>>,
+) -> Result<HashMap<RecordId, Candidate>> {
+    let mut found: HashMap<RecordId, Candidate> = HashMap::new();
+    match (vector, only) {
+        (Some(vector), None) => {
+            for (record, meaning) in db.similar_to_vector(vector, CANDIDATES)? {
+                found.entry(record.id).or_default().meaning = Some(meaning);
+            }
+        }
+        // The closest of all may not have one from these files among them.
+        (Some(vector), Some(only)) => {
+            for id in only {
+                if let Some(own) = db.get_vector(id)? {
+                    let meaning = Some(closeness(vector, &own));
+                    found.entry((*id).clone()).or_default().meaning = meaning;
+                }
+            }
+        }
+        (None, _) => {}
+    }
+    let words = question_words(question).join(" ");
+    let most = CANDIDATES * if only.is_some() { 25 } else { 1 };
+    let with_words = match words.is_empty() {
+        true => Vec::new(),
+        false => db.search_field(&words, "text", most)?,
+    };
+    for (record, words) in with_words {
+        if only.is_some_and(|only| !only.contains(&record.id)) {
+            continue;
+        }
+        let candidate = found.entry(record.id.clone()).or_default();
+        candidate.words = words;
+        if let (Some(vector), None) = (vector, candidate.meaning) {
+            let own = db.get_vector(&record.id)?;
+            candidate.meaning = own.map(|own| closeness(vector, &own));
+        }
+    }
+    Ok(found)
+}
+
+/// Give the passages that match by words, but have no vector yet, one now, so
+/// that a document can be asked about right after it was read.
+fn embed_now(
+    db: &Axil,
+    docs: &HashMap<RecordId, Doc>,
+    found: &mut HashMap<RecordId, Candidate>,
+    embedder: &dyn TextEmbedder,
+    question: &[f32],
+) -> Result<()> {
+    let mut without: Vec<(RecordId, f32)> = found
+        .iter()
+        .filter(|(_, c)| c.meaning.is_none())
+        .map(|(id, c)| (id.clone(), c.words))
+        .collect();
+    without.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut new = Vec::new();
+    for (id, _) in without.into_iter().take(EMBED_NOW) {
+        let Some(stored) = db.get(&id)?.map(read).transpose()? else {
+            continue;
+        };
+        let Some(doc) = docs.get(&stored.doc) else {
+            continue;
+        };
+        // One the model refuses is still found by its words.
+        if let Ok(vector) = embedder.embed(&with_context(&doc.name, &stored.passage)) {
+            if let Some(candidate) = found.get_mut(&id) {
+                candidate.meaning = Some(closeness(question, &vector));
+            }
+            new.push((id, vector));
+        }
+    }
+    let items: Vec<(RecordId, &[f32])> = new.iter().map(|(id, v)| (id.clone(), &v[..])).collect();
+    match items.is_empty() {
+        true => Ok(()),
+        false => db.add_vectors(&items),
+    }
+}
+
+/// The best passages, those that follow each other joined.
+fn runs(db: &Axil, ranked: Vec<(RecordId, f32)>, question: &Question) -> Result<Vec<Run>> {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut bytes = 0;
+    for (id, score) in ranked {
+        let Some(stored) = db.get(&id)?.map(read).transpose()? else {
+            continue;
+        };
+        let Stored { doc, n, passage } = stored;
+        let size = passage.text.len();
+        let has_room = question.bytes.is_none_or(|most| bytes + size <= most);
+        let neighbour = runs.iter_mut().find(|run| {
+            let is_next = n + 1 == run.first || n == run.last + 1;
+            run.doc == doc
+                && is_next
+                && run.parts.len() < JOINED
+                && run.parts[0].place == passage.place
+        });
+        if let Some(run) = neighbour {
+            if has_room {
+                bytes += size;
+                match n < run.first {
+                    true => run.parts.insert(0, passage),
+                    false => run.parts.push(passage),
+                }
+                (run.first, run.last) = (run.first.min(n), run.last.max(n));
+            }
+            continue;
+        }
+        if runs.len() >= question.limit || (!has_room && !runs.is_empty()) {
+            break;
+        }
+        bytes += size;
+        runs.push(Run {
+            doc,
+            first: n,
+            last: n,
+            score,
+            parts: vec![passage],
+        });
+    }
+    Ok(runs)
+}
+
+fn hit(doc: &Doc, run: Run, wanted: &Option<String>, words: &[String]) -> Option<Hit> {
+    let mut parts = run.parts.into_iter();
+    let first = parts.next()?;
+    let (mut lines, mut text) = (first.lines, first.text);
+    for part in parts {
+        // A table's header is there already.
+        let again = part.text.lines().zip(text.lines());
+        let again = again.take_while(|(a, b)| a == b).count();
+        let rest: Vec<&str> = part.text.lines().skip(again).collect();
+        text.push('\n');
+        text.push_str(&rest.join("\n"));
+        lines = lines.zip(part.lines).map(|(a, b)| (a.0, b.1));
+    }
+    let is_wanted = |path: &str| {
+        let part = wanted.as_ref();
+        part.is_none_or(|part| path.to_lowercase().contains(part))
+    };
+    let path = &doc.files.iter().find(|file| is_wanted(&file.path))?.path;
+    let mut source = name_of(path).to_owned();
+    match &first.place {
+        Some(Place::Page(n)) => source += &format!(", page {n}"),
+        Some(Place::Slide(n)) => source += &format!(", slide {n}"),
+        Some(Place::Sheet(name)) => source += &format!(", sheet {name}"),
+        Some(Place::Line(_)) | None => {}
+    }
+    if let Some((from, to)) = lines {
+        let what = match first.place {
+            Some(Place::Sheet(_)) => "row",
+            _ => "line",
+        };
+        source += &match from == to {
+            true => format!(", {what} {from}"),
+            false => format!(", {what}s {from}-{to}"),
+        };
+    } else if let Some(heading) = first.under.last() {
+        source += &format!(", \"{heading}\"");
+    }
+    Some(Hit {
+        source,
+        path: path.clone(),
+        place: first.place,
+        lines,
+        under: first.under,
+        score: run.score,
+        quote: quote(&text, words),
+        text,
+    })
+}
+
+/// The sentence or line that shares most words with the question.
+fn quote(text: &str, words: &[String]) -> Option<String> {
+    let mut best = (0, "");
+    for part in text.split_inclusive(['\n', '。', '！', '？']) {
+        // A `.` ends a sentence before a blank only: not in `3.5`.
+        let mut from = 0;
+        let ends = part.match_indices(['.', '!', '?']).map(|(at, _)| at + 1);
+        let ends = ends.filter(|end| part[*end..].starts_with(' '));
+        for end in ends.chain([part.len()]).collect::<Vec<_>>() {
+            let sentence = part[from..end].trim();
+            from = end;
+            let own = words::of(sentence);
+            let own: HashSet<&str> = own.split(' ').collect();
+            let shared = words
+                .iter()
+                .filter(|word| own.contains(word.as_str()))
+                .count();
+            if shared > best.0 {
+                best = (shared, sentence);
+            }
+        }
+    }
+    (best.0 > 0).then(|| best.1.to_owned())
+}
+
+/// The different words of a question.
+fn question_words(question: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let words = words::of(question);
+    let words = words
+        .split(' ')
+        .filter(|w| !w.is_empty() && seen.insert(*w));
+    words.take(QUESTION).map(str::to_owned).collect()
+}
+
+fn read(record: Record) -> Result<Stored> {
+    Ok(serde_json::from_value(record.data)?)
+}
+
+/// The cosine of the angle between two vectors.
+fn closeness(a: &[f32], b: &[f32]) -> f32 {
+    let product = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    let lengths = (product(a, a) * product(b, b)).sqrt();
+    product(a, b) / lengths.max(f32::MIN_POSITIVE)
+}
