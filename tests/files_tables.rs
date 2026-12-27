@@ -379,6 +379,10 @@ fn different_units_are_not_added() {
     let found = run(&[files.write("sizes.csv", sizes)], "sum=Size");
     assert_eq!(values(&found), json!([[2, null]]));
 
+    // But one without a sign is with those that have the only one.
+    let some = "Item,Price,Units\nA,€10,5\nB,10,7\nC,€20,3\n";
+    let found = run(&[files.write("some.csv", some)], "sum=Units; by=Price");
+    assert_eq!(values(&found), json!([["10 €", 2, 12], ["20 €", 1, 3]]));
     // Nor are they in one group, or as large as each other.
     let same = "What,Price,Units\nRope,$5,10\nNet,€5,20\n";
     let same = [files.write("same.csv", same)];
@@ -408,6 +412,9 @@ fn different_units_are_not_added() {
     let none = files.write("none.csv", "What,Price\nOar,1000\n");
     let found = run(std::slice::from_ref(&none), "where=Price >= €4");
     assert_eq!(found.rows, 1);
+    assert!(has(&found.notes, "were taken as €"), "{found:?}");
+    let found = run(std::slice::from_ref(&none), "where=Price < €1,500");
+    assert!(has(&found.notes, "was read as 1500"), "{found:?}");
     assert!(has(&found.notes, "were taken as €"), "{found:?}");
     let found = run(&[bare, none], "sum=Price");
     assert_eq!(values(&found), json!([[3, 1017]]));
@@ -506,6 +513,11 @@ fn a_missing_column_is_never_a_part_of_a_value() {
 #[test]
 fn dates_and_what_only_looks_like_one() {
     let files = Files::new();
+    // More than a date is no date.
+    let plans = "Event,Cost\n2025-03-04 09:00 Flight to Paris,400\n\
+                 2025-03-04 09:00 Hotel deposit,200\n";
+    let found = run(&[files.write("plans.csv", plans)], "sum=Cost; by=Event");
+    assert_eq!(found.results.len(), 2, "{found:?}");
     let lines = "Line,Amount\nMarket 2025,100\nMargin 2025,200\nMart 2025,1\n";
     let codes = "Code\nMart 2025\nSet 2025\n1200\nShop A\nShop B\n";
     let found = run(&[files.write("codes.csv", codes)], "sum=Code; min=Code");
@@ -684,6 +696,11 @@ fn totals_are_not_counted_twice() {
         has(&found.notes, "row 7 left out: called an average, but"),
         "{found:?}"
     );
+    // The point of `Rs.` is no sign of decimals.
+    let rupees = "Region,Item,Price\nNorth,A,Rs.10.4\nNorth,B,Rs.10.4\nNorth total,,Rs.21\n\
+                  South,C,Rs.5.0\n";
+    let found = run(&[files.write("rupees.csv", rupees)], "sum=Price");
+    assert_eq!(values(&found), json!([[3, 25.8]]), "{found:?}");
     // Half a minute is lost where the seconds are not shown.
     let minutes = "Shift,Worked\nMon,7:30\nTue,7:31\nAverage,7:31\nTotal,15:01\n";
     let found = run(&[files.write("minutes.csv", minutes)], "sum=Worked");
@@ -807,6 +824,17 @@ fn a_header_is_found_where_it_is() {
         assert_eq!(one(&file[0]).header, Some(header), "{text}");
         assert_eq!(values(&run(&file, "sum=B")), json!([[2, right]]), "{text}");
     }
+    // They can stand apart from it, also from one with nothing but texts.
+    let apart = "Rate:,1.15\n\nCity,Units\nKiel,3\nLund,4\n";
+    let apart = files.write("apart.csv", apart);
+    let table = one(&apart);
+    assert_eq!((table.header, table.count), (Some(3), 2));
+    assert!(has(&table.notes, "row 1 left out: above the names"));
+    let texts = "Report:,Harbour\n\nCity,Country\nLyon,France\nOsaka,Japan\n";
+    let table = one(&files.write("texts.csv", texts));
+    assert_eq!((table.header, table.count), (Some(3), 2));
+    let keys = files.write("two.csv", "Boats:,3\n\nCrew:,5\n");
+    assert_eq!(values(&run(&[keys], "sum=B")), json!([[2, 8]]));
     // Nothing but these has no names.
     let keys = files.write("keys.csv", "Name:,Kiel\nBoats:,3\nLength:,12.5\n");
     assert_eq!(values(&run(&[keys], "sum=B")), json!([[3, 15.5]]));
@@ -934,6 +962,17 @@ fn hours_are_added_as_a_clock_counts() {
     }
     let days = run(&[fixture("hours.xlsx")], "max=Day");
     assert_eq!(values(&days), json!([[3, "2026-03-04 08:30:00"]]));
+    // One long number is not the next, however near.
+    let books = "ISBN,Price\n9780131103627,50\n9780131103628,80\n";
+    let books = [files.write("books.csv", books)];
+    for (condition, sum) in [
+        ("ISBN = 9780131103627", 50),
+        ("ISBN > 9780131103627", 80),
+        ("ISBN != 9780131103627", 80),
+    ] {
+        let found = run(&books, &format!("sum=Price; where={condition}"));
+        assert_eq!(values(&found), json!([[1, sum]]), "{condition}");
+    }
     // The parts of a day and of one that a file has are a little off.
     for (condition, rows) in [
         ("Share <= 7", 1),

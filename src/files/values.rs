@@ -215,24 +215,37 @@ fn half_of_day(after: &str) -> Option<(bool, &str)> {
 }
 
 /// Whether `after` a time there is nothing more than the name of a zone or its
-/// hours, as `+05:30`. `- 17:00` is the end of something.
+/// hours, as `+05:30`. `- 17:00` is the end of something, and `(cancelled)` a
+/// remark.
 fn is_zone(after: &str) -> bool {
-    let after = after.split('[').next().unwrap_or(after);
-    let Some(first) = after.find(|c: char| c.is_ascii_digit()) else {
-        return true;
+    // `+01:00[Europe/Paris]`
+    let after = match after.trim().strip_suffix(']') {
+        Some(after) => after.split_once('[').map_or(after, |(after, _)| after),
+        None => after.trim(),
     };
-    let (before, hours) = after.split_at(first);
+    let sign = after.find(['+', '-']);
+    let (name, hours) = after.split_at(sign.unwrap_or(after.len()));
     let digits: String = hours.chars().filter(char::is_ascii_digit).collect();
-    before.ends_with(['+', '-'])
-        && hours
-            .trim_end()
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == ':')
-        && matches!(digits.len(), 1 | 2 | 4)
-        && digits[..digits.len().min(2)]
-            .parse()
-            .is_ok_and(|hour: u32| hour <= 14)
+    let are_hours = hours.is_empty()
+        || (hours[1..].chars().all(|c| c.is_ascii_digit() || c == ':')
+            && matches!(digits.len(), 1 | 2 | 4)
+            && digits[..digits.len().min(2)]
+                .parse()
+                .is_ok_and(|hour: u32| hour <= 14));
+    let name = name.trim();
+    // `CEST` and nearly all others end in it: for `time`.
+    let is_short = (2..=5).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_uppercase())
+        && name.ends_with('T');
+    let is_place = name.contains('/') && !name.contains(char::is_whitespace);
+    let is_known = ZONES.contains(&name.to_lowercase().as_str());
+    are_hours && (name.is_empty() || is_short || is_place || is_known)
 }
+
+/// Other names of zones, and what is written after a time for `o'clock`.
+const ZONES: &[&str] = &[
+    "z", "utc", "gmt", "msk", "wib", "wita", "h", "hrs", "uhr", "น.", "น",
+];
 
 /// The hour of the day that `hour` is in its first or second half.
 fn in_day(hour: u32, is_second: bool) -> Option<u32> {
@@ -269,7 +282,7 @@ fn is_measure(unit: &str) -> bool {
 }
 
 /// `text` with the digits and signs of a plain keyboard.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let sign = |c: char| match c {
         '\u{2212}' | '\u{2010}'..='\u{2013}' | '\u{FE63}' => '-',
         '\u{2019}' | '\u{066C}' => '\'',
@@ -437,7 +450,7 @@ pub(super) fn order_of(text: &str) -> Option<Order> {
 
 /// `9:05`, `21:05:33` or `9:05 PM`, as `21:05` or `21:05:33`.
 fn clock(text: &str) -> Option<String> {
-    let text = text.trim().to_lowercase();
+    let text = text.trim();
     // Parts of a second and the time zone are left out.
     let end = text.find(|c: char| !c.is_ascii_digit() && c != ':');
     let (time, after) = text.split_at(end.unwrap_or(text.len()));
@@ -725,6 +738,12 @@ mod tests {
             ),
             ("2025-03-04 09:05 UTC-3", Order::Day, "2025-03-04 09:05"),
             (
+                "2025-03-04T09:05+01:00[Europe/Paris]",
+                Order::Day,
+                "2025-03-04 09:05",
+            ),
+            ("04.03.2025 9:05 Uhr", Order::Day, "2025-03-04 09:05"),
+            (
                 "2025-03-04 12:15:07.500 AM",
                 Order::Day,
                 "2025-03-04 00:15:07",
@@ -782,6 +801,9 @@ mod tests {
             "2025년 3월 1일-31일",
             "2025-03-04 9:00 AM - 5:00 PM",
             "2025-03-04 09:00 - 2025-03-06 17:00",
+            "2025-03-04 09:00 Flight to Paris",
+            "2025-03-04 09:00 (cancelled)",
+            "2025-03-04 09:00 late",
             "15.50 € (May)",
             "$10 / May 2025",
         ] {

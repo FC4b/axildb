@@ -235,10 +235,16 @@ pub(crate) fn run(
 /// with the name in their path.
 fn tables_named(names: &[String], memory: impl Fn() -> Result<PathBuf>) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
+    // One file can have several names, and is counted once.
+    let mut seen = std::collections::HashSet::new();
+    let mut is_new = |path: &PathBuf| {
+        let own = std::fs::canonicalize(path);
+        seen.insert(own.unwrap_or_else(|_| path.clone()))
+    };
     for name in names {
         let path = PathBuf::from(name);
         if path.is_file() {
-            found.push(path);
+            found.extend(is_new(&path).then_some(path));
             continue;
         }
         #[cfg(all(feature = "fts", feature = "vector"))]
@@ -256,12 +262,7 @@ fn tables_named(names: &[String], memory: impl Fn() -> Result<PathBuf>) -> Resul
                 "there is no file {name:?}, and no document with that in its path was added"
             ));
         }
-        found.extend(
-            added
-                .into_iter()
-                .filter(|path| !found.contains(path))
-                .collect::<Vec<_>>(),
-        );
+        found.extend(added.into_iter().filter(&mut is_new));
     }
     Ok(found)
 }
@@ -470,4 +471,20 @@ fn as_text(document: &Document) -> String {
     }
     text.truncate(text.trim_end().len());
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_with_two_names_is_counted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sales.csv");
+        std::fs::write(&file, "City,Units\nKiel,3\n").unwrap();
+        let other = dir.path().join(".").join("sales.csv");
+        let names = [&file, &other, &file].map(|path| path.display().to_string());
+        let memory = || Ok(dir.path().join("memory.axil"));
+        assert_eq!(tables_named(&names, memory).unwrap(), [file]);
+    }
 }

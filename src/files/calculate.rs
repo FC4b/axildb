@@ -434,7 +434,7 @@ struct Condition {
     /// in it too.
     is_only_unit: bool,
     date: Option<String>,
-    note: Option<String>,
+    notes: Vec<String>,
 }
 
 impl Condition {
@@ -514,7 +514,7 @@ impl Condition {
         let as_other = number(value, other);
         let both = as_own.as_ref().zip(as_other.as_ref());
         let is_number = |own: &Value| matches!(own, Value::Number(..));
-        let note = both.and_then(|(read, other)| {
+        let of_number = both.and_then(|(read, other)| {
             let is_open =
                 read.value != other.value && op != Op::Contains && table.has(column, is_number);
             is_open.then(|| format!("`{written}`: {value} was read as {}", plain(read.value)))
@@ -526,13 +526,14 @@ impl Condition {
             Order::Month => Order::Day,
         };
         let (day, other_day) = (date(value, own.order), date(value, other_order));
-        let note = note.or_else(|| {
+        let of_date = || {
             let read = day.as_ref()?;
             let is_date = |own: &Value| matches!(own, Value::Date(_));
             let is_open = other_day.is_some() && day != other_day && op != Op::Contains;
             (is_open && table.has(column, is_date))
                 .then(|| format!("`{written}`: {value} was read as {read}"))
-        });
+        };
+        let of_date = of_date();
         let read = as_own.or(as_other);
         let unit = read.as_ref().map_or(String::new(), |n| fold(&n.unit));
         let mut units = own.units.iter().filter(|unit| !unit.is_empty());
@@ -540,12 +541,11 @@ impl Condition {
         let as_unit = read.as_ref().filter(|n| {
             is_bare && op != Op::Contains && !["", "%", TIME].contains(&n.unit.as_str())
         });
-        let note = note.or_else(|| {
-            let unit = &as_unit?.unit;
-            Some(format!(
-                "`{written}`: numbers without a unit were taken as {unit}"
-            ))
+        let of_unit = as_unit.map(|n| {
+            let unit = &n.unit;
+            format!("`{written}`: numbers without a unit were taken as {unit}")
         });
+        let notes = of_number.or(of_date).into_iter().chain(of_unit).collect();
         Self {
             column,
             op,
@@ -558,7 +558,7 @@ impl Condition {
                 true => Some(value.to_owned()),
                 false => day.or(other_day),
             },
-            note,
+            notes,
         }
     }
 
@@ -583,7 +583,12 @@ impl Condition {
                     _ if is_other => Less,
                     true if is_shown() => Equal,
                     // 7 % is 7.000000000000001 in a file that has it as 0.07.
-                    _ if (n - wanted).abs() <= n.abs().max(wanted.abs()) * 1e-12 => Equal,
+                    // But one whole number is not the next.
+                    _ if (n.fract() != 0.0 || wanted.fract() != 0.0)
+                        && (n - wanted).abs() <= n.abs().max(wanted.abs()) * 1e-14 =>
+                    {
+                        Equal
+                    }
                     _ => n.partial_cmp(wanted)?,
                 }
             }
@@ -690,8 +695,10 @@ struct Plan {
     by: Vec<(usize, Option<usize>)>,
     /// In the order of [`names_in`].
     asked: Vec<usize>,
-    /// The sign that prices without one have there: that of all others.
+    /// The signs that prices without one have there: those of all others.
     signs: Vec<Option<String>>,
+    /// The same for the columns of `by`.
+    signs_by: Vec<Option<String>>,
 }
 
 impl Plan {
@@ -702,6 +709,15 @@ impl Plan {
             by: Vec::new(),
             asked: Vec::new(),
             signs: Vec::new(),
+            signs_by: Vec::new(),
+        };
+        let sign_of = |column: usize| {
+            let units = table.columns[column].units.iter();
+            let mut units = units.filter(|unit| !unit.is_empty());
+            match (units.next(), units.next()) {
+                (Some(sign), None) if is_money(sign) => Some(sign.clone()),
+                _ => None,
+            }
         };
         for written in &what.filter {
             match Condition::read_all(written, table)? {
@@ -716,19 +732,17 @@ impl Plan {
                 Some((table.find(name)?, Some(*len)))
             };
             match table.find(written).map(|at| (at, None)).or_else(step) {
-                Some(by) => plan.by.push(by),
+                Some(by) => {
+                    plan.signs_by.push(sign_of(by.0));
+                    plan.by.push(by);
+                }
                 None => return Ok(Err(written.clone())),
             }
         }
         for name in names_in(what) {
             match table.find(name) {
                 Some(at) => {
-                    let units = table.columns[at].units.iter();
-                    let mut units = units.filter(|unit| !unit.is_empty());
-                    plan.signs.push(match (units.next(), units.next()) {
-                        (Some(sign), None) if is_money(sign) => Some(sign.clone()),
-                        _ => None,
-                    });
+                    plan.signs.push(sign_of(at));
                     plan.asked.push(at);
                 }
                 None => return Ok(Err(name.clone())),
@@ -918,7 +932,7 @@ impl<'a> Run<'a> {
         let columns = table.columns.iter().enumerate();
         let columns = columns.filter(|(at, _)| used.contains(at));
         // How it was read can be why no row matches.
-        let of_conditions = plan.filter.iter().filter_map(|own| own.note.as_ref());
+        let of_conditions = plan.filter.iter().flat_map(|own| &own.notes);
         let notes = columns
             .flat_map(|(_, column)| &column.notes)
             .chain(of_conditions);
@@ -951,7 +965,8 @@ impl<'a> Run<'a> {
     /// Add the row at `at` to its group.
     fn add(&mut self, table: &Table, plan: &Plan, at: usize) {
         let (mut key, mut by) = (Vec::new(), Map::new());
-        for ((column, step), name) in plan.by.iter().zip(&self.what.by) {
+        let asked = plan.by.iter().zip(&plan.signs_by).zip(&self.what.by);
+        for (((column, step), sign), name) in asked {
             let shown = cell(table, at, *column);
             let (own, value) = match (table.value(at, *column), step) {
                 (Value::Date(date), step) => {
@@ -967,6 +982,8 @@ impl<'a> Run<'a> {
                 }
                 (Value::Number(n, unit), None) => {
                     let unit = &table.columns[*column].units[*unit];
+                    let sign = sign.as_ref().filter(|_| unit.is_empty());
+                    let unit = sign.unwrap_or(unit);
                     let n = written(*n, unit);
                     match unit.is_empty() || unit == TIME {
                         true => (n.to_string(), n),

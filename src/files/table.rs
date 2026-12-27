@@ -13,7 +13,9 @@ use std::rc::Rc;
 use unicode_normalization::UnicodeNormalization;
 
 use super::cut::widest_of;
-use super::values::{date, is_money, number, order_of, shown, Decimals, Number, Order, TIME};
+use super::values::{
+    date, is_money, number, order_of, plain, shown, Decimals, Number, Order, TIME,
+};
 use super::{words, Content, Document, FileKind, Place, Row};
 
 /// Rows below a header that are looked at to tell whether it is one.
@@ -179,7 +181,9 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
     };
     let is_text_alone = |row: &Row| {
         let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
-        texts.next().is_some_and(|text| kind(text) == Kind::Text) && texts.next().is_none()
+        let is_alone =
+            texts.next().is_some_and(|text| kind(text) == Kind::Text) && texts.next().is_none();
+        is_alone || is_remark(row)
     };
     let mut parts: Vec<Part> = Vec::new();
     let mut at = 0;
@@ -207,7 +211,9 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         let is_doubtful = names.is_none() && names_at(&rows[at..end], false) == Some(0);
         let names = names.map(|names| at + names);
         let rows_of = names.map_or(at, |names| names + 1)..end;
-        let above = names.map_or(at..at, |names| at..names);
+        let title = parts.last().filter(|last| last.is_title);
+        let begin = title.map_or(at, |title| title.rows.start);
+        let above = names.map_or(at..at, |names| begin..names);
         let above = above.filter(|at| filled(&rows[*at]) > 1);
         let above: Vec<u32> = above.map(|at| rows[at].number).collect();
         match parts.last_mut() {
@@ -235,17 +241,20 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
     parts
 }
 
+/// Whether `row` is a line such as `Report: | Harbour`.
+fn is_remark(row: &Row) -> bool {
+    let mut cells = row.cells.iter().filter(|cell| !cell.is_empty());
+    let is_open = |cell: &String| cell.ends_with([':', '：']);
+    cells.next().is_some_and(is_open)
+        && cells.next().is_some_and(|cell| !is_open(cell))
+        && cells.next().is_none()
+}
+
 /// The place of the row with the names of the columns. After an empty row
 /// that has to be sure: a total or a remark can stand there as well.
 fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
     // Names can be missing over a column or two, and a remark beside a row of
     // values makes it the widest. So the names are there or above.
-    let is_remark = |row: &Row| {
-        let mut cells = row.cells.iter().filter(|cell| !cell.is_empty());
-        let (first, second) = (cells.next(), cells.next());
-        let is_open = |cell: &String| cell.ends_with([':', '：']);
-        first.is_some_and(is_open) && second.is_some_and(|cell| !is_open(cell)) && filled(row) == 2
-    };
     // `Report: | Harbour` above them, and titles.
     let begin = rows
         .iter()
@@ -1182,7 +1191,7 @@ fn is_exact(row: &Row, at: usize, cell: &str) -> bool {
 /// What `cell` shows, and how, where the file has `n` for it: `12 %` for 0.12.
 fn meant(cell: &str, n: f64) -> Option<(Number, Decimals)> {
     let found = shown(cell, n)?;
-    match found.0.unit == "%" {
+    match is_share(&found.0.unit) {
         true => shown(cell, n * 100.0),
         false => Some(found),
     }
@@ -1196,9 +1205,15 @@ fn rounded(cell: &str, n: f64) -> Option<f64> {
         1 => return Some(ROUNDED / 60.0),
         _ => return Some(ROUNDED / 3600.0),
     }
-    let sign = shown(cell, n).map(|(_, decimals)| decimals.sign());
-    let after = sign.and_then(|sign| cell.rsplit_once(sign));
-    let after = after.map_or("", |(_, after)| after);
+    let (_, decimals) = shown(cell, n)?;
+    let cell = plain(cell);
+    // The point in `Rs.21` belongs to the sign, but not that in `.21`.
+    let begin = cell.find(|c: char| c.is_ascii_digit())?;
+    let before = cell[..begin].strip_suffix(decimals.sign());
+    let after = match before.filter(|before| !before.ends_with(char::is_alphabetic)) {
+        Some(_) => &cell[begin..],
+        None => cell[begin..].rsplit_once(decimals.sign())?.1,
+    };
     let decimals = after.bytes().take_while(u8::is_ascii_digit).count();
     (decimals > 0).then(|| ROUNDED * 10f64.powi(-(decimals as i32)))
 }
@@ -1231,20 +1246,25 @@ impl Column {
             }
         }
         self.settle_dates(cells, &mut values);
+        if let Some(open) = self.units.iter().position(|unit| unit == OF_OTHERS) {
+            let used = values.iter().filter_map(|value| match value {
+                Value::Number(_, unit) if *unit != open => Some(*unit),
+                _ => None,
+            });
+            let used: HashSet<usize> = used.collect();
+            let only = used.iter().next().filter(|_| used.len() == 1);
+            self.units[open] = only.map_or_else(String::new, |only| self.units[*only].clone());
+        }
         // The units of what is a number after all.
-        let mut places = vec![None; self.units.len()];
-        let mut units = Vec::new();
+        let units = std::mem::take(&mut self.units);
+        let mut places = HashMap::new();
         self.numbers = 0;
         for value in &mut values {
             if let Value::Number(_, unit) = value {
                 self.numbers += 1;
-                *unit = *places[*unit].get_or_insert_with(|| {
-                    units.push(std::mem::take(&mut self.units[*unit]));
-                    units.len() - 1
-                });
+                *unit = self.unit(&units[*unit], &mut places);
             }
         }
-        self.units = units;
         let open = cells.iter().filter(|(row, cell)| !is_exact(row, at, cell));
         for (_, cell) in open {
             if !is_sure.0 && self.notes.is_empty() {
@@ -1332,9 +1352,11 @@ impl Column {
         };
         let unit = shown.as_ref().map_or("", |shown| &shown.unit);
         match (exact, &shown) {
-            (Some(n), _) if unit == "%" => Value::Number(n * 100.0, self.unit(unit, units)),
+            (Some(n), _) if is_share(unit) => Value::Number(n * 100.0, self.unit(unit, units)),
             // Excel has times as parts of a day.
             (Some(n), _) if unit == TIME => Value::Number(n * 24.0, self.unit(unit, units)),
+            // `-` for nothing.
+            (Some(0.0), None) => Value::Number(0.0, self.unit(OF_OTHERS, units)),
             (Some(n), _) => Value::Number(n, self.unit(unit, units)),
             (None, Some(shown)) => Value::Number(shown.value, self.unit(unit, units)),
             (None, None) => Value::Text,
@@ -1352,10 +1374,18 @@ impl Column {
     }
 }
 
+/// Whether numbers with this unit are parts of a hundred: `%`, or `% YoY`.
+fn is_share(unit: &str) -> bool {
+    unit.starts_with('%')
+}
+
+/// The unit of a zero that is shown as `-`, until those of the others are known.
+const OF_OTHERS: &str = "-";
+
 /// Whether two of these can't be added, while `kg` beside `m` means that the
 /// column has no numbers at all.
 pub(super) fn is_amount(unit: &str) -> bool {
-    unit.is_empty() || unit == "%" || unit == TIME || is_money(unit)
+    unit.is_empty() || unit == "%" || unit == TIME || unit == OF_OTHERS || is_money(unit)
 }
 
 #[cfg(test)]
@@ -1387,6 +1417,28 @@ mod tests {
             cells: cells.iter().map(|cell| cell.to_string()).collect(),
             exact: exact.to_vec(),
         }
+    }
+
+    #[test]
+    fn shares_are_parts_of_a_hundred_whatever_stands_with_them() {
+        let table = table(vec![
+            row(1, &["City", "Growth", "Share", "Worked"], &[]),
+            row(
+                2,
+                &["Kiel", "12.5% YoY", "20.0%", "8:30"],
+                &[(1, 0.125), (2, 0.2), (3, 8.5 / 24.0)],
+            ),
+            row(
+                3,
+                &["Lund", "7% YoY", "-", "-"],
+                &[(1, 0.07), (2, 0.0), (3, 0.0)],
+            ),
+        ]);
+        let units = |column: usize| table.columns[column].units.clone();
+        assert_eq!([units(1), units(2), units(3)], [["% YoY"], ["%"], [TIME]]);
+        assert_eq!(*table.value(0, 1), Value::Number(12.5, 0));
+        assert_eq!(*table.value(1, 2), Value::Number(0.0, 0));
+        assert_eq!(*table.value(1, 3), Value::Number(0.0, 0));
     }
 
     #[test]
