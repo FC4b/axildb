@@ -584,7 +584,8 @@ fn a_missing_column_is_never_a_part_of_a_value() {
     let asked = "sum=Units; where=City != Lyon AND Year = 2025";
     let found = run(&[sales.clone(), old], asked);
     assert_eq!(values(&found), json!([[1, 2]]));
-    assert!(has(&found.notes, "old.csv was not used"), "{found:?}");
+    let note = "old.csv was not used (rows 2-3): it has no column \"Year\", but City, Units";
+    assert!(has(&found.notes, note), "{found:?}");
     let sales = [sales];
     let why = fails(&sales, "where=City != Lyon AND Unitz > 5");
     assert!(why.contains("\"Unitz\""), "{why}");
@@ -993,9 +994,11 @@ fn names_can_have_numbers() {
         "City,1. Quartal,2. Quartal",
         "City,1st,2nd",
         "City,24h Change",
+        "City,2024 Revenue",
         "City,2024 A,2025 E",
         "City,2024年,2025年",
         "City,1月,2月",
+        "City,Units,30 days",
         "City,2024 год",
         "City,2024 €,2025 €",
         "City,2025,2024",
@@ -1051,6 +1054,7 @@ fn names_can_have_numbers() {
         "Kiel,---\nLund,4\nNice,5\n",
         "City,1,2\nKiel,30,4\nLund,5,6\n",
         "Kiel,sold out,3\nLund,4,5\nNice,5,6\n",
+        "Kiel,5 pending\nLund,10\nNice,20\n",
     ] {
         let table = one(&files.write("bare.csv", rows));
         let count = rows.lines().count();
@@ -1096,6 +1100,32 @@ fn names_can_have_numbers() {
         let found = run(&[files.write("one.csv", text)], "sum=Units");
         assert_eq!(values(&found), json!([[2, 7]]), "{text}{found:?}");
     }
+    // A row after an empty one that could have names is told.
+    let odd = "City,Units\nKiel,3\nLund,4\n\nNice,sold out\nBari,5\n";
+    let found = run(&[files.write("odd.csv", odd)], "sum=Units");
+    assert!(has(&found.notes, "(row 6): it has no column"), "{found:?}");
+    let year = "Company,Acme Corp\n\nCity,2024\nKiel,3\nLund,4\n";
+    let found = run(&[files.write("year.csv", year)], "sum=B");
+    assert!(
+        has(&found.notes, "row 3 counted as one of the rows, but"),
+        "{found:?}"
+    );
+    let pending = "Region,City,Units\nNorth,Oslo,1\n\nSouth,Kiel,5 pending\nSouth,Lund,4\n";
+    let found = run(&[files.write("pending.csv", pending)], "sum=Units");
+    assert_eq!(values(&found), json!([[3, 5]]), "{found:?}");
+    for text in [
+        ",Sales Report\nCity,2024,2025\nKiel,3,5\nLund,4,6\n",
+        ",Sales Report\nCity,2024,2024 Units\nKiel,3,5\nLund,4,6\n",
+        "Company,Acme Corp,Q1\n\nCity,2024,2025\nKiel,3,5\nLund,4,6\n",
+    ] {
+        let found = run(&[files.write("one.csv", text)], "sum=2024");
+        assert_eq!(values(&found), json!([[2, 7]]), "{text}{found:?}");
+    }
+    let days = "Holidays 2025\n\nDate\n2025-01-01\n2025-05-01\n";
+    let table = one(&files.write("days.csv", days));
+    assert_eq!((table.header, table.count), (Some(3), 2));
+    let list = one(&files.write("list.csv", "2025-03-01\n\nCity\nKiel\nLund\n"));
+    assert_eq!((list.header, list.count), (Some(3), 2));
     let one_column = files.write("one.csv", "Sales 2025\n\nUnits\n10\n20\n");
     assert_eq!(values(&run(&[one_column], "sum=Units")), json!([[2, 30]]));
     let goals = "Name,2024 Goal,2025 Goal\nAnna,Learn French,Write\nBo,Run,Sing\n";

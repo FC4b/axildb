@@ -202,8 +202,19 @@ pub fn calculate(files: &[PathBuf], what: &Calculation) -> Result<Calculated> {
         return invalid(format!("there is no column {name:?}: {}", have.join("; ")));
     }
     for (table, name) in missing.iter().take(NAMED) {
+        // What it has says whether it is another table, or was read as one.
+        let names: Vec<&str> = table.columns.iter().map(|c| &c.name[..]).collect();
+        let more = if names.len() > NAMED { ", …" } else { "" };
+        let names = names[..names.len().min(NAMED)].join(", ");
+        let rows = match (0..table.len()).map(|at| table.row(at).number) {
+            rows if rows.len() > 1 => {
+                let (first, last) = (rows.clone().min(), rows.max());
+                format!("rows {}-{}", first.unwrap_or(0), last.unwrap_or(0))
+            }
+            mut rows => format!("row {}", rows.next().unwrap_or(0)),
+        };
         notes.push(format!(
-            "{} was not used: it has no column {name:?}",
+            "{} was not used ({rows}): it has no column {name:?}, but {names}{more}",
             table.source
         ));
     }

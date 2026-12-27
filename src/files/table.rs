@@ -208,7 +208,10 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
     };
     // A list has nothing but single texts, from its name on. Lines such as
     // `Report: | Harbour` can stand above that, and below the list.
-    let is_list = rows.iter().all(is_text_alone);
+    let is_single = rows.iter().all(is_text_alone);
+    let has_date = |row: &Row| row.cells.iter().any(|cell| kind(cell) == Kind::Date);
+    let has_dates = rows.iter().any(|row| !is_remark(row) && has_date(row));
+    let is_list = is_single && !has_dates;
     let has_list = |at: &usize| {
         let below = rows[at + 1..].iter().filter(|row| !is_remark(row));
         is_remark(&rows[*at]) && below.count() > 1
@@ -221,7 +224,10 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
     let mut at = 0;
     while at < rows.len() {
         let mut end = end_of(at);
-        let is_title = end <= list && rows[at..end].iter().all(is_text_alone);
+        let mut doubtful = Vec::new();
+        let mut is_title = end <= list && rows[at..end].iter().all(is_text_alone);
+        // A list of days has a name of its own.
+        is_title &= !is_single || names_at(&rows[at..end], true).is_none();
         // Below the title of all, names needn't be sure.
         let is_below_title = parts.iter().all(|part| part.is_title);
         let mut names = match is_title && end < rows.len() {
@@ -244,20 +250,28 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
                 };
                 names_at(&rows[end..far], true).filter(|names| end + names + 1 == next)
             });
-            let has_own = own.is_some_and(|names| {
-                let cells = &rows[end + names].cells;
-                // `Kiel | 12 boats` can be one of the rows.
-                let others = cells.iter().filter(|cell| kind(cell) != Kind::Text);
-                cells.iter().all(|cell| is_name(cell)) && others.count() != 1
-            });
-            let below = match are_titles || has_own {
+            let below = match are_titles || own.is_some() {
                 true => None,
-                false => names_at(&rows[at..next], !is_below_title),
+                // The day it was made is no name.
+                false => {
+                    let mut cells = rows[at..end].iter().flat_map(|row| &row.cells);
+                    let has_names = !is_title || cells.all(|cell| is_name(cell));
+                    names_at(&rows[at..next], !is_below_title || !has_names)
+                }
             };
             names = below.filter(|names| at + names + 1 == end);
+            // `City | 2024` can have the names, or be one of the rows.
+            let has_number = |row: &Row| row.cells.iter().any(|cell| kind(cell) != Kind::Text);
+            let is_doubtful = has_number(&rows[end]) && names_at(&rows[end..next], false).is_some();
+            doubtful.extend((names.is_some() && is_doubtful).then(|| rows[end].number));
+            // The names can have an empty row below them as well.
+            let is_name = end == at + 1 && has_number(&rows[at]);
+            let is_doubtful = is_name && names_at(&rows[at..next], false) == Some(0);
+            doubtful.extend((names.is_none() && is_doubtful).then(|| rows[at].number));
             end = names.map_or(end, |_| next);
         }
         let is_doubtful = names.is_none() && names_at(&rows[at..end], false) == Some(0);
+        doubtful.extend((is_doubtful && at > 0).then_some(rows[at].number));
         let names = names.map(|names| at + names);
         let rows_of = names.map_or(at, |names| names + 1)..end;
         let title = parts.last().filter(|last| last.is_title);
@@ -278,6 +292,7 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
             parts.extend(table);
             parts.push(Part {
                 above,
+                doubtful,
                 ..part(names, rows_of)
             });
         } else if is_title {
@@ -293,8 +308,7 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
             let mut own = table.or(title).unwrap_or_else(|| part(None, rows_of));
             own.rows.end = end;
             own.is_title = false;
-            own.doubtful
-                .extend((is_doubtful && at > 0).then_some(rows[at].number));
+            own.doubtful.extend(doubtful);
             parts.push(own);
         }
         at = end;
@@ -352,9 +366,12 @@ fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
             let own = below.cells.get(name).filter(|cell| !cell.is_empty());
             name > 0
                 && filled(&rows[*at]) == 1
+                && filled(below) == 2
                 && !below.cells[0].is_empty()
+                && !is_remark(below)
                 && own.is_some_and(|own| kind(own) != Kind::Text)
                 && are_names(&rows[*at], &rows[at + 1..]) == Some(true)
+                && names_at(&rows[at + 1..], false).is_none()
         })
     };
     if let Some(alone) = (0..begin).find(is_alone) {
@@ -425,7 +442,7 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
     let (mut years, mut prices): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     let mut counted: Vec<(usize, f64)> = Vec::new();
     let (mut measures, mut scales) = (0, 0);
-    let (mut has_nothing, mut texts) = (false, 0);
+    let (mut has_nothing, mut is_like_name, mut texts) = (false, false, 0);
     let named = row.cells.iter().enumerate();
     for (at, name) in named.filter(|(_, name)| !name.is_empty()) {
         let cells = below.iter().filter_map(|row| row.cells.get(at));
@@ -451,12 +468,6 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
             .filter_map(|cell| Some(number_of(cell)?.unit))
             .collect();
         let has_words = units.iter().filter(|unit| !is_amount(unit)).count() * 2 > units.len();
-        // `kg`, but not `年`.
-        let is_short = own.unit.chars().count() <= 3
-            && own
-                .unit
-                .chars()
-                .all(|c| c.is_lowercase() || c.is_uppercase());
         match &own.unit[..] {
             // `2024` above amounts is a name.
             "" if is_year => match cells.clone().all(|cell| is_plain_year(cell)) {
@@ -470,7 +481,9 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
             "%" | TIME => measures += 1,
             unit if SCALES.contains(&unit) => scales += 1,
             unit if is_amount(unit) => return None,
-            _ if is_year || !is_short => is_sure = true,
+            _ if is_year => is_sure = true,
+            // `24h Change` is more likely a name, and `5 pending` a value.
+            unit if unit.contains(' ') => (measures, is_like_name) = (measures + 1, true),
             _ => measures += 1,
         }
     }
@@ -508,7 +521,8 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
     // One can be a number as those below, `2023` beside `2024` is a name.
     is_sure |= are_in_order(&years) || are_in_order(&prices);
     is_sure |= measures > 0 && measures + scales > 1;
-    if !is_sure && (has_nothing || measures + scales > 0 || !prices.is_empty()) {
+    let is_value = !is_like_name && measures + scales > 0;
+    if !is_sure && (has_nothing || is_value || !prices.is_empty()) {
         return None;
     }
     // `Kiel | 2023` above other cities and years is one of them.
