@@ -83,6 +83,17 @@ fn is_time(id: u32, code: Option<&str>) -> bool {
     has_time && !has_date
 }
 
+/// What a cell shows, unless that has lost the number `n` in it: a fraction is
+/// shown as `-1 /4` for -1.05.
+fn whole(shown: String, n: Option<f64>) -> String {
+    let below = shown.rsplit_once('/').map(|(_, below)| below.trim());
+    let is_cut = below.is_some_and(|below| below.bytes().all(|b| b.is_ascii_digit()));
+    match n {
+        Some(n) if is_cut => n.to_string(),
+        _ => shown,
+    }
+}
+
 fn workbook(book: &XlsxDocument, out: &mut Collector) {
     let mut times: HashMap<u32, bool> = HashMap::new();
     let mut is_time = |style: u32| {
@@ -107,7 +118,7 @@ fn workbook(book: &XlsxDocument, out: &mut Collector) {
                 };
                 let time = number.filter(|_| cell.style_index.is_some_and(&mut is_time));
                 let time = time.and_then(time_of);
-                let text = time.unwrap_or_else(|| book.format_cell_value(cell));
+                let text = time.unwrap_or_else(|| whole(book.format_cell_value(cell), number));
                 (cell.reference.col + 1, Cell { text, number })
             });
             if !out.row(&mut rows, row.index, cells) {
@@ -183,7 +194,7 @@ fn old_workbook(book: &XlsDocument, out: &mut Collector) {
                 let time = time.filter(|_| format.is_some_and(|format| is_time(*format)));
                 let text = match time.and_then(time_of) {
                     Some(time) => time,
-                    None => sheet.display_text(row, column)?.into_owned(),
+                    None => whole(sheet.display_text(row, column)?.into_owned(), number),
                 };
                 Some((column as u32 + 1, Cell { text, number }))
             });

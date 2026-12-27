@@ -89,7 +89,7 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
             continue;
         };
         number += 1;
-        let (part, source) = match block.place {
+        let (part, source) = match block.place.clone() {
             Some(Place::Sheet(sheet)) => {
                 let source = format!("{name}, sheet {sheet}");
                 (sheet, source)
@@ -124,6 +124,7 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
                 values: Vec::new(),
                 notes: Vec::new(),
             };
+            let is_sheet = matches!(block.place, Some(Place::Sheet(_)));
             if !above.is_empty() {
                 table.notes.push(format!(
                     "{} left out: above the names of the columns",
@@ -138,6 +139,9 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
             }
             table.leave_out_remarks(names);
             table.read_columns(names, first_column);
+            if is_sheet {
+                table.note_texts();
+            }
             table.leave_out_totals();
             found.push(table);
         }
@@ -214,7 +218,8 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         let title = parts.last().filter(|last| last.is_title);
         let begin = title.map_or(at, |title| title.rows.start);
         let above = names.map_or(at..at, |names| begin..names);
-        let above = above.filter(|at| filled(&rows[*at]) > 1);
+        let has_number = |row: &Row| row.cells.iter().any(|cell| kind(cell) != Kind::Text);
+        let above = above.filter(|at| filled(&rows[*at]) > 1 || has_number(&rows[*at]));
         let above: Vec<u32> = above.map(|at| rows[at].number).collect();
         match parts.last_mut() {
             // Without names of its own, it goes on with the table before.
@@ -608,6 +613,33 @@ impl Table {
         }
     }
 
+    /// Say which numbers a sheet has as texts, beside others that are none: a
+    /// sum in the sheet itself leaves them out.
+    fn note_texts(&mut self) {
+        for at in 0..self.columns.len() {
+            let numbers = (0..self.len()).filter(|row| {
+                let value = self.value(*row, at);
+                matches!(value, Value::Number(..))
+            });
+            let is_text = |row: &usize| {
+                let row = self.row(*row);
+                let is_plain = row.cells[at].parse::<f64>().is_ok();
+                exact(row, at).is_none() && (!is_plain || row.texts.contains(&(at as u32)))
+            };
+            let texts: Vec<usize> = numbers.filter(is_text).collect();
+            if !texts.is_empty() && texts.len() < self.columns[at].numbers {
+                let rows: Vec<u32> = texts.iter().map(|row| self.row(*row).number).collect();
+                let first = &self.row(texts[0]).cells[at];
+                let note = format!(
+                    "{}: {} counted, though text in the sheet, as {first}",
+                    self.columns[at].name,
+                    rows_named(&rows)
+                );
+                self.columns[at].notes.push(note);
+            }
+        }
+    }
+
     /// Leave out the rows that sum up others. Added to those, they would
     /// count everything twice.
     fn leave_out_totals(&mut self) {
@@ -918,7 +950,7 @@ impl Table {
     fn numbers(&self, at: usize) -> Vec<(usize, f64, bool)> {
         let values = self.values[at].iter().enumerate();
         let numbers = values.filter_map(|(i, value)| match value {
-            Value::Number(n, unit) => Some((i, *n, self.columns[i].units[*unit] == "%")),
+            Value::Number(n, unit) => Some((i, *n, is_share(&self.columns[i].units[*unit]))),
             _ => None,
         });
         numbers.collect()
@@ -1030,6 +1062,19 @@ impl Table {
             column,
             is_repeated: false,
             is_exact: false,
+        })
+    }
+
+    /// What to say if `name` is that of the column at `at` and the letter of
+    /// another.
+    pub(super) fn note_letter(&self, name: &str, at: usize) -> Option<String> {
+        let other = self.columns.iter().position(|c| c.letter == name)?;
+        let (own, other) = (&self.columns[at], &self.columns[other]);
+        (own.letter != name).then(|| {
+            format!(
+                "{name} was taken as the name of column {}; column {name} is {:?}",
+                own.letter, other.name
+            )
         })
     }
 
@@ -1208,13 +1253,16 @@ fn rounded(cell: &str, n: f64) -> Option<f64> {
     let (_, decimals) = shown(cell, n)?;
     let cell = plain(cell);
     // The point in `Rs.21` belongs to the sign, but not that in `.21`.
-    let begin = cell.find(|c: char| c.is_ascii_digit())?;
+    let is_digit = |c: char| c.is_ascii_digit();
+    let (begin, end) = (cell.find(is_digit)?, cell.rfind(is_digit)? + 1);
     let before = cell[..begin].strip_suffix(decimals.sign());
-    let after = match before.filter(|before| !before.ends_with(char::is_alphabetic)) {
-        Some(_) => &cell[begin..],
-        None => cell[begin..].rsplit_once(decimals.sign())?.1,
+    let is_sign =
+        |before: &&str| before.ends_with(char::is_alphabetic) || is_money(cell[..begin].trim());
+    let after = match before.filter(|before| !is_sign(before)) {
+        Some(_) => &cell[begin..end],
+        None => cell[begin..end].rsplit_once(decimals.sign())?.1,
     };
-    let decimals = after.bytes().take_while(u8::is_ascii_digit).count();
+    let decimals = after.len();
     (decimals > 0).then(|| ROUNDED * 10f64.powi(-(decimals as i32)))
 }
 
@@ -1238,7 +1286,11 @@ impl Column {
             });
             own.count()
         };
-        if others > 1 || (others == 1 && count(|unit| !is_amount(unit)) < count(is_amount)) {
+        if others > 1
+            || (others == 1
+                && count(|unit| !is_amount(unit))
+                    < count(|unit| is_amount(unit) && unit != OF_OTHERS))
+        {
             for value in &mut values {
                 if matches!(value, Value::Number(_, unit) if !is_amount(&units[*unit])) {
                     *value = Value::Text;
@@ -1351,12 +1403,26 @@ impl Column {
             None => number(cell, self.decimals),
         };
         let unit = shown.as_ref().map_or("", |shown| &shown.unit);
+        let sign = cell.chars().map(String::from).find(|c| is_money(c));
+        let sign = sign.as_deref().unwrap_or("");
         match (exact, &shown) {
-            (Some(n), _) if is_share(unit) => Value::Number(n * 100.0, self.unit(unit, units)),
+            // `1.5K` for 1500: that is no unit, but a part of the number.
+            (Some(n), Some(shown))
+                if matches!(unit, "k" | "K")
+                    || (!is_amount(unit)
+                        && !is_share(unit)
+                        && (shown.value - n).abs() > rounded(cell, n).unwrap_or(ROUNDED)) =>
+            {
+                Value::Number(n, self.unit("", units))
+            }
+            // `12.5% YoY` is a format: the file has 0.125.
+            (Some(n), _) if is_share(unit) => Value::Number(n * 100.0, self.unit("%", units)),
             // Excel has times as parts of a day.
             (Some(n), _) if unit == TIME => Value::Number(n * 24.0, self.unit(unit, units)),
             // `-` for nothing.
-            (Some(0.0), None) => Value::Number(0.0, self.unit(OF_OTHERS, units)),
+            (Some(0.0), None) if sign.is_empty() => Value::Number(0.0, self.unit(OF_OTHERS, units)),
+            // `$1.5M`
+            (Some(n), None) => Value::Number(n, self.unit(sign, units)),
             (Some(n), _) => Value::Number(n, self.unit(unit, units)),
             (None, Some(shown)) => Value::Number(shown.value, self.unit(unit, units)),
             (None, None) => Value::Text,
@@ -1375,7 +1441,7 @@ impl Column {
 }
 
 /// Whether numbers with this unit are parts of a hundred: `%`, or `% YoY`.
-fn is_share(unit: &str) -> bool {
+pub(super) fn is_share(unit: &str) -> bool {
     unit.starts_with('%')
 }
 
@@ -1416,6 +1482,7 @@ mod tests {
             is_apart: false,
             cells: cells.iter().map(|cell| cell.to_string()).collect(),
             exact: exact.to_vec(),
+            texts: Vec::new(),
         }
     }
 
@@ -1435,10 +1502,77 @@ mod tests {
             ),
         ]);
         let units = |column: usize| table.columns[column].units.clone();
-        assert_eq!([units(1), units(2), units(3)], [["% YoY"], ["%"], [TIME]]);
+        assert_eq!([units(1), units(2), units(3)], [["%"], ["%"], [TIME]]);
         assert_eq!(*table.value(0, 1), Value::Number(12.5, 0));
         assert_eq!(*table.value(1, 2), Value::Number(0.0, 0));
         assert_eq!(*table.value(1, 3), Value::Number(0.0, 0));
+    }
+
+    #[test]
+    fn a_zero_that_is_shown_as_a_line_has_the_unit_of_the_others() {
+        let table = table(vec![
+            row(1, &["Item", "Weight", "Sold", "Paid"], &[]),
+            row(
+                2,
+                &["Rope", "5 kg", "1.5 M", "$1.5M"],
+                &[(1, 5.0), (2, 1.5e6), (3, 1.5e6)],
+            ),
+            row(
+                3,
+                &["Net", "-", "500 k", "$2M"],
+                &[(1, 0.0), (2, 5e5), (3, 2e6)],
+            ),
+            row(4, &["Buoy", "-", "-", "-"], &[(1, 0.0), (2, 0.0), (3, 0.0)]),
+        ]);
+        let sum = |column: usize| {
+            let values = (0..table.len()).map(|at| match table.value(at, column) {
+                Value::Number(n, _) => *n,
+                other => panic!("{other:?}"),
+            });
+            let units = table.columns[column].units.join(" ");
+            (values.sum::<f64>(), units)
+        };
+        assert_eq!(sum(1), (5.0, "kg".into()));
+        assert_eq!(sum(2), (2e6, "".into()));
+        assert_eq!(sum(3), (3.5e6, "$".into()));
+    }
+
+    #[test]
+    fn rounding_is_known_by_the_decimals_of_the_number_itself() {
+        for (cell, n, right) in [
+            ("20.83 Fr.", 20.83, Some(0.006)),
+            ("S/.21", 21.0, None),
+            ("Rs.21", 21.0, None),
+            ("Rs.21.5", 21.5, Some(0.06)),
+            (".21", 0.21, Some(0.006)),
+            ("1.234,5 €", 1234.5, Some(0.06)),
+            ("7:31", 7.5, Some(0.01)),
+        ] {
+            let own = rounded(cell, n);
+            let far = own.zip(right).map_or(0.0, |(a, b)| (a - b).abs());
+            assert!(
+                own.is_some() == right.is_some() && far < 1e-9,
+                "{cell}: {own:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_shown_in_thousands_is_the_whole_one() {
+        let table = table(vec![
+            row(1, &["City", "Visits"], &[]),
+            row(2, &["Kiel", "950"], &[]),
+            row(3, &["Lund", "1.021K"], &[(1, 1021.0)]),
+            row(4, &["Nice", "2.25M"], &[(1, 2_250_400.0)]),
+            row(5, &["Bari", "(30,2)"], &[]),
+        ]);
+        let numbers = [950.0, 1021.0, 2_250_400.0, -30.2];
+        for (at, n) in numbers.into_iter().enumerate() {
+            assert_eq!(*table.value(at, 1), Value::Number(n, 0));
+        }
+        // The last one is a text, which a sum in the sheet leaves out.
+        let note = "Visits: row 5 counted, though text in the sheet, as (30,2)";
+        assert_eq!(table.columns[1].notes, [note]);
     }
 
     #[test]

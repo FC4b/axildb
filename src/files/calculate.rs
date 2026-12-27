@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
-use super::table::{fold, tables_of, Column, Table, Value, NAMED};
+use super::table::{fold, is_share, tables_of, Column, Table, Value, NAMED};
 use super::values::{date, is_money, number, shown, time, Decimals, Order, TIME};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
@@ -457,7 +457,9 @@ impl Condition {
                         None => value,
                     },
                 };
-                return Ok(Ok(Self::new(table, column, op, written.trim(), value)));
+                let mut own = Self::new(table, column, op, written.trim(), value);
+                own.notes.extend(table.note_letter(bare, column));
+                return Ok(Ok(own));
             }
             first = first.or(Some(bare));
         }
@@ -539,7 +541,8 @@ impl Condition {
         let mut units = own.units.iter().filter(|unit| !unit.is_empty());
         let is_bare = units.clone().next().is_none() && table.has(column, is_number);
         let as_unit = read.as_ref().filter(|n| {
-            is_bare && op != Op::Contains && !["", "%", TIME].contains(&n.unit.as_str())
+            let is_other = is_share(&n.unit) || ["", TIME].contains(&n.unit.as_str());
+            is_bare && op != Op::Contains && !is_other
         });
         let of_unit = as_unit.map(|n| {
             let unit = &n.unit;
@@ -573,8 +576,10 @@ impl Condition {
                 let unit = &column.units[*unit];
                 // A price without a sign has the sign of the others. A number
                 // without `%` is no share, and one without `:` no time.
-                let is_one_of_them =
-                    unit.is_empty() && self.is_only_unit && self.unit != "%" && self.unit != TIME;
+                let is_one_of_them = unit.is_empty()
+                    && self.is_only_unit
+                    && !is_share(&self.unit)
+                    && self.unit != TIME;
                 let is_other = !self.unit.is_empty() && fold(unit) != self.unit && !is_one_of_them;
                 // A person asks for the number that is shown.
                 let is_shown = || shown(cell, *n).is_some_and(|(n, _)| n.value == *wanted);
@@ -699,6 +704,7 @@ struct Plan {
     signs: Vec<Option<String>>,
     /// The same for the columns of `by`.
     signs_by: Vec<Option<String>>,
+    notes: Vec<String>,
 }
 
 impl Plan {
@@ -710,6 +716,7 @@ impl Plan {
             asked: Vec::new(),
             signs: Vec::new(),
             signs_by: Vec::new(),
+            notes: Vec::new(),
         };
         let sign_of = |column: usize| {
             let units = table.columns[column].units.iter();
@@ -733,6 +740,9 @@ impl Plan {
             };
             match table.find(written).map(|at| (at, None)).or_else(step) {
                 Some(by) => {
+                    let name = written.rsplit_once(':').filter(|_| by.1.is_some());
+                    let name = name.map_or(&written[..], |(name, _)| name);
+                    plan.notes.extend(table.note_letter(name, by.0));
                     plan.signs_by.push(sign_of(by.0));
                     plan.by.push(by);
                 }
@@ -742,6 +752,7 @@ impl Plan {
         for name in names_in(what) {
             match table.find(name) {
                 Some(at) => {
+                    plan.notes.extend(table.note_letter(name, at));
                     plan.signs.push(sign_of(at));
                     plan.asked.push(at);
                 }
@@ -935,7 +946,8 @@ impl<'a> Run<'a> {
         let of_conditions = plan.filter.iter().flat_map(|own| &own.notes);
         let notes = columns
             .flat_map(|(_, column)| &column.notes)
-            .chain(of_conditions);
+            .chain(of_conditions)
+            .chain(&plan.notes);
         let named = |note: &String| format!("{}: {note}", table.source);
         self.done.notes.extend(notes.map(named));
         if numbers.is_empty() {
@@ -1047,7 +1059,7 @@ impl<'a> Run<'a> {
             // A price without a sign has the sign of the others. A number
             // without `%` is no share, and one without `:` no time.
             let are_mixed = units.iter().filter(|unit| !unit.is_empty()).count() > 1
-                || (units.len() > 1 && units.iter().any(|unit| unit == "%" || unit == TIME));
+                || (units.len() > 1 && units.iter().any(|unit| is_share(unit) || unit == TIME));
             if let Some(unit) = unit {
                 if are_mixed {
                     let named = units.iter().map(|unit| match unit.is_empty() {

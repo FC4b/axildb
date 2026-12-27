@@ -121,6 +121,10 @@ pub struct Row {
     /// written in more than one way, so numbers with some are always here.
     #[serde(skip)]
     pub exact: Vec<(u32, f64)>,
+    /// The places of cells that look like a plain number and are a text in the
+    /// sheet, which a sum made there leaves out.
+    #[serde(skip)]
+    pub texts: Vec<u32>,
 }
 
 /// The kinds of files [`read`] knows.
@@ -551,14 +555,18 @@ impl Collector {
         let Some(first_column) = columns.min() else {
             return;
         };
+        let is_sheet = matches!(place, Some(Place::Sheet(_)));
         let rows = rows
             .into_iter()
             .map(|(number, is_apart, cells)| {
                 let last = cells.iter().map(|(c, _)| *c).max().unwrap_or(first_column);
                 let mut row = vec![String::new(); (last - first_column) as usize + 1];
-                let mut exact = Vec::new();
+                let (mut exact, mut texts) = (Vec::new(), Vec::new());
                 for (column, cell) in cells {
                     let at = column - first_column;
+                    if is_sheet && cell.number.is_none() && cell.text.parse::<f64>().is_ok() {
+                        texts.push(at);
+                    }
                     if let Some(value) = cell.number.filter(|n| n.is_finite()) {
                         if cell.text.contains('.') || cell.text.parse() != Ok(value) {
                             exact.push((at, value));
@@ -572,6 +580,7 @@ impl Collector {
                     is_apart,
                     cells: row,
                     exact,
+                    texts,
                 }
             })
             .collect();
@@ -701,6 +710,7 @@ mod tests {
             is_apart: number > 2,
             cells: cells.iter().map(|c| c.to_string()).collect(),
             exact: Vec::new(),
+            texts: Vec::new(),
         };
         assert_eq!(
             out.blocks[0].content,

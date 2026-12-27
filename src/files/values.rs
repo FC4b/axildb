@@ -218,10 +218,15 @@ fn half_of_day(after: &str) -> Option<(bool, &str)> {
 /// hours, as `+05:30`. `- 17:00` is the end of something, and `(cancelled)` a
 /// remark.
 fn is_zone(after: &str) -> bool {
-    // `+01:00[Europe/Paris]`
-    let after = match after.trim().strip_suffix(']') {
-        Some(after) => after.split_once('[').map_or(after, |(after, _)| after),
-        None => after.trim(),
+    let is_place = |name: &str| name.contains('/') && !name.contains(char::is_whitespace);
+    let after = after.trim();
+    // `+01:00[Europe/Paris]`, but not `[cancelled]`.
+    let inner = after
+        .strip_suffix(']')
+        .and_then(|after| after.split_once('['));
+    let after = match inner {
+        Some((after, place)) if !after.is_empty() && is_place(place) => after,
+        _ => after,
     };
     let sign = after.find(['+', '-']);
     let (name, hours) = after.split_at(sign.unwrap_or(after.len()));
@@ -237,9 +242,8 @@ fn is_zone(after: &str) -> bool {
     let is_short = (2..=5).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_uppercase())
         && name.ends_with('T');
-    let is_place = name.contains('/') && !name.contains(char::is_whitespace);
     let is_known = ZONES.contains(&name.to_lowercase().as_str());
-    are_hours && (name.is_empty() || is_short || is_place || is_known)
+    are_hours && (name.is_empty() || is_short || is_place(name) || is_known)
 }
 
 /// Other names of zones, and what is written after a time for `o'clock`.
@@ -273,7 +277,9 @@ pub(super) fn is_money(unit: &str) -> bool {
 
 fn is_unit(unit: &str) -> bool {
     let fits = |c: char| c.is_alphabetic() || " %‰°/.²³µ".contains(c);
-    unit.is_empty() || is_money(unit) || (is_measure(unit) && unit.chars().all(fits))
+    let has_one = |c: char| c.is_alphabetic() || "%‰°".contains(c);
+    let is_word = is_measure(unit) && unit.chars().all(fits) && unit.contains(has_one);
+    unit.is_empty() || is_money(unit) || is_word
 }
 
 /// Whether `unit` is short enough for one.
@@ -304,7 +310,11 @@ pub(super) fn plain(text: &str) -> String {
 
 /// `1,234,567.89`, `1 234`, `12,34,567` or `1.2E+05`.
 fn digits(body: &str, decimals: Decimals) -> Option<f64> {
-    if body.contains(['e', 'E']) {
+    if let Some((before, power)) = body.split_once(['e', 'E']) {
+        // Programs write `1.2E+05`, `1.2E5` or `1e-05`. `4E000` is a name.
+        if !power.starts_with(['+', '-']) && !before.contains('.') {
+            return None;
+        }
         return body.parse().ok().filter(|n: &f64| n.is_finite());
     }
     let (whole, part) = body.split_once(decimals.sign()).unwrap_or((body, ""));
@@ -666,6 +676,9 @@ mod tests {
             "100--",
             "100-%",
             "(+5%)",
+            "4E000",
+            "12E5",
+            "-1 /",
             "+5-",
             "0,500.0.1",
         ] {
@@ -804,6 +817,7 @@ mod tests {
             "2025-03-04 09:00 Flight to Paris",
             "2025-03-04 09:00 (cancelled)",
             "2025-03-04 09:00 late",
+            "2025-03-04 09:00 [cancelled]",
             "15.50 € (May)",
             "$10 / May 2025",
         ] {

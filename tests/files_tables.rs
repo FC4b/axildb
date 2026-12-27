@@ -267,7 +267,7 @@ fn small_errors_do_not_add_up() {
     let found = run(&[files.write("b.csv", "Fee\n0.1\n0.2\n")], "sum=Fee");
     assert_eq!(values(&found), json!([[2, 0.3]]));
     let found = run(
-        &[files.write("c.csv", "N\n1e16\n1\n-1e16\n")],
+        &[files.write("c.csv", "N\n1e+16\n1\n-1e+16\n")],
         "sum=N; average=N",
     );
     assert_eq!(values(&found), json!([[3, 1, 0.333333333333333]]));
@@ -395,6 +395,11 @@ fn different_units_are_not_added() {
     assert!(has(&found.notes, "can't be compared"), "{found:?}");
     let found = run(&same, "sum=Units; where=Price >= 4");
     assert_eq!(values(&found), json!([[2, 30]]));
+
+    // Shares and other numbers don't go together, whatever is with them.
+    let growth = "City,Growth\nKiel,12.5% YoY\nLund,0.07\n";
+    let why = fails(&[files.write("growth.csv", growth)], "sum=Growth");
+    assert!(why.contains("different units"), "{why}");
 
     // Without a sign it can be of any, if there are two.
     let bare = "What,Price\nRope,$5\nNet,€7\nBuoy,10\n";
@@ -835,6 +840,18 @@ fn a_header_is_found_where_it_is() {
     assert_eq!((table.header, table.count), (Some(3), 2));
     let keys = files.write("two.csv", "Boats:,3\n\nCrew:,5\n");
     assert_eq!(values(&run(&[keys], "sum=B")), json!([[2, 8]]));
+    // Nothing with a number goes without a word.
+    let above = files.write("above.csv", "Data\n7\n3\nCity,Units\nKiel,3\nLund,4\n");
+    let table = one(&above);
+    assert!(
+        has(&table.notes, "rows 2, 3 left out: above the names"),
+        "{table:?}"
+    );
+    // A name goes before a letter.
+    let named = files.write("named.csv", "City,Units,B\nKiel,3,\nLund,4,\n");
+    let found = run(&[named], "sum=B");
+    let note = "B was taken as the name of column C; column B is \"Units\"";
+    assert!(has(&found.notes, note), "{found:?}");
     // Nothing but these has no names.
     let keys = files.write("keys.csv", "Name:,Kiel\nBoats:,3\nLength:,12.5\n");
     assert_eq!(values(&run(&[keys], "sum=B")), json!([[3, 15.5]]));
@@ -925,6 +942,16 @@ fn sheets_give_the_numbers_behind_what_they_show() {
     assert!(has(&found.notes, "sheet Staff was not used"), "{found:?}");
     let why = fails(&sales, "sheet=Nowhere; sum=Units");
     assert!(why.contains("Sales, Staff"), "{why}");
+
+    // A number that is a text there is counted, and named.
+    let found = run(&[fixture("parts.xlsx")], "sum=Boats");
+    assert_eq!(values(&found), json!([[2, 12]]));
+    let note = "Boats: row 3 counted, though text in the sheet, as 7";
+    assert!(has(&found.notes, note), "{found:?}");
+
+    // So is one that is shown as a fraction.
+    let found = run(&[fixture("parts.xlsx")], "sum=Depth");
+    assert_eq!(values(&found), json!([[2, 3.6]]), "{found:?}");
 
     let old = run(&[fixture("tolls.xls")], "sum=Toll; max=Since");
     assert_eq!(values(&old), json!([[1, 7.5, "1999-05-04"]]));

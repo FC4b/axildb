@@ -332,6 +332,7 @@ mod tests {
             is_apart: false,
             cells: cells.iter().map(|c| c.to_string()).collect(),
             exact: Vec::new(),
+            texts: Vec::new(),
         };
         Content::Table(Table {
             first_column: 1,

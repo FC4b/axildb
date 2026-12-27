@@ -1045,7 +1045,7 @@ fn is_gone(path: &str, sources: &[String]) -> bool {
     // is a file that became a folder, and what was in a folder that became a
     // file.
     use std::io::ErrorKind::{NotADirectory, NotFound};
-    let own = std::fs::symlink_metadata(source);
+    let own = std::fs::metadata(source);
     if is_link(Path::new(source)) || (source != path && own.is_ok_and(|own| !own.is_dir())) {
         return true;
     }
