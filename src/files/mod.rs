@@ -575,6 +575,7 @@ impl Collector {
                     row[at as usize] = cell.text;
                 }
                 exact.sort_unstable_by_key(|(at, _)| *at);
+                texts.sort_unstable();
                 Row {
                     number,
                     is_apart,

@@ -138,8 +138,8 @@ It works for Excel, OpenDocument, CSV, Word, PowerPoint and HTML, for files that
 were added and for any other. **The tables of a PDF can't be calculated with**:
 a PDF only says where letters stand on a page.
 
-- Columns go by their name or their letter (`C`). Without a row of names, by
-  their letter.
+- Columns go by their name or their letter (`C`), the name first. Without a row
+  of names, by their letter.
 - Dates in conditions are written `2025-05-31`, `2025-05` or `2025`, whatever
   the table has: `Date = 2025-05` is all of May.
 - Numbers in conditions can be written as in the table or as `1234.5`, and a
@@ -151,7 +151,8 @@ a PDF only says where letters stand on a page.
 - Numbers are read as the table writes them: `1.234,50 €`, `1,234.50`, `(35)`
   and `12 %`. If nothing tells whether `1,234` has decimals, a note says how it
   was read. Excel's own numbers are used in full, not as they are rounded on
-  the screen.
+  the screen or shown in millions (`1.5M`). A number that is stored as text in
+  a sheet is counted too, with a note: Excel's own sum leaves it out.
 - Hours such as `7:30` are added as a clock counts: `41:45`, with the unit
   `h:mm`. Conditions take them too: `Start >= 9:00`.
 - A row with the total or the average of others is left out, and named in

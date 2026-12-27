@@ -196,7 +196,8 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
     while at < rows.len() {
         let mut end = end_of(at);
         let is_title = rows[at..end].iter().all(is_text_alone);
-        let is_below_title = parts.last().is_none_or(|last| last.is_title);
+        // Below the title of all, names needn't be sure.
+        let is_below_title = parts.iter().all(|part| part.is_title);
         let mut names = match is_title && end < rows.len() {
             true => None,
             false => names_at(&rows[at..end], !is_below_title),
@@ -223,27 +224,43 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         let has_number = |row: &Row| row.cells.iter().any(|cell| kind(cell) != Kind::Text);
         let above = above.filter(|at| filled(&rows[*at]) > 1 || has_number(&rows[*at]));
         let above: Vec<u32> = above.map(|at| rows[at].number).collect();
-        match parts.last_mut() {
-            // Without names of its own, it goes on with the table before.
-            Some(last) if names.is_none() => {
-                last.rows.end = end;
-                last.is_title &= is_title;
-                last.doubtful.extend(is_doubtful.then_some(rows[at].number));
-            }
+        let last = parts.pop();
+        let (title, table) = match last.as_ref().is_some_and(|last| last.is_title) {
+            true => (last, parts.pop()),
+            false => (None, last),
+        };
+        if names.is_some() {
             // What stood before was no table, but the title of this one.
-            Some(last) if last.is_title => {
-                *last = Part {
-                    above,
-                    ..part(names, rows_of)
-                }
-            }
-            _ => parts.push(Part {
-                is_title: is_title && names.is_none(),
+            parts.extend(table);
+            parts.push(Part {
                 above,
                 ..part(names, rows_of)
-            }),
+            });
+        } else if is_title {
+            // Whose title it is, the next one says.
+            let begin = title.map_or(at, |title| title.rows.start);
+            parts.extend(table);
+            parts.push(Part {
+                is_title,
+                ..part(None, begin..end)
+            });
+        } else {
+            // Without names of its own, it goes on with the table before.
+            let mut own = table.or(title).unwrap_or_else(|| part(None, rows_of));
+            own.rows.end = end;
+            own.is_title = false;
+            own.doubtful
+                .extend((is_doubtful && at > 0).then_some(rows[at].number));
+            parts.push(own);
         }
         at = end;
+    }
+    // One at the end is a remark on what is above.
+    if let [.., table, title] = &mut parts[..] {
+        if title.is_title {
+            table.rows.end = title.rows.end;
+            parts.pop();
+        }
     }
     parts
 }
@@ -482,6 +499,38 @@ enum Sums {
 /// The place of a row that sums up others, what it is, and whether it is right.
 type Summed = (usize, (Sums, bool));
 
+/// Some numbers of a column together.
+#[derive(Debug, Default, Clone, Copy)]
+struct Sum {
+    sum: f64,
+    count: usize,
+    least: f64,
+    most: f64,
+}
+
+impl Sum {
+    fn of(n: f64) -> Self {
+        Self {
+            sum: n,
+            count: 1,
+            least: n,
+            most: n,
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        *self = match self.count {
+            0 => other,
+            _ => Self {
+                sum: self.sum + other.sum,
+                count: self.count + other.count,
+                least: self.least.min(other.least),
+                most: self.most.max(other.most),
+            },
+        };
+    }
+}
+
 /// What the words in a row say about it.
 #[derive(Debug, Clone, Copy)]
 struct Label {
@@ -619,26 +668,29 @@ impl Table {
     /// Say which numbers a sheet has as texts, beside others that are none: a
     /// sum in the sheet itself leaves them out.
     fn note_texts(&mut self) {
-        for at in 0..self.columns.len() {
-            let numbers = (0..self.len()).filter(|row| {
-                let value = self.value(*row, at);
-                matches!(value, Value::Number(..))
-            });
-            let is_text = |row: &usize| {
-                let row = self.row(*row);
-                let is_plain = row.cells[at].parse::<f64>().is_ok();
-                exact(row, at).is_none() && (!is_plain || row.texts.contains(&(at as u32)))
-            };
-            let texts: Vec<usize> = numbers.filter(is_text).collect();
-            if !texts.is_empty() && texts.len() < self.columns[at].numbers {
-                let rows: Vec<u32> = texts.iter().map(|row| self.row(*row).number).collect();
-                let first = &self.row(texts[0]).cells[at];
+        let mut texts: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (at, values) in self.values.iter().enumerate() {
+            let row = self.row(at);
+            for (column, value) in values.iter().enumerate() {
+                let is_text = matches!(value, Value::Number(..))
+                    && exact(row, column).is_none()
+                    && (row.cells[column].parse::<f64>().is_err()
+                        || row.texts.binary_search(&(column as u32)).is_ok());
+                if is_text {
+                    texts.entry(column).or_default().push(at);
+                }
+            }
+        }
+        for (column, texts) in texts {
+            if texts.len() < self.columns[column].numbers {
+                let rows: Vec<u32> = texts.iter().map(|at| self.row(*at).number).collect();
                 let note = format!(
-                    "{}: {} counted, though text in the sheet, as {first}",
-                    self.columns[at].name,
-                    rows_named(&rows)
+                    "{}: {} counted, though text in the sheet, as {}",
+                    self.columns[column].name,
+                    rows_named(&rows),
+                    self.row(texts[0]).cells[column]
                 );
-                self.columns[at].notes.push(note);
+                self.columns[column].notes.push(note);
             }
         }
     }
@@ -687,9 +739,13 @@ impl Table {
         let mut places = 0..self.values.len();
         self.values.retain(|_| places.next().is_some_and(kept));
         // Some units can have been those of totals only.
-        for (at, column) in self.columns.iter_mut().enumerate() {
-            let own = self.values.iter_mut().filter_map(|row| row.get_mut(at));
-            column.settle_units(own);
+        let columns = self.columns.iter_mut();
+        let mut units: Vec<_> = columns.map(Column::without_units).collect();
+        for row in &mut self.values {
+            let columns = self.columns.iter_mut().zip(&mut units);
+            for (value, (column, (units, places))) in row.iter_mut().zip(columns) {
+                column.settle_unit(value, units, places);
+            }
         }
     }
 
@@ -803,11 +859,8 @@ impl Table {
         labels: &[Option<Label>],
         known: &HashMap<usize, (Sums, bool)>,
     ) -> (Vec<Summed>, Vec<(usize, Label)>) {
-        type Of = HashMap<usize, (f64, usize)>;
-        let add = |sums: &mut Of, i: usize, (own, count): (f64, usize)| {
-            let sum = sums.entry(i).or_default();
-            *sum = (sum.0 + own, sum.1 + count);
-        };
+        type Of = HashMap<usize, Sum>;
+        let add = |sums: &mut Of, i: usize, own: Sum| sums.entry(i).or_default().add(own);
         let mut found = Vec::new();
         let mut open = Vec::new();
         // The sum and the count of each column, from one total to the next.
@@ -875,10 +928,10 @@ impl Table {
             }
             for (i, own, _) in numbers {
                 if let Some((_, part)) = parts.last_mut() {
-                    add(part, i, (own, 1));
+                    add(part, i, Sum::of(own));
                 }
                 if has_averages {
-                    add(&mut last.1, i, (own, 1));
+                    add(&mut last.1, i, Sum::of(own));
                 }
             }
             if is_average {
@@ -898,11 +951,10 @@ impl Table {
     /// those that are known already.
     fn totals_above(&self, open: &[(usize, Label)], found: &[Summed]) -> Vec<(usize, Sums)> {
         let sums_of = |rows: Range<usize>, out: &HashSet<usize>| {
-            let mut sums: HashMap<usize, (f64, usize)> = HashMap::new();
+            let mut sums: HashMap<usize, Sum> = HashMap::new();
             for at in rows.filter(|at| !out.contains(at)) {
                 for (i, n, _) in self.numbers(at) {
-                    let sum = sums.entry(i).or_default();
-                    *sum = (sum.0 + n, sum.1 + 1);
+                    sums.entry(i).or_default().add(Sum::of(n));
                 }
             }
             sums
@@ -966,12 +1018,7 @@ impl Table {
 
     /// Whether the numbers of the row at `at` are what others come to, whose
     /// sum and count `sums` has for each column.
-    fn comes_to(
-        &self,
-        at: usize,
-        label: Option<Label>,
-        sums: impl Fn(usize) -> (f64, usize),
-    ) -> bool {
+    fn comes_to(&self, at: usize, label: Option<Label>, sums: impl Fn(usize) -> Sum) -> bool {
         let (what, least) = label.map_or((Sums::Total, 2), |label| (label.sums, label.least));
         let numbers = self.numbers(at);
         // Beside amounts, shares needn't add up: `growth` doesn't.
@@ -981,7 +1028,8 @@ impl Table {
             .iter()
             .filter(|(.., is_share)| !(*is_share && has_amounts))
         {
-            let (sum, count) = sums(*i);
+            let of = sums(*i);
+            let (sum, count) = (of.sum, of.count);
             let n = match what {
                 Sums::Total => sum,
                 Sums::Average => sum / count.max(1) as f64,
@@ -994,15 +1042,21 @@ impl Table {
             });
             let near_all = own.abs() * 1e-9;
             let near = near.max(near_all);
-            // Many a whole number is about the average.
+            // Many a whole number is about the average, and `2025` is that of
+            // a column with nothing else.
             let is_about = what == Sums::Average && rounded.is_none();
+            let is_same = what == Sums::Average && count > 1 && of.least == of.most;
             // `3` after 1 and 2 can be the number of the row.
             let count_of_all = count as f64;
             let is_running =
                 *own == count_of_all + 1.0 && sum == count_of_all * (count_of_all + 1.0) / 2.0;
             if count < least || (n - own).abs() > near {
                 wrong += 1;
-            } else if *own == 0.0 || is_running || (is_about && (n - own).abs() > near_all) {
+            } else if *own == 0.0
+                || is_running
+                || is_same
+                || (is_about && (n - own).abs() > near_all)
+            {
                 weak += 1;
             } else {
                 right += 1;
@@ -1295,7 +1349,7 @@ impl Column {
                 if let Value::Number(_, unit) = value {
                     let own = self.units[*unit].clone();
                     if self.scales.contains(&own) && exact(row, at).is_some() {
-                        *unit = self.unit(&without_scale(&own), &mut units);
+                        *unit = self.unit(&without_scale(&own, false), &mut units);
                     }
                 }
             }
@@ -1332,7 +1386,10 @@ impl Column {
             let only = used.iter().next().filter(|_| used.len() == 1);
             self.units[open] = only.map_or_else(String::new, |only| self.units[*only].clone());
         }
-        self.settle_units(values.iter_mut());
+        let (units, mut places) = self.without_units();
+        for value in &mut values {
+            self.settle_unit(value, &units, &mut places);
+        }
         let open = cells.iter().zip(&values);
         let open = open.filter(|((row, cell), _)| !is_exact(row, at, cell));
         for ((_, cell), value) in open {
@@ -1428,17 +1485,23 @@ impl Column {
         }
     }
 
-    /// Count its numbers, and keep the units that `values` have, which are all
-    /// of it.
-    fn settle_units<'v>(&mut self, values: impl Iterator<Item = &'v mut Value>) {
-        let units = std::mem::take(&mut self.units);
-        let mut places = HashMap::new();
+    /// Take its units away, to add those again that its values have.
+    fn without_units(&mut self) -> (Vec<String>, HashMap<String, usize>) {
         self.numbers = 0;
-        for value in values {
-            if let Value::Number(_, unit) = value {
-                self.numbers += 1;
-                *unit = self.unit(&units[*unit], &mut places);
-            }
+        (std::mem::take(&mut self.units), HashMap::new())
+    }
+
+    /// Count `value` if it is a number, and add its unit again. `units` are
+    /// those from before, `places` those from now on.
+    fn settle_unit(
+        &mut self,
+        value: &mut Value,
+        units: &[String],
+        places: &mut HashMap<String, usize>,
+    ) {
+        if let Value::Number(_, unit) = value {
+            self.numbers += 1;
+            *unit = self.unit(&units[*unit], places);
         }
     }
 
@@ -1474,6 +1537,9 @@ impl OfSheet {
         let Some((own, _)) = shown(cell, n) else {
             // `$1.5M`, and `-` for nothing.
             let sign = money_in(cell);
+            if let (None, Some(share)) = (&sign, share_in(cell, n)) {
+                return of(share, "%");
+            }
             let is_open = n == 0.0 && sign.is_none();
             return of(
                 n,
@@ -1496,10 +1562,13 @@ impl OfSheet {
         if is_near(own.value, n) && !matches!(&own.unit[..], "k" | "K") {
             return of(n, &own.unit);
         }
+        let text = plain(cell);
+        let is_in_front = text[..number_in(&text)].contains(&own.unit);
+        let unit = without_scale(&own.unit, is_in_front);
         Self {
             value: n,
-            unit: without_scale(&own.unit),
-            scale: Some(own.unit),
+            scale: (unit != own.unit).then_some(own.unit),
+            unit,
         }
     }
 }
@@ -1507,25 +1576,61 @@ impl OfSheet {
 /// The sign or code of money in `cell`, as `R$` in `R$ 1.5M`.
 fn money_in(cell: &str) -> Option<String> {
     let cell = plain(cell);
+    let (before, after) = cell.split_at(number_in(&cell));
     let is_between = |c: char| c.is_ascii_digit() || c.is_whitespace() || "()+-,".contains(c);
-    let words = cell
-        .split(is_between)
-        .map(|word| word.trim_start_matches('.'));
-    let mut signs = words.map(without_scale).filter(|word| is_money(word));
-    signs.next()
+    let sides = [(before, true), (after, false)].into_iter();
+    let mut words = sides.flat_map(|(side, is_in_front)| {
+        let words = side.split(is_between);
+        words.map(move |word| without_scale(word.trim_start_matches('.'), is_in_front))
+    });
+    words.find(|word| is_money(word))
+}
+
+/// Where the number of `cell` begins, or the `-` for one.
+fn number_in(cell: &str) -> usize {
+    let first = cell.find(|c: char| c.is_ascii_digit());
+    first.or_else(|| cell.rfind('-')).unwrap_or(0)
+}
+
+/// The share that `cell` shows for `n` beside other signs, as in `▼ 5.0% YoY`.
+fn share_in(cell: &str, n: f64) -> Option<f64> {
+    let cell = plain(cell);
+    let end = cell.find('%')?;
+    let is_part = |c: char| c.is_ascii_digit() || " .,'".contains(c);
+    let begin = cell[..end].trim_end_matches(is_part).len();
+    let cell = cell[begin..=end].trim();
+    // Without a number in it, reading it would come back to here.
+    shown(cell, n)?;
+    let own = OfSheet::read(cell, n.abs()).value;
+    let (shown, _) = shown(cell, own)?;
+    is_rounded(cell, shown.value, own).then_some(own.copysign(n))
 }
 
 /// `unit` without the letters for thousands and more, as `€` for `M€` and `EUR`
 /// for `TEUR`. Nothing is left of a unit that isn't money.
-fn without_scale(unit: &str) -> String {
+fn without_scale(unit: &str, is_in_front: bool) -> String {
     let unit = unit.trim();
-    let parts = SCALES.iter().flat_map(|scale| {
-        let ends = [unit.strip_prefix(scale), unit.strip_suffix(scale)];
-        ends.into_iter().flatten().map(str::trim)
+    // `RMB` has no billions in it.
+    if is_money(unit) && unit.chars().all(char::is_alphabetic) {
+        return unit.to_owned();
+    }
+    let behind = SCALES.iter().filter_map(|scale| unit.strip_suffix(scale));
+    let before = SCALES.iter().filter_map(|scale| {
+        let own = unit.strip_prefix(scale)?;
+        // `B$ 5` is money of Brunei, and `5 B$` can be billions. `MX$` is
+        // no `X$` in millions.
+        let is_land = is_in_front && matches!(*scale, "B" | "G" | "T");
+        let dollars = own.split_once('$');
+        let is_own = dollars.is_none_or(|(land, _)| !is_land && DOLLARS.contains(&land.trim()));
+        is_own.then_some(own)
     });
-    let own = parts.chain([unit]).find(|part| is_money(part));
+    let parts = behind.chain(before).map(str::trim).chain([unit]);
+    let own = parts.into_iter().find(|part| is_money(part));
     own.unwrap_or_default().to_owned()
 }
+
+/// What stands before `$` where that has letters for thousands before it.
+const DOLLARS: &[&str] = &["", "US", "R", "A", "C", "S", "AU", "CA", "HK", "NT", "NZ"];
 
 /// Letters for thousands, millions and more.
 const SCALES: &[&str] = &[
@@ -1640,6 +1745,15 @@ mod tests {
             // The sign is only text there.
             ("12.5%", 12.5, 12.5, "%"),
             ("12.5% YoY", 0.125, 12.5, "%"),
+            // With other signs around it, which can say that it is less.
+            ("▲ 12.5%", 0.125, 12.5, "%"),
+            ("▼ 5.0%", -0.05, -5.0, "%"),
+            ("▼ -5.0% (YoY)", -0.05, -5.0, "%"),
+            ("▲ 12.5%", 12.5, 12.5, "%"),
+            ("5 (12.5%)", 5.0, 5.0, ""),
+            ("▲ %", 0.5, 0.5, ""),
+            ("1.2.3 4.5.6%", 0.5, 0.5, ""),
+            ("$5 (12.5%)", 5.0, 5.0, "$"),
             ("8:30", 8.5 / 24.0, 8.5, TIME),
             ("5 kg", 5.0, 5.0, "kg"),
             ("€ 20.83", 20.8333, 20.8333, "€"),
@@ -1650,6 +1764,20 @@ mod tests {
             ("R$ 1.5M", 1.5e6, 1.5e6, "R$"),
             ("1.5 M€", 1.5e6, 1.5e6, "€"),
             ("12 TEUR", 12_345.0, 12_345.0, "EUR"),
+            ("T€ 12", 12_345.0, 12_345.0, "€"),
+            ("k$ 12", 12_345.0, 12_345.0, "$"),
+            ("US$M 1.5", 1.5e6, 1.5e6, "US$"),
+            ("1.5 MUS$", 1.5e6, 1.5e6, "US$"),
+            // Letters of a country, and not for billions.
+            ("B$ 1.5M", 1.5e6, 1.5e6, "B$"),
+            ("B$ 1.5", 1.5e6, 1.5e6, "B$"),
+            ("1.5 B$", 1.5e9, 1.5e9, "$"),
+            ("MX$ 1.5M", 1.5e6, 1.5e6, "MX$"),
+            ("1.5 MX$", 1.5e6, 1.5e6, "MX$"),
+            ("TW$ 1,200.00", 1200.0, 1200.0, "TW$"),
+            ("RMB 1.5", 1.5e6, 1.5e6, "RMB"),
+            ("MX$ -", 0.0, 0.0, "MX$"),
+            ("- M€", 0.0, 0.0, "€"),
             ("R$ -", 0.0, 0.0, "R$"),
             ("-", 0.0, 0.0, OF_OTHERS),
             ("1.2E+03", 1234.0, 1234.0, ""),

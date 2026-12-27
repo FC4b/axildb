@@ -327,6 +327,20 @@ fn an_empty_row_can_be_anywhere() {
             "Boats of 2025\nSource: harbour\n\nCity,Units\nKiel,3\nLund,4\n",
             json!([[2, 7]]),
         ),
+        // The second one has a line above it that belongs to it.
+        (
+            "rates.csv",
+            "Rate:,1.15\n\nCity,Units\nKiel,3\nLund,4\n\nRate:,1.25\n\n\
+             City,Units\nNice,5\nBari,6\n",
+            json!([[4, 18]]),
+        ),
+        // And here a title.
+        (
+            "named.csv",
+            "North\n\nCity,Units\nKiel,3\nLund,4\n\nSouth\n\n\
+             City,Units\nNice,5\nBari,6\n",
+            json!([[4, 18]]),
+        ),
         // `2000` is no name, though it could be a year.
         (
             "groups.csv",
@@ -362,6 +376,22 @@ fn one_wide_row_costs_no_more_than_it_has() {
     let begun = std::time::Instant::now();
     let found = run(&[wide], "sum=Units");
     assert_eq!(values(&found), json!([[200_000, 1_400_000]]));
+    assert!(begun.elapsed().as_secs() < 60, "{:?}", begun.elapsed());
+
+    // Nor do many wide ones, with a total to leave out.
+    let names: Vec<String> = (0..2_000).map(|at| format!("N{at}")).collect();
+    let mut rows = names.join(",");
+    let one = |at: usize, n: usize| format!("\n{}{n}{}", ",".repeat(at), ",".repeat(1_999 - at));
+    for at in 0..4_000 {
+        rows += &one(at % 1_999 + 1, 1);
+    }
+    let units = (1..2_000)
+        .map(|at| 2 + usize::from(at < 3))
+        .map(|n| n.to_string());
+    rows += &format!("\nTotal,{}\n", units.collect::<Vec<_>>().join(","));
+    let begun = std::time::Instant::now();
+    let found = run(&[files.write("many.csv", &rows)], "sum=N1");
+    assert_eq!(found.results[0].sum["N1"], json!(3), "{:?}", found.notes);
     assert!(begun.elapsed().as_secs() < 60, "{:?}", begun.elapsed());
 }
 
@@ -739,6 +769,20 @@ fn totals_are_not_counted_twice() {
     ] {
         let found = run(&[files.write("marks.csv", marks)], "sum=Score");
         assert_eq!(values(&found), right, "{marks}: {found:?}");
+    }
+    // A column with the same everywhere tells nothing about an average.
+    for (table, right) in [
+        (
+            "Sector,Year,Sales\nRetail,2025,500\nHealth,2025,100\nMedia,2025,70\n",
+            json!([[3, 670]]),
+        ),
+        (
+            "Year,Sector,Sales\n2025,Retail,500\n2025,Health,100\n2025,Average,300\n",
+            json!([[2, 600]]),
+        ),
+    ] {
+        let found = run(&[files.write("same.csv", table)], "sum=Sales");
+        assert_eq!(values(&found), right, "{table}: {found:?}");
     }
     // The price beside a total can be an average.
     let prices = "City,Units,Price\nKiel,10,2\nLund,20,4\nTotal,30,3\nNice,5,1\n";
