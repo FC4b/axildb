@@ -4,7 +4,7 @@
 //! `Index`, `Document`, `Occurrence`, `SymbolInformation`, `Relationship`.
 //! Full spec: <https://github.com/sourcegraph/scip/blob/main/scip.proto>.
 //!
-//! We deliberately avoid `prost-build` + a build script so the crate stays
+//! We deliberately avoid `prost-build` + a build script so the build stays
 //! a pure-Rust library with no protoc/proto-file build-time dependency.
 
 use prost::Message;

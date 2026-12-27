@@ -34,7 +34,7 @@ pub use compiler::{execute, CompileError, QueryResult};
 pub use parser::{parse, ParseError};
 
 /// Parse and execute an AxilQL query in one call.
-pub fn run(db: &axil_core::Axil, input: &str) -> Result<QueryResult, QueryError> {
+pub fn run(db: &crate::Axil, input: &str) -> Result<QueryResult, QueryError> {
     let ast = parse(input)?;
     let result = execute(db, &ast)?;
     Ok(result)
@@ -70,7 +70,7 @@ impl From<CompileError> for QueryError {
     }
 }
 
-/// Tier-3 [`Adapter`](axil_core::Adapter) for the AxilQL query language.
+/// Tier-3 [`Adapter`](crate::Adapter) for the AxilQL query language.
 ///
 /// AxilQL *is* a protocol surface — it translates a query string into
 /// `Axil::query()` calls — so it slots into Axil's stable Adapter contract: the
@@ -78,7 +78,7 @@ impl From<CompileError> for QueryError {
 /// and writes the result as JSON to stdout. Use [`QlAdapter::execute`] for the
 /// programmatic path that returns the structured result instead of printing it.
 pub struct QlAdapter {
-    db: Option<std::sync::Arc<axil_core::Axil>>,
+    db: Option<std::sync::Arc<crate::Axil>>,
     query: String,
 }
 
@@ -93,33 +93,33 @@ impl QlAdapter {
 
     /// Execute the query against the bound database and return the structured
     /// result. Errors if the adapter was never bound or the query fails.
-    pub fn execute(&self) -> axil_core::Result<QueryResult> {
+    pub fn execute(&self) -> crate::Result<QueryResult> {
         let db = self
             .db
             .as_ref()
-            .ok_or_else(|| axil_core::AxilError::plugin("AxilQL adapter used before bind()"))?;
-        run(db, &self.query).map_err(|e| axil_core::AxilError::InvalidQuery(e.to_string()))
+            .ok_or_else(|| crate::AxilError::plugin("AxilQL adapter used before bind()"))?;
+        run(db, &self.query).map_err(|e| crate::AxilError::InvalidQuery(e.to_string()))
     }
 }
 
-impl axil_core::Adapter for QlAdapter {
+impl crate::Adapter for QlAdapter {
     fn id(&self) -> &str {
         "axilql"
     }
 
-    fn protocol(&self) -> axil_core::Protocol {
-        axil_core::Protocol::QueryLang
+    fn protocol(&self) -> crate::Protocol {
+        crate::Protocol::QueryLang
     }
 
-    fn bind(&mut self, db: std::sync::Arc<axil_core::Axil>) -> axil_core::Result<()> {
+    fn bind(&mut self, db: std::sync::Arc<crate::Axil>) -> crate::Result<()> {
         self.db = Some(db);
         Ok(())
     }
 
-    fn run(self) -> axil_core::Result<()> {
+    fn run(self) -> crate::Result<()> {
         let result = self.execute()?;
         let json = serde_json::to_string(&result)
-            .map_err(|e| axil_core::AxilError::plugin(format!("result serialization: {e}")))?;
+            .map_err(|e| crate::AxilError::plugin(format!("result serialization: {e}")))?;
         println!("{json}");
         Ok(())
     }
@@ -316,13 +316,13 @@ mod tests {
 #[cfg(test)]
 mod adapter_tests {
     use super::*;
-    use axil_core::Adapter;
+    use crate::Adapter;
     use std::sync::Arc;
 
-    fn db() -> (Arc<axil_core::Axil>, tempfile::TempDir) {
+    fn db() -> (Arc<crate::Axil>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(
-            axil_core::Axil::open(dir.path().join("q.axil"))
+            crate::Axil::open(dir.path().join("q.axil"))
                 .build()
                 .unwrap(),
         );
@@ -333,7 +333,7 @@ mod adapter_tests {
     fn ql_adapter_identity() {
         let a = QlAdapter::new("COUNT FROM sessions");
         assert_eq!(a.id(), "axilql");
-        assert_eq!(a.protocol(), axil_core::Protocol::QueryLang);
+        assert_eq!(a.protocol(), crate::Protocol::QueryLang);
     }
 
     #[test]

@@ -9,10 +9,12 @@
 //! - Superseded facts in the memory extension's `_`-prefixed tables survive
 //!   compaction, so `history()` still returns every version.
 
-use axil_core::config::{CompactMode, LifecycleConfig, TableLifecycle};
-use axil_core::consolidation::ConflictResult;
-use axil_core::{remember, Axil, HealingConfig, MemorySource, Observation, PipelineAction};
-use axil_memory::AgentMemory;
+#![cfg(all(feature = "memory", feature = "vector"))]
+
+use axildb::config::{CompactMode, LifecycleConfig, TableLifecycle};
+use axildb::consolidation::ConflictResult;
+use axildb::{remember, Axil, HealingConfig, MemorySource, Observation, PipelineAction};
+use axildb::memory::AgentMemory;
 use serde_json::json;
 
 /// Deterministic mock embedder: texts that mention the same subset of `auth`
@@ -21,8 +23,8 @@ use serde_json::json;
 /// order two candidates by similarity.
 struct FeatureEmbedder;
 
-impl axil_core::TextEmbedder for FeatureEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+impl axildb::TextEmbedder for FeatureEmbedder {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let t = text.to_lowercase();
         Ok(vec![
             if t.contains("auth") { 1.0 } else { 0.0 },
@@ -40,7 +42,7 @@ fn open_with(
     threshold: Option<f32>,
 ) -> Axil {
     let path = dir.path().join("test.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 5).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 5).unwrap();
     let mut builder = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(FeatureEmbedder));
@@ -60,8 +62,8 @@ fn open(dir: &tempfile::TempDir, lifecycle: Option<LifecycleConfig>) -> Axil {
     open_with(dir, lifecycle, Some(1.5))
 }
 
-fn superseded(db: &Axil, id: &axil_core::RecordId) -> bool {
-    axil_core::is_superseded_record(&db.get(id).unwrap().unwrap())
+fn superseded(db: &Axil, id: &axildb::RecordId) -> bool {
+    axildb::is_superseded_record(&db.get(id).unwrap().unwrap())
 }
 
 fn only_supersede_off(table: &str) -> LifecycleConfig {

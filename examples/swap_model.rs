@@ -13,7 +13,7 @@
 //!    record is gone is dropped, as `axil heal --reindex` drops it.
 //! 2. Each owner is embedded into `--to` with `--model`: a memory record's
 //!    `searchable_text`, which insert embeds, or for an internal row the
-//!    field its writer embeds (the reconciled `EMBEDDED_TABLES` in axil-core).
+//!    field its writer embeds (the reconciled `EMBEDDED_TABLES` in the core).
 //!
 //! `--to` must be a copy of the same database without its `.vec` file. Put an
 //! `axil.toml` naming the model beside it, so `axil` embeds queries with the
@@ -22,7 +22,7 @@
 //! table, in the report's `same_model_check`.
 //!
 //! ```text
-//! cargo run --release -p axil-vector --features embed --example swap_model -- \
+//! cargo run --release --features embed --example swap_model -- \
 //!     --from <snapshot copy>/memory.axil --to <bare copy>/memory.axil \
 //!     --model granite-small [--from-model bge-small]
 //! ```
@@ -33,13 +33,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use axil_core::{util, Axil, Record, RecordId};
-use axil_vector::models::EmbeddingModel;
-use axil_vector::AxilBuilderVectorExt;
+use axildb::{util, Axil, Record, RecordId};
+use axildb::vector::models::EmbeddingModel;
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 
 /// The text each internal table's writer embeds; mirrors the reconciled
-/// entries of `EMBEDDED_TABLES` in axil-core's `db.rs`.
+/// entries of `EMBEDDED_TABLES` in the core's `db.rs`.
 const INTERNAL_FIELDS: &[(&str, &str)] = &[
     ("_idx_code_proxies", "proxy_text"),
     ("_idx_files", "summary"),
@@ -122,7 +122,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 fn main() {
     let args = parse_args();
     assert!(
-        !axil_vector::vector_db_path(&args.to).exists(),
+        !axildb::vector::vector_db_path(&args.to).exists(),
         "{} already has a vector store; --to must be a copy without one",
         args.to.display()
     );
@@ -223,7 +223,7 @@ fn main() {
 
     let rebuilt = target.vector_count().unwrap_or(0);
     drop(target);
-    let vec_bytes = std::fs::metadata(axil_vector::vector_db_path(&args.to))
+    let vec_bytes = std::fs::metadata(axildb::vector::vector_db_path(&args.to))
         .map(|m| m.len())
         .unwrap_or(0);
 

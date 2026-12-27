@@ -4,12 +4,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::code_symbols::{defined_in, DefinedIn};
-use axil_core::Axil;
+use crate::code_symbols::{defined_in, DefinedIn};
+use crate::Axil;
 
-use crate::indexer::{TABLE_DEPS, TABLE_FILES, TABLE_MODULES, TABLE_PROJECT, TABLE_SYMBOLS};
-use crate::proxy::{TABLE_CODE_PROXIES, TABLE_CODE_REFS_INDEX};
-use crate::token;
+use crate::indexer::indexer::{TABLE_DEPS, TABLE_FILES, TABLE_MODULES, TABLE_PROJECT, TABLE_SYMBOLS};
+use crate::indexer::proxy::{TABLE_CODE_PROXIES, TABLE_CODE_REFS_INDEX};
+use crate::indexer::token;
 
 /// Context depth level — controls how much detail is returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +72,7 @@ pub fn adaptive_context_budget(proxy_count: usize) -> usize {
 /// this when the caller omits an explicit budget, so the "proxy count is the
 /// auto-size signal" decision lives in one place.
 pub fn auto_context_budget(db: &Axil) -> usize {
-    adaptive_context_budget(db.count(crate::TABLE_CODE_PROXIES).unwrap_or(0))
+    adaptive_context_budget(db.count(crate::indexer::TABLE_CODE_PROXIES).unwrap_or(0))
 }
 
 /// Options for the `context` command.
@@ -91,7 +91,7 @@ pub struct ContextOptions {
     /// Project root for freshness checking. If set, includes freshness in output.
     pub project_root: Option<std::path::PathBuf>,
     /// Index config for freshness checking.
-    pub index_config: Option<axil_core::IndexConfig>,
+    pub index_config: Option<crate::IndexConfig>,
 }
 
 impl Default for ContextOptions {
@@ -154,7 +154,7 @@ pub fn recall_with_related(
     query: &str,
     top_k: usize,
     related_limit: usize,
-) -> axil_core::Result<RecallWithRelated> {
+) -> crate::Result<RecallWithRelated> {
     let primary = recall(db, query, top_k)?;
     let proxy_hits: Vec<RecallResult> = primary
         .iter()
@@ -217,7 +217,7 @@ pub fn graph_neighbors_for_proxies(
     db: &Axil,
     direct: &[RecallResult],
     limit: usize,
-) -> axil_core::Result<Vec<RecallResult>> {
+) -> crate::Result<Vec<RecallResult>> {
     if direct.is_empty() || limit == 0 || !db.has_graph_index() {
         return Ok(Vec::new());
     }
@@ -226,14 +226,14 @@ pub fn graph_neighbors_for_proxies(
     // when no SCIP data is present they stay empty and the SCIP-bridge
     // pass below becomes a no-op while the proxy-edge pass still runs.
     let entities = db.list("_entities").unwrap_or_default();
-    let mut canonical_to_entity: std::collections::HashMap<String, axil_core::RecordId> =
+    let mut canonical_to_entity: std::collections::HashMap<String, crate::RecordId> =
         std::collections::HashMap::new();
     for e in &entities {
         if let Some(cid) = e.data.get("canonical_id").and_then(|v| v.as_str()) {
             canonical_to_entity.insert(cid.to_string(), e.id.clone());
         }
     }
-    let mut canonical_to_proxy: std::collections::HashMap<String, axil_core::Record> =
+    let mut canonical_to_proxy: std::collections::HashMap<String, crate::Record> =
         std::collections::HashMap::new();
     for r in db.list(TABLE_CODE_PROXIES).unwrap_or_default() {
         if let Some(cid) = r.data.get("canonical_id").and_then(|v| v.as_str()) {
@@ -264,7 +264,7 @@ pub fn graph_neighbors_for_proxies(
             if let Some(entity_id) = entity_id {
                 for edge_kind in &entity_edge_kinds {
                     let edges =
-                        match db.edges(&entity_id, Some(edge_kind), axil_core::Direction::Out) {
+                        match db.edges(&entity_id, Some(edge_kind), crate::Direction::Out) {
                             Ok(e) => e,
                             Err(_) => continue,
                         };
@@ -305,18 +305,18 @@ pub fn graph_neighbors_for_proxies(
         }
 
         // ── 2. Proxy-to-proxy edges (same_file / tests) ─────────────
-        let proxy_id = match axil_core::RecordId::from_string(&hit.id) {
+        let proxy_id = match crate::RecordId::from_string(&hit.id) {
             Ok(rid) => rid,
             Err(_) => continue,
         };
         for edge_kind in &proxy_edge_kinds {
-            for direction in [axil_core::Direction::Out, axil_core::Direction::In] {
+            for direction in [crate::Direction::Out, crate::Direction::In] {
                 let edges = match db.edges(&proxy_id, Some(edge_kind), direction) {
                     Ok(e) => e,
                     Err(_) => continue,
                 };
                 for edge in edges {
-                    let target_id = if direction == axil_core::Direction::Out {
+                    let target_id = if direction == crate::Direction::Out {
                         edge.to
                     } else {
                         edge.from
@@ -363,14 +363,14 @@ pub fn related_memories_for_proxies(
     db: &Axil,
     proxy_results: &[RecallResult],
     limit: usize,
-) -> axil_core::Result<Vec<RecallResult>> {
+) -> crate::Result<Vec<RecallResult>> {
     if proxy_results.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let mut wanted_keys: std::collections::HashSet<String> =
         std::collections::HashSet::with_capacity(proxy_results.len() * 4);
     for p in proxy_results {
-        for key in axil_core::code_refs::proxy_match_keys(
+        for key in crate::code_refs::proxy_match_keys(
             p.proxy_id.as_deref(),
             p.canonical_id.as_deref(),
             p.path.as_deref(),
@@ -405,7 +405,7 @@ pub fn related_memories_for_proxies(
         if !seen_ids.insert(rid_str.clone()) {
             continue;
         }
-        let parsed = match axil_core::RecordId::from_string(&rid_str) {
+        let parsed = match crate::RecordId::from_string(&rid_str) {
             Ok(p) => p,
             Err(_) => continue,
         };
@@ -443,7 +443,7 @@ pub fn related_memories_for_proxies(
 fn record_to_pointer_hit(
     id: String,
     src_table: String,
-    record: &axil_core::Record,
+    record: &crate::Record,
 ) -> RecallResult {
     let summary = record
         .data
@@ -472,7 +472,7 @@ fn related_memories_fallback_scan(
     db: &Axil,
     proxy_results: &[RecallResult],
     limit: usize,
-) -> axil_core::Result<Vec<RecallResult>> {
+) -> crate::Result<Vec<RecallResult>> {
     let mut proxy_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut canonical_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut path_symbol: std::collections::HashSet<(String, String)> =
@@ -575,7 +575,7 @@ fn related_memories_fallback_scan(
 /// match on `path`/`symbol`/`breadcrumb` still surfaces. Exact
 /// path/symbol/breadcrumb matches get a deterministic boost via
 /// `boost_proxy_path_match`.
-pub fn recall(db: &Axil, query: &str, top_k: usize) -> axil_core::Result<Vec<RecallResult>> {
+pub fn recall(db: &Axil, query: &str, top_k: usize) -> crate::Result<Vec<RecallResult>> {
     let mut fused: std::collections::HashMap<String, RecallResult> =
         std::collections::HashMap::new();
     let k_rrf = 60.0; // standard reciprocal-rank-fusion constant
@@ -941,7 +941,7 @@ fn is_index_table(source: &str) -> bool {
 
 /// Convert a single (Record, score) into a `RecallResult`. Returns `None`
 /// when the record is not from an index table we know about.
-fn record_to_recall_result(record: &axil_core::Record, score: f32) -> Option<RecallResult> {
+fn record_to_recall_result(record: &crate::Record, score: f32) -> Option<RecallResult> {
     let id = record.id.to_string();
     let tokens = record
         .data
@@ -1144,7 +1144,7 @@ fn record_to_recall_result(record: &axil_core::Record, score: f32) -> Option<Rec
 /// Legacy helper kept so older code paths can still convert vector/FTS
 /// result batches to recall results in one shot.
 #[allow(dead_code)]
-fn records_to_recall_results(records: &[(axil_core::Record, f32)]) -> Vec<RecallResult> {
+fn records_to_recall_results(records: &[(crate::Record, f32)]) -> Vec<RecallResult> {
     records
         .iter()
         .filter_map(|(r, s)| record_to_recall_result(r, *s))
@@ -1152,13 +1152,13 @@ fn records_to_recall_results(records: &[(axil_core::Record, f32)]) -> Vec<Recall
 }
 
 /// Fallback: search by text matching across all index tables.
-fn recall_text_match(db: &Axil, query: &str, top_k: usize) -> axil_core::Result<Vec<RecallResult>> {
+fn recall_text_match(db: &Axil, query: &str, top_k: usize) -> crate::Result<Vec<RecallResult>> {
     let query_lower = query.to_lowercase();
     let query_terms: Vec<&str> = query_lower.split_whitespace().collect();
 
     let mut results = Vec::new();
 
-    let scan = |table: &str, results: &mut Vec<RecallResult>| -> axil_core::Result<()> {
+    let scan = |table: &str, results: &mut Vec<RecallResult>| -> crate::Result<()> {
         for record in &db.list(table)? {
             let score = score_record(&record.data, &query_terms);
             if score > 0.0 {
@@ -1191,7 +1191,7 @@ fn recall_text_match(db: &Axil, query: &str, top_k: usize) -> axil_core::Result<
 ///
 /// Returns the project overview plus top-ranked module summaries,
 /// respecting the token limit.
-pub fn context(db: &Axil, opts: &ContextOptions) -> axil_core::Result<Value> {
+pub fn context(db: &Axil, opts: &ContextOptions) -> crate::Result<Value> {
     // If --task is provided, delegate to task-focused context.
     if let Some(ref task) = opts.task {
         return task_context(db, task, opts);
@@ -1220,7 +1220,7 @@ pub fn context(db: &Axil, opts: &ContextOptions) -> axil_core::Result<Value> {
     let mut module_summaries: Vec<Value> = Vec::new();
     let module_start = tokens_used;
 
-    let mut sorted_modules: Vec<&axil_core::Record> = modules.iter().collect();
+    let mut sorted_modules: Vec<&crate::Record> = modules.iter().collect();
     if !opts.focus.is_empty() {
         sorted_modules.sort_by(|a, b| {
             let a_focused = opts.focus.iter().any(|f| {
@@ -1285,7 +1285,7 @@ pub fn context(db: &Axil, opts: &ContextOptions) -> axil_core::Result<Value> {
         let files = db.list(TABLE_FILES)?;
 
         if opts.diff {
-            let mut file_entries: Vec<(&axil_core::Record, &str)> = files
+            let mut file_entries: Vec<(&crate::Record, &str)> = files
                 .iter()
                 .filter_map(|r| {
                     let modified = r.data.get("last_modified").and_then(|v| v.as_str())?;
@@ -1369,15 +1369,15 @@ pub fn context(db: &Axil, opts: &ContextOptions) -> axil_core::Result<Value> {
 
     // Include freshness if project root is provided
     if let (Some(root), Some(config)) = (&opts.project_root, &opts.index_config) {
-        let report = crate::freshness::check_freshness(db, root, config);
-        result["freshness"] = crate::freshness::freshness_to_json(&report);
+        let report = crate::indexer::freshness::check_freshness(db, root, config);
+        result["freshness"] = crate::indexer::freshness::freshness_to_json(&report);
     }
 
     Ok(result)
 }
 
 /// Task-focused context: combines vector + rules + recent changes for a specific task.
-fn task_context(db: &Axil, task: &str, opts: &ContextOptions) -> axil_core::Result<Value> {
+fn task_context(db: &Axil, task: &str, opts: &ContextOptions) -> crate::Result<Value> {
     let max = opts.max_tokens;
     let mut tokens_used = 0usize;
     let mut sources: serde_json::Map<String, Value> = serde_json::Map::new();
@@ -1463,9 +1463,9 @@ fn task_context(db: &Axil, task: &str, opts: &ContextOptions) -> axil_core::Resu
     }
 
     // 1. Relevant modules via keyword matching (reuse prefetch's helper).
-    let keywords = crate::prefetch::extract_keywords(task);
+    let keywords = crate::indexer::prefetch::extract_keywords(task);
     let (module_section, module_tokens) =
-        crate::prefetch::build_module_context(db, &keywords, budget_per_section)?;
+        crate::indexer::prefetch::build_module_context(db, &keywords, budget_per_section)?;
     let module_entries = module_section.data;
     tokens_used += module_tokens;
     sources.insert(
@@ -1500,7 +1500,7 @@ fn task_context(db: &Axil, task: &str, opts: &ContextOptions) -> axil_core::Resu
     // 3. Active rules
     let mut rules: Vec<Value> = Vec::new();
     let section_start = tokens_used;
-    let rule_records = db.list(crate::rules::TABLE_RULES).unwrap_or_default();
+    let rule_records = db.list(crate::indexer::rules::TABLE_RULES).unwrap_or_default();
     for record in &rule_records {
         let t = token::estimate_json_tokens(&record.data);
         if tokens_used + t > section_start + budget_per_section {
@@ -1634,15 +1634,15 @@ pub fn render_context_compact(value: &Value) -> String {
 pub fn stats(
     db: &Axil,
     project_root: Option<&std::path::Path>,
-    config: Option<&axil_core::IndexConfig>,
-) -> axil_core::Result<Value> {
+    config: Option<&crate::IndexConfig>,
+) -> crate::Result<Value> {
     let project_records = db.list(TABLE_PROJECT)?;
     let file_records = db.list(TABLE_FILES)?;
     let module_records = db.list(TABLE_MODULES)?;
     let symbol_records = db.list(TABLE_SYMBOLS)?;
     let dep_records = db.list(TABLE_DEPS)?;
 
-    let count_tokens = |records: &[axil_core::Record]| -> usize {
+    let count_tokens = |records: &[crate::Record]| -> usize {
         records
             .iter()
             .map(|r| {
@@ -1701,8 +1701,8 @@ pub fn stats(
     }
 
     if let (Some(root), Some(cfg)) = (project_root, config) {
-        let report = crate::freshness::check_freshness(db, root, cfg);
-        result["freshness"] = crate::freshness::freshness_to_json(&report);
+        let report = crate::indexer::freshness::check_freshness(db, root, cfg);
+        result["freshness"] = crate::indexer::freshness::freshness_to_json(&report);
     }
 
     Ok(result)

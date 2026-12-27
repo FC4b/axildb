@@ -10,8 +10,8 @@
 
 use std::collections::BTreeMap;
 
-use axil_core::query::WhereClause;
-use axil_core::{Axil, Record};
+use crate::query::WhereClause;
+use crate::{Axil, Record};
 use serde_json::{json, Value};
 
 /// A single aggregation metric requested over a table.
@@ -153,7 +153,7 @@ pub(crate) fn matching_records(
     db: &Axil,
     table: &str,
     wheres: &[WhereClause],
-) -> axil_core::Result<Vec<Record>> {
+) -> crate::Result<Vec<Record>> {
     let mut qb = db.query().table(table).limit(usize::MAX);
     for wc in wheres {
         qb = qb.where_field(&wc.field, wc.op.clone(), wc.value.clone());
@@ -176,7 +176,7 @@ pub(crate) fn matching_records(
 ///
 /// Groups are ordered by key (the `null` group first). A field-bearing metric
 /// with no numeric samples in a group renders as JSON `null`.
-pub fn aggregate(db: &Axil, req: &AggRequest) -> axil_core::Result<Value> {
+pub fn aggregate(db: &Axil, req: &AggRequest) -> crate::Result<Value> {
     let records = matching_records(db, req.table, req.where_clauses)?;
 
     let n_metrics = req.metrics.len();
@@ -422,7 +422,7 @@ mod tests {
 
         let wheres = [WhereClause {
             field: "sharpe".into(),
-            op: axil_core::Op::Gt,
+            op: crate::Op::Gt,
             value: json!(0.3),
         }];
         let metrics = [AggMetric::Count];
@@ -443,7 +443,7 @@ mod tests {
         let metrics = [AggMetric::Count, AggMetric::Sum("v".into())];
         let positive = [WhereClause {
             field: "v".into(),
-            op: axil_core::Op::Gt,
+            op: crate::Op::Gt,
             value: json!(0),
         }];
 

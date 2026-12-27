@@ -2,12 +2,12 @@
 //!
 //! A workspace links sibling `.axil` databases under a shared manifest so an
 //! agent can query across projects without merging them. Per-project DBs stay
-//! authoritative over their own records; the workspace crate only:
+//! authoritative over their own records; this module only:
 //!
 //! - Loads `.axil-workspace.toml` (+ optional `.axil-workspace.local.toml`)
 //! - Resolves which member the current working directory belongs to
 //! - Provides a global registry under the user's config dir
-//! - Offers a fan-out hook used by `recall --across` (see `axil-core`)
+//! - Offers a fan-out hook used by `recall --across` (see the core)
 //!
 //! The crate is intentionally small — it is a *control plane*, never a data
 //! plane. It stores paths, names, and consent policy. Record content lives in
@@ -34,7 +34,7 @@ pub use resolve::{
     discover_manifest, resolve_member, unbound_status, MemberResolution, WorkspaceStatus,
 };
 
-/// Errors produced by the workspace crate.
+/// Errors produced by the workspace module.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
     #[error("failed to read manifest {path}: {source}")]

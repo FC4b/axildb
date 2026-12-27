@@ -1,6 +1,6 @@
 //! Workspace-level audit of every in-tree Extension.
 //!
-//! The Extension set is sourced from [`axil_bundle::builtin_extensions`] — the
+//! The Extension set is sourced from [`axildb::bundle::builtin_extensions`] — the
 //! same central registry the CLI and MCP server use — so this audit
 //! automatically covers any new built-in Extension the moment it is added to
 //! the bundle. There is no hand-maintained list to keep in sync.
@@ -15,16 +15,18 @@
 //! 4. the builder-time prefix-overlap rejection fires on conflicting prefixes;
 //! 5. the builder-time duplicate-id rejection fires.
 
+#![cfg(feature = "deps")]
+
 use std::sync::Arc;
 
-use axil_core::{Axil, AxilConfig, Extension};
+use axildb::{Axil, AxilConfig, Extension};
 
 #[test]
 fn every_bundle_extension_registers_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     // Derived from the central registry — adding a built-in Extension to the
     // bundle automatically extends this audit's coverage.
-    let exts = axil_bundle::builtin_extensions(&AxilConfig::default());
+    let exts = axildb::bundle::builtin_extensions(&AxilConfig::default());
     assert!(
         !exts.is_empty(),
         "no built-in Extensions in the bundle — under `full` at least axil-docs should be present",
@@ -77,8 +79,8 @@ fn two_of_the_same_extension_panic_on_duplicate_id() {
     let path = dir.path().join("dup.axil");
     let result = std::panic::catch_unwind(|| {
         let _ = Axil::open(&path)
-            .with_extension(axil_docs::DocsExtension)
-            .with_extension(axil_docs::DocsExtension);
+            .with_extension(axildb::docs::DocsExtension)
+            .with_extension(axildb::docs::DocsExtension);
     });
     assert!(
         result.is_err(),
@@ -88,7 +90,7 @@ fn two_of_the_same_extension_panic_on_duplicate_id() {
 
 #[test]
 fn overlapping_prefix_across_extensions_panics() {
-    // `axil-docs` owns `_dep`. A second Extension claiming `_dep_…`
+    // `docs` owns `_dep`. A second Extension claiming `_dep_…`
     // (or `_dep` itself) must be rejected at builder time.
     struct Conflicting;
     impl Extension for Conflicting {
@@ -104,7 +106,7 @@ fn overlapping_prefix_across_extensions_panics() {
     let path = dir.path().join("conflict.axil");
     let result = std::panic::catch_unwind(|| {
         let _ = Axil::open(&path)
-            .with_extension(axil_docs::DocsExtension)
+            .with_extension(axildb::docs::DocsExtension)
             .with_extension(Conflicting);
     });
     assert!(

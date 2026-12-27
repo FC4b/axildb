@@ -87,7 +87,7 @@ and the harness takes them from the `s` file (`--question-ids`). The Mac's
 copy of that sample holds exactly those 60 questions, unchanged.
 
 Models go into `~/.axil/models/<name>/`, which is where the harness looks.
-Each file is fetched from the revision `crates/engines/axil-vector/src/download.rs`
+Each file is fetched from the revision `src/vector/download.rs`
 pins, the same bytes `axil model-download <model>` installs. `check`
 confirms every sha256 below is still pinned in `download.rs`:
 

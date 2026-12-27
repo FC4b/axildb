@@ -42,7 +42,7 @@ signal is replaced with the strongest chunk match (blend weight α=0.7). Avoids
 the index-time-chunking trap (shared timestamps across chunks let recency
 dominate); preserves session identity; runs the embedder on CUDA so the
 overhead stays manageable. Exposed as `RecallConfig::qtc =
-Some(QtcConfig::default())` in `axil-core` or `--strategy recall-qtc` in the
+Some(QtcConfig::default())` in the library or `--strategy recall-qtc` in the
 bench.
 
 ### Per-category (Recall fusion, LongMemEvalS, 500 questions, top-k=5)

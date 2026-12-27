@@ -3,13 +3,14 @@
 //! `[healing] auto_compact = false` — "only an explicit compact deletes" —
 //! must turn it off, and a heal asked for one repair runs only that repair.
 
+#![cfg(feature = "cli")]
 #![cfg(feature = "timeseries")]
 
 use std::path::Path;
 use std::process::Command;
 
-use axil_core::{Axil, RecordId};
-use axil_timeseries::AxilBuilderTimeSeriesExt;
+use axildb::{Axil, RecordId};
+use axildb::timeseries::AxilBuilderTimeSeriesExt;
 
 fn heal(db: &Path) {
     heal_with(db, &[]);

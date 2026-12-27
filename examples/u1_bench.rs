@@ -1,7 +1,7 @@
 //! Load time, per-pair latency and Python parity of the U1 judge.
 //!
 //! ```text
-//! cargo run --release -p axil-decide --example u1_bench -- [--model-dir DIR] [--threads N] [--out FILE.json]
+//! cargo run --release --features decide --example u1_bench -- [--model-dir DIR] [--threads N] [--out FILE.json]
 //! ```
 //!
 //! Scores every U1 pair in `benchmarks/typed-decisions/sets` one at a time
@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use axil_decide::{Calibration, LoadOptions, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
+use axildb::judge::{Calibration, LoadOptions, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
 use serde_json::{json, Value};
 
 fn main() {
@@ -41,7 +41,7 @@ fn main() {
     let judge = PairClassifier::load_with(&U1, &dir, Calibration::u1(), options).expect("load");
     let load_ms = started.elapsed().as_secs_f64() * 1e3;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut rows: Vec<Value> = Vec::new();
     for name in ["u1_lme.jsonl", "u1_repo.jsonl"] {
         let text = std::fs::read_to_string(root.join("benchmarks/typed-decisions/sets").join(name))

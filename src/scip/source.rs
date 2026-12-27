@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::proto;
+use crate::scip::proto;
 
 /// The directory that project paths are relative to: the one that holds
 /// `.axil/`, or for a database kept elsewhere the one it is in.

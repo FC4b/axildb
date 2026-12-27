@@ -6,9 +6,9 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Record, RecordId, Result};
+use crate::{Axil, Record, RecordId, Result};
 
-use crate::types::META_VALID_UNTIL;
+use crate::memory::types::META_VALID_UNTIL;
 
 /// Engine for managing record TTL and expiry.
 pub struct TtlEngine<'a> {
@@ -31,7 +31,7 @@ impl<'a> TtlEngine<'a> {
         let record = self
             .db
             .get(id)?
-            .ok_or_else(|| axil_core::AxilError::NotFound(format!("record {id}")))?;
+            .ok_or_else(|| crate::AxilError::NotFound(format!("record {id}")))?;
 
         let mut data = record.data.clone();
         // Canonical field is top-level `valid_until` — the same place core's
@@ -47,7 +47,7 @@ impl<'a> TtlEngine<'a> {
         let record = self
             .db
             .get(id)?
-            .ok_or_else(|| axil_core::AxilError::NotFound(format!("record {id}")))?;
+            .ok_or_else(|| crate::AxilError::NotFound(format!("record {id}")))?;
 
         let mut data = record.data.clone();
         if let Some(obj) = data.as_object_mut() {
@@ -88,7 +88,7 @@ pub fn is_record_superseded(record: &Record) -> bool {
     record
         .data
         .get("_meta")
-        .and_then(|m| m.get(crate::types::META_SUPERSEDED))
+        .and_then(|m| m.get(crate::memory::types::META_SUPERSEDED))
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
 }
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn expired_record_detected() {
-        let mut r = axil_core::Record::new("test", json!({}));
+        let mut r = crate::Record::new("test", json!({}));
         // Not expired — no valid_until
         assert!(!is_record_expired(&r));
 
@@ -172,8 +172,8 @@ mod tests {
 
     #[test]
     fn filter_removes_expired() {
-        let mut r1 = axil_core::Record::new("test", json!({"val": 1}));
-        let r2 = axil_core::Record::new("test", json!({"val": 2}));
+        let mut r1 = crate::Record::new("test", json!({"val": 1}));
+        let r2 = crate::Record::new("test", json!({"val": 2}));
         let past = Utc::now() - Duration::hours(1);
         set_meta_field(&mut r1.data, META_VALID_UNTIL, json!(past.to_rfc3339()));
 
@@ -184,9 +184,9 @@ mod tests {
 
     #[test]
     fn filter_removes_superseded() {
-        let mut r1 = axil_core::Record::new("test", json!({"val": 1}));
-        let r2 = axil_core::Record::new("test", json!({"val": 2}));
-        set_meta_field(&mut r1.data, crate::types::META_SUPERSEDED, json!(true));
+        let mut r1 = crate::Record::new("test", json!({"val": 1}));
+        let r2 = crate::Record::new("test", json!({"val": 2}));
+        set_meta_field(&mut r1.data, crate::memory::types::META_SUPERSEDED, json!(true));
 
         let filtered = filter_expired(vec![r1, r2]);
         assert_eq!(filtered.len(), 1);
@@ -197,11 +197,11 @@ mod tests {
     fn canonical_top_level_markers_are_honored() {
         // Core writes `_superseded` / top-level `valid_until`; the extension's
         // filters must treat those spellings as authoritative.
-        let superseded = axil_core::Record::new("test", json!({"_superseded": true}));
+        let superseded = crate::Record::new("test", json!({"_superseded": true}));
         assert!(is_record_superseded(&superseded));
 
         let past = (Utc::now() - Duration::hours(1)).to_rfc3339();
-        let expired = axil_core::Record::new("test", json!({"valid_until": past}));
+        let expired = crate::Record::new("test", json!({"valid_until": past}));
         assert!(is_record_expired(&expired));
 
         let filtered = filter_expired(vec![superseded, expired]);
@@ -214,12 +214,12 @@ mod tests {
         let future = (Utc::now() + Duration::hours(1)).to_rfc3339();
 
         // Canonical top-level wins even when a legacy stamp disagrees.
-        let mut r = axil_core::Record::new("test", json!({"valid_until": future}));
+        let mut r = crate::Record::new("test", json!({"valid_until": future}));
         set_meta_field(&mut r.data, META_VALID_UNTIL, json!(past));
         assert!(!is_record_expired(&r));
 
         // metadata.valid_until (core's other legacy location) is honored.
-        let mut r2 = axil_core::Record::new("test", json!({}));
+        let mut r2 = crate::Record::new("test", json!({}));
         r2.metadata = Some(json!({"valid_until": past}));
         assert!(is_record_expired(&r2));
     }

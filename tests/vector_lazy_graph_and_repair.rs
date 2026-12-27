@@ -1,12 +1,14 @@
 //! End-to-end checks through [`Axil`] for the vector engine's lazy graph build
 //! and for the repair of on-disk vector rows that can never load.
 
+#![cfg(feature = "vector")]
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use axil_core::plugin::{TextEmbedder, VectorIndex};
-use axil_core::{Axil, HealingConfig, RecordId};
-use axil_vector::{vector_db_path, vector_space_db_path, VectorEngine};
+use axildb::plugin::{TextEmbedder, VectorIndex};
+use axildb::{Axil, HealingConfig, RecordId};
+use axildb::vector::{vector_db_path, vector_space_db_path, VectorEngine};
 use serde_json::json;
 
 const VECTORS_TABLE: redb::TableDefinition<&str, &[u8]> = redb::TableDefinition::new("vectors");
@@ -36,13 +38,13 @@ struct RecordingFactory {
     opened: Mutex<Vec<Arc<VectorEngine>>>,
 }
 
-impl axil_core::VectorSpaceFactory for RecordingFactory {
+impl axildb::VectorSpaceFactory for RecordingFactory {
     fn open_space(
         &self,
         main_path: &Path,
         space: &str,
         dim: Option<usize>,
-    ) -> axil_core::Result<Arc<dyn VectorIndex>> {
+    ) -> axildb::Result<Arc<dyn VectorIndex>> {
         let engine = Arc::new(VectorEngine::open_space_at(
             &vector_space_db_path(main_path, space),
             dim,
@@ -51,13 +53,13 @@ impl axil_core::VectorSpaceFactory for RecordingFactory {
         Ok(engine)
     }
 
-    fn space_names(&self, main_path: &Path) -> axil_core::Result<Vec<String>> {
-        axil_vector::list_vector_space_names(main_path)
+    fn space_names(&self, main_path: &Path) -> axildb::Result<Vec<String>> {
+        axildb::vector::list_vector_space_names(main_path)
     }
 
-    fn space_meta(&self, main_path: &Path, space: &str) -> axil_core::Result<(usize, usize)> {
-        axil_core::VectorSpaceFactory::space_meta(
-            &axil_vector::VectorSpaceFactory,
+    fn space_meta(&self, main_path: &Path, space: &str) -> axildb::Result<(usize, usize)> {
+        axildb::VectorSpaceFactory::space_meta(
+            &axildb::vector::VectorSpaceFactory,
             main_path,
             space,
         )
@@ -68,9 +70,9 @@ impl axil_core::VectorSpaceFactory for RecordingFactory {
         main_path: &Path,
         space: &str,
         id: &RecordId,
-    ) -> axil_core::Result<()> {
-        axil_core::VectorSpaceFactory::remove_from_space(
-            &axil_vector::VectorSpaceFactory,
+    ) -> axildb::Result<()> {
+        axildb::VectorSpaceFactory::remove_from_space(
+            &axildb::vector::VectorSpaceFactory,
             main_path,
             space,
             id,
@@ -89,7 +91,7 @@ fn record_delete_fan_out_never_builds_space_graphs() {
     let path = dir.path().join("fanout.axil");
     let mut ids = Vec::new();
     {
-        let db = axil_vector::with_vector_spaces(Axil::open(&path))
+        let db = axildb::vector::with_vector_spaces(Axil::open(&path))
             .build()
             .unwrap();
         for i in 0..200 {
@@ -137,7 +139,7 @@ fn record_delete_fan_out_never_builds_space_graphs() {
     assert!(!opened.iter().any(|e| e.is_graph_built()));
 }
 
-fn load_skips(db: &Axil) -> Option<axil_core::ProblemDetection> {
+fn load_skips(db: &Axil) -> Option<axildb::ProblemDetection> {
     db.detect_problems()
         .into_iter()
         .find(|p| p.detector == "vector_load_skips")
@@ -197,7 +199,7 @@ fn heal_clears_unloadable_vector_rows_for_good() {
 struct FixedEmbedder;
 
 impl TextEmbedder for FixedEmbedder {
-    fn embed(&self, _text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, _text: &str) -> axildb::Result<Vec<f32>> {
         Ok(vec![0.0, 1.0, 0.0])
     }
 }
@@ -243,7 +245,7 @@ fn heal_purges_unloadable_rows_in_named_spaces() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("spaces.axil");
     let fp = {
-        let db = axil_vector::with_vector_spaces(open_builder(&path))
+        let db = axildb::vector::with_vector_spaces(open_builder(&path))
             .build()
             .unwrap();
         let rec = db.insert("fingerprints", json!({ "n": 1 })).unwrap();
@@ -256,7 +258,7 @@ fn heal_purges_unloadable_rows_in_named_spaces() {
     );
 
     {
-        let db = axil_vector::with_vector_spaces(open_builder(&path))
+        let db = axildb::vector::with_vector_spaces(open_builder(&path))
             .build()
             .unwrap();
         db.vector_rebuild().unwrap();
@@ -266,6 +268,6 @@ fn heal_purges_unloadable_rows_in_named_spaces() {
     assert_eq!(space.get_vector(&fp).unwrap(), Some(vec![1.0, 0.0]));
 }
 
-fn open_builder(path: &Path) -> axil_core::db::AxilBuilder {
+fn open_builder(path: &Path) -> axildb::db::AxilBuilder {
     Axil::open(path).with_vector_index(Box::new(VectorEngine::open(path, 3).unwrap()))
 }

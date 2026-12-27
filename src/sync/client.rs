@@ -7,12 +7,12 @@
 
 use std::time::Duration;
 
-use axil_atlas_proto::{
+use crate::atlas_proto::{
     BootstrapSnapshot, CompoundQuery, CompoundResult, Locator, PullQuery, PullResponse, PushBatch,
     PushResponse, Tier,
 };
 
-use crate::SyncError;
+use crate::sync::SyncError;
 
 /// A thin HTTP client for one Atlas endpoint + PAT.
 pub struct SyncClient {

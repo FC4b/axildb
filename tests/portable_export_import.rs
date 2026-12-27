@@ -7,10 +7,12 @@
 //! no-op. Also covers content-hash dedup across differing ids and the
 //! embeddings-do-not-travel invariant.
 
-use axil_core::{Axil, Direction, ExportOptions, ImportOptions};
-use axil_fts::AxilBuilderFtsExt;
-use axil_graph::AxilBuilderGraphExt;
-use axil_vector::AxilBuilderVectorExt;
+#![cfg(all(feature = "fts", feature = "graph", feature = "vector"))]
+
+use axildb::{Axil, Direction, ExportOptions, ImportOptions};
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 
 /// A full database: vector + graph + FTS, no ONNX embedder (tests attach
@@ -60,7 +62,7 @@ fn round_trip_preserves_records_edges_and_findability() {
 
     // Export to an in-memory buffer.
     let mut buf: Vec<u8> = Vec::new();
-    let stats = axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    let stats = axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
     assert_eq!(stats.records, 3, "3 user records exported");
     assert_eq!(stats.edges, 1, "1 inter-record edge exported");
 
@@ -78,7 +80,7 @@ fn round_trip_preserves_records_edges_and_findability() {
     // Import into a fresh database.
     let (db_b, _dir_b) = full_db(3);
     let report =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(report.imported, 3);
     assert_eq!(report.edges_created, 1);
     assert_eq!(report.skipped_id, 0);
@@ -113,7 +115,7 @@ fn round_trip_preserves_records_edges_and_findability() {
         dedup: true,
         dry_run: false,
     };
-    let report2 = axil_core::import_from_reader(&db_b, &opts, buf.as_slice()).unwrap();
+    let report2 = axildb::import_from_reader(&db_b, &opts, buf.as_slice()).unwrap();
     assert_eq!(report2.imported, 0, "re-import must import nothing");
     assert_eq!(report2.skipped_id, 3, "all 3 skipped by existing id");
     assert_eq!(report2.edges_created, 0, "no duplicate edges");
@@ -131,7 +133,7 @@ fn dedup_matches_content_across_differing_ids() {
         .unwrap();
 
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
 
     // Destination already holds the SAME content under a different id.
     let (db_b, _dir_b) = full_db(3);
@@ -142,7 +144,7 @@ fn dedup_matches_content_across_differing_ids() {
         dedup: true,
         dry_run: false,
     };
-    let report = axil_core::import_from_reader(&db_b, &opts, buf.as_slice()).unwrap();
+    let report = axildb::import_from_reader(&db_b, &opts, buf.as_slice()).unwrap();
     assert_eq!(report.imported, 0);
     assert_eq!(report.skipped_dup, 1, "matched by content hash, not id");
     assert_eq!(db_b.count("decisions").unwrap(), 1);
@@ -155,14 +157,14 @@ fn dry_run_reports_without_writing() {
     db_a.insert("decisions", json!({"summary": "two"})).unwrap();
 
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
 
     let (db_b, _dir_b) = full_db(3);
     let opts = ImportOptions {
         dedup: false,
         dry_run: true,
     };
-    let report = axil_core::import_from_reader(&db_b, &opts, buf.as_slice()).unwrap();
+    let report = axildb::import_from_reader(&db_b, &opts, buf.as_slice()).unwrap();
     assert_eq!(report.imported, 2, "dry run reports what would import");
     assert_eq!(db_b.count("decisions").unwrap(), 0, "but nothing is written");
 }
@@ -186,7 +188,7 @@ fn since_filter_limits_exported_records() {
         ..Default::default()
     };
     let mut buf: Vec<u8> = Vec::new();
-    let stats = axil_core::export_to_writer(&db_a, &opts, &mut buf).unwrap();
+    let stats = axildb::export_to_writer(&db_a, &opts, &mut buf).unwrap();
     assert_eq!(stats.records, 1, "only the record after the cutoff");
 }
 
@@ -199,7 +201,7 @@ fn default_export_excludes_system_tables() {
     db_a.insert("_entities", json!({"name": "auth"})).unwrap();
 
     let mut buf: Vec<u8> = Vec::new();
-    let stats = axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    let stats = axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
     assert_eq!(stats.records, 1, "default export skips `_`-prefixed tables");
 
     // With include_system, the system table travels too.
@@ -208,7 +210,7 @@ fn default_export_excludes_system_tables() {
         ..Default::default()
     };
     let mut buf2: Vec<u8> = Vec::new();
-    let stats2 = axil_core::export_to_writer(&db_a, &opts, &mut buf2).unwrap();
+    let stats2 = axildb::export_to_writer(&db_a, &opts, &mut buf2).unwrap();
     assert_eq!(stats2.records, 2);
 }
 
@@ -216,8 +218,8 @@ fn default_export_excludes_system_tables() {
 /// in CI, and the point here is *whether* vectors land, not their quality.
 struct FakeEmbedder;
 
-impl axil_core::TextEmbedder for FakeEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+impl axildb::TextEmbedder for FakeEmbedder {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let len = text.len() as f32;
         Ok(vec![len, len / 2.0, 1.0])
     }
@@ -256,7 +258,7 @@ fn headerless_file_imports_nothing() {
     // A record line with no preceding header — a truncated/headerless stream.
     let body = r#"{"kind":"record","table":"decisions","id":"01AN4Z07BY79KA1307SR9X4MV3","data":{"summary":"orphan record with no header"},"created_at":"2020-01-01T00:00:00Z"}
 "#;
-    let err = axil_core::import_from_reader(&db_b, &ImportOptions::default(), body.as_bytes())
+    let err = axildb::import_from_reader(&db_b, &ImportOptions::default(), body.as_bytes())
         .unwrap_err();
 
     // Rejected before any mutation: nothing was written…
@@ -267,7 +269,7 @@ fn headerless_file_imports_nothing() {
     );
     // …and it is a plain rejection, not a partial-write interruption.
     assert!(
-        !matches!(err, axil_core::AxilError::ImportInterrupted { .. }),
+        !matches!(err, axildb::AxilError::ImportInterrupted { .. }),
         "a pre-header rejection must not masquerade as a partial import"
     );
 }
@@ -281,7 +283,7 @@ fn mid_stream_malformed_line_returns_partial_report() {
     db_a.insert("decisions", json!({"summary": "second good record here"}))
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
     let text = String::from_utf8(buf).unwrap();
 
     // …corrupted by a malformed line between the two records (header is line 0,
@@ -291,7 +293,7 @@ fn mid_stream_malformed_line_returns_partial_report() {
     let corrupted = lines.join("\n");
 
     let (db_b, _dir_b) = full_db(3);
-    let err = axil_core::import_from_reader(
+    let err = axildb::import_from_reader(
         &db_b,
         &ImportOptions::default(),
         corrupted.as_bytes(),
@@ -299,7 +301,7 @@ fn mid_stream_malformed_line_returns_partial_report() {
     .unwrap_err();
 
     match err {
-        axil_core::AxilError::ImportInterrupted { report, .. } => {
+        axildb::AxilError::ImportInterrupted { report, .. } => {
             assert_eq!(
                 report.imported, 1,
                 "the record before the malformed line was committed and is accounted for"
@@ -322,11 +324,11 @@ fn reimport_without_dedup_overwrites_and_does_not_duplicate_edges() {
     let f = db_a.insert("files", json!({"path": "portable.rs"})).unwrap();
     db_a.relate(&d.id, "modified", &f.id, None).unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
 
     let (db_b, _dir_b) = full_db(3);
     let first =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(first.imported, 2);
     assert_eq!(first.overwritten, 0);
     assert_eq!(first.edges_created, 1);
@@ -335,7 +337,7 @@ fn reimport_without_dedup_overwrites_and_does_not_duplicate_edges() {
     // insert is an upsert — reported as overwritten, not a fresh import — and
     // the edge already exists, so it is not duplicated.
     let second =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(second.imported, 0, "no genuinely new records");
     assert_eq!(second.overwritten, 2, "both records overwrote their existing id");
     assert_eq!(second.edges_created, 0, "edge already exists — not duplicated");
@@ -355,18 +357,18 @@ fn importing_older_copy_over_newer_record_reports_overwritten() {
         .insert("decisions", json!({"summary": "v1 of the decision"}))
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
 
     // B imports it, then locally updates that record to a newer version.
     let (db_b, _dir_b) = full_db(3);
-    axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+    axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     db_b.update(&rec.id, json!({"summary": "v2 of the decision — locally newer"}))
         .unwrap();
 
     // Re-importing the stale export (still v1) overwrites the newer local v2 —
     // the report must show it as an overwrite, not a fresh import.
     let report =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(report.imported, 0);
     assert_eq!(report.overwritten, 1, "stale re-import overwrote the newer local record");
 
@@ -393,7 +395,7 @@ fn dedup_remaps_deduped_records_edges_to_survivor() {
         .unwrap();
     db_a.relate(&other.id, "references", &dup.id, None).unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
 
     // Destination B already holds the same *content* as `dup`, under a
     // different id (the same memory captured on another machine).
@@ -407,7 +409,7 @@ fn dedup_remaps_deduped_records_edges_to_survivor() {
         dedup: true,
         dry_run: false,
     };
-    let report = axil_core::import_from_reader(&db_b, &opts, buf.as_slice()).unwrap();
+    let report = axildb::import_from_reader(&db_b, &opts, buf.as_slice()).unwrap();
 
     // `dup` deduped against `survivor`; only `other` is a fresh import.
     assert_eq!(report.skipped_dup, 1);
@@ -440,7 +442,7 @@ fn import_does_not_supersede_a_fresher_local_record() {
     )
     .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
 
     // Destination B holds a FRESH local near-duplicate.
     let (db_b, _dir_b) = full_db_with_embedder();
@@ -449,7 +451,7 @@ fn import_does_not_supersede_a_fresher_local_record() {
         .unwrap();
 
     let report =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(report.imported, 1);
     assert_eq!(
         report.superseded, 0,
@@ -476,7 +478,7 @@ fn import_supersedes_an_older_local_record_when_incoming_is_newer() {
         )
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
 
     // Destination B holds an OLDER local near-duplicate.
     let (db_b, _dir_b) = full_db_with_embedder();
@@ -489,7 +491,7 @@ fn import_supersedes_an_older_local_record_when_incoming_is_newer() {
         .unwrap();
 
     let report =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(report.imported, 1);
     assert_eq!(
         report.superseded, 1,
@@ -518,7 +520,7 @@ fn export_two_records() -> Vec<u8> {
     db_a.insert("errors", json!({"error": "auth timeout on refresh"}))
         .unwrap();
     let mut buf: Vec<u8> = Vec::new();
-    axil_core::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
+    axildb::export_to_writer(&db_a, &ExportOptions::default(), &mut buf).unwrap();
     // _dir_a drops here; the buffer is all we need.
     buf
 }
@@ -540,11 +542,11 @@ fn import_verifies_embeddings_when_embedder_present() {
         .unwrap();
 
     let report =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(report.imported, 2);
     assert_eq!(
         report.embeddings,
-        Some(axil_core::EmbeddingVerification::Verified {
+        Some(axildb::EmbeddingVerification::Verified {
             expected: 2,
             indexed: 2,
             missing: 0
@@ -563,11 +565,11 @@ fn import_flags_missing_embeddings_when_embedder_is_broken() {
     // The report must count those records as missing, not stay silent.
     let (db_b, _dir_b) = full_db(3);
     let report =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(report.imported, 2);
     assert_eq!(
         report.embeddings,
-        Some(axil_core::EmbeddingVerification::Verified {
+        Some(axildb::EmbeddingVerification::Verified {
             expected: 2,
             indexed: 0,
             missing: 2
@@ -590,11 +592,11 @@ fn import_reports_engine_unavailable_without_vector_engine() {
         .build()
         .unwrap();
     let report =
-        axil_core::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
+        axildb::import_from_reader(&db_b, &ImportOptions::default(), buf.as_slice()).unwrap();
     assert_eq!(report.imported, 2);
     assert_eq!(
         report.embeddings,
-        Some(axil_core::EmbeddingVerification::EngineUnavailable { affected: 2 })
+        Some(axildb::EmbeddingVerification::EngineUnavailable { affected: 2 })
     );
 
     // A dry run writes nothing, so there is nothing to verify.
@@ -603,9 +605,9 @@ fn import_reports_engine_unavailable_without_vector_engine() {
         dry_run: true,
         ..Default::default()
     };
-    let report = axil_core::import_from_reader(&db_c, &dry, buf.as_slice()).unwrap();
+    let report = axildb::import_from_reader(&db_c, &dry, buf.as_slice()).unwrap();
     assert_eq!(
         report.embeddings,
-        Some(axil_core::EmbeddingVerification::SkippedDryRun)
+        Some(axildb::EmbeddingVerification::SkippedDryRun)
     );
 }

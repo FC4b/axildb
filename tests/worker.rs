@@ -3,9 +3,11 @@
 //! Tests that `AxilWorker::run()` performs consolidation, connection
 //! strengthening, and stale detection.
 
-use axil_core::{Axil, AxilWorker};
-use axil_graph::AxilBuilderGraphExt;
-use axil_memory::AgentMemory;
+#![cfg(all(feature = "graph", feature = "memory"))]
+
+use axildb::{Axil, AxilWorker};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::memory::AgentMemory;
 use serde_json::json;
 use tempfile::TempDir;
 

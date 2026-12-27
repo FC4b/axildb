@@ -1,4 +1,4 @@
-//! `axil-cache` — a semantic answer cache with code-aware invalidation.
+//! `cache` — a semantic answer cache with code-aware invalidation.
 //!
 //! An agent often derives an expensive answer ("how does auth token refresh
 //! work in this repo?") that it will need again, phrased a little
@@ -46,7 +46,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, AxilError, Op, Record, RecordId, Result};
+use crate::{Axil, AxilError, Op, Record, RecordId, Result};
 
 /// Table holding cached question/answer pairs.
 ///
@@ -670,8 +670,8 @@ fn bump_meta(db: &Axil, event: MetaEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axil_core::plugin::{Capability, Engine, SearchIndex, TextEmbedder, VectorIndex};
-    use axil_core::RecordId;
+    use crate::plugin::{Capability, Engine, SearchIndex, TextEmbedder, VectorIndex};
+    use crate::RecordId;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 

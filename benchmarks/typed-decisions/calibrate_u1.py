@@ -41,8 +41,8 @@ Usage:
   python calibrate_u1.py --compare out/u1-scores-ort1.30.0.jsonl
 Writes out/u1-scores-ort<ver>.jsonl (gitignored),
 benchmarks/results/typed-decisions-u1-calibration-<date>.json, the runtime file
-crates/extensions/axil-decide/calibration/u1-nli-deberta-v3-xsmall-qint8.json
-and the Rust parity fixture crates/extensions/axil-decide/tests/fixtures/u1_parity.json.
+src/judge/calibration/u1-nli-deberta-v3-xsmall-qint8.json
+and the Rust parity fixture tests/fixtures/u1_parity.json.
 """
 
 import argparse
@@ -65,7 +65,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SETS = HERE / "sets"
 OUT = HERE / "out"
-CRATE = ROOT / "crates" / "extensions" / "axil-decide"
+JUDGE = ROOT / "src" / "judge"
 
 MODEL = {
     "name": "nli-deberta-v3-xsmall-qint8",
@@ -548,18 +548,18 @@ def main():
             "Latency is one run on a machine shared with other jobs; compare it only with numbers from the "
             "same day.",
         ],
-        "runtime_file": "crates/extensions/axil-decide/calibration/u1-nli-deberta-v3-xsmall-qint8.json",
+        "runtime_file": "src/judge/calibration/u1-nli-deberta-v3-xsmall-qint8.json",
     }
     dest = ROOT / "benchmarks" / "results" / f"typed-decisions-u1-calibration-{date}.json"
     dest.write_text(json.dumps(report, indent=2) + "\n")
     print(f"wrote {dest.relative_to(ROOT)}")
 
-    cal_dir = CRATE / "calibration"
+    cal_dir = JUDGE / "calibration"
     cal_dir.mkdir(parents=True, exist_ok=True)
     (cal_dir / f"u1-{MODEL['name']}.json").write_text(json.dumps(runtime, indent=2) + "\n")
     print(f"wrote {(cal_dir / ('u1-' + MODEL['name'] + '.json')).relative_to(ROOT)}")
 
-    fixtures = CRATE / "tests" / "fixtures"
+    fixtures = ROOT / "tests" / "fixtures"
     fixtures.mkdir(parents=True, exist_ok=True)
     fixture = {
         "note": f"Python onnxruntime {ort.__version__} logits for the U1 test pairs (texts: "

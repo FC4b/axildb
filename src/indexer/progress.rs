@@ -1,6 +1,6 @@
 //! Optional progress reporting for long-running indexer operations.
 //!
-//! The trait stays UI-agnostic so the indexer crate doesn't depend on
+//! The trait stays UI-agnostic so the indexer doesn't depend on
 //! terminal-rendering libraries (indicatif, console, etc.). The CLI wires
 //! up an indicatif-backed implementation; tests and library users can pass
 //! `NoopProgress` (the default) or implement their own reporter.

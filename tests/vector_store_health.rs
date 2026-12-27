@@ -4,19 +4,19 @@
 //! context block that hooks inject. A reader that closes `axil`'s stdout early
 //! must not leave a dirty one behind.
 
+// Runs the program with everything a default build has.
+#![cfg(feature = "default")]
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use axil_core::{Axil, BootOptions, DegradedEngine, Severity, VectorIndex};
+use axildb::{Axil, BootOptions, DegradedEngine, Severity, VectorIndex};
 use serde_json::{json, Value};
 
 fn axil_bin() -> PathBuf {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.pop();
-    path.pop();
-    path.push("target/debug/axil");
+    let mut path = PathBuf::from(env!("CARGO_BIN_EXE_axil"));
     path.set_extension(std::env::consts::EXE_EXTENSION);
     assert!(
         path.exists(),
@@ -55,7 +55,7 @@ fn db_with_corrupt_vector_store(dir: &Path) -> PathBuf {
             json!({"summary": "the connection pool size is 32"}),
         )
         .unwrap();
-    std::fs::write(axil_vector::vector_db_path(&path), b"not a redb file").unwrap();
+    std::fs::write(axildb::vector::vector_db_path(&path), b"not a redb file").unwrap();
     path
 }
 
@@ -187,13 +187,13 @@ fn cli_repairs_a_vector_store_left_dirty_by_a_killed_writer() {
 
     // Copy the store while its engine holds it open: committed data, no clean close.
     let live = dir.path().join("live.axil");
-    let engine = axil_vector::VectorEngine::open(&live, 384).unwrap();
+    let engine = axildb::vector::VectorEngine::open(&live, 384).unwrap();
     let mut v = vec![0.0f32; 384];
     v[0] = 1.0;
     engine.add(id, &v).unwrap();
     std::fs::copy(
-        axil_vector::vector_db_path(&live),
-        axil_vector::vector_db_path(&path),
+        axildb::vector::vector_db_path(&live),
+        axildb::vector::vector_db_path(&path),
     )
     .unwrap();
     drop(engine);
@@ -307,7 +307,7 @@ fn boot_topic_recalls_with_a_vector_store_attached() {
     // `boot --topic` used to open the database a second time for its recall,
     // which found this process's own writer lock and failed whenever a vector
     // store existed.
-    use axil_vector::AxilBuilderVectorExt;
+    use axildb::vector::AxilBuilderVectorExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("memory.axil");
     Axil::open(&path)
@@ -347,10 +347,10 @@ fn doctor_reports_orphaned_vectors_and_heal_reindex_removes_them() {
     Axil::open(&path).build().unwrap();
     // A vector with no record behind it, as a delete that never reached the
     // vector store leaves one.
-    let engine = axil_vector::VectorEngine::open(&path, 384).unwrap();
+    let engine = axildb::vector::VectorEngine::open(&path, 384).unwrap();
     let mut v = vec![0.0f32; 384];
     v[0] = 1.0;
-    engine.add(axil_core::RecordId::new(), &v).unwrap();
+    engine.add(axildb::RecordId::new(), &v).unwrap();
     drop(engine);
 
     let (stdout, stderr, code) = axil(&path, &["doctor"]);
@@ -403,7 +403,7 @@ fn a_cli_delete_with_the_vector_engine_disabled_leaves_no_orphan() {
         )
         .unwrap()
         .id;
-    let engine = axil_vector::VectorEngine::open(&path, 384).unwrap();
+    let engine = axildb::vector::VectorEngine::open(&path, 384).unwrap();
     let mut v = vec![0.0f32; 384];
     v[0] = 1.0;
     engine.add(id.clone(), &v).unwrap();
@@ -431,12 +431,12 @@ fn a_cli_delete_with_the_vector_engine_disabled_leaves_no_orphan() {
 /// model-backed tests in this crate it runs locally and nightly, not per-PR.
 #[test]
 fn only_heal_embed_internal_embeds_code_proxies_left_without_a_vector() {
-    use axil_vector::AxilBuilderVectorExt;
+    use axildb::vector::AxilBuilderVectorExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("memory.axil");
     // A store exists, but the proxy is written past it, as the indexer did
     // while the store could not be opened.
-    drop(axil_vector::VectorEngine::open(&path, 384).unwrap());
+    drop(axildb::vector::VectorEngine::open(&path, 384).unwrap());
     let proxy = Axil::open(&path)
         .build()
         .unwrap()
@@ -477,7 +477,7 @@ fn only_heal_embed_internal_embeds_code_proxies_left_without_a_vector() {
 /// model-backed tests in this crate it runs locally and nightly, not per-PR.
 #[test]
 fn inspection_commands_leave_delete_notes_and_vectors_alone() {
-    use axil_vector::AxilBuilderVectorExt;
+    use axildb::vector::AxilBuilderVectorExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("memory.axil");
     let id = Axil::open(&path)
@@ -489,7 +489,7 @@ fn inspection_commands_leave_delete_notes_and_vectors_alone() {
         )
         .unwrap()
         .id;
-    let engine = axil_vector::VectorEngine::open(&path, 384).unwrap();
+    let engine = axildb::vector::VectorEngine::open(&path, 384).unwrap();
     let mut v = vec![0.0f32; 384];
     v[0] = 1.0;
     engine.add(id.clone(), &v).unwrap();
@@ -517,7 +517,7 @@ fn inspection_commands_leave_delete_notes_and_vectors_alone() {
         "{check}"
     );
     // The vector is still on disk: nothing above applied the note.
-    let store = axil_vector::VectorEngine::open(&path, 384).unwrap();
+    let store = axildb::vector::VectorEngine::open(&path, 384).unwrap();
     assert!(store.get_vector(&id).unwrap().is_some());
     drop(store);
 

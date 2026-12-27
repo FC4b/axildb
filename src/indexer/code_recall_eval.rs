@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use axil_core::Axil;
+use crate::Axil;
 
-use crate::indexer::{TABLE_FILES, TABLE_SYMBOLS};
-use crate::proxy::TABLE_CODE_PROXIES;
-use crate::recall::{recall, recall_with_related, RecallResult};
+use crate::indexer::indexer::{TABLE_FILES, TABLE_SYMBOLS};
+use crate::indexer::proxy::TABLE_CODE_PROXIES;
+use crate::indexer::recall::{recall, recall_with_related, RecallResult};
 
 /// One known-answer eval case. Expected answers are structured pointers,
 /// not free-form text — this is what makes the harness usable as a
@@ -278,7 +278,7 @@ fn run_strategy(
             ),
             Strategy::ProxiesPlusPointerMemories => {
                 let rwr = recall_with_related(db, &case.query, top_k * 3, 5)
-                    .unwrap_or_else(|_| crate::recall::RecallWithRelated::default());
+                    .unwrap_or_else(|_| crate::indexer::recall::RecallWithRelated::default());
                 // Keep proxies first (the actionable pointers), then
                 // append pointer-attached memories so the top-3 metric is
                 // computed against pointers, not against memories that
@@ -501,9 +501,9 @@ pub fn report_to_json(report: &BenchReport) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::indexer::ProjectIndexer;
-    use axil_core::Axil;
-    use axil_core::IndexConfig;
+    use crate::indexer::indexer::ProjectIndexer;
+    use crate::Axil;
+    use crate::IndexConfig;
 
     fn temp_db() -> (Axil, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

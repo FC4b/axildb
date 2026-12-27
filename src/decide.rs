@@ -7,8 +7,8 @@
 //! (the newer text replaces, updates or contradicts the older).
 //!
 //! Only the trait lives in core, so the ONNX and tokenizer machinery stays
-//! out of `axil-core` (as with [`crate::query::Rerank`]); the shipped
-//! implementation is the `PairClassifier` in the `axil-decide` crate.
+//! out of the core (as with [`crate::query::Rerank`]); the shipped
+//! implementation is the `PairClassifier` in the `judge` module.
 
 use crate::error::Result;
 

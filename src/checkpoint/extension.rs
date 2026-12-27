@@ -1,4 +1,4 @@
-//! `axil-checkpoint` as a Tier-2 [`Extension`].
+//! `checkpoint` as a Tier-2 [`Extension`].
 //!
 //! Surfaces:
 //! - `axil checkpoint <json|-> [--session <id>] [--final]` — write a snapshot
@@ -8,22 +8,22 @@
 //! - `boot_block` — emits the "Resume Here" section when a checkpoint is
 //!   available (stored or derived).
 
-use axil_core::error::Result as CoreResult;
-use axil_core::{
+use crate::error::Result as CoreResult;
+use crate::{
     Axil, AxilError, CliArg, CliInvocation, CliOutput, CliSubcommand, CliSurface, Dispatch,
     Extension, McpCall, McpSurface, McpTool, RecordId,
 };
 use serde_json::{json, Value};
 
-use crate::{
+use crate::checkpoint::{
     age_note, current_checkpoint, render_resume_block, write_for_session,
     write_with_active_session, Checkpoint, CheckpointError, CheckpointKind, Source,
 };
 
-/// `axil-checkpoint` as an Axil Extension.
+/// `checkpoint` as an Axil Extension.
 ///
 /// Construct with [`CheckpointExtension::default`] and register through
-/// [`axil_core::AxilBuilder::with_extension`].
+/// [`crate::AxilBuilder::with_extension`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CheckpointExtension;
 
@@ -256,7 +256,7 @@ fn write_resolved(
     checkpoint: &Checkpoint,
     session_override: Option<&str>,
     is_final: bool,
-) -> CoreResult<axil_core::Record> {
+) -> CoreResult<crate::Record> {
     let kind = if is_final {
         CheckpointKind::Final
     } else {
@@ -272,7 +272,7 @@ fn write_resolved(
     }
 }
 
-fn write_response(record: &axil_core::Record, checkpoint: &Checkpoint) -> Value {
+fn write_response(record: &crate::Record, checkpoint: &Checkpoint) -> Value {
     json!({
         "id": record.id.to_string(),
         "session_id": record.data.get("session_id"),
@@ -327,7 +327,7 @@ fn checkpoint_err_to_axil(e: CheckpointError) -> AxilError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TABLE_CHECKPOINTS, TABLE_SESSIONS as SESSIONS};
+    use crate::checkpoint::{TABLE_CHECKPOINTS, TABLE_SESSIONS as SESSIONS};
 
     fn temp_db() -> (Axil, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

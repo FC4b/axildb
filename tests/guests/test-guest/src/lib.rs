@@ -1,6 +1,6 @@
 //! The hello reference plugin — a minimal guest implementing the `axil:plugin`
 //! `extension` world. Compiled to a `.wasm` component (see ../build.sh) and used
-//! as the axil-runtime host's round-trip fixture.
+//! as the `runtime` host's round-trip fixture.
 //!
 //! It uses the [`sdk`] ergonomic layer: implement [`sdk::Plugin`] and override
 //! only the methods the plugin needs — `mcp_tools` / `handle_mcp` / `refresh` /
@@ -9,6 +9,7 @@
 
 #[allow(warnings)]
 mod bindings;
+#[path = "../../../../src/runtime/plugin_sdk.rs"]
 mod sdk;
 
 use bindings::axil::plugin::types::{CliInvocation, CliOutput, CliSurface, DispatchCli, PluginError};

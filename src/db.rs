@@ -19,7 +19,7 @@ use crate::plugin::{
 use crate::record::{Record, RecordId};
 use crate::storage::Storage;
 
-/// Scoped-alias table. Distinct from axil-memory's
+/// Scoped-alias table. Distinct from `memory`'s
 /// `_entity_aliases` (which uses the `{entity, alias}` schema for
 /// natural-language aliasing) — these two tables have incompatible row
 /// shapes and must not be merged.
@@ -316,8 +316,8 @@ pub struct VectorSpaceInfo {
 /// Opener for named vector spaces backed by companion files
 /// (`<db>.axil.vec.<name>`).
 ///
-/// `axil-core` cannot construct a concrete [`VectorIndex`] itself (the HNSW
-/// engine lives in a downstream crate), so the adapter that knows how to build
+/// The core doesn't construct a concrete [`VectorIndex`] itself (the HNSW
+/// engine is an Engine like any other), so the adapter that knows how to build
 /// one registers a factory via
 /// [`AxilBuilder::with_vector_space_factory`]. Named spaces are additive: the
 /// default/unnamed vector index ([`Axil::add_vector`], [`Axil::similar_to_vector`])
@@ -474,7 +474,7 @@ impl AxilBuilder {
     }
 
     /// Deprecated: this is a no-op. Use `AxilBuilderGraphExt::with_graph_engine()`
-    /// from the `axil-graph` crate to enable graph support.
+    /// from the `graph` module to enable graph support.
     #[deprecated(note = "use axil_graph::AxilBuilderGraphExt::with_graph_engine() instead")]
     pub fn with_graph(self) -> Self {
         self
@@ -636,8 +636,8 @@ impl AxilBuilder {
     ///
     /// ```no_run
     /// # #[cfg(feature = "encryption")]
-    /// # fn demo() -> axil_core::error::Result<()> {
-    /// use axil_core::{Axil, crypto::Cipher};
+    /// # fn demo() -> axildb::error::Result<()> {
+    /// use axildb::{Axil, crypto::Cipher};
     /// let db = Axil::open("./memory.axil")
     ///     .with_cipher(Cipher::from_env()?) // reads AXIL_ENC_KEY
     ///     .build()?;
@@ -6512,7 +6512,7 @@ impl Axil {
     }
 
     /// Public accessor for the attached graph index, if any.
-    /// `axil-scip` uses this to emit SCIP-grounded edges without going
+    /// `scip` uses this to emit SCIP-grounded edges without going
     /// through the Rust query builder — ingest is high-volume and needs
     /// direct edge writes.
     pub fn graph_index_ref(&self) -> Option<&dyn GraphIndex> {
@@ -6525,7 +6525,7 @@ impl Axil {
     /// `scope` examples: `"global"`, `"lang:rust"`, `"file:src/auth.rs"`,
     /// `"crate:axil-core"`. The resolver walks scopes narrowest-first.
     ///
-    /// Stored in `_scip_aliases` (separate from axil-memory's
+    /// Stored in `_scip_aliases` (separate from `memory`'s
     /// `_entity_aliases`, which uses a different `{entity, alias}` schema).
     pub fn register_entity_alias(
         &self,
@@ -7823,7 +7823,7 @@ fn record_text_for_entity(record: &Record) -> String {
     crate::util::record_text(record)
 }
 
-/// The dependency table `axil deps sync` writes (axil-docs owns it).
+/// The dependency table `axil deps sync` writes (`docs` owns it).
 const DEPS_TABLE: &str = "_deps";
 
 /// The project a database belongs to: the parent of the `.axil/` directory

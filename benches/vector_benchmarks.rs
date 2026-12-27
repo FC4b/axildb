@@ -1,9 +1,9 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use tempfile::TempDir;
 
-use axil_core::plugin::{Engine, VectorIndex};
-use axil_core::record::RecordId;
-use axil_vector::VectorEngine;
+use axildb::plugin::{Engine, VectorIndex};
+use axildb::record::RecordId;
+use axildb::vector::VectorEngine;
 
 /// Generate a random-ish vector of given dimensions (deterministic for reproducibility).
 fn make_vector(dims: usize, seed: usize) -> Vec<f32> {

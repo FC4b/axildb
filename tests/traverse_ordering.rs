@@ -5,9 +5,11 @@
 //! endpoints happened to be reached first. Each fixture here reaches the true
 //! top-n last.
 
-use axil_core::{Axil, Record, SortDirection};
-use axil_graph::AxilBuilderGraphExt;
-use axil_vector::AxilBuilderVectorExt;
+#![cfg(all(feature = "graph", feature = "vector"))]
+
+use axildb::{Axil, Record, SortDirection};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 
 fn open(dir: &tempfile::TempDir) -> Axil {

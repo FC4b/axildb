@@ -4,11 +4,13 @@
 //! text compared with stored text as an equal (duplicate and supersession
 //! checks), embeds a passage.
 
+#![cfg(all(feature = "memory", feature = "vector"))]
+
 use std::sync::{Arc, Mutex};
 
-use axil_core::brain::{remember, Observation, PipelineAction};
-use axil_core::{Axil, TextEmbedder};
-use axil_vector::VectorEngine;
+use axildb::brain::{remember, Observation, PipelineAction};
+use axildb::{Axil, TextEmbedder};
+use axildb::vector::VectorEngine;
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,7 +40,7 @@ fn bag(text: &str) -> Vec<f32> {
 }
 
 impl TextEmbedder for Sided {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         self.0
             .lock()
             .unwrap()
@@ -48,7 +50,7 @@ impl TextEmbedder for Sided {
         Ok(v)
     }
 
-    fn embed_query(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed_query(&self, text: &str) -> axildb::Result<Vec<f32>> {
         self.0.lock().unwrap().push((Side::Query, text.to_string()));
         let mut v = vec![0.0; HALF];
         v.extend(bag(text));
@@ -145,7 +147,7 @@ fn supersession_compares_a_new_record_as_a_passage() {
         .unwrap();
 
     log.lock().unwrap().clear();
-    axil_memory::SupersedeEngine::new(&db)
+    axildb::memory::SupersedeEngine::new(&db)
         .check_and_supersede(&new)
         .unwrap();
     let sides: Vec<Side> = log.lock().unwrap().iter().map(|(s, _)| *s).collect();

@@ -1,12 +1,14 @@
 //! Indexing a project again leaves each file its row, because the code graph's
 //! edges end there.
 
+#![cfg(all(feature = "graph", feature = "indexer"))]
+
 use std::path::Path;
 
-use axil_core::{Axil, Direction, Record, RecordId};
-use axil_graph::AxilBuilderGraphExt;
-use axil_indexer::freshness::check_freshness;
-use axil_indexer::{IndexConfig, ProjectIndexer};
+use axildb::{Axil, Direction, Record, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::indexer::freshness::check_freshness;
+use axildb::indexer::{IndexConfig, ProjectIndexer};
 use serde_json::json;
 
 struct Project {

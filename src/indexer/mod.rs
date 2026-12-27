@@ -43,7 +43,7 @@ pub use ask::{
     ask, detect_intent, execute_plan, parse_duration_from_query, plan_query, AskResult,
     QueryIntent, QueryPlan, QueryStep,
 };
-pub use axil_core::IndexConfig;
+pub use crate::IndexConfig;
 pub use config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
 pub use freshness::{check_freshness, FreshnessReport, FreshnessStatus};
 pub use impact::{impact, reverse_impact, why_connected, ImpactReport};

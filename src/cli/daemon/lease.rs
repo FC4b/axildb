@@ -4,7 +4,7 @@
 //! A daemon keeps its database open for as long as it serves it, and only
 //! one process can have a database open. So a process about to open one
 //! first asks the database's daemon, when one runs, to let go of it:
-//! [`guard`] is the open guard ([`axil_core::open_guard`]) the CLI installs.
+//! [`guard`] is the open guard ([`axildb::open_guard`]) the CLI installs.
 //! It runs before every open, and before every read of a store that comes
 //! ahead of the open (the vector store's probe).
 //!
@@ -119,7 +119,7 @@ fn connected(stream: &UnixStream) -> bool {
 
 /// Make [`guard`] this process's open guard.
 pub fn install() {
-    axil_core::set_open_guard(guard);
+    axildb::set_open_guard(guard);
 }
 
 /// Mark this process as the daemon of the database `key`: from now on the
@@ -136,7 +136,7 @@ pub fn serving() -> bool {
 /// Hold the database at `db` for the rest of this process's life, as a
 /// server that keeps it open does before it opens it.
 pub fn hold(db: &Path) {
-    axil_core::open_guard(db);
+    axildb::open_guard(db);
 }
 
 /// The open guard: lease the database at `path` from its daemon, once

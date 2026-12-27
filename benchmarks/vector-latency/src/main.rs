@@ -14,9 +14,9 @@ use clap::Parser;
 use serde::Serialize;
 use tempfile::TempDir;
 
-use axil_core::plugin::VectorIndex;
-use axil_core::record::RecordId;
-use axil_vector::VectorEngine;
+use axildb::plugin::VectorIndex;
+use axildb::record::RecordId;
+use axildb::vector::VectorEngine;
 
 #[derive(Parser, Debug)]
 #[command(name = "vector-latency", about = "Vector latency benchmark for Axil")]

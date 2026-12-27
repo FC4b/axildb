@@ -2,6 +2,8 @@
 //! lookup never does it under the hook's time limit, doctor won't do it to a
 //! database whose agent hooks run an axil too old to open it afterwards, and
 //! a command that does it says so.
+
+#![cfg(feature = "cli")]
 #![cfg(unix)]
 
 use std::io::Write as _;
@@ -10,13 +12,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axil_core::{Storage, TableIndexState};
+use axildb::{Storage, TableIndexState};
 use serde_json::{json, Value};
 
 /// `open`, again while it fails busy: another test's thread spawning a
 /// child gives the child a copy of a database handle this thread just
 /// closed, which holds the file's lock until the child execs.
-fn retry_busy<T>(mut open: impl FnMut() -> axil_core::Result<T>) -> T {
+fn retry_busy<T>(mut open: impl FnMut() -> axildb::Result<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match open() {
@@ -76,7 +78,7 @@ impl Project {
     /// The database, one record in it, with its table index in the legacy
     /// layout a build from before the keyed index writes.
     fn legacy(&self) {
-        let db = axil_core::Axil::open(self.db()).build().unwrap();
+        let db = axildb::Axil::open(self.db()).build().unwrap();
         db.insert(
             "notes",
             json!({ "summary": "auth timeouts on long uploads" }),
@@ -93,7 +95,7 @@ impl Project {
     /// after a commit: not closed cleanly.
     fn unclean_legacy(&self) {
         let source = self.tmp.path().join("source.axil");
-        let db = axil_core::Axil::open(&source).build().unwrap();
+        let db = axildb::Axil::open(&source).build().unwrap();
         db.insert(
             "notes",
             json!({ "summary": "auth timeouts on long uploads" }),
@@ -385,7 +387,7 @@ fn the_bridge_scan_converts_no_member() {
     for name in ["a", "b"] {
         let db = member(name);
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        let handle = axil_core::Axil::open(&db).build().unwrap();
+        let handle = axildb::Axil::open(&db).build().unwrap();
         handle
             .insert(
                 "_entities",

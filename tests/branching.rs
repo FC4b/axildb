@@ -1,9 +1,11 @@
 //! Integration tests for memory branching (create, list, diff, delete).
 
-use axil_core::branch::{branch_create, branch_delete, branch_diff, branch_list};
-use axil_core::Axil;
-use axil_fts::AxilBuilderFtsExt;
-use axil_vector::AxilBuilderVectorExt;
+#![cfg(all(feature = "fts", feature = "vector"))]
+
+use axildb::branch::{branch_create, branch_delete, branch_diff, branch_list};
+use axildb::Axil;
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 use tempfile::TempDir;
 

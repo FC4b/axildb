@@ -16,13 +16,13 @@ use redb::{
 };
 use serde_json::Value;
 
-use axil_core::plugin::{
+use crate::plugin::{
     Capability, Direction, EdgeInfo, Engine, GraphIndex, GraphState, TraversalStep,
 };
-use axil_core::record::{Record, RecordId};
-use axil_core::{companion_path, AxilBuilder, AxilError, Result};
+use crate::record::{Record, RecordId};
+use crate::{companion_path, AxilBuilder, AxilError, Result};
 
-use crate::edge::Edge;
+use crate::graph::edge::Edge;
 
 // ── redb table definitions ──────────────────────────────────────────
 
@@ -380,7 +380,7 @@ fn decode_edge(edge_id: &str, bytes: &[u8], corrupt: &mut Vec<String>) -> Option
     match Edge::from_bytes(bytes) {
         Ok(edge) => Some(edge),
         Err(e) => {
-            axil_core::diagln!("warning: removing corrupt edge {edge_id}: {e}");
+            crate::diagln!("warning: removing corrupt edge {edge_id}: {e}");
             corrupt.push(edge_id.to_string());
             None
         }
@@ -1055,7 +1055,7 @@ impl GraphEngine {
             .get_or_init(|| {
                 self.prepare().map_err(|e| {
                     let msg = format!("graph store unavailable: {e}");
-                    axil_core::diagln!("axil: {msg}");
+                    crate::diagln!("axil: {msg}");
                     msg
                 })
             })
@@ -1128,7 +1128,7 @@ impl GraphEngine {
                  the cause is gone, a full disk for example, the next command updates them"
             )))));
         }
-        axil_core::diagln!(
+        crate::diagln!(
             "axil: graph adjacency tables unavailable ({e}); loading every edge into memory"
         );
         Ok(Store::Memory(RwLock::new(self.load_index()?)))
@@ -1278,7 +1278,7 @@ impl GraphEngine {
             Ok(())
         };
         if let Err(e) = purge() {
-            axil_core::diagln!("warning: failed to remove corrupt edges: {e}");
+            crate::diagln!("warning: failed to remove corrupt edges: {e}");
         }
     }
 
@@ -2263,7 +2263,7 @@ mod tests {
         g.create_edge(a.clone(), "knows", b.clone(), json!({}))
             .unwrap();
 
-        let steps = crate::traverse::parse_path("->knows").unwrap();
+        let steps = crate::graph::traverse::parse_path("->knows").unwrap();
         let result = g.traverse_ids(&a, &steps).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], b);
@@ -2280,7 +2280,7 @@ mod tests {
         g.create_edge(b.clone(), "file", c.clone(), json!({}))
             .unwrap();
 
-        let steps = crate::traverse::parse_path("->modified->file").unwrap();
+        let steps = crate::graph::traverse::parse_path("->modified->file").unwrap();
         let result = g.traverse_ids(&a, &steps).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], c);
@@ -2297,7 +2297,7 @@ mod tests {
             .unwrap();
 
         // a ->knows-> b ->knows-> a: the start node is a valid result.
-        let steps = crate::traverse::parse_path("->knows->knows").unwrap();
+        let steps = crate::graph::traverse::parse_path("->knows->knows").unwrap();
         let result = g.traverse_ids(&a, &steps).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], a);
@@ -2314,7 +2314,7 @@ mod tests {
             .unwrap();
 
         // Three hops: a->b->a->b — nodes can reappear across steps.
-        let steps = crate::traverse::parse_path("->knows->knows->knows").unwrap();
+        let steps = crate::graph::traverse::parse_path("->knows->knows->knows").unwrap();
         let result = g.traverse_ids(&a, &steps).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], b);
@@ -2325,7 +2325,7 @@ mod tests {
         let (g, _dir) = temp_graph();
         let a = RecordId::new();
 
-        let steps = crate::traverse::parse_path("->nonexistent").unwrap();
+        let steps = crate::graph::traverse::parse_path("->nonexistent").unwrap();
         let result = g.traverse_ids(&a, &steps).unwrap();
         assert!(result.is_empty());
     }
@@ -2377,7 +2377,7 @@ mod tests {
 #[cfg(test)]
 mod bitemporal_tests {
     use super::*;
-    use crate::edge::Edge;
+    use crate::graph::edge::Edge;
     use chrono::{Duration, Utc};
     use serde_json::json;
 
@@ -3303,7 +3303,7 @@ mod adjacency_parity_tests {
         );
         assert_eq!(g.edge_count(), 2);
         assert_eq!(g.all_edge_ids().unwrap().len(), 2);
-        let knows = crate::traverse::parse_path("->knows").unwrap();
+        let knows = crate::graph::traverse::parse_path("->knows").unwrap();
         assert_eq!(rid_strings(g.traverse_ids(&a, &knows).unwrap()).len(), 2);
 
         assert_eq!(g.get_edges(&a, None, Direction::Out).len(), 1);
@@ -3355,7 +3355,7 @@ mod adjacency_parity_tests {
         let path = dir.path().join("probe.axil");
         let (engine, writes) = counting_engine(&path);
         let engine = Arc::new(engine);
-        let db = axil_core::Axil::open(&path)
+        let db = crate::Axil::open(&path)
             .with_graph_index(engine.clone() as Arc<dyn GraphIndex>)
             .build()
             .unwrap();

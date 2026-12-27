@@ -2,8 +2,8 @@
 //! and the time per pair, as a one-shot process and as a long-lived host.
 //!
 //! ```text
-//! cargo run --release -p axil-decide --example u1_footprint -- one-shot [--model-dir DIR] [--threads N]
-//! cargo run --release -p axil-decide --example u1_footprint -- host [--rounds R] [--model-dir DIR] [--threads N]
+//! cargo run --release --features decide --example u1_footprint -- one-shot [--model-dir DIR] [--threads N]
+//! cargo run --release --features decide --example u1_footprint -- host [--rounds R] [--model-dir DIR] [--threads N]
 //! ```
 //!
 //! `one-shot` is what a CLI process pays when it judges: load (hash check,
@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use axil_decide::{Calibration, LoadOptions, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
+use axildb::judge::{Calibration, LoadOptions, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
 use serde_json::{json, Value};
 
 /// This process's resident set size in kilobytes, from `ps`.
@@ -44,7 +44,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 /// Every U1 pair, as `(old, new)` texts.
 fn u1_pairs() -> Vec<(String, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut pairs = Vec::new();
     for name in ["u1_lme.jsonl", "u1_repo.jsonl"] {
         let text = std::fs::read_to_string(root.join("benchmarks/typed-decisions/sets").join(name))

@@ -13,9 +13,11 @@
 //! `McpServer::open` + the tool-handler dispatch directly so we can assert
 //! behavioural invariants without building a stdio harness.
 
+#![cfg(all(feature = "fts", feature = "graph", feature = "mcp", feature = "vector"))]
+
 use std::path::Path;
 
-use axil_mcp::McpServer;
+use axildb::mcp::McpServer;
 use serde_json::json;
 
 fn temp_db_path() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -29,16 +31,16 @@ fn temp_db_path() -> (tempfile::TempDir, std::path::PathBuf) {
 /// function returns, the on-disk companion files exist, and we can
 /// exercise `McpServer::open`'s plugin detection.
 fn seed_db_with_all_engines(path: &Path) {
-    use axil_core::Axil;
-    use axil_fts::AxilBuilderFtsExt;
-    use axil_graph::AxilBuilderGraphExt;
-    use axil_vector::AxilBuilderVectorExt;
+    use axildb::Axil;
+    use axildb::fts::AxilBuilderFtsExt;
+    use axildb::graph::AxilBuilderGraphExt;
+    use axildb::vector::AxilBuilderVectorExt;
 
     // With an embedder compiled in, the server checks the store against the
     // configured model (bge-small, as no axil.toml names one) and refuses a
     // store of another width, so the store is sized for it.
     #[cfg(feature = "embed")]
-    let dims = axil_vector::models::EmbeddingModel::BgeSmall.dimensions();
+    let dims = axildb::vector::models::EmbeddingModel::BgeSmall.dimensions();
     #[cfg(not(feature = "embed"))]
     let dims = 4;
     let db = Axil::open(path)
@@ -137,7 +139,7 @@ fn a5_recall_does_not_panic_and_returns_json_array() {
     // invariant: the call must not panic and must return a JSON array —
     // proving the new code path is wired.
     let args = json!({"query": "auth timeout", "top_k": 5});
-    let result = axil_mcp::tools::dispatch(server.db_for_tests(), "recall", &args);
+    let result = axildb::mcp::tools::dispatch(server.db_for_tests(), "recall", &args);
 
     assert!(
         result.is_error.is_none(),
@@ -163,7 +165,7 @@ fn a6_query_history_without_table_respects_default_limit() {
     seed_db_with_all_engines(&path);
 
     // Seed more records than the default limit to exercise truncation.
-    let db = axil_core::Axil::open(&path)
+    let db = axildb::Axil::open(&path)
         .build()
         .expect("reopen for seed");
     for i in 0..100 {
@@ -176,7 +178,7 @@ fn a6_query_history_without_table_respects_default_limit() {
 
     // Default limit = 50.
     let args = json!({});
-    let result = axil_mcp::tools::dispatch(server.db_for_tests(), "query_history", &args);
+    let result = axildb::mcp::tools::dispatch(server.db_for_tests(), "query_history", &args);
     assert!(
         result.is_error.is_none(),
         "query_history without table must succeed"
@@ -198,7 +200,7 @@ fn a6_query_history_without_table_respects_default_limit() {
 #[test]
 fn a6_query_history_honors_custom_limit() {
     let (_tmp, path) = temp_db_path();
-    let db = axil_core::Axil::open(&path).build().expect("open");
+    let db = axildb::Axil::open(&path).build().expect("open");
     for i in 0..30 {
         db.insert("logs", json!({"msg": format!("event {i}")}))
             .expect("insert");
@@ -207,7 +209,7 @@ fn a6_query_history_honors_custom_limit() {
 
     let server = McpServer::open(&path).expect("open");
     let args = json!({"limit": 5});
-    let result = axil_mcp::tools::dispatch(server.db_for_tests(), "query_history", &args);
+    let result = axildb::mcp::tools::dispatch(server.db_for_tests(), "query_history", &args);
     let text = result
         .content
         .first()
@@ -232,7 +234,7 @@ fn a6_query_history_skips_internal_tables() {
     // underscore-prefixed tables so agents don't see the internals.
     let server = McpServer::open(&path).expect("open");
     let args = json!({});
-    let result = axil_mcp::tools::dispatch(server.db_for_tests(), "query_history", &args);
+    let result = axildb::mcp::tools::dispatch(server.db_for_tests(), "query_history", &args);
     let text = result
         .content
         .first()
@@ -253,7 +255,7 @@ fn a6_query_history_skips_internal_tables() {
 
 #[test]
 fn a7_tool_input_schemas_preserved() {
-    let defs = axil_mcp::tools::tool_definitions();
+    let defs = axildb::mcp::tools::tool_definitions();
 
     let recall = defs
         .iter()

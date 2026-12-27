@@ -8,9 +8,9 @@ use ort::session::Session;
 use ort::value::Tensor;
 use parking_lot::Mutex;
 
-use crate::calibration::Calibration;
-use crate::model::PairModel;
-use crate::{DecideError, Result};
+use crate::judge::calibration::Calibration;
+use crate::judge::model::PairModel;
+use crate::judge::{DecideError, Result};
 
 /// Largest number of pairs a batch-invariant model runs in one call.
 const MAX_BATCH: usize = 8;
@@ -239,14 +239,14 @@ impl PairClassifier {
     }
 }
 
-impl axil_core::PairJudge for PairClassifier {
-    fn judge(&self, pairs: &[(&str, &str)]) -> axil_core::Result<Vec<axil_core::PairVerdict>> {
+impl crate::PairJudge for PairClassifier {
+    fn judge(&self, pairs: &[(&str, &str)]) -> crate::Result<Vec<crate::PairVerdict>> {
         let scores = self
             .score_pairs(pairs)
-            .map_err(|e| axil_core::AxilError::plugin(e.to_string()))?;
+            .map_err(|e| crate::AxilError::plugin(e.to_string()))?;
         Ok(scores
             .into_iter()
-            .map(|s| axil_core::PairVerdict {
+            .map(|s| crate::PairVerdict {
                 probability: s.probability,
                 flagged: s.flagged,
             })
@@ -366,7 +366,7 @@ mod tests {
             ..Calibration::u1()
         };
         let err = PairClassifier::load(
-            &crate::NLI_DEBERTA_V3_XSMALL_QINT8,
+            &crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8,
             dir.path(),
             elsewhere.clone(),
         )
@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn load_refuses_a_runtime_the_calibration_was_not_measured_on() {
         let dir = tempfile::tempdir().unwrap();
-        let model = crate::NLI_DEBERTA_V3_XSMALL_QINT8;
+        let model = crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8;
         for runtime in ["1.23.0", "1.30.0", "1.21.0"] {
             let err = PairClassifier::load_on_runtime(
                 &model,
@@ -507,7 +507,7 @@ mod tests {
     #[test]
     fn load_refuses_a_calibration_for_another_model() {
         let dir = tempfile::tempdir().unwrap();
-        let model = crate::NLI_DEBERTA_V3_XSMALL_QINT8;
+        let model = crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8;
         let mut other = u1_measured_here();
         other.revision = "main".into();
         let err = PairClassifier::load(&model, dir.path(), other)
@@ -525,7 +525,7 @@ mod tests {
         // Same name and revision, a different pinned graph: the calibration
         // was not fitted on its scores.
         let regraphed = PairModel {
-            onnx: crate::ModelFile {
+            onnx: crate::judge::ModelFile {
                 sha256: "7105da41f625c42eca24e9465ec99150d02a80e644659d7a1daa93a6357155d4",
                 ..model.onnx
             },
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn load_refuses_unusable_calibration_values() {
         let dir = tempfile::tempdir().unwrap();
-        let model = crate::NLI_DEBERTA_V3_XSMALL_QINT8;
+        let model = crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8;
         let bad = [
             (0.0, 0.5),
             (-1.0, 0.5),
@@ -572,7 +572,7 @@ mod tests {
     fn load_refuses_files_that_fail_their_hash() {
         // Pinned sizes, wrong bytes: the size check passes, the hash does not.
         let dir = tempfile::tempdir().unwrap();
-        let model = crate::NLI_DEBERTA_V3_XSMALL_QINT8;
+        let model = crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8;
         for file in model.files() {
             let f = std::fs::File::create(dir.path().join(file.local)).unwrap();
             f.set_len(file.size).unwrap();
@@ -591,7 +591,7 @@ mod tests {
     fn load_reports_missing_files() {
         let dir = tempfile::tempdir().unwrap();
         let err = PairClassifier::load(
-            &crate::NLI_DEBERTA_V3_XSMALL_QINT8,
+            &crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8,
             dir.path(),
             u1_measured_here(),
         )

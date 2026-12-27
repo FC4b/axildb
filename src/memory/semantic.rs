@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Direction, Record, Result};
+use crate::{Axil, Direction, Record, Result};
 
-use crate::supersede::set_bitemporal;
-use crate::types::{
+use crate::memory::supersede::set_bitemporal;
+use crate::memory::types::{
     validate_entity_name, validate_text, EDGE_RELATED_TO, MIN_ENTITY_NAME_LEN_FOR_MATCH,
     TABLE_ENTITIES, TABLE_ENTITY_ALIASES,
 };
@@ -57,7 +57,7 @@ impl<'a> SemanticMemory<'a> {
         }
 
         set_bitemporal(&mut data, None);
-        crate::stamp_agent(&mut data, self.agent.as_deref());
+        crate::memory::stamp_agent(&mut data, self.agent.as_deref());
 
         let record = self.db.insert(TABLE_ENTITIES, data)?;
 
@@ -67,7 +67,7 @@ impl<'a> SemanticMemory<'a> {
         }
 
         // Check for superseding within entity facts.
-        let supersede = crate::supersede::SupersedeEngine::new(self.db);
+        let supersede = crate::memory::supersede::SupersedeEngine::new(self.db);
         let _ = supersede.check_and_supersede(&record);
 
         // Auto-discover relationships: if this entity is mentioned in facts
@@ -92,9 +92,9 @@ impl<'a> SemanticMemory<'a> {
                     .map(|e| e == entity)
                     .unwrap_or(false)
             })
-            .filter(|r| !crate::ttl::is_record_superseded(r))
-            .filter(|r| !crate::ttl::is_record_expired(r))
-            .filter(|r| crate::agent_visible(self.agent.as_deref(), &r.data))
+            .filter(|r| !crate::memory::ttl::is_record_superseded(r))
+            .filter(|r| !crate::memory::ttl::is_record_expired(r))
+            .filter(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
             .collect();
 
         // Get related entities via graph.
@@ -108,7 +108,7 @@ impl<'a> SemanticMemory<'a> {
                 ) {
                     for neighbor in neighbors {
                         if neighbor.table == TABLE_ENTITIES
-                            && crate::agent_visible(self.agent.as_deref(), &neighbor.data)
+                            && crate::memory::agent_visible(self.agent.as_deref(), &neighbor.data)
                         {
                             if let Some(name) = neighbor.data.get("entity").and_then(|v| v.as_str())
                             {
@@ -137,7 +137,7 @@ impl<'a> SemanticMemory<'a> {
         let records = self.db.list(TABLE_ENTITIES)?;
         let mut entities: Vec<String> = records
             .iter()
-            .filter(|r| crate::agent_visible(self.agent.as_deref(), &r.data))
+            .filter(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
             .filter_map(|r| {
                 r.data
                     .get("entity")
@@ -155,9 +155,9 @@ impl<'a> SemanticMemory<'a> {
         let records = self.db.list(TABLE_ENTITIES)?;
         let filtered: Vec<Record> = records
             .into_iter()
-            .filter(|r| !crate::ttl::is_record_superseded(r))
-            .filter(|r| !crate::ttl::is_record_expired(r))
-            .filter(|r| crate::agent_visible(self.agent.as_deref(), &r.data))
+            .filter(|r| !crate::memory::ttl::is_record_superseded(r))
+            .filter(|r| !crate::memory::ttl::is_record_expired(r))
+            .filter(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
             .filter(|r| {
                 if let Some(e) = entity {
                     r.data
@@ -177,9 +177,9 @@ impl<'a> SemanticMemory<'a> {
     ///
     /// Agent-scoped handles see only the versions they may read.
     pub fn history(&self, entity: &str) -> Result<Vec<Record>> {
-        let supersede = crate::supersede::SupersedeEngine::new(self.db);
+        let supersede = crate::memory::supersede::SupersedeEngine::new(self.db);
         let mut versions = supersede.history(entity, TABLE_ENTITIES)?;
-        versions.retain(|r| crate::agent_visible(self.agent.as_deref(), &r.data));
+        versions.retain(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data));
         Ok(versions)
     }
 
@@ -193,7 +193,7 @@ impl<'a> SemanticMemory<'a> {
 
         // Don't allow aliasing to self.
         if entity.eq_ignore_ascii_case(alias) {
-            return Err(axil_core::AxilError::InvalidQuery(
+            return Err(crate::AxilError::InvalidQuery(
                 "alias cannot be the same as the entity name".into(),
             ));
         }
@@ -201,7 +201,7 @@ impl<'a> SemanticMemory<'a> {
         // Check for conflicting alias (alias already points to a different entity).
         if let Some(existing) = self.resolve(alias)? {
             if !existing.eq_ignore_ascii_case(entity) {
-                return Err(axil_core::AxilError::InvalidQuery(format!(
+                return Err(crate::AxilError::InvalidQuery(format!(
                     "alias \"{alias}\" already points to entity \"{existing}\""
                 )));
             }
@@ -296,7 +296,7 @@ impl<'a> SemanticMemory<'a> {
 
         for r in entities
             .iter()
-            .filter(|r| crate::agent_visible(self.agent.as_deref(), &r.data))
+            .filter(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
         {
             if let Some(entity_name) = r.data.get("entity").and_then(|v| v.as_str()) {
                 let lower = entity_name.to_lowercase();
@@ -390,7 +390,7 @@ impl<'a> SemanticMemory<'a> {
         validate_entity_name(source)?;
 
         if target.eq_ignore_ascii_case(source) {
-            return Err(axil_core::AxilError::InvalidQuery(
+            return Err(crate::AxilError::InvalidQuery(
                 "cannot merge an entity into itself".into(),
             ));
         }
@@ -400,7 +400,7 @@ impl<'a> SemanticMemory<'a> {
         let mut moved = 0usize;
         for record in &all {
             if record.data.get("entity").and_then(|v| v.as_str()) == Some(source)
-                && crate::agent_owns(self.agent.as_deref(), &record.data)
+                && crate::memory::agent_owns(self.agent.as_deref(), &record.data)
             {
                 let mut data = record.data.clone();
                 data["entity"] = json!(target);
@@ -447,7 +447,7 @@ impl<'a> SemanticMemory<'a> {
         if opts.strategy != DisambiguationStrategy::Default {
             // Single fetch: load entities once for all strategy methods.
             let mut all_entities = self.db.list(TABLE_ENTITIES)?;
-            all_entities.retain(|r| crate::agent_visible(self.agent.as_deref(), &r.data));
+            all_entities.retain(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data));
 
             match opts.strategy {
                 DisambiguationStrategy::Default => unreachable!(),
@@ -480,7 +480,7 @@ impl<'a> SemanticMemory<'a> {
     fn boost_by_frequency(matches: &mut [EntityMatch], all_entities: &[Record]) {
         let mut fact_counts: HashMap<String, usize> = HashMap::new();
         for r in all_entities {
-            if crate::ttl::is_record_superseded(r) {
+            if crate::memory::ttl::is_record_superseded(r) {
                 continue;
             }
             if let Some(name) = r.data.get("entity").and_then(|v| v.as_str()) {
@@ -513,7 +513,7 @@ impl<'a> SemanticMemory<'a> {
             Self::entities_in_session(all_entities, sid, self.db)
         } else {
             // Reuse WorkingMemory for session listing instead of inline logic.
-            let wm = crate::session::WorkingMemory::new(self.db);
+            let wm = crate::memory::session::WorkingMemory::new(self.db);
             let active = wm.list_sessions(true)?;
             let targets: Vec<Record> = if active.is_empty() {
                 let mut all = wm.list_sessions(false)?;
@@ -566,10 +566,10 @@ impl<'a> SemanticMemory<'a> {
         }
 
         if db.has_graph_index() {
-            if let Ok(rid) = axil_core::RecordId::from_string(session_id) {
+            if let Ok(rid) = crate::RecordId::from_string(session_id) {
                 if let Ok(neighbors) = db.neighbors(
                     &rid,
-                    Some(crate::types::EDGE_SESSION_CONTAINS),
+                    Some(crate::memory::types::EDGE_SESSION_CONTAINS),
                     Direction::Out,
                 ) {
                     for n in &neighbors {
@@ -600,7 +600,7 @@ impl<'a> SemanticMemory<'a> {
 
         let mut context_scores: HashMap<String, f32> = HashMap::new();
         for r in all_entities {
-            if crate::ttl::is_record_superseded(r) {
+            if crate::memory::ttl::is_record_superseded(r) {
                 continue;
             }
             let entity_name = match r.data.get("entity").and_then(|v| v.as_str()) {
@@ -665,10 +665,10 @@ impl<'a> SemanticMemory<'a> {
         let owner = new_record.data.get("_agent").and_then(|v| v.as_str());
         let mut entity_map: HashMap<String, (String, Record)> = HashMap::new();
         for record in all_records {
-            if crate::ttl::is_record_superseded(&record) {
+            if crate::memory::ttl::is_record_superseded(&record) {
                 continue;
             }
-            if !crate::agent_owns(None, &record.data) && !crate::agent_owns(owner, &record.data) {
+            if !crate::memory::agent_owns(None, &record.data) && !crate::memory::agent_owns(owner, &record.data) {
                 continue;
             }
             if let Some(name) = record.data.get("entity").and_then(|v| v.as_str()) {
@@ -748,18 +748,18 @@ pub struct EntityKnowledge {
 impl EntityKnowledge {
     /// Get a consolidated summary of all facts about this entity.
     ///
-    /// Uses template-based merging from `axil_core::consolidation` to produce
+    /// Uses template-based merging from `crate::consolidation` to produce
     /// a single coherent profile when multiple facts exist.
     pub fn consolidated_summary(&self) -> Option<String> {
         if self.facts.is_empty() {
             return None;
         }
-        let tagged: Vec<(Record, axil_core::consolidation::ConflictResult)> = self
+        let tagged: Vec<(Record, crate::consolidation::ConflictResult)> = self
             .facts
             .iter()
-            .map(|r| (r.clone(), axil_core::consolidation::ConflictResult::Novel))
+            .map(|r| (r.clone(), crate::consolidation::ConflictResult::Novel))
             .collect();
-        axil_core::consolidation::consolidate_facts(&self.entity, &tagged).map(|c| c.summary)
+        crate::consolidation::consolidate_facts(&self.entity, &tagged).map(|c| c.summary)
     }
 
     /// Serialize to JSON for CLI output.

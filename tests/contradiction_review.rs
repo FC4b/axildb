@@ -9,23 +9,25 @@
 //! - Dismissing closes a flag for good; superseding the older record closes
 //!   it too; boot shows one line only while a flag is open.
 
+#![cfg(all(feature = "graph", feature = "vector"))]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axil_core::util::edge_types::POSSIBLY_CONTRADICTS;
-use axil_core::{
+use axildb::util::edge_types::POSSIBLY_CONTRADICTS;
+use axildb::{
     collect_extension_blocks, Axil, AxilError, Direction, PairJudge, PairVerdict, RecordId,
     ReviewOptions, CONTRADICTION_REVIEW_TABLE,
 };
-use axil_graph::AxilBuilderGraphExt;
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::{json, Value};
 
 /// Texts about the same subject (`auth`, `deploy` or `pool`) embed alike;
 /// different subjects are far apart, below the candidate floor.
 struct SubjectEmbedder;
 
-impl axil_core::TextEmbedder for SubjectEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+impl axildb::TextEmbedder for SubjectEmbedder {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let t = text.to_lowercase();
         Ok(vec![
             if t.contains("auth") { 1.0 } else { 0.0 },
@@ -43,7 +45,7 @@ struct ScriptedJudge {
 }
 
 impl PairJudge for ScriptedJudge {
-    fn judge(&self, pairs: &[(&str, &str)]) -> axil_core::Result<Vec<PairVerdict>> {
+    fn judge(&self, pairs: &[(&str, &str)]) -> axildb::Result<Vec<PairVerdict>> {
         let mut seen = self.seen.lock().unwrap();
         Ok(pairs
             .iter()
@@ -75,7 +77,7 @@ impl PairJudge for ScriptedJudge {
 struct Shared(Arc<ScriptedJudge>);
 
 impl PairJudge for Shared {
-    fn judge(&self, pairs: &[(&str, &str)]) -> axil_core::Result<Vec<PairVerdict>> {
+    fn judge(&self, pairs: &[(&str, &str)]) -> axildb::Result<Vec<PairVerdict>> {
         self.0.judge(pairs)
     }
     fn threshold(&self) -> f64 {
@@ -93,7 +95,7 @@ impl PairJudge for Shared {
 struct BrokenJudge;
 
 impl PairJudge for BrokenJudge {
-    fn judge(&self, _: &[(&str, &str)]) -> axil_core::Result<Vec<PairVerdict>> {
+    fn judge(&self, _: &[(&str, &str)]) -> axildb::Result<Vec<PairVerdict>> {
         Err(AxilError::plugin("inference failed"))
     }
     fn threshold(&self) -> f64 {
@@ -109,7 +111,7 @@ impl PairJudge for BrokenJudge {
 
 fn open(dir: &tempfile::TempDir) -> Axil {
     let path = dir.path().join("memory.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
     Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(SubjectEmbedder))
@@ -130,7 +132,7 @@ fn data(db: &Axil, id: &RecordId) -> Value {
     db.get(id).unwrap().unwrap().data
 }
 
-fn review(db: &Axil, judge: &Arc<ScriptedJudge>) -> axil_core::ReviewReport {
+fn review(db: &Axil, judge: &Arc<ScriptedJudge>) -> axildb::ReviewReport {
     let judge = judge.clone();
     db.review_new_records(&ReviewOptions::default(), move || {
         Ok(Box::new(Shared(judge)) as Box<dyn PairJudge>)
@@ -165,7 +167,7 @@ fn a_flag_is_an_edge_and_a_review_row_and_changes_no_record() {
         .collect();
     assert_eq!(before, after);
     for id in [&old, &other, &new] {
-        assert!(!axil_core::is_superseded_record(
+        assert!(!axildb::is_superseded_record(
             &db.get(id).unwrap().unwrap()
         ));
     }
@@ -218,7 +220,7 @@ fn a_pass_with_nothing_due_never_loads_the_judge() {
     let dir = tempfile::tempdir().unwrap();
     let db = open(&dir);
     let loads = AtomicUsize::new(0);
-    let refuse = || -> axil_core::Result<Box<dyn PairJudge>> {
+    let refuse = || -> axildb::Result<Box<dyn PairJudge>> {
         loads.fetch_add(1, Ordering::SeqCst);
         Err(AxilError::plugin("must not load"))
     };

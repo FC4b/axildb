@@ -2,7 +2,7 @@
 
 An **Extension** is a capability built on top of Axil's Engines. Extensions don't own a companion file — they live in the core `.axil` database with their own prefixed tables. They optionally expose CLI subcommands, MCP tools, brain hooks, and drift-refresh logic, and they're the primary third-party extensibility surface in Axil.
 
-This guide walks through writing an Extension end-to-end, using [`axil-docs`](../../../crates/extensions/axil-docs/) (the dependency-doc memory) as the reference implementation.
+This guide walks through writing an Extension end-to-end, using [`docs`](../../../src/docs/) (the dependency-doc memory) as the reference implementation.
 
 ## When to write an Extension
 
@@ -21,14 +21,14 @@ You're in the wrong tier if you want to:
 ## The `Extension` trait
 
 ```rust
-// crates/axil-core/src/extension.rs
+// src/extension.rs
 
 use crate::{Axil, Result, Record};
 use std::path::Path;
 
 pub trait Extension: Send + Sync {
-    /// Stable extension id, kebab-case, must match the crate name minus
-    /// the `axil-` prefix (e.g. `axil-docs` → `"docs"`).
+    /// Stable extension id, kebab-case: for a built-in one the name of its
+    /// module (e.g. `"docs"`).
     fn id(&self) -> &str;
 
     /// Human-readable display name (used in `axil status`, `axil boot`).
@@ -39,10 +39,10 @@ pub trait Extension: Send + Sync {
     /// Convention: all extension tables start with `_<id>_*`.
     fn table_prefixes(&self) -> &[&str] { &[] }
 
-    /// Optional CLI subcommands. Returned to `axil-cli` at registration.
+    /// Optional CLI subcommands. Returned to the CLI at registration.
     fn cli_commands(&self) -> Option<CliSurface> { None }
 
-    /// Optional MCP tools. Returned to `axil-mcp` at registration.
+    /// Optional MCP tools. Returned to the MCP server at registration.
     fn mcp_tools(&self) -> Option<McpSurface> { None }
 
     /// Optional `axil boot` block. Called once per boot; the returned
@@ -68,9 +68,9 @@ Every method except `id()` has a default implementation. Implement only what you
 
 ## Conventions you must follow
 
-### Crate naming
+### Naming
 
-Your crate is `axil-<name>`. The `<name>` is your Extension id. For the dependency-doc extension: `axil-docs` → id `"docs"`.
+A built-in Extension is a module, `src/<name>/`, and `<name>` is its id: `src/docs/` → id `"docs"`. An Extension kept outside this repository is a crate of its own; we suggest `axil-<name>`, with the same id.
 
 ### Table prefix
 
@@ -78,40 +78,35 @@ All tables your Extension creates must start with `_<id>_`. Examples from the in
 
 | Extension | Table prefix | Tables |
 |---|---|---|
-| `axil-docs` | `_dep_` *(legacy — predates this convention)* | `_dep_manifests`, `_deps`, `_dep_docs` |
-| `axil-scip` | `_scip_` | `_scip_aliases` (and shared `_entities`) |
-| `axil-indexer` | `_idx_` | `_idx_code_proxies`, `_idx_code_refs` |
+| `docs` | `_dep_` *(legacy — predates this convention)* | `_dep_manifests`, `_deps`, `_dep_docs` |
+| `scip` | `_scip_` | `_scip_aliases` (and shared `_entities`) |
+| `indexer` | `_idx_` | `_idx_code_proxies`, `_idx_code_refs` |
 
 The master coordinator panics at builder time if two registered Extensions claim overlapping prefixes. Pick a unique one.
 
-> **Note on `axil-docs`:** Its prefix is `_dep_` (without the `_docs_` we'd recommend today) because it was built before the convention was formalized in Phase 17. New Extensions should use `_<id>_`.
+> **Note on `docs`:** Its prefix is `_dep_` (without the `_docs_` we'd recommend today) because it was built before the convention was formalized in Phase 17. New Extensions should use `_<id>_`.
 
 ### Cargo-feature gating
 
-Your Extension is a Cargo feature on `axil-cli`. Default-on for generally useful Extensions, default-off for niche or experimental ones:
+A built-in Extension is a Cargo feature. Default-on for generally useful Extensions, default-off for niche or experimental ones:
 
 ```toml
-# crates/axil-cli/Cargo.toml
+# Cargo.toml
 [features]
-default = ["vector", "graph", "fts", "deps", "scip"]
-myext = ["dep:axil-myext"]
-full = ["vector", "graph", "fts", "deps", "scip", "myext"]
+myext = ["dep:some-parser"]                     # only the packages it needs
+full = ["vector", "graph", "fts", "myext"]      # and the others
 ```
 
-The Extension crate itself should have minimal default features so it can be enabled cleanly:
+Outside this repository, depend on the library and take only what you use:
 
 ```toml
-# crates/axil-myext/Cargo.toml
 [dependencies]
-axil-core = { path = "../axil-core" }
-
-[features]
-default = []
+axildb = { version = "4", default-features = false, features = ["graph"] }
 ```
 
 ### Error type
 
-Use `thiserror` for your error enum. Always include a `Db` variant that wraps `axil_core::AxilError`, so callers can propagate cleanly:
+Use `thiserror` for your error enum. Always include a `Db` variant that wraps `axildb::AxilError`, so callers can propagate cleanly:
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -122,7 +117,7 @@ pub enum MyExtError {
         #[source] source: Box<dyn std::error::Error + Send + Sync>,
     },
     #[error("database error: {0}")]
-    Db(#[from] axil_core::AxilError),
+    Db(#[from] axildb::AxilError),
 }
 ```
 
@@ -131,8 +126,8 @@ pub enum MyExtError {
 A minimal Extension that adds an `axil hello` command and stores greetings in a `_hello_greetings` table:
 
 ```rust
-// crates/axil-hello/src/lib.rs
-use axil_core::{Axil, Extension, CliSurface, Result};
+// axil-hello/src/lib.rs, a crate of its own
+use axildb::{Axil, Extension, CliSurface, Result};
 
 pub struct HelloExtension;
 
@@ -163,15 +158,15 @@ pub fn greet(db: &Axil, name: &str) -> Result<()> {
 }
 ```
 
-That's the whole contract. The Adapter (`axil-cli`) discovers your Extension at registration time, surfaces the `hello` subcommand, and dispatches to your code.
+That's the whole contract. The Adapter (the `axil` program) discovers your Extension at registration time, surfaces the `hello` subcommand, and dispatches to your code.
 
-## The `axil-docs` reference implementation
+## The `docs` reference implementation
 
-Look at `crates/extensions/axil-docs/` for a production-grade Extension that exercises the full surface. The relevant patterns:
+Look at `src/docs/` for a production-grade Extension that exercises the full surface. The relevant patterns:
 
-| Pattern | Where in `axil-docs` |
+| Pattern | Where in `src/docs/` |
 |---|---|
-| Crate layout (modules per concern) | `manifest.rs`, `resolve.rs`, `local.rs`, `ingest.rs`, `refresh.rs`, `query.rs`, `web.rs` |
+| Layout (one file per concern) | `manifest.rs`, `resolve.rs`, `local.rs`, `ingest.rs`, `refresh.rs`, `query.rs`, `web.rs` |
 | Owned tables | `_dep_manifests`, `_deps`, `_dep_docs` (defined as constants in `ingest.rs`) |
 | Drift detection | `refresh.rs` — content-hash the manifest + lockfile, store in `_dep_manifests`, re-ingest when the hash changes |
 | Background refresh via brain hook | The brain hook (`axil hook run`) queues `axil deps refresh --if-stale` when a manifest or lockfile is edited |
@@ -179,20 +174,20 @@ Look at `crates/extensions/axil-docs/` for a production-grade Extension that exe
 | `recall-for-file` integration | A per-file pass surfaces dep docs for the file's imports |
 | MCP parity | The `dep_docs` and `deps_status` tools mirror the CLI surface |
 | Version history | A version bump archives old chunks instead of deleting (`archived: true`) and links via `superseded_by` |
-| Feature gating | Default-on in `axil-cli` `default` and `full`; absent in `core` |
+| Feature gating | The `deps` feature: in `default` and `full`; absent in `core` |
 
-Read [`crates/extensions/axil-docs/src/lib.rs`](../../../crates/extensions/axil-docs/src/lib.rs) end-to-end before authoring a non-trivial Extension. It's the canonical shape.
+Read [`src/docs/mod.rs`](../../../src/docs/mod.rs) end-to-end before authoring a non-trivial Extension. It's the canonical shape.
 
 ## Drift / refresh pattern
 
-Most Extensions that ingest external state need a refresh path. The pattern, copied from `axil-docs`:
+Most Extensions that ingest external state need a refresh path. The pattern, copied from `docs`:
 
 1. Hash the external source(s) (manifest file, source tree, config) and store the hash in a `_<id>_state` table.
 2. On `refresh()`, recompute the hash and compare. If unchanged, return early — no work.
 3. If changed, recompute only what changed. Use content-hash dedup so unchanged sub-units (chunks, entities) skip re-embedding / re-indexing.
 4. Mark old data as superseded rather than deleting if the agent might still need it (migration questions, history queries).
 
-The `axil_docs::refresh::manifest_drift` function is the canonical implementation; copy its shape.
+The `axildb::docs::refresh::manifest_drift` function is the canonical implementation; copy its shape.
 
 ## Brain-hook integration
 
@@ -204,7 +199,7 @@ Extensions can opt into the agent brain (Phase 11) by:
 
 ## Cross-Extension graph edges
 
-Extensions can write graph edges that bridge each other's records. For example, `axil-docs` writes `superseded_by` edges between dep-version rows, and could optionally write `documents` edges from memory records to dep-doc chunks.
+Extensions can write graph edges that bridge each other's records. For example, `docs` writes `superseded_by` edges between dep-version rows, and could optionally write `documents` edges from memory records to dep-doc chunks.
 
 Use the regular `db.relate(from, edge_type, to)` API. Edge types are not namespaced today — pick descriptive names (`superseded_by`, not `s_by`).
 
@@ -212,7 +207,7 @@ Use the regular `db.relate(from, edge_type, to)` API. Edge types are not namespa
 
 Required:
 
-- **Unit tests** in `crates/axil-myext/tests/` covering each module.
+- **Unit tests** in the module, and larger ones in `tests/myext_*.rs`, each starting with `#![cfg(feature = "myext")]`.
 - **End-to-end smoke test** that exercises the full pipeline (ingest → store → query) through `Axil::open(…).with_extension(MyExtension)`.
 
 Recommended:
@@ -223,14 +218,14 @@ Recommended:
 
 - **No companion file.** Use the core storage — that's the whole point of being an Extension.
 - **No master-coordinator coordination.** You don't see insert/update/delete hooks. If you need those, you're writing an Engine, not an Extension.
-- **No ABI stability.** Today every Extension is a Cargo dependency, recompiled together with `axil-core`. You can use any internal API.
+- **No ABI stability.** Today every Extension is a Cargo dependency, recompiled together with the core. You can use any internal API.
 - **No registry / install step.** Extensions are linked at build time via Cargo features.
 
 ## Path to upstream
 
 Open-source Extensions can be:
 
-1. **Maintained externally** — your `axil-myext` crate lives in its own repo, depends on `axil-core` from crates.io, and consumers fork `axil-cli` to wire it in.
-2. **Submitted upstream** — if generally useful, send a PR adding your crate to the workspace. The criteria are roughly: doesn't depend on niche external services, broadly applicable, well-tested, follows the conventions above.
+1. **Maintained externally** — your `axil-myext` crate lives in its own repo, depends on `axildb` from crates.io, and consumers fork this repository to wire it into the program, or call it from their own.
+2. **Submitted upstream** — if generally useful, send a PR adding it as a module. The criteria are roughly: doesn't depend on niche external services, broadly applicable, well-tested, follows the conventions above.
 
 The phased path: prove the Extension out-of-tree first, then upstream if the value is clear.

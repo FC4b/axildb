@@ -1,6 +1,6 @@
 //! Central registry of Axil's built-in Extensions.
 //!
-//! Before this crate, every in-tree Extension had to be hand-registered in
+//! Before this module, every in-tree Extension had to be hand-registered in
 //! three places — the CLI's `attach_detected_engines`, the MCP server's
 //! equivalent, and the workspace audit test. Adding an Extension meant editing
 //! all three and remembering to keep them in sync.
@@ -15,23 +15,22 @@
 //! disabled Extension never reaches `db.extensions()` regardless of which
 //! adapter opened the database.
 //!
-//! # Why a separate crate?
+//! # Where it sits
 //!
-//! The registry must sit *above* the extension crates (they depend on
-//! `axil-core`; the registry depends on them) yet *below* the adapters (which
-//! depend on the registry). A standalone crate is the only place that layering
-//! works without a cycle.
+//! *Above* the Extensions (they use the core; the registry uses them) and
+//! *below* the adapters, which use the registry. `tests/module_layers.rs` keeps
+//! it that way.
 //!
 //! # Scope
 //!
-//! This crate owns built-in **Extension** registration. Built-in **Engine**
+//! This module owns built-in **Extension** registration. Built-in **Engine**
 //! attach (the `vector`/`graph`/`fts`/`timeseries` companion detection) is a
 //! separate concern handled by the generic Engine lifecycle; it is intentionally
 //! not centralized here yet.
 
 use std::sync::Arc;
 
-use axil_core::{AxilBuilder, AxilConfig, CliSurface, Extension, McpSurface};
+use crate::{AxilBuilder, AxilConfig, CliSurface, Extension, McpSurface};
 
 /// Every compiled-in built-in Extension, **ignoring** the `[extensions] disabled`
 /// filter.
@@ -48,13 +47,13 @@ pub fn builtin_extensions_all() -> Vec<Arc<dyn Extension>> {
     let mut exts: Vec<Arc<dyn Extension>> = Vec::new();
 
     #[cfg(feature = "deps")]
-    exts.push(Arc::new(axil_docs::DocsExtension));
+    exts.push(Arc::new(crate::docs::DocsExtension));
 
     #[cfg(feature = "checkpoint")]
-    exts.push(Arc::new(axil_checkpoint::CheckpointExtension));
+    exts.push(Arc::new(crate::checkpoint::CheckpointExtension));
 
     #[cfg(feature = "cache")]
-    exts.push(Arc::new(axil_cache::CacheExtension));
+    exts.push(Arc::new(crate::cache::CacheExtension));
 
     exts
 }
@@ -135,7 +134,7 @@ mod tests {
     fn register_builds_a_database() {
         // The registry must produce a builder that actually opens.
         let dir = tempfile::tempdir().unwrap();
-        let builder = axil_core::Axil::open(dir.path().join("test.axil"));
+        let builder = crate::Axil::open(dir.path().join("test.axil"));
         let builder = register_builtin_extensions(builder, &AxilConfig::default());
         let db = builder.build().unwrap();
         // Every built-in surfaces through db.extensions() identically to native.

@@ -51,7 +51,7 @@ team memory compounding, managed/self-hosted server) — is **not** part of this
 repository and is **not** covered by this license. Atlas is closed-source and
 offered under its own commercial terms. This repository contains **no Atlas
 code**: the only integration point is the generic `CanonicalPublisher` trait in
-`axil-core`, which any external coordinator may implement. Axil is a complete,
+`axildb`, which any external coordinator may implement. Axil is a complete,
 standalone local memory engine with zero Atlas dependency.
 
 ## Contributions

@@ -1,6 +1,8 @@
-use axil_core::Axil;
-use axil_graph::AxilBuilderGraphExt;
-use axil_timeseries::AxilBuilderTimeSeriesExt;
+#![cfg(all(feature = "graph", feature = "timeseries"))]
+
+use axildb::Axil;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::timeseries::AxilBuilderTimeSeriesExt;
 use serde_json::json;
 
 fn temp_graph_ts_db() -> (Axil, tempfile::TempDir) {
@@ -36,7 +38,7 @@ fn graph_and_timeseries_together() {
 
     // Graph traversal should still work.
     let neighbors = db
-        .neighbors(&r1.id, Some("followed_by"), axil_core::Direction::Out)
+        .neighbors(&r1.id, Some("followed_by"), axildb::Direction::Out)
         .unwrap();
     assert_eq!(neighbors.len(), 1);
     assert_eq!(neighbors[0].id, r2.id);
@@ -66,7 +68,7 @@ fn delete_cascades_to_both_plugins() {
     assert_eq!(remaining[0].id, r2.id);
 
     // Graph edge should be gone too.
-    let edges = db.edges(&r2.id, None, axil_core::Direction::Both).unwrap();
+    let edges = db.edges(&r2.id, None, axildb::Direction::Both).unwrap();
     assert!(edges.is_empty());
 }
 

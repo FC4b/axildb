@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, WorkspaceError};
+use crate::workspace::{Result, WorkspaceError};
 
 /// Filename of the primary workspace manifest. Checked into the repo.
 pub const MANIFEST_FILENAME: &str = ".axil-workspace.toml";

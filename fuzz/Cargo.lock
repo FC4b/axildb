@@ -39,10 +39,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "axil-core"
-version = "1.2.0"
+name = "axil-fuzz"
+version = "0.0.0"
+dependencies = [
+ "axildb",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "axildb"
+version = "3.0.0"
 dependencies = [
  "chrono",
+ "crc32fast",
  "flate2",
  "parking_lot",
  "redb",
@@ -53,24 +62,6 @@ dependencies = [
  "thiserror",
  "toml",
  "ulid",
-]
-
-[[package]]
-name = "axil-fuzz"
-version = "0.0.0"
-dependencies = [
- "axil-ql",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "axil-ql"
-version = "1.2.0"
-dependencies = [
- "axil-core",
- "chrono",
- "serde",
- "serde_json",
 ]
 
 [[package]]

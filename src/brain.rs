@@ -2735,7 +2735,7 @@ pub fn run_needle_eval(db: &Axil) -> Result<NeedleEvalReport> {
     }
 
     // Boundary guard: the FTS engine truncates each indexed field at
-    // MAX_INDEXED_TEXT_LEN (65_536 bytes in axil-fts). The needle is the LAST
+    // MAX_INDEXED_TEXT_LEN (65_536 bytes in `fts`). The needle is the LAST
     // token of the document, ending within ~200 bytes of that cutoff, and the
     // query is the needle token ALONE — recall succeeds only if the needle
     // itself survived indexing. If the boundary ever silently shrank, the

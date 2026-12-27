@@ -2,6 +2,9 @@
 //!
 //! Spawns `axil mcp` as a subprocess and communicates via JSON-RPC over stdin/stdout.
 
+// Runs the program with everything a default build has.
+#![cfg(feature = "default")]
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};

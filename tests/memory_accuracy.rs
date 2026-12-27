@@ -4,16 +4,18 @@
 //! and asserts accuracy criteria. Tests are `#[ignore]` because they involve
 //! vector indexing and are slow.
 //!
-//! Run with: `cargo test -p axil-tests --test memory_accuracy -- --ignored`
+//! Run with: `cargo test --test memory_accuracy -- --ignored`
+
+#![cfg(all(feature = "graph", feature = "memory", feature = "vector"))]
 
 use std::collections::HashSet;
 
-use axil_core::{consolidate_facts, extract_entities, Axil, ConflictResult, Direction, Record};
-use axil_graph::AxilBuilderGraphExt;
-use axil_memory::preference::PreferenceSource;
-use axil_memory::types::META_SUPERSEDED;
-use axil_memory::{AgentMemory, Outcome, RecallOptions};
-use axil_vector::AxilBuilderVectorExt;
+use axildb::{consolidate_facts, extract_entities, Axil, ConflictResult, Direction, Record};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::memory::preference::PreferenceSource;
+use axildb::memory::types::META_SUPERSEDED;
+use axildb::memory::{AgentMemory, Outcome, RecallOptions};
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -94,7 +96,7 @@ fn test_superseding_accuracy() {
             // Mark old as superseded.
             let old_record = db.get(old_id).unwrap().unwrap();
             let mut old_data = old_record.data.clone();
-            axil_memory::ttl::set_meta_field(&mut old_data, META_SUPERSEDED, json!(true));
+            axildb::memory::ttl::set_meta_field(&mut old_data, META_SUPERSEDED, json!(true));
             db.update(old_id, old_data).unwrap();
             superseded_count += 1;
 
@@ -211,10 +213,10 @@ fn test_entity_disambiguation() {
             let found = entities.iter().any(|e| {
                 let name_match = e.name.contains(expected_name) || expected_name.contains(&e.name);
                 let type_match = match (&e.entity_type, *expected_type) {
-                    (axil_core::entity::EntityType::File, "file") => true,
-                    (axil_core::entity::EntityType::Code, "code") => true,
-                    (axil_core::entity::EntityType::Project, "project") => true,
-                    (axil_core::entity::EntityType::Reference, "reference") => true,
+                    (axildb::entity::EntityType::File, "file") => true,
+                    (axildb::entity::EntityType::Code, "code") => true,
+                    (axildb::entity::EntityType::Project, "project") => true,
+                    (axildb::entity::EntityType::Reference, "reference") => true,
                     _ => false,
                 };
                 name_match && type_match

@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use axil_core::RecordId;
+use crate::RecordId;
 
 /// A directed edge connecting two records.
 #[derive(Debug, Clone, Serialize, Deserialize)]

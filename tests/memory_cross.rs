@@ -3,9 +3,11 @@
 //! Tests that `remember()` searches all memory types and returns
 //! tagged, token-budgeted results.
 
-use axil_core::Axil;
-use axil_memory::preference::PreferenceSource;
-use axil_memory::{AgentMemory, Outcome, RecallOptions};
+#![cfg(feature = "memory")]
+
+use axildb::Axil;
+use axildb::memory::preference::PreferenceSource;
+use axildb::memory::{AgentMemory, Outcome, RecallOptions};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -142,7 +144,7 @@ fn remember_with_empty_database() {
 
 #[test]
 fn memory_type_display_and_tagging() {
-    use axil_memory::MemoryType;
+    use axildb::memory::MemoryType;
 
     assert_eq!(MemoryType::Working.to_string(), "working");
     assert_eq!(MemoryType::Semantic.to_string(), "semantic");
@@ -163,7 +165,7 @@ fn memory_type_display_and_tagging() {
 
 #[test]
 fn per_type_alpha_defaults() {
-    use axil_memory::MemoryType;
+    use axildb::memory::MemoryType;
 
     // Working memory should heavily weight recency.
     assert!(MemoryType::Working.default_alpha() < 0.5);
@@ -176,7 +178,7 @@ fn per_type_alpha_defaults() {
 
 #[test]
 fn per_type_ttl_defaults() {
-    use axil_memory::MemoryType;
+    use axildb::memory::MemoryType;
 
     // Only episodic has a default TTL.
     assert!(MemoryType::Working.default_ttl_secs().is_none());

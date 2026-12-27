@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use hnsw_rs::prelude::{DistCosine, Hnsw};
 
-use axil_core::RecordId;
+use crate::RecordId;
 
 /// Graph fan-out per layer (HNSW `M`). Large enough for good recall without
 /// inflating build cost.

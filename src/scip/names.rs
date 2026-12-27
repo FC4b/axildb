@@ -19,13 +19,13 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use axil_core::code_symbols::{defined_in, DefinedIn};
-use axil_core::{Axil, Direction, EdgeInfo, Record, RecordId, Result};
+use crate::code_symbols::{defined_in, DefinedIn};
+use crate::{Axil, Direction, EdgeInfo, Record, RecordId, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::nodes::{scip_symbol, symbol_parts};
-use crate::{EDGE_CALLS, EDGE_REFERENCES, TABLE_ENTITIES};
+use crate::scip::nodes::{scip_symbol, symbol_parts};
+use crate::scip::{EDGE_CALLS, EDGE_REFERENCES, TABLE_ENTITIES};
 
 /// From the row of a name to that of the symbol it stands for.
 pub const EDGE_NAMES: &str = "names";
@@ -437,7 +437,7 @@ impl<'r> SymbolNames<'r> {
 }
 
 /// Those of `fits` that are in `of`: directly if there are any, else also
-/// those further down. `axil_core::restore_snapshot` leaves out the module.
+/// those further down. `crate::restore_snapshot` leaves out the module.
 fn in_what_it_says<'s, 'r>(fits: Vec<&'s Symbol<'r>>, of: &str) -> Vec<&'s Symbol<'r>> {
     let directly: Vec<_> = fits
         .iter()

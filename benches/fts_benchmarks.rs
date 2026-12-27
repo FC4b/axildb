@@ -1,9 +1,9 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use tempfile::TempDir;
 
-use axil_core::plugin::SearchIndex;
-use axil_core::record::RecordId;
-use axil_fts::FtsEngine;
+use axildb::plugin::SearchIndex;
+use axildb::record::RecordId;
+use axildb::fts::FtsEngine;
 
 /// Sample sentences for indexing.
 const CORPUS: &[&str] = &[

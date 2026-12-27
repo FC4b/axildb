@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use axil_core::{GraphState, PrewarmReport};
+use axildb::{GraphState, PrewarmReport};
 use serde::{Deserialize, Serialize};
 
 /// Where the daemon is in its life.
@@ -369,7 +369,7 @@ impl FileFp {
     /// The fingerprint of the database at `key` now.
     pub fn read(key: &Path) -> FileFp {
         let dir = key.parent().unwrap_or(Path::new("."));
-        let config = axil_core::find_config_file(dir).map(|path| {
+        let config = axildb::find_config_file(dir).map(|path| {
             let (len, mtime) = std::fs::metadata(&path)
                 .map(|m| (m.len(), mtime_ns(&m)))
                 .unwrap_or((0, 0));
@@ -378,7 +378,7 @@ impl FileFp {
         let stores = STORES
             .iter()
             .map(|suffix| {
-                let path = axil_core::companion_path(key, suffix);
+                let path = axildb::companion_path(key, suffix);
                 let id = std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
                 (*suffix, id)
             })
@@ -391,7 +391,7 @@ impl FileFp {
             .then(|| dir.parent())
             .flatten();
         let manifests = project
-            .map(axil_core::gazetteer::project_manifests)
+            .map(axildb::gazetteer::project_manifests)
             .unwrap_or_default()
             .into_iter()
             .map(|path| {
@@ -404,7 +404,7 @@ impl FileFp {
         let content = REDB_STORES
             .iter()
             .map(|suffix| {
-                let path = axil_core::companion_path(key, suffix);
+                let path = axildb::companion_path(key, suffix);
                 let stat = std::fs::metadata(path)
                     .ok()
                     .map(|m| (m.len(), mtime_ns(&m)));

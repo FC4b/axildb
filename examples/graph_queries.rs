@@ -3,8 +3,8 @@
 //! Run: `cargo run --example graph_queries --features graph`
 
 use anyhow::Result;
-use axil_core::{Axil, Direction};
-use axil_graph::AxilBuilderGraphExt;
+use axildb::{Axil, Direction};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::json;
 
 fn main() -> Result<()> {

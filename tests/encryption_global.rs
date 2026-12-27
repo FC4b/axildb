@@ -12,15 +12,15 @@
 //! cipher. The CLI installs the default once at startup; these opens inherit it.
 #![cfg(feature = "encryption")]
 
-use axil_core::crypto::Cipher;
-use axil_core::Axil;
+use axildb::crypto::Cipher;
+use axildb::Axil;
 use serde_json::json;
 
 /// Every test in this binary shares ONE key — `set_default_cipher` is set-once,
 /// so the first install wins and all opens in the process use it. Tests must not
 /// assume a different global key.
 fn install_global_key() {
-    let _ = axil_core::crypto::set_default_cipher(Cipher::from_key_bytes(&[5u8; 32]).unwrap());
+    let _ = axildb::crypto::set_default_cipher(Cipher::from_key_bytes(&[5u8; 32]).unwrap());
 }
 
 /// A raw `Axil::open(path).build()` (no explicit cipher) seals on write and

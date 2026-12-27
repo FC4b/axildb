@@ -7,12 +7,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use axil_core::{Axil, EdgeInfo, Record, RecordId, Result, SCIP_ALIAS_TABLE};
+use crate::{Axil, EdgeInfo, Record, RecordId, Result, SCIP_ALIAS_TABLE};
 use serde_json::{json, Value};
 
-use crate::reconcile::{nodes_of_others, NodesOfOthers};
-use crate::{display_name_from_symbol, is_node, DefLocation, SymbolMeta};
-use crate::{TABLE_ENTITIES, TABLE_IDX_FILES};
+use crate::scip::reconcile::{nodes_of_others, NodesOfOthers};
+use crate::scip::{display_name_from_symbol, is_node, DefLocation, SymbolMeta};
+use crate::scip::{TABLE_ENTITIES, TABLE_IDX_FILES};
 
 /// The parts of a symbol that tell its versions and its owner:
 /// `<scheme> <manager> <package> <version> <descriptors>`.

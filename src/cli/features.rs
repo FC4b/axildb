@@ -21,7 +21,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-/// One selectable Cargo feature of the `axil-cli` crate.
+/// One Cargo feature the wizard offers.
 pub struct FeatureInfo {
     pub name: &'static str,
     /// Extensibility tier: `core` / `engine` / `extension` / `adapter` / `opt-in`.
@@ -33,8 +33,8 @@ pub struct FeatureInfo {
     pub in_full: bool,
 }
 
-/// Every feature in axil-cli's `[features]` section except the `default`
-/// and `full` aggregates. Order = display order in the wizard.
+/// Every feature in `[features]` except the `default` and `full` aggregates
+/// and those in [`NOT_OFFERED`]. Order = display order in the wizard.
 pub const CATALOG: &[FeatureInfo] = &[
     FeatureInfo {
         name: "core",
@@ -226,6 +226,18 @@ pub const CATALOG: &[FeatureInfo] = &[
     },
 ];
 
+/// Features the wizard doesn't list, and why.
+#[cfg(test)]
+const NOT_OFFERED: &[(&str, &str)] = &[
+    ("cli", "the program itself; `core` turns it on"),
+    ("cuda", "needs the CUDA toolkit and a matching ONNX Runtime"),
+    ("directml", "needs a matching ONNX Runtime"),
+    ("cdc", "for programs that use the library; no command reads it"),
+    ("real-tokenizer", "for programs that use the library"),
+    ("sync", "for programs that use the library"),
+    ("sync-http", "for programs that use the library"),
+];
+
 /// Was `name` compiled into this binary? `cfg!` needs literals, hence the match.
 fn is_compiled(name: &str) -> bool {
     match name {
@@ -340,7 +352,7 @@ fn install_argv(selected: &BTreeSet<&'static str>, local_path: Option<&str>) -> 
             argv.push("--path".into());
             argv.push(p.into());
         }
-        None => argv.push("axil-cli".into()),
+        None => argv.push("axildb".into()),
     }
     // Replacing an already-installed same-version binary needs --force.
     argv.push("--force".into());
@@ -366,11 +378,8 @@ fn install_argv(selected: &BTreeSet<&'static str>, local_path: Option<&str>) -> 
 
 /// Detect whether the cwd is an axildb source checkout we can install from.
 fn detect_local_path() -> Option<&'static str> {
-    const IN_REPO: &str = "crates/adapters/axil-cli";
-    Path::new(IN_REPO)
-        .join("Cargo.toml")
-        .exists()
-        .then_some(IN_REPO)
+    let is_ours = |file: &str| Path::new(file).exists();
+    (is_ours("Cargo.toml") && is_ours("src/cli/features.rs")).then_some(".")
 }
 
 fn tier_heading(tier: &str) -> &'static str {
@@ -548,10 +557,15 @@ mod tests {
     #[test]
     fn catalog_covers_every_cargo_feature() {
         let (names, _, _) = cargo_toml_features();
-        let catalog: BTreeSet<String> = CATALOG.iter().map(|f| f.name.to_string()).collect();
+        let catalog: BTreeSet<String> = CATALOG
+            .iter()
+            .map(|f| f.name)
+            .chain(NOT_OFFERED.iter().map(|(name, _)| *name))
+            .map(str::to_string)
+            .collect();
         assert_eq!(
             catalog, names,
-            "features.rs CATALOG out of sync with Cargo.toml [features]"
+            "features.rs CATALOG and NOT_OFFERED out of sync with Cargo.toml [features]"
         );
     }
 
@@ -609,13 +623,13 @@ mod tests {
     #[test]
     fn install_argv_default_set_needs_no_flags() {
         let argv = install_argv(&default_set(), None);
-        assert_eq!(argv, vec!["install", "axil-cli", "--force"]);
+        assert_eq!(argv, vec!["install", env!("CARGO_PKG_NAME"), "--force"]);
     }
 
     #[test]
     fn install_argv_full_set_uses_full_shorthand() {
         let argv = install_argv(&full_set(), None);
-        assert_eq!(argv, vec!["install", "axil-cli", "--force", "--features", "full"]);
+        assert_eq!(argv, vec!["install", "axildb", "--force", "--features", "full"]);
     }
 
     #[test]
@@ -623,13 +637,13 @@ mod tests {
         let mut s = BTreeSet::new();
         enable(&mut s, "vector");
         enable(&mut s, "graph");
-        let argv = install_argv(&s, Some("crates/adapters/axil-cli"));
+        let argv = install_argv(&s, Some("."));
         assert_eq!(
             argv,
             vec![
                 "install",
                 "--path",
-                "crates/adapters/axil-cli",
+                ".",
                 "--force",
                 "--no-default-features",
                 "--features",

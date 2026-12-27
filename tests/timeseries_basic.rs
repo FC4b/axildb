@@ -1,5 +1,7 @@
-use axil_core::Axil;
-use axil_timeseries::AxilBuilderTimeSeriesExt;
+#![cfg(feature = "timeseries")]
+
+use axildb::Axil;
+use axildb::timeseries::AxilBuilderTimeSeriesExt;
 use serde_json::json;
 
 fn temp_ts_db() -> (Axil, tempfile::TempDir) {
@@ -204,7 +206,7 @@ fn time_filter_with_where_clause() {
     let results = db
         .query()
         .since(60)
-        .where_field("score", axil_core::Op::Gte, json!(20))
+        .where_field("score", axildb::Op::Gte, json!(20))
         .exec()
         .unwrap();
     assert_eq!(results.len(), 2);
@@ -340,7 +342,7 @@ fn order_by_time_sorts_on_struct_created_at() {
     let asc = db
         .query()
         .since(60)
-        .order_by_time(axil_core::SortDirection::Asc)
+        .order_by_time(axildb::SortDirection::Asc)
         .exec()
         .unwrap();
     assert_eq!(asc.len(), 3);
@@ -352,7 +354,7 @@ fn order_by_time_sorts_on_struct_created_at() {
     let desc = db
         .query()
         .since(60)
-        .order_by_time(axil_core::SortDirection::Desc)
+        .order_by_time(axildb::SortDirection::Desc)
         .exec()
         .unwrap();
     assert_eq!(desc.len(), 3);

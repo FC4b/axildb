@@ -1,4 +1,31 @@
-//! # Axil core — storage engine, record types, and the extensibility SPI.
+//! # Axil — cognitive memory for AI agents, embedded in your program.
+//!
+//! The crate root is the core: the storage engine, record types, recall, and
+//! the extensibility SPI. Everything else is a module behind the Cargo feature
+//! of the same name, except where noted:
+//!
+//! | Tier | Modules |
+//! |---|---|
+//! | Engines | `vector` (with `embed` for the local model), `graph`, `fts`, `timeseries` |
+//! | Extensions | `memory`, `indexer`, `scip`, `docs` (`deps`), `checkpoint`, `cache`, `workspace` (always), `sync` and `atlas_proto` (`sync`), `judge` (`decide`) |
+//! | Registry | `bundle` (always): the built-in Extensions |
+//! | Adapters | `mcp`, `ql`, `runtime` (`wasm-host`), and the `axil` program (`cli`) |
+//!
+//! The default features build the program. As a library, take what you need:
+//!
+//! ```toml
+//! axildb = { version = "4", default-features = false, features = ["vector", "graph"] }
+//! ```
+//!
+//! ```
+//! # fn main() -> axildb::Result<()> {
+//! # let dir = tempfile::tempdir().unwrap();
+//! let db = axildb::Axil::open(dir.path().join("memory.axil")).build()?;
+//! let stored = db.insert("decisions", serde_json::json!({"summary": "one package"}))?;
+//! assert_eq!(db.get(&stored.id)?.unwrap().data["summary"], "one package");
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! ## Stability surface (the 1.0 contract)
 //!
@@ -80,6 +107,45 @@ pub mod tiering;
 pub mod util;
 pub mod worker;
 pub mod write_buffer;
+
+// Engines (Tier 1).
+#[cfg(feature = "fts")]
+pub mod fts;
+#[cfg(feature = "graph")]
+pub mod graph;
+#[cfg(feature = "timeseries")]
+pub mod timeseries;
+#[cfg(feature = "vector")]
+pub mod vector;
+
+// Extensions (Tier 2), and the registry of the built-in ones.
+#[cfg(feature = "sync")]
+pub mod atlas_proto;
+pub mod bundle;
+#[cfg(feature = "cache")]
+pub mod cache;
+#[cfg(feature = "checkpoint")]
+pub mod checkpoint;
+#[cfg(feature = "deps")]
+pub mod docs;
+#[cfg(feature = "indexer")]
+pub mod indexer;
+#[cfg(feature = "decide")]
+pub mod judge;
+#[cfg(feature = "memory")]
+pub mod memory;
+#[cfg(feature = "scip")]
+pub mod scip;
+#[cfg(feature = "sync")]
+pub mod sync;
+pub mod workspace;
+
+// Adapters (Tier 3). The program, `axil`, is in `src/cli/`.
+#[cfg(feature = "mcp")]
+pub mod mcp;
+#[cfg(feature = "ql")]
+pub mod ql;
+pub mod runtime;
 
 // Re-export primary types for convenience.
 pub use boot::{

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use axil_core::RecordId;
+use crate::RecordId;
 
 /// Magic bytes for the mmap vector file format.
 const MAGIC: &[u8; 4] = b"AXVM";

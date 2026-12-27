@@ -9,15 +9,16 @@
 //! cannot change the configured model. The ones that embed keep `HOME`,
 //! where the model is installed.
 
+#![cfg(feature = "cli")]
 #![cfg(feature = "embed")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use axil_core::plugin::VectorIndex;
-use axil_core::{Axil, RecordId};
-use axil_vector::models::EmbeddingModel;
-use axil_vector::{open_store_for_model, read_stored_model, ModelStore, VectorEngine};
+use axildb::plugin::VectorIndex;
+use axildb::{Axil, RecordId};
+use axildb::vector::models::EmbeddingModel;
+use axildb::vector::{open_store_for_model, read_stored_model, ModelStore, VectorEngine};
 use serde_json::Value;
 
 const BGE: &str = "bge-small-en-v1.5";
@@ -71,7 +72,7 @@ fn configure_model(dir: &Path, model: &str) {
 /// `AXIL_TEST_REQUIRE_MODELS` names the model (comma-separated, or `all`), it
 /// fails instead, so a CI job that provides the model can't pass by skipping.
 fn model_on_disk(model: &EmbeddingModel) -> bool {
-    if axil_vector::download::is_model_available(model) {
+    if axildb::vector::download::is_model_available(model) {
         return true;
     }
     let name = model.name();
@@ -658,7 +659,7 @@ fn embed_with_another_model_does_not_start_a_store() {
     assert!(err.contains("would start the vector store"), "{err}");
     assert!(err.contains("drop --model"), "{err}");
     assert!(
-        !axil_vector::vector_db_path(&db).exists(),
+        !axildb::vector::vector_db_path(&db).exists(),
         "no store created"
     );
 

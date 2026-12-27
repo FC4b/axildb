@@ -6,6 +6,8 @@
 //! On Windows it did neither: Git's `sh` changed the database's path on the
 //! way, so each run ended at once with "syntax is incorrect (os error 123)".
 
+#![cfg(feature = "cli")]
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

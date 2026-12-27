@@ -8,9 +8,9 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use axil_core::{Axil, Record, Result};
+use crate::{Axil, Record, Result};
 
-use crate::types::MemoryType;
+use crate::memory::types::MemoryType;
 
 /// Options for recall and remember queries.
 #[derive(Debug, Clone)]
@@ -150,9 +150,9 @@ fn recall_by_vector(
             .similar_to_vector(query_vec, fetch_k)?
             .into_iter()
             .filter(|(r, _)| r.table == table)
-            .filter(|(r, _)| opts.include_expired || !crate::ttl::is_record_expired(r))
-            .filter(|(r, _)| opts.include_superseded || !crate::ttl::is_record_superseded(r))
-            .filter(|(r, _)| crate::agent_visible(agent, &r.data))
+            .filter(|(r, _)| opts.include_expired || !crate::memory::ttl::is_record_expired(r))
+            .filter(|(r, _)| opts.include_superseded || !crate::memory::ttl::is_record_superseded(r))
+            .filter(|(r, _)| crate::memory::agent_visible(agent, &r.data))
             .map(|(record, similarity)| {
                 let age_secs = (now - record.created_at).num_seconds().max(0) as f64;
                 let recency = (1.0 - (age_secs / opts.decay_window_secs).min(1.0)).max(0.0) as f32;
@@ -331,12 +331,12 @@ mod tests {
         assert!(json.contains("final_score"));
     }
 
-    use crate::test_support::{vector_db, MockVectors};
-    use crate::types::TABLE_ENTITIES;
+    use crate::memory::test_support::{vector_db, MockVectors};
+    use crate::memory::types::TABLE_ENTITIES;
 
     /// Five semantic facts that all match `alpha`, but only weakly.
     fn store_weak_matches(db: &Axil) {
-        let semantic = crate::SemanticMemory::new(db);
+        let semantic = crate::memory::SemanticMemory::new(db);
         for i in 0..5 {
             semantic
                 .know(
@@ -403,7 +403,7 @@ mod tests {
     fn remember_embeds_the_query_once_across_memory_types() {
         let (db, mock, _dir) = vector_db();
         store_weak_matches(&db);
-        crate::ProceduralMemory::new(&db)
+        crate::memory::ProceduralMemory::new(&db)
             .learn("alpha-runbook", "alpha steps", None)
             .unwrap();
 

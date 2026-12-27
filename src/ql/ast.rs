@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// the language gains a verb or clause, and that growth is not treated as a
 /// breaking change. A published variant's fields never change — syntax that
 /// needs new data gets a new variant instead (see [`Query::TraverseKnownAt`]).
-/// Downstream code should feed query *strings* to [`crate::run`] rather than
+/// Downstream code should feed query *strings* to [`crate::ql::run`] rather than
 /// matching this enum; matches must include a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]

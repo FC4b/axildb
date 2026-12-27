@@ -82,7 +82,7 @@ pub enum DaemonCommand {
 }
 
 fn parse_duration(s: &str) -> Result<Duration, String> {
-    axil_core::config::parse_duration_secs(s)
+    axildb::config::parse_duration_secs(s)
         .map(Duration::from_secs)
         .ok_or_else(|| format!("'{s}' is not a duration: use a number of seconds, or 90s, 30m, 2h"))
 }

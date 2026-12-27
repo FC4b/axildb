@@ -12,7 +12,7 @@ today?
 | **U3** | Should text from an agent's actions become a memory record, in which table (decision / error / context / rule) and at what importance? | `auto_capture::analyze` (substring patterns for errors and decisions, each with a confidence; the brain hook stores captures at 0.8 or more from a failed shell command's output), then `compute_importance` on insert |
 
 For U1 and U2 there are three arms:
-- the **production heuristic** (`heuristic/`, a Rust crate that calls the real `axil_core::check_conflict`);
+- the **production heuristic** (`heuristic/`, a Rust crate that calls the real `axildb::check_conflict`);
 - **small NLI cross-encoders** via ONNX Runtime (`run_bakeoff.py`);
 - **Jev-style typed-decision models:**
   - Laya (`run_laya.py`).
@@ -127,7 +127,7 @@ TYPESAFE_API_KEY=... python run_jev.py --confirm-external     # hosted Jev; send
 cat sets/u1_lme.jsonl sets/u1_repo.jsonl > out/u1_all.jsonl
 cargo run --release --manifest-path heuristic/Cargo.toml -- out/u1_all.jsonl > out/heuristic-u1.jsonl
 
-# U1 calibration for the Rust runtime (crates/extensions/axil-decide).
+# U1 calibration for the Rust runtime (src/judge).
 # Use onnxruntime 1.22.0, the version ort 2.0.0-rc.10 bundles: the int8
 # model's logits move by up to 1.3 between onnxruntime versions.
 pip install onnxruntime==1.22.0 tokenizers==0.21.4 huggingface_hub numpy
@@ -138,8 +138,8 @@ python calibrate_u1.py
 and a threshold whose validation FPR has a 95% upper bound of 5%, both on the
 `train` split, and reports on `test`. It writes
 `benchmarks/results/typed-decisions-u1-calibration-<date>.json`, the runtime
-file `crates/extensions/axil-decide/calibration/u1-nli-deberta-v3-xsmall-qint8.json`
-and the Rust parity fixture `crates/extensions/axil-decide/tests/fixtures/u1_parity.json`.
+file `src/judge/calibration/u1-nli-deberta-v3-xsmall-qint8.json`
+and the Rust parity fixture `tests/fixtures/u1_parity.json`.
 The model and tokenizer are pinned by revision and sha256.
 
 ```bash

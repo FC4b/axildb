@@ -3,8 +3,10 @@
 //! it, so traversals starting on the source's old neighbors cannot reach
 //! the tombstoned row.
 
-use axil_core::{Axil, Direction};
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(feature = "graph")]
+
+use axildb::{Axil, Direction};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::json;
 
 #[test]

@@ -8,10 +8,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use axil_core::code_symbols::{defined_in, DefinedIn};
-use axil_core::{Axil, Direction, Record, RecordId};
+use crate::code_symbols::{defined_in, DefinedIn};
+use crate::{Axil, Direction, Record, RecordId};
 
-use crate::indexer::{TABLE_FILES, TABLE_MODULES};
+use crate::indexer::indexer::{TABLE_FILES, TABLE_MODULES};
 
 /// Result of dependency analysis: (direct_dependents, transitive_dependents, affected_modules).
 type DependencyResult = (Vec<String>, Vec<String>, Vec<String>);
@@ -57,7 +57,7 @@ fn find_parent_module<'a>(
     db: &Axil,
     modules: &'a [Record],
     file_id: &RecordId,
-) -> axil_core::Result<Option<&'a Record>> {
+) -> crate::Result<Option<&'a Record>> {
     let edges = db.edges(file_id, Some("contains"), Direction::In)?;
     if let Some(edge) = edges.first() {
         return Ok(modules.iter().find(|m| m.id == edge.from));
@@ -80,7 +80,7 @@ fn module_names_from(modules: &[Record], module_ids: &HashSet<RecordId>) -> Vec<
 }
 
 /// Collect file paths contained by a set of module IDs.
-fn files_in_modules(db: &Axil, module_ids: &HashSet<RecordId>) -> axil_core::Result<Vec<String>> {
+fn files_in_modules(db: &Axil, module_ids: &HashSet<RecordId>) -> crate::Result<Vec<String>> {
     let mut paths = Vec::new();
     for mid in module_ids {
         let neighbors = db.neighbors(mid, Some("contains"), Direction::Out)?;
@@ -101,7 +101,7 @@ fn walk_dependency_graph(
     start_module: &RecordId,
     direction: Direction,
     max_depth: usize,
-) -> axil_core::Result<HashSet<RecordId>> {
+) -> crate::Result<HashSet<RecordId>> {
     let mut visited: HashSet<RecordId> = HashSet::new();
     let mut queue: VecDeque<(RecordId, usize)> = VecDeque::new();
     queue.push_back((start_module.clone(), 0));
@@ -178,7 +178,7 @@ fn analyze_dependencies(
     db: &Axil,
     target_path: &str,
     direction: Direction,
-) -> axil_core::Result<Option<DependencyResult>> {
+) -> crate::Result<Option<DependencyResult>> {
     let files = db.list(TABLE_FILES)?;
     let modules = db.list(TABLE_MODULES)?;
 
@@ -234,7 +234,7 @@ fn analyze_dependencies(
 // ── Public API ─────────────────────────────────────────────────────────
 
 /// Analyze the downstream impact of changing `target_path`.
-pub fn impact(db: &Axil, target_path: &str) -> axil_core::Result<ImpactReport> {
+pub fn impact(db: &Axil, target_path: &str) -> crate::Result<ImpactReport> {
     if !db.has_graph_index() {
         return Ok(empty_report(
             target_path,
@@ -262,7 +262,7 @@ pub fn impact(db: &Axil, target_path: &str) -> axil_core::Result<ImpactReport> {
 }
 
 /// Analyze what `target_path` depends ON (inverse of `impact`).
-pub fn reverse_impact(db: &Axil, target_path: &str) -> axil_core::Result<ImpactReport> {
+pub fn reverse_impact(db: &Axil, target_path: &str) -> crate::Result<ImpactReport> {
     if !db.has_graph_index() {
         return Ok(empty_report(
             target_path,
@@ -304,7 +304,7 @@ pub fn reverse_impact(db: &Axil, target_path: &str) -> axil_core::Result<ImpactR
 /// have nothing in common for both having a helper of the same name.
 ///
 /// Returns an empty vec if no connection is found.
-pub fn why_connected(db: &Axil, path_a: &str, path_b: &str) -> axil_core::Result<Vec<String>> {
+pub fn why_connected(db: &Axil, path_a: &str, path_b: &str) -> crate::Result<Vec<String>> {
     if !db.has_graph_index() {
         return Ok(vec![]);
     }

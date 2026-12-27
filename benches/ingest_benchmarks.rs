@@ -16,7 +16,7 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use serde_json::json;
 use tempfile::TempDir;
 
-use axil_core::Axil;
+use axildb::Axil;
 
 /// One synthetic markdown doc: a heading plus `paras` paragraphs, sized so it
 /// chunks into more than one record (exercises the per-chunk insert loop).

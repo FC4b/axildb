@@ -1,7 +1,7 @@
 //! Atlas sync protocol — wire DTOs.
 //!
-//! This crate is the **shared contract** for the Atlas sync protocol. The
-//! public [`axil-sync`] client and the (private, commercial) Atlas server both
+//! This module is the **shared contract** for the Atlas sync protocol. The
+//! public [`sync`] client and the (private, commercial) Atlas server both
 //! depend on it so they agree on the request/response shapes without either
 //! side depending on the other's code. The protocol is fine to be public — it
 //! is just an API; the *intelligence* behind it (cross-project compounding,
@@ -10,7 +10,7 @@
 //! The types are **storage-agnostic**: identical whether the server is backed
 //! by a per-tenant `.axil` (Stage 1) or a Postgres translator (Stage 2).
 //!
-//! [`axil-sync`]: https://github.com/FC4b/axildb
+//! [`sync`]: https://github.com/FC4b/axildb
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

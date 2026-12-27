@@ -12,10 +12,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Direction, Record};
+use crate::{Axil, Direction, Record};
 
-use crate::recall::RecallResult;
-use crate::token;
+use crate::indexer::recall::RecallResult;
+use crate::indexer::token;
 
 // ── Compiled regexes ───────────────────────────────────────────────
 
@@ -208,7 +208,7 @@ pub fn execute_plan(
     plan: &QueryPlan,
     query: &str,
     top_k: usize,
-) -> axil_core::Result<AskResult> {
+) -> crate::Result<AskResult> {
     let mut all_results: Vec<Value> = Vec::new();
     let mut strategies: Vec<String> = Vec::new();
     // Map from "stepN_results" → record IDs produced by that step.
@@ -245,7 +245,7 @@ pub fn execute_plan(
                     // Traverse from seed IDs produced by the previous step.
                     let mut seen = std::collections::HashSet::new();
                     for id_str in &seed_ids {
-                        let rid = match axil_core::RecordId::from_string(id_str) {
+                        let rid = match crate::RecordId::from_string(id_str) {
                             Ok(r) => r,
                             Err(_) => continue,
                         };
@@ -283,13 +283,13 @@ pub fn execute_plan(
                 step_results.truncate(top_k);
             }
             "rules" => {
-                if let Ok(rules) = crate::rules::list_rules(db) {
+                if let Ok(rules) = crate::indexer::rules::list_rules(db) {
                     strategies.push("rules".to_string());
                     for rule in &rules {
                         let tokens = token::estimate_tokens(&rule.rule);
                         step_results.push(json!({
                             "id": rule.key,
-                            "table": crate::rules::TABLE_RULES,
+                            "table": crate::indexer::rules::TABLE_RULES,
                             "summary": rule.rule,
                             "tokens": tokens,
                             "strategy": "rule",
@@ -477,7 +477,7 @@ fn has_temporal_pattern(text: &str) -> bool {
 /// Parse a duration (in seconds) from natural language in a query string.
 ///
 /// Returns `None` if no recognizable duration is found. Reads the query with
-/// core's temporal grammar ([`axil_core::temporal::lookback`]), so `ask` and
+/// core's temporal grammar ([`crate::temporal::lookback`]), so `ask` and
 /// recall agree on what a time phrase means.
 ///
 /// # Examples
@@ -486,18 +486,18 @@ fn has_temporal_pattern(text: &str) -> bool {
 /// - "last hour" → `Some(3600)`
 /// - "recently" → `Some(604800)` (default: 1 week)
 pub fn parse_duration_from_query(query: &str) -> Option<u64> {
-    axil_core::temporal::lookback(query).map(|d| d.num_seconds().max(0) as u64)
+    crate::temporal::lookback(query).map(|d| d.num_seconds().max(0) as u64)
 }
 
 /// The span a time question keeps: the span the query names ("in March",
 /// "last 3 days", "before 2026-03-01"), else the lookback it names ending
 /// now, a week when it names none.
-fn time_window(query: &str, now: chrono::DateTime<chrono::Utc>) -> axil_core::TimeRange {
-    axil_core::parse_temporal(query, &now)
+fn time_window(query: &str, now: chrono::DateTime<chrono::Utc>) -> crate::TimeRange {
+    crate::parse_temporal(query, &now)
         .and_then(|(target, _)| target.range)
         .unwrap_or_else(|| {
-            let back = axil_core::temporal::lookback(query).unwrap_or(chrono::Duration::days(7));
-            axil_core::TimeRange {
+            let back = crate::temporal::lookback(query).unwrap_or(chrono::Duration::days(7));
+            crate::TimeRange {
                 start: Some(now - back),
                 end: None,
             }
@@ -506,7 +506,7 @@ fn time_window(query: &str, now: chrono::DateTime<chrono::Utc>) -> axil_core::Ti
 
 /// Whether a result's `created_at` falls in `window`. A result without a
 /// readable one stays.
-fn created_in(result: &Value, window: &axil_core::TimeRange) -> bool {
+fn created_in(result: &Value, window: &crate::TimeRange) -> bool {
     result
         .get("created_at")
         .and_then(Value::as_str)
@@ -520,7 +520,7 @@ fn created_in(result: &Value, window: &axil_core::TimeRange) -> bool {
 ///
 /// Detects the query intent and routes to the appropriate backend(s),
 /// returning merged, token-counted results.
-pub fn ask(db: &Axil, query: &str, top_k: usize) -> axil_core::Result<AskResult> {
+pub fn ask(db: &Axil, query: &str, top_k: usize) -> crate::Result<AskResult> {
     let intent = detect_intent(query);
     let mut results: Vec<Value> = Vec::new();
     let mut strategies: Vec<String> = Vec::new();
@@ -551,7 +551,7 @@ pub fn ask(db: &Axil, query: &str, top_k: usize) -> axil_core::Result<AskResult>
 
     // Global fallback: if primary strategy produced nothing, use text-matching recall
     if results.is_empty() {
-        if let Ok(recall_results) = crate::recall::recall(db, query, top_k) {
+        if let Ok(recall_results) = crate::indexer::recall::recall(db, query, top_k) {
             if !strategies.contains(&"text_match".to_string()) {
                 strategies.push("text_match".to_string());
             }
@@ -589,7 +589,7 @@ pub async fn ask_parallel(
     query: &str,
     top_k: usize,
     allowed_strategies: Option<Vec<String>>,
-) -> axil_core::Result<AskResult> {
+) -> crate::Result<AskResult> {
     let q = query.to_string();
     // No explicit strategy list: the router is the answer. The core scorer
     // already fuses vector, keyword and graph signals, so running them again
@@ -597,7 +597,7 @@ pub async fn ask_parallel(
     if allowed_strategies.is_none() {
         return tokio::task::spawn_blocking(move || ask(&db, &q, top_k))
             .await
-            .map_err(|e| axil_core::AxilError::plugin(format!("ask task failed: {e}")))?;
+            .map_err(|e| crate::AxilError::plugin(format!("ask task failed: {e}")))?;
     }
     let should_run = |name: &str| -> bool {
         allowed_strategies
@@ -792,9 +792,9 @@ fn reciprocal_rank_fusion(strategy_results: &[StrategyResult], top_k: usize) -> 
 /// Relevance from the core multi-signal scorer: the path, weights and
 /// query-time chunk rescoring `axil recall` uses. Every route starts here.
 fn recall_hits(db: &Axil, query: &str, k: usize) -> Vec<(Record, f32)> {
-    let config = axil_core::RecallConfig {
-        qtc: Some(axil_core::QtcConfig::default()),
-        dedup: axil_core::DedupConfig {
+    let config = crate::RecallConfig {
+        qtc: Some(crate::QtcConfig::default()),
+        dedup: crate::DedupConfig {
             enabled: true,
             ..Default::default()
         },
@@ -969,7 +969,7 @@ fn run_rule_lookup(
     strategies: &mut Vec<String>,
 ) {
     // Use the rules module to list all rules and filter by query terms.
-    if let Ok(rules) = crate::rules::list_rules(db) {
+    if let Ok(rules) = crate::indexer::rules::list_rules(db) {
         if !rules.is_empty() {
             strategies.push("rules".to_string());
             let query_lower = query.to_lowercase();
@@ -983,7 +983,7 @@ fn run_rule_lookup(
                     let tokens = token::estimate_tokens(&rule.rule);
                     results.push(json!({
                         "id": rule.key,
-                        "table": crate::rules::TABLE_RULES,
+                        "table": crate::indexer::rules::TABLE_RULES,
                         "score": (score * 1000.0).round() / 1000.0,
                         "summary": rule.rule,
                         "tokens": tokens,

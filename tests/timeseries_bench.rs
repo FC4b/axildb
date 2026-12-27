@@ -3,8 +3,10 @@
 //! Not a criterion benchmark — just a test that prints timing comparisons
 //! and asserts the indexed path is faster.
 
-use axil_core::Axil;
-use axil_timeseries::AxilBuilderTimeSeriesExt;
+#![cfg(feature = "timeseries")]
+
+use axildb::Axil;
+use axildb::timeseries::AxilBuilderTimeSeriesExt;
 use serde_json::json;
 use std::time::Instant;
 
@@ -86,14 +88,14 @@ fn count_by_bucket_vs_load_all() {
 
     // Warm up.
     let _ = db
-        .count_by_bucket(Some("events"), axil_core::TimeBucket::Day, start_us, now_us)
+        .count_by_bucket(Some("events"), axildb::TimeBucket::Day, start_us, now_us)
         .unwrap();
     let _ = db.list("events").unwrap();
 
     // Indexed path: count_by_bucket (no record deserialization).
     let t0 = Instant::now();
     let buckets = db
-        .count_by_bucket(Some("events"), axil_core::TimeBucket::Day, start_us, now_us)
+        .count_by_bucket(Some("events"), axildb::TimeBucket::Day, start_us, now_us)
         .unwrap();
     let bucket_time = t0.elapsed();
 

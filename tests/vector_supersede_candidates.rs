@@ -2,14 +2,14 @@
 //! recall-oriented floor, and the judge decides. Real updates score well below
 //! the old 0.92 gate under bge-small, so these pairs never reached the judge
 //! before. Needs the `embed` feature and the bge-small model, so it runs with
-//! `cargo test -p axil-vector --features embed` (locally and nightly), not in
+//! `cargo test --features embed` (locally and nightly), not in
 //! the model-free per-PR job.
 
 #![cfg(feature = "embed")]
 
-use axil_core::{Axil, RecordId, SUPERSEDE_CANDIDATE_FLOOR};
-use axil_vector::models::EmbeddingModel;
-use axil_vector::AxilBuilderVectorExt;
+use axildb::{Axil, RecordId, SUPERSEDE_CANDIDATE_FLOOR};
+use axildb::vector::models::EmbeddingModel;
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 
 fn store(db: &Axil, summary: &str) -> RecordId {

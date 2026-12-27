@@ -11,7 +11,7 @@ pub mod python;
 pub mod rust;
 pub mod typescript;
 
-use crate::scanner::Language;
+use crate::indexer::scanner::Language;
 
 /// Information extracted from a source file by a language parser.
 #[derive(Debug, Clone, Default)]

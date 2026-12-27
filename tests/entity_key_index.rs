@@ -7,8 +7,10 @@
 //! record bodies — every `_entities` row in list order, and the body of each
 //! entity every stored memory links to.
 
-use axil_core::{Axil, Direction, Record, RecordId};
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(feature = "graph")]
+
+use axildb::{Axil, Direction, Record, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::{json, Value};
 
 fn open_with_graph(path: &std::path::Path) -> Axil {
@@ -219,7 +221,7 @@ fn the_first_auto_link_builds_the_index_and_opening_does_not() {
 /// theirs: [`hand_back`] puts it there, as it stood when a binary that had
 /// the key index but not the keyed layout last closed it.
 mod older_binary {
-    use axil_core::{Record, RecordId};
+    use axildb::{Record, RecordId};
     use redb::{ReadableDatabase, ReadableTable, TableDefinition};
     use serde_json::Value;
     use std::path::Path;
@@ -229,7 +231,7 @@ mod older_binary {
 
     /// Convert the file back to the legacy table index.
     pub fn hand_back(path: &Path) {
-        axil_core::Storage::open(path)
+        axildb::Storage::open(path)
             .unwrap()
             .downgrade_table_index()
             .unwrap();
@@ -334,7 +336,7 @@ fn rows_keyed(db: &Axil, key: &str) -> Vec<Record> {
 /// row for each of them; the next store must find the older binary's rows.
 #[test]
 fn an_older_binarys_new_entities_are_found_not_duplicated() {
-    use axil_core::EntityKeyIndexStatus;
+    use axildb::EntityKeyIndexStatus;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.axil");
     {

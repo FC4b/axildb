@@ -1,7 +1,9 @@
 //! Integration tests for semantic memory (knowledge graph).
 
-use axil_core::Axil;
-use axil_memory::AgentMemory;
+#![cfg(feature = "memory")]
+
+use axildb::Axil;
+use axildb::memory::AgentMemory;
 use serde_json::json;
 use tempfile::TempDir;
 

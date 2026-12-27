@@ -7,10 +7,10 @@
 use chrono::Utc;
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Direction, Op, Record, RecordId, Result};
+use crate::{Axil, Direction, Op, Record, RecordId, Result};
 
-use crate::episodic::EpisodicMemory;
-use crate::types::{Outcome, EDGE_SESSION_CONTAINS, TABLE_SESSIONS, TABLE_WORKING};
+use crate::memory::episodic::EpisodicMemory;
+use crate::memory::types::{Outcome, EDGE_SESSION_CONTAINS, TABLE_SESSIONS, TABLE_WORKING};
 
 const SESSION_ACTIVE: &str = "active";
 const SESSION_ENDED: &str = "ended";
@@ -68,7 +68,7 @@ impl<'a> WorkingMemory<'a> {
         if let Some(ref agent) = self.agent {
             let session_agent = session.data.get("_agent").and_then(|v| v.as_str());
             if session_agent != Some(agent) {
-                return Err(axil_core::AxilError::InvalidQuery(format!(
+                return Err(crate::AxilError::InvalidQuery(format!(
                     "session belongs to agent {:?}, not {:?}",
                     session_agent.unwrap_or("<none>"),
                     agent
@@ -87,10 +87,10 @@ impl<'a> WorkingMemory<'a> {
         let session = self
             .db
             .get(session_id)?
-            .ok_or_else(|| axil_core::AxilError::NotFound(format!("session {session_id}")))?;
+            .ok_or_else(|| crate::AxilError::NotFound(format!("session {session_id}")))?;
 
         if session.data.get("status").and_then(|v| v.as_str()) != Some(SESSION_ACTIVE) {
-            return Err(axil_core::AxilError::InvalidQuery(
+            return Err(crate::AxilError::InvalidQuery(
                 "cannot log to an ended session".into(),
             ));
         }
@@ -133,10 +133,10 @@ impl<'a> WorkingMemory<'a> {
         let session = self
             .db
             .get(session_id)?
-            .ok_or_else(|| axil_core::AxilError::NotFound(format!("session {session_id}")))?;
+            .ok_or_else(|| crate::AxilError::NotFound(format!("session {session_id}")))?;
 
         if session.data.get("status").and_then(|v| v.as_str()) != Some(SESSION_ACTIVE) {
-            return Err(axil_core::AxilError::InvalidQuery(
+            return Err(crate::AxilError::InvalidQuery(
                 "cannot log turn to an ended session".into(),
             ));
         }
@@ -175,7 +175,7 @@ impl<'a> WorkingMemory<'a> {
         let session = self
             .db
             .get(session_id)?
-            .ok_or_else(|| axil_core::AxilError::NotFound(format!("session {session_id}")))?;
+            .ok_or_else(|| crate::AxilError::NotFound(format!("session {session_id}")))?;
 
         self.check_agent_ownership(&session)?;
 

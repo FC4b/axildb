@@ -331,7 +331,7 @@ No regression (fixture 100/100, dogfood improved). `"url resolver"`,
 `"migration autodetector"`, and `"WSGI handler"` now rank **0**. Remaining
 hard case: short queries with many same-named classes (`"SQL compiler"` —
 django ships a base plus per-backend compilers). Memory recall is a separate
-path (`axil-core fuse_signals`) and is unaffected.
+path (`fuse_signals` in `src/scoring.rs`) and is unaffected.
 
 > **Takeaway for agents:** for "where is X" use `axil code-search` / `axil
 > fts` (now boosted on symbol-name matches); `axil code-context` is lean by

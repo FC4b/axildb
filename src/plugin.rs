@@ -282,7 +282,7 @@ pub trait TextEmbedder: Send + Sync {
 
 /// Lightweight edge descriptor returned by `GraphIndex::edges()`.
 /// Contains enough information to display and target edges without
-/// depending on the concrete `Edge` type from `axil-graph`.
+/// depending on the concrete `Edge` type from `graph`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EdgeInfo {
     /// Edge ID.

@@ -3,9 +3,11 @@
 //! Tests detection of repeated failures, hot spots, knowledge gaps,
 //! and pattern dismissal.
 
-use axil_core::Axil;
-use axil_memory::patterns::{PatternEngine, PatternType};
-use axil_memory::types::{TABLE_ENTITIES, TABLE_EPISODES};
+#![cfg(feature = "memory")]
+
+use axildb::Axil;
+use axildb::memory::patterns::{PatternEngine, PatternType};
+use axildb::memory::types::{TABLE_ENTITIES, TABLE_EPISODES};
 use serde_json::json;
 use tempfile::TempDir;
 

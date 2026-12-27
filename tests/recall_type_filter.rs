@@ -3,6 +3,8 @@
 //!
 //! Drives the real binary against a temp DB (needs the local embedding model,
 //! so it only builds with the `embed` feature).
+
+#![cfg(feature = "cli")]
 #![cfg(feature = "embed")]
 
 use std::path::Path;

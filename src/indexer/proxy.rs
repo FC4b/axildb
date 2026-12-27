@@ -19,19 +19,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::token;
+use crate::indexer::token;
 
 pub const TABLE_CODE_PROXIES: &str = "_idx_code_proxies";
 
-/// Re-export of `axil_core::code_refs::TABLE_CODE_REFS_INDEX`.
+/// Re-export of `crate::code_refs::TABLE_CODE_REFS_INDEX`.
 ///
-/// The reverse index over `data.code_refs[]` arrays lives in axil-core so
+/// The reverse index over `data.code_refs[]` arrays lives in the core so
 /// `Axil::insert` / `Axil::update` can sync it transparently for every
 /// caller (CLI, MCP, embedded library).
-pub use axil_core::code_refs::TABLE_CODE_REFS_INDEX;
+pub use crate::code_refs::TABLE_CODE_REFS_INDEX;
 
-/// Re-export of `axil_core::code_refs::anchor_keys`.
-pub use axil_core::code_refs::anchor_keys as code_ref_anchor_keys;
+/// Re-export of `crate::code_refs::anchor_keys`.
+pub use crate::code_refs::anchor_keys as code_ref_anchor_keys;
 
 /// Default proxy text token budget. Proxies should stay compact so that
 /// recall returns many pointers without exhausting the agent's context.
@@ -289,7 +289,7 @@ pub fn build_proxy_text(input: &ProxyInput<'_>, breadcrumb: &str, token_budget: 
     let text = lines.join("\n");
     let max_chars = token_budget.saturating_mul(4);
     if max_chars > 0 && text.len() > max_chars {
-        return axil_core::util::truncate_str(&text, max_chars).to_string();
+        return crate::util::truncate_str(&text, max_chars).to_string();
     }
     text
 }
@@ -346,10 +346,10 @@ pub struct BackfillReport {
 /// the new id is the durable one going forward; old code_refs that
 /// pointed at the regex-only proxy_id continue to work via path/symbol
 /// fallback in `related_memories_for_proxies`.
-pub fn backfill_canonical_ids_from_scip(db: &axil_core::Axil) -> axil_core::Result<BackfillReport> {
+pub fn backfill_canonical_ids_from_scip(db: &crate::Axil) -> crate::Result<BackfillReport> {
     use std::collections::{HashMap, HashSet};
 
-    let aliases = db.list(axil_core::SCIP_ALIAS_TABLE).unwrap_or_default();
+    let aliases = db.list(crate::SCIP_ALIAS_TABLE).unwrap_or_default();
     if aliases.is_empty() {
         return Ok(BackfillReport::default());
     }
@@ -396,7 +396,7 @@ pub fn backfill_canonical_ids_from_scip(db: &axil_core::Axil) -> axil_core::Resu
 
     let proxies = db.list(TABLE_CODE_PROXIES)?;
     let mut report = BackfillReport::default();
-    let mut upgraded: Vec<axil_core::Record> = Vec::new();
+    let mut upgraded: Vec<crate::Record> = Vec::new();
     for mut proxy in proxies {
         if proxy.data.get("kind").and_then(|v| v.as_str()) != Some(ProxyKind::Symbol.as_str()) {
             continue;
@@ -459,7 +459,7 @@ pub fn backfill_canonical_ids_from_scip(db: &axil_core::Axil) -> axil_core::Resu
     // the engines hold for a proxy, only one field of the text has changed.
     // That goes first: a row with the new id is not looked at again, so an
     // interruption after it would leave the text as it is for good.
-    let ids: Vec<(&axil_core::RecordId, &str)> = upgraded
+    let ids: Vec<(&crate::RecordId, &str)> = upgraded
         .iter()
         .filter_map(|proxy| Some((&proxy.id, proxy.data["canonical_id"].as_str()?)))
         .collect();

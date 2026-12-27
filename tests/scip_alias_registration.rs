@@ -3,9 +3,11 @@
 //! names back to SCIP canonical ids. Without this, ingest produces a
 //! graph nobody can query by display name.
 
-use axil_core::Axil;
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::{
+#![cfg(feature = "scip")]
+
+use axildb::Axil;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::{
     ingest_scip,
     proto::{self, symbol_role},
 };
@@ -86,9 +88,9 @@ fn ingest_registers_scoped_aliases() {
 fn alias_registration_is_idempotent() {
     let (_dir, scip_path, db) = fixture();
     ingest_scip(&db, &scip_path).unwrap();
-    let aliases_before = db.list(axil_core::SCIP_ALIAS_TABLE).unwrap().len();
+    let aliases_before = db.list(axildb::SCIP_ALIAS_TABLE).unwrap().len();
     ingest_scip(&db, &scip_path).unwrap();
-    let aliases_after = db.list(axil_core::SCIP_ALIAS_TABLE).unwrap().len();
+    let aliases_after = db.list(axildb::SCIP_ALIAS_TABLE).unwrap().len();
     assert_eq!(
         aliases_before, aliases_after,
         "re-ingest must not duplicate alias rows"

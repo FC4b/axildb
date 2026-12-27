@@ -1,3 +1,3 @@
-//! Index configuration — re-exports from axil-core.
+//! Index configuration — re-exports from the core.
 
-pub use axil_core::IndexConfig;
+pub use crate::IndexConfig;

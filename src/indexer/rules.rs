@@ -29,7 +29,7 @@ static RE_NEVER: LazyLock<Regex> =
 static RE_ALWAYS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|\s)[*-]?\s*[Aa]lways\s+(.+)").unwrap());
 
-use axil_core::{Axil, Result};
+use crate::{Axil, Result};
 
 /// Reserved table name for rules.
 pub const TABLE_RULES: &str = "_rules";
@@ -139,7 +139,7 @@ pub fn auto_extract_rules(db: &Axil, project_root: &Path) -> Result<Vec<Rule>> {
 // ── Internal helpers ────────────────────────────────────────────────
 
 /// Find the raw record for a rule by key.
-fn find_rule_record(db: &Axil, key: &str) -> Result<Option<axil_core::Record>> {
+fn find_rule_record(db: &Axil, key: &str) -> Result<Option<crate::Record>> {
     let records = db.list(TABLE_RULES)?;
     Ok(records
         .into_iter()
@@ -147,7 +147,7 @@ fn find_rule_record(db: &Axil, key: &str) -> Result<Option<axil_core::Record>> {
 }
 
 /// Convert a raw `Record` into a typed `Rule`.
-fn record_to_rule(record: &axil_core::Record) -> Rule {
+fn record_to_rule(record: &crate::Record) -> Rule {
     Rule {
         key: record
             .data

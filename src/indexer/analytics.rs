@@ -9,7 +9,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Result};
+use crate::{Axil, Result};
 
 // ── Table name ──────────────────────────────────────────────────────
 
@@ -17,7 +17,7 @@ use axil_core::{Axil, Result};
 pub const TABLE_ANALYTICS: &str = "_analytics";
 
 /// Label for the `tokens_served` total in [`get_analytics`]: each logged
-/// count comes from [`crate::token::estimate_json_tokens`] over the results a
+/// count comes from [`crate::indexer::token::estimate_json_tokens`] over the results a
 /// query returned, not from a tokenizer.
 pub const TOKENS_SERVED_BASIS: &str = "estimate: ~4 chars/token over the JSON each query returned";
 
@@ -84,7 +84,7 @@ pub fn get_analytics(db: &Axil, period_days: u64) -> Result<Value> {
     let cutoff_str = cutoff.to_rfc3339();
 
     // Filter to records within the period.
-    let records: Vec<&axil_core::Record> = all
+    let records: Vec<&crate::Record> = all
         .iter()
         .filter(|r| {
             r.data

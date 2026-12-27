@@ -10,6 +10,9 @@
 //! `indexer` feature, which is on by default — so `cargo build -p axildb`
 //! produces a binary that has it.
 
+// Runs the program with everything a default build has.
+#![cfg(feature = "default")]
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -18,10 +21,7 @@ use serde_json::Value;
 
 /// Path to the built CLI binary (debug profile).
 fn axil_bin() -> PathBuf {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.pop(); // crates/
-    path.pop(); // workspace root
-    path.push("target/debug/axil");
+    let mut path = PathBuf::from(env!("CARGO_BIN_EXE_axil"));
     path.set_extension(std::env::consts::EXE_EXTENSION);
     assert!(
         path.exists(),

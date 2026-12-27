@@ -6,10 +6,10 @@
 
 use serde_json::json;
 
-use axil_core::{Axil, Op, Record, Result};
+use crate::{Axil, Op, Record, Result};
 
-use crate::supersede::set_bitemporal;
-use crate::types::{Outcome, EDGE_TOUCHED, TABLE_ENTITIES, TABLE_EPISODES};
+use crate::memory::supersede::set_bitemporal;
+use crate::memory::types::{Outcome, EDGE_TOUCHED, TABLE_ENTITIES, TABLE_EPISODES};
 
 /// Episodic memory — completed sessions with outcomes.
 pub struct EpisodicMemory<'a> {
@@ -129,7 +129,7 @@ impl<'a> EpisodicMemory<'a> {
         });
 
         set_bitemporal(&mut data, None);
-        crate::stamp_agent(&mut data, self.agent.as_deref());
+        crate::memory::stamp_agent(&mut data, self.agent.as_deref());
 
         let episode = self.db.insert(TABLE_EPISODES, data)?;
 
@@ -160,7 +160,7 @@ impl<'a> EpisodicMemory<'a> {
             all
         };
 
-        let filtered = crate::ttl::filter_expired(records);
+        let filtered = crate::memory::ttl::filter_expired(records);
 
         if let Some(ref agent) = self.agent {
             Ok(filtered
@@ -191,10 +191,10 @@ impl<'a> EpisodicMemory<'a> {
         let mut filtered: Vec<(Record, f32)> = results
             .into_iter()
             .filter(|(r, _)| r.table == TABLE_EPISODES)
-            .filter(|(r, _)| !crate::ttl::is_record_expired(r))
-            .filter(|(r, _)| !crate::ttl::is_record_superseded(r))
+            .filter(|(r, _)| !crate::memory::ttl::is_record_expired(r))
+            .filter(|(r, _)| !crate::memory::ttl::is_record_superseded(r))
             .filter(|(r, _)| {
-                self.agent.is_none() || crate::agent_owns(self.agent.as_deref(), &r.data)
+                self.agent.is_none() || crate::memory::agent_owns(self.agent.as_deref(), &r.data)
             })
             .collect();
 
@@ -218,11 +218,11 @@ impl<'a> EpisodicMemory<'a> {
 
         for entity_record in &entity_records {
             // Skip superseded entity records to avoid stale graph edges.
-            if crate::ttl::is_record_superseded(entity_record) {
+            if crate::memory::ttl::is_record_superseded(entity_record) {
                 continue;
             }
-            if !crate::agent_owns(None, &entity_record.data)
-                && !crate::agent_owns(owner, &entity_record.data)
+            if !crate::memory::agent_owns(None, &entity_record.data)
+                && !crate::memory::agent_owns(owner, &entity_record.data)
             {
                 continue;
             }

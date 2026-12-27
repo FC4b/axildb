@@ -9,18 +9,18 @@
 //! `plugin-error` — exactly what a denied capability or prefix violation looks
 //! like end-to-end.
 //!
-//! It consumes the shared [`sdk::Plugin`] layer (one physical `sdk.rs`, included
-//! by `#[path]` from the reference guest) and `export_plugin!` — so this fixture
+//! It consumes the shared [`sdk::Plugin`] layer (one file, `src/runtime/plugin_sdk.rs`,
+//! included by `#[path]`) and `export_plugin!` — so this fixture
 //! also proves the authoring SDK round-trips every export, not just the minimal
 //! hello plugin.
 
 #[allow(warnings)]
 mod bindings;
 
-// One canonical `sdk.rs` lives in the reference (hello) guest; both guests and
-// `axil ext new`'s scaffold consume that single copy. Including it by path here
+// Both guests and `axil ext new`'s scaffold use the one copy of the SDK in
+// `src/runtime/`. Including it by path here
 // keeps the conformance fixture honest about the same SDK plugin authors use.
-#[path = "../../test-guest/src/sdk.rs"]
+#[path = "../../../../src/runtime/plugin_sdk.rs"]
 mod sdk;
 
 use bindings::axil::plugin::host;

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use axil_core::{Adapter, Axil, AxilError, Protocol};
+use crate::{Adapter, Axil, AxilError, Protocol};
 
 use protocol::{
     InitializeResult, JsonRpcRequest, JsonRpcResponse, ServerCapabilities, ServerInfo,
@@ -76,16 +76,16 @@ fn server_instructions(profile: ToolProfile) -> String {
 /// falling back to BgeSmall when no config is present. Mirrors the CLI's
 /// `resolve_embedding_model` so MCP and CLI agree on which model to load.
 #[cfg(feature = "embed")]
-fn resolve_embedding_model(db_path: &std::path::Path) -> axil_vector::models::EmbeddingModel {
+fn resolve_embedding_model(db_path: &std::path::Path) -> crate::vector::models::EmbeddingModel {
     let dir = db_path.parent().unwrap_or(std::path::Path::new("."));
-    if let Ok(config) = axil_core::load_config_from(dir) {
+    if let Ok(config) = crate::load_config_from(dir) {
         if let Some(name) = config.database.embedding_model.as_deref() {
-            if let Some(model) = axil_vector::models::EmbeddingModel::from_config_name(name) {
+            if let Some(model) = crate::vector::models::EmbeddingModel::from_config_name(name) {
                 return model;
             }
         }
     }
-    axil_vector::models::EmbeddingModel::BgeSmall
+    crate::vector::models::EmbeddingModel::BgeSmall
 }
 
 /// Detect plugin companion files at `path` and attach each one whose
@@ -93,12 +93,12 @@ fn resolve_embedding_model(db_path: &std::path::Path) -> axil_vector::models::Em
 /// helper so MCP clients get the same set of retrieval/graph/FTS
 /// capabilities that `axil recall` / `axil search` / `axil link` use.
 ///
-/// Gated by the crate's optional features (`vector`, `graph`, `fts`) so a
+/// Gated by the optional features (`vector`, `graph`, `fts`) so a
 /// minimal build that disables all three still compiles and just ships a
 /// CRUD-only MCP surface.
 pub(crate) fn attach_detected_engines(
-    #[allow(unused_mut)] mut builder: axil_core::AxilBuilder,
-) -> anyhow::Result<axil_core::AxilBuilder> {
+    #[allow(unused_mut)] mut builder: crate::AxilBuilder,
+) -> anyhow::Result<crate::AxilBuilder> {
     #[allow(unused)]
     let path = builder.path().to_path_buf();
     // Config (from the db dir) governs which Engines attach (`[engines]
@@ -107,27 +107,27 @@ pub(crate) fn attach_detected_engines(
     // the same engine set for the same DB.
     let config = path
         .parent()
-        .and_then(|dir| axil_core::load_config_from(dir).ok())
+        .and_then(|dir| crate::load_config_from(dir).ok())
         .unwrap_or_default();
 
     #[cfg(feature = "vector")]
     {
-        use axil_vector::AxilBuilderVectorExt;
+        use crate::vector::AxilBuilderVectorExt;
         // Register the named-vector-space factory unconditionally so the
         // `add_vector` / `similar` tools can target named spaces even when the
         // default store is absent. Additive — existing vector paths unchanged.
-        builder = axil_vector::with_vector_spaces(builder);
+        builder = crate::vector::with_vector_spaces(builder);
         if !config.is_engine_disabled("vec") {
             // Same probe contract as the CLI: a dirty store is repaired, a busy
             // one is an error the caller can retry, and anything else is
             // recorded as degraded instead of silently skipped.
-            match axil_vector::probe_vector_store(&path) {
-                Ok(axil_vector::VectorStoreProbe::Missing) => {}
-                Ok(axil_vector::VectorStoreProbe::Ready { repaired, .. }) => {
+            match crate::vector::probe_vector_store(&path) {
+                Ok(crate::vector::VectorStoreProbe::Missing) => {}
+                Ok(crate::vector::VectorStoreProbe::Ready { repaired, .. }) => {
                     if repaired {
                         eprintln!(
                             "axil-mcp: vector store {} was not closed cleanly; repaired it",
-                            axil_vector::vector_db_path(&path).display()
+                            crate::vector::vector_db_path(&path).display()
                         );
                     }
                     // When `embed` is on, load the embedder so `db.recall()` and
@@ -144,7 +144,7 @@ pub(crate) fn attach_detected_engines(
                         // the named-space factory added above.
                         let model = resolve_embedding_model(&path);
                         let with_embed =
-                            axil_vector::with_vector_spaces(axil_core::Axil::open(&path))
+                            crate::vector::with_vector_spaces(crate::Axil::open(&path))
                                 .with_embedder_model(model.clone());
                         builder = match with_embed {
                             Ok(b) => b,
@@ -157,8 +157,8 @@ pub(crate) fn attach_detected_engines(
                                 // the model as the CLI's raw vector commands
                                 // check it: a store of another model's is
                                 // refused, not attached raw.
-                                axil_vector::with_model_store(
-                                    axil_vector::with_vector_spaces(axil_core::Axil::open(&path)),
+                                crate::vector::with_model_store(
+                                    crate::vector::with_vector_spaces(crate::Axil::open(&path)),
                                     &model,
                                 )?
                             }
@@ -173,7 +173,7 @@ pub(crate) fn attach_detected_engines(
                     return Err(anyhow::Error::new(e).context("vector store is busy"));
                 }
                 Err(e) => {
-                    let degraded = axil_vector::vector_store_unavailable(&path, &e);
+                    let degraded = crate::vector::vector_store_unavailable(&path, &e);
                     eprintln!(
                         "axil-mcp: warning: {}. Fix: {}",
                         degraded.summary(),
@@ -187,24 +187,24 @@ pub(crate) fn attach_detected_engines(
 
     #[cfg(feature = "graph")]
     {
-        use axil_graph::AxilBuilderGraphExt;
-        if !config.is_engine_disabled("graph") && axil_graph::has_graph_store(&path) {
+        use crate::graph::AxilBuilderGraphExt;
+        if !config.is_engine_disabled("graph") && crate::graph::has_graph_store(&path) {
             builder = builder.with_graph_engine()?;
         }
     }
 
     #[cfg(feature = "timeseries")]
     {
-        use axil_timeseries::AxilBuilderTimeSeriesExt;
-        if !config.is_engine_disabled("ts") && axil_timeseries::has_timeseries_store(&path) {
+        use crate::timeseries::AxilBuilderTimeSeriesExt;
+        if !config.is_engine_disabled("ts") && crate::timeseries::has_timeseries_store(&path) {
             builder = builder.with_timeseries_engine()?;
         }
     }
 
     #[cfg(feature = "fts")]
     {
-        use axil_fts::AxilBuilderFtsExt;
-        if !config.is_engine_disabled("fts") && axil_fts::has_fts_store(&path) {
+        use crate::fts::AxilBuilderFtsExt;
+        if !config.is_engine_disabled("fts") && crate::fts::has_fts_store(&path) {
             builder = builder.with_fts_engine()?;
         }
     }
@@ -214,7 +214,7 @@ pub(crate) fn attach_detected_engines(
     // DocsExtension::handle_mcp; checkpoint tools route through
     // CheckpointExtension). One registration site shared with the CLI + audit,
     // with the `[extensions] disabled` filter applied centrally.
-    builder = axil_bundle::register_builtin_extensions(builder, &config);
+    builder = crate::bundle::register_builtin_extensions(builder, &config);
 
     Ok(builder)
 }
@@ -254,7 +254,7 @@ impl McpServer {
     ///
     /// Unlike [`McpServer::open`], this trusts the caller's handle as-is: it does
     /// **not** attach engines or register built-in/WASM Extensions. The caller is
-    /// responsible for building a fully-configured `Axil` (as `axil-cli`'s `mcp`
+    /// responsible for building a fully-configured `Axil` (as the CLI's `mcp`
     /// command does via `attach_detected_engines` + `register_installed_plugins`
     /// before binding) — otherwise tools that need a missing engine/extension
     /// return errors and plugin tools are absent from `tools/list`.
@@ -551,7 +551,7 @@ impl McpServer {
     ///
     /// start from the static hardcoded list,
     /// then overlay tools from every registered Extension's
-    /// [`axil_core::Extension::mcp_tools`]. Extension entries
+    /// [`crate::Extension::mcp_tools`]. Extension entries
     /// **replace** matching hardcoded entries (by tool name) so the
     /// `tools/list` output mirrors the dispatch contract: when the
     /// dispatcher routes a tool to an Extension, that Extension's
@@ -669,12 +669,12 @@ impl Adapter for McpAdapter {
         Protocol::Mcp
     }
 
-    fn bind(&mut self, db: Arc<Axil>) -> axil_core::Result<()> {
+    fn bind(&mut self, db: Arc<Axil>) -> crate::Result<()> {
         self.db = Some(db);
         Ok(())
     }
 
-    fn run(self) -> axil_core::Result<()> {
+    fn run(self) -> crate::Result<()> {
         let db = self
             .db
             .ok_or_else(|| AxilError::plugin("MCP adapter run() called before bind()"))?;
@@ -856,7 +856,7 @@ mod adapter_tests {
 
     /// The MCP surface guide, embedded at compile time so the drift test can
     /// diff it against the runtime tool set without a working-dir-relative read.
-    const MCP_DOC: &str = include_str!("../../../../docs/src/agents/mcp.md");
+    const MCP_DOC: &str = include_str!("../../docs/src/agents/mcp.md");
 
     /// Every tool the assembled server actually exposes: the built-in
     /// `tool_definitions()` **plus** each enabled Extension's `mcp_tools()`
@@ -864,12 +864,12 @@ mod adapter_tests {
     /// (`dep_docs`/`deps_status`, `checkpoint`/`checkpoint_show`), which only
     /// reach `tools/list` via `register_builtin_extensions`.
     fn assembled_tool_names() -> std::collections::BTreeSet<String> {
-        let mut names: std::collections::BTreeSet<String> = crate::tools::tool_definitions()
+        let mut names: std::collections::BTreeSet<String> = crate::mcp::tools::tool_definitions()
             .into_iter()
             .map(|t| t.name)
             .collect();
-        let config = axil_core::AxilConfig::default();
-        for surface in axil_bundle::builtin_mcp_surfaces(&config) {
+        let config = crate::AxilConfig::default();
+        for surface in crate::bundle::builtin_mcp_surfaces(&config) {
             for tool in surface.tools {
                 names.insert(tool.name);
             }
@@ -978,7 +978,7 @@ mod adapter_tests {
 #[cfg(test)]
 mod serve_tests {
     use super::*;
-    use axil_core::{Dispatch, Extension, McpCall, McpSurface, McpTool};
+    use crate::{Dispatch, Extension, McpCall, McpSurface, McpTool};
     use serde_json::json;
     use std::collections::HashMap;
     use std::sync::{Condvar, Mutex};
@@ -1012,7 +1012,7 @@ mod serve_tests {
             ]))
         }
 
-        fn handle_mcp(&self, _db: &Axil, call: &McpCall) -> axil_core::Result<Dispatch<Value>> {
+        fn handle_mcp(&self, _db: &Axil, call: &McpCall) -> crate::Result<Dispatch<Value>> {
             let slow = call.params.get("slow").is_some();
             match call.tool.as_str() {
                 "boom" => panic!("probe: mutating handler panicked"),
@@ -1215,7 +1215,7 @@ mod serve_tests {
         let dir = tempfile::tempdir().unwrap();
         let full = listed_tools(&probe_server(dir.path(), ToolProfile::Full));
         let core = listed_tools(&probe_server(dir.path(), ToolProfile::Core));
-        for name in crate::tools::tool_definitions().iter().map(|t| &t.name) {
+        for name in crate::mcp::tools::tool_definitions().iter().map(|t| &t.name) {
             assert!(full.contains(name), "full profile omits `{name}`");
         }
         assert!(full.iter().any(|n| n == "boom"));
@@ -1253,12 +1253,12 @@ mod serve_tests {
 #[cfg(all(test, feature = "vector"))]
 mod vector_store_health_tests {
     use super::*;
-    use axil_core::VectorIndex;
+    use crate::VectorIndex;
     use serde_json::json;
 
     /// A core DB with one record whose vector sits in a `.vec` copied while its
     /// engine was still open: the state a killed writer leaves behind.
-    fn db_with_needs_repair_vectors(dir: &Path) -> (std::path::PathBuf, axil_core::RecordId) {
+    fn db_with_needs_repair_vectors(dir: &Path) -> (std::path::PathBuf, crate::RecordId) {
         let path = dir.join("m.axil");
         let id = Axil::open(&path)
             .build()
@@ -1267,11 +1267,11 @@ mod vector_store_health_tests {
             .unwrap()
             .id;
         let live = dir.join("live.axil");
-        let engine = axil_vector::VectorEngine::open(&live, 4).unwrap();
+        let engine = crate::vector::VectorEngine::open(&live, 4).unwrap();
         engine.add(id.clone(), &[1.0, 0.0, 0.0, 0.0]).unwrap();
         std::fs::copy(
-            axil_vector::vector_db_path(&live),
-            axil_vector::vector_db_path(&path),
+            crate::vector::vector_db_path(&live),
+            crate::vector::vector_db_path(&path),
         )
         .unwrap();
         drop(engine);
@@ -1296,7 +1296,7 @@ mod vector_store_health_tests {
         #[cfg(feature = "embed")]
         {
             assert_eq!(db.degraded_engines()[0].engine, "vector");
-            let stored = axil_vector::read_stored_model(&path).unwrap().unwrap();
+            let stored = crate::vector::read_stored_model(&path).unwrap().unwrap();
             assert_eq!(stored.vectors, 1, "repair must keep the vector");
         }
     }
@@ -1307,7 +1307,7 @@ mod vector_store_health_tests {
     #[cfg(feature = "embed")]
     #[test]
     fn a_store_of_another_model_of_the_same_width_is_refused() {
-        use axil_vector::models::EmbeddingModel;
+        use crate::vector::models::EmbeddingModel;
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("axil.toml"),
@@ -1321,8 +1321,8 @@ mod vector_store_health_tests {
             .insert("decisions", json!({"summary": "pool size is 32"}))
             .unwrap()
             .id;
-        let axil_vector::ModelStore::Open(store) =
-            axil_vector::open_store_for_model(&path, &EmbeddingModel::GraniteSmallR2).unwrap()
+        let crate::vector::ModelStore::Open(store) =
+            crate::vector::open_store_for_model(&path, &EmbeddingModel::GraniteSmallR2).unwrap()
         else {
             panic!("a new store is never refused");
         };
@@ -1353,14 +1353,14 @@ mod vector_store_health_tests {
             .unwrap()
             .insert("decisions", json!({"summary": "pool size is 32"}))
             .unwrap();
-        std::fs::write(axil_vector::vector_db_path(&path), b"not a redb file").unwrap();
+        std::fs::write(crate::vector::vector_db_path(&path), b"not a redb file").unwrap();
 
         let server = McpServer::open(&path).unwrap();
         let db = server.db_for_tests();
         assert!(!db.has_vector_index());
         assert_eq!(db.degraded_engines()[0].engine, "vector");
 
-        let result = crate::tools::dispatch(db, "recall", &json!({"query": "pool size"}));
+        let result = crate::mcp::tools::dispatch(db, "recall", &json!({"query": "pool size"}));
         assert!(result.is_error.is_none());
         let notes: Vec<&str> = result.content[1..]
             .iter()

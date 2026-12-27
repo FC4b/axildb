@@ -2,9 +2,9 @@
 
 use serde_json::{json, Value};
 
-use axil_core::{Axil, RecordId};
+use crate::{Axil, RecordId};
 
-use crate::protocol::{ToolCallResult, ToolDefinition};
+use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
 
 /// Return all available MCP tool definitions.
 pub fn tool_definitions() -> Vec<ToolDefinition> {
@@ -454,12 +454,12 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             name: "boot".into(),
             description: format!(
                 "Start a session here. Returns a BootContext (schema_version \"{}\"): scope, constraints, active_failures (open errors), recent_decisions, then open_threads, preferences, confidence_notes, filled in that order until the budget is spent. Each row is one `id · age · status · summary` string (expand with `get`); omitted_by_section names what was cut.",
-                axil_core::BOOT_SCHEMA_VERSION
+                crate::BOOT_SCHEMA_VERSION
             ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "budget": {"type": "integer", "description": format!("Token budget, estimated as bytes/4 (default {})", axil_core::DEFAULT_TOKEN_BUDGET)},
+                    "budget": {"type": "integer", "description": format!("Token budget, estimated as bytes/4 (default {})", crate::DEFAULT_TOKEN_BUDGET)},
                     "topic":  {"type": "string", "description": "Optional topic for focused recall"},
                     "scope":  {"type": "array", "items": {"type": "string"}, "description": "Scope filter"}
                 }
@@ -538,20 +538,20 @@ pub(crate) fn is_read_only_call(tool_name: &str, args: &Value) -> bool {
 /// Dispatch a tool call to the appropriate handler.
 ///
 /// before the hard-coded match, try every registered
-/// Extension's [`axil_core::Extension::handle_mcp`]. If a registered
+/// Extension's [`crate::Extension::handle_mcp`]. If a registered
 /// Extension claims the tool and returns `Dispatch::Handled(value)`,
 /// surface that value as the tool result. Path C semantics: Extensions
 /// that return `Dispatch::NotHandled` (or aren't registered) fall
 /// through to the hard-coded handlers below.
 pub fn dispatch(db: &Axil, tool_name: &str, args: &Value) -> ToolCallResult {
     // Extension dispatch first.
-    let call = axil_core::McpCall {
+    let call = crate::McpCall {
         tool: tool_name.to_string(),
         params: args.clone(),
     };
-    match axil_core::dispatch_mcp(db, &db.extensions(), &call) {
-        Ok(axil_core::Dispatch::Handled(value)) => return ToolCallResult::json(&value),
-        Ok(axil_core::Dispatch::NotHandled) => {
+    match crate::dispatch_mcp(db, &db.extensions(), &call) {
+        Ok(crate::Dispatch::Handled(value)) => return ToolCallResult::json(&value),
+        Ok(crate::Dispatch::NotHandled) => {
             // Fall through to hardcoded handlers.
         }
         Err(e) => return ToolCallResult::error(format!("{tool_name} dispatch failed: {e}")),
@@ -599,9 +599,9 @@ fn handle_code_search(db: &Axil, args: &Value) -> ToolCallResult {
     // can't crowd proxies out before we filter. Mirrors the CLI
     // `code-search` behavior so MCP and CLI return the same N proxies.
     let pool = top_k.saturating_mul(5).max(15);
-    match axil_indexer::recall::recall(db, query, pool) {
+    match crate::indexer::recall::recall(db, query, pool) {
         Ok(results) => {
-            let proxies: Vec<&axil_indexer::recall::RecallResult> = results
+            let proxies: Vec<&crate::indexer::recall::RecallResult> = results
                 .iter()
                 .filter(|r| r.source == "proxy")
                 .take(top_k)
@@ -622,18 +622,18 @@ fn handle_code_context(db: &Axil, args: &Value) -> ToolCallResult {
     // present-but-invalid budget (negative, fractional, non-numeric) is a
     // caller error, not a cue to silently substitute the adaptive default.
     let budget = match args.get("budget") {
-        None | Some(Value::Null) => axil_indexer::recall::auto_context_budget(db),
+        None | Some(Value::Null) => crate::indexer::recall::auto_context_budget(db),
         Some(v) => match v.as_u64() {
             Some(b) => b as usize,
             None => return ToolCallResult::error("budget must be a non-negative integer"),
         },
     };
-    let opts = axil_indexer::recall::ContextOptions {
+    let opts = crate::indexer::recall::ContextOptions {
         max_tokens: budget,
         task: Some(task.to_string()),
         ..Default::default()
     };
-    match axil_indexer::recall::context(db, &opts) {
+    match crate::indexer::recall::context(db, &opts) {
         Ok(value) => ToolCallResult::json(&value),
         Err(e) => ToolCallResult::error(format!("code_context failed: {e}")),
     }
@@ -678,13 +678,13 @@ fn handle_recall(db: &Axil, args: &Value) -> ToolCallResult {
         top_k
     };
 
-    let cfg = axil_core::RecallConfig {
-        qtc: Some(axil_core::scoring::QtcConfig::default()),
+    let cfg = crate::RecallConfig {
+        qtc: Some(crate::scoring::QtcConfig::default()),
         // Collapse near-duplicate hits so the MCP `recall` tool
         // doesn't spend its top_k budget on restated memories, and widen k when
         // the kept top-k compresses much better than the candidate pool (a
         // diverse cluster was cut).
-        dedup: axil_core::scoring::DedupConfig {
+        dedup: crate::scoring::DedupConfig {
             enabled: true,
             completeness_widen: true,
             ..Default::default()
@@ -724,7 +724,7 @@ fn handle_recall(db: &Axil, args: &Value) -> ToolCallResult {
                 });
                 // Promote code-proxy pointer fields to top level so MCP
                 // clients can use them without parsing `data`.
-                if result.record.table == axil_indexer::TABLE_CODE_PROXIES {
+                if result.record.table == crate::indexer::TABLE_CODE_PROXIES {
                     promote_proxy_fields(&mut entry, &result.record.data);
                 }
                 records.push(entry);
@@ -781,12 +781,12 @@ fn handle_recall_across(
     across: &[String],
     strict_consent: bool,
 ) -> ToolCallResult {
-    use axil_workspace::federation::{
+    use crate::workspace::federation::{
         fan_out, FederationRequest, MemberRecallBatch, MemberRecallRow,
     };
 
     let primary_path = db.path().to_path_buf();
-    let manifest = match axil_workspace::discover_manifest(&primary_path) {
+    let manifest = match crate::workspace::discover_manifest(&primary_path) {
         Ok(Some(m)) => m,
         Ok(None) => {
             return ToolCallResult::error(
@@ -805,7 +805,7 @@ fn handle_recall_across(
         return ToolCallResult::error(format!("no members matched across={arg}"));
     }
 
-    let caller_member = axil_workspace::resolve::resolve_member(
+    let caller_member = crate::workspace::resolve::resolve_member(
         &manifest,
         std::env::current_dir().unwrap_or_else(|_| primary_path.clone()),
     )
@@ -813,7 +813,7 @@ fn handle_recall_across(
     .unwrap_or_default();
     let workspace_id = manifest.workspace.id.clone();
 
-    let members_owned: Vec<(String, &axil_workspace::manifest::Member)> = members
+    let members_owned: Vec<(String, &crate::workspace::manifest::Member)> = members
         .iter()
         .map(|(label, member)| ((*label).to_string(), *member))
         .collect();
@@ -832,12 +832,12 @@ fn handle_recall_across(
         // Opened for writing, since recall needs the member's engines: this
         // converts a member's legacy table index, after which an older axil
         // (that member's own hooks may run one) can't open it.
-        let builder = axil_core::Axil::open(&path);
-        let builder = crate::attach_detected_engines(builder)
+        let builder = crate::Axil::open(&path);
+        let builder = crate::mcp::attach_detected_engines(builder)
             .map_err(|e| format!("attach plugins for {label}: {e}"))?;
         let sibling = builder.build().map_err(|e| format!("open {label}: {e}"))?;
-        let cfg = axil_core::RecallConfig {
-            qtc: Some(axil_core::scoring::QtcConfig::default()),
+        let cfg = crate::RecallConfig {
+            qtc: Some(crate::scoring::QtcConfig::default()),
             ..Default::default()
         };
         let rows = sibling
@@ -847,7 +847,7 @@ fn handle_recall_across(
             .into_iter()
             .filter(|r| table.is_none() || table.map(|t| r.record.table == t).unwrap_or(true))
             .map(|r| {
-                let read_consent: axil_workspace::consent::ReadConsent =
+                let read_consent: crate::workspace::consent::ReadConsent =
                     serde_json::from_value(r.record.read_consent_raw()).unwrap_or_default();
                 MemberRecallRow {
                     record_id: r.record.id.to_string(),
@@ -1139,8 +1139,8 @@ fn handle_query(db: &Axil, args: &Value) -> ToolCallResult {
 
     if let Some(field) = args.get("order_by").and_then(|v| v.as_str()) {
         let dir = match args.get("direction").and_then(|v| v.as_str()) {
-            Some(d) if d.eq_ignore_ascii_case("desc") => axil_core::SortDirection::Desc,
-            _ => axil_core::SortDirection::Asc,
+            Some(d) if d.eq_ignore_ascii_case("desc") => crate::SortDirection::Desc,
+            _ => crate::SortDirection::Asc,
         };
         qb = qb.order_by(field, dir);
     }
@@ -1167,13 +1167,13 @@ fn handle_aggregate(db: &Axil, args: &Value) -> ToolCallResult {
         None => return ToolCallResult::error("missing required parameter: table"),
     };
 
-    let mut metrics: Vec<axil_ql::AggMetric> = Vec::new();
+    let mut metrics: Vec<crate::ql::AggMetric> = Vec::new();
     if let Some(arr) = args.get("metrics").and_then(|v| v.as_array()) {
         for m in arr {
             let Some(spec) = m.as_str() else {
                 return ToolCallResult::error("each metric must be a string");
             };
-            match axil_ql::AggMetric::parse_spec(spec) {
+            match crate::ql::AggMetric::parse_spec(spec) {
                 Ok(metric) => metrics.push(metric),
                 Err(e) => return ToolCallResult::error(format!("invalid metric '{spec}': {e}")),
             }
@@ -1186,26 +1186,26 @@ fn handle_aggregate(db: &Axil, args: &Value) -> ToolCallResult {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let mut wheres: Vec<axil_core::query::WhereClause> = Vec::new();
+    let mut wheres: Vec<crate::query::WhereClause> = Vec::new();
     if let Some(where_str) = args.get("where").and_then(|v| v.as_str()) {
         match parse_where_expr(where_str) {
             Ok(conds) => {
                 for (field, op, value) in conds {
-                    wheres.push(axil_core::query::WhereClause { field, op, value });
+                    wheres.push(crate::query::WhereClause { field, op, value });
                 }
             }
             Err(e) => return ToolCallResult::error(format!("invalid where: {e}")),
         }
     }
 
-    let req = axil_ql::AggRequest {
+    let req = crate::ql::AggRequest {
         table,
         metrics: &metrics,
         group_by,
         where_clauses: &wheres,
         include_archived,
     };
-    match axil_ql::aggregate(db, &req) {
+    match crate::ql::aggregate(db, &req) {
         Ok(value) => ToolCallResult::json(&value),
         Err(e) => ToolCallResult::error(format!("aggregate failed: {e}")),
     }
@@ -1219,7 +1219,7 @@ fn parse_vector_arg(arr: &[Value]) -> Result<Vec<f32>, String> {
 }
 
 /// Render a scored record hit as JSON.
-fn scored_to_json(record: &axil_core::Record, score: f32) -> Value {
+fn scored_to_json(record: &crate::Record, score: f32) -> Value {
     let mut json = record_to_json(record);
     json.as_object_mut()
         .unwrap()
@@ -1332,13 +1332,13 @@ fn handle_lineage(db: &Axil, args: &Value) -> ToolCallResult {
     let edge_type = args
         .get("edge_type")
         .and_then(|v| v.as_str())
-        .unwrap_or(axil_core::util::edge_types::DERIVED_FROM);
+        .unwrap_or(crate::util::edge_types::DERIVED_FROM);
     let direction = match args
         .get("direction")
         .and_then(|v| v.as_str())
-        .map(axil_core::lineage::LineageDirection::parse)
+        .map(crate::lineage::LineageDirection::parse)
     {
-        None => axil_core::lineage::LineageDirection::Ancestors,
+        None => crate::lineage::LineageDirection::Ancestors,
         Some(Ok(d)) => d,
         Some(Err(e)) => return ToolCallResult::error(e),
     };
@@ -1349,7 +1349,7 @@ fn handle_lineage(db: &Axil, args: &Value) -> ToolCallResult {
             .collect()
     });
 
-    match axil_core::lineage::walk(db, &rid, edge_type, direction, max_depth, fields.as_deref()) {
+    match crate::lineage::walk(db, &rid, edge_type, direction, max_depth, fields.as_deref()) {
         Ok(value) => ToolCallResult::json(&value),
         Err(e) => ToolCallResult::error(format!("lineage failed: {e}")),
     }
@@ -1372,8 +1372,8 @@ fn handle_lineage(db: &Axil, args: &Value) -> ToolCallResult {
 /// string.
 ///
 /// Kept adapter-local (a small twin of the CLI helper) rather than shared
-/// through `axil-core`, which is off-limits for this work.
-fn parse_where_expr(input: &str) -> Result<Vec<(String, axil_core::Op, Value)>, String> {
+/// through the core, which is off-limits for this work.
+fn parse_where_expr(input: &str) -> Result<Vec<(String, crate::Op, Value)>, String> {
     let bytes = input.as_bytes();
     let mut out = Vec::new();
     let mut i = skip_where_spaces(bytes, 0);
@@ -1414,7 +1414,7 @@ fn skip_where_spaces(bytes: &[u8], mut i: usize) -> usize {
 fn parse_where_condition(
     input: &str,
     start: usize,
-) -> Result<((String, axil_core::Op, Value), usize), String> {
+) -> Result<((String, crate::Op, Value), usize), String> {
     let bytes = input.as_bytes();
     let is_op_char = |b: u8| matches!(b, b'>' | b'<' | b'!' | b'=');
     let mut i = start;
@@ -1439,7 +1439,7 @@ fn parse_where_condition(
             "invalid where clause: {input} (expected field=value, field>value, field contains value)"
         ));
     };
-    let op: axil_core::Op = op_str.parse().map_err(|e| format!("{e}"))?;
+    let op: crate::Op = op_str.parse().map_err(|e| format!("{e}"))?;
     i = skip_where_spaces(bytes, i + op_str.len());
 
     if let Some(&q) = bytes.get(i).filter(|&&b| b == b'\'' || b == b'"') {
@@ -1540,7 +1540,7 @@ fn handle_delete(db: &Axil, args: &Value) -> ToolCallResult {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-fn record_to_json(record: &axil_core::Record) -> Value {
+fn record_to_json(record: &crate::Record) -> Value {
     let mut json = json!({
         "id": record.id.to_string(),
         "table": record.table,
@@ -1558,7 +1558,7 @@ fn record_to_json(record: &axil_core::Record) -> Value {
 
 /// Check if a record falls within the optional time range.
 fn should_include_by_time(
-    record: &axil_core::Record,
+    record: &crate::Record,
     after: Option<&str>,
     before: Option<&str>,
 ) -> bool {
@@ -1586,7 +1586,7 @@ fn handle_remember_decision(db: &Axil, args: &Value) -> ToolCallResult {
         return ToolCallResult::error("missing required parameter: summary");
     };
     let reason = args.get("reason").and_then(|v| v.as_str());
-    let files_vec = axil_core::util::extract_str_array(args, "files");
+    let files_vec = crate::util::extract_str_array(args, "files");
     let files: Vec<&str> = files_vec.iter().map(String::as_str).collect();
     let agent_id = args.get("agent_id").and_then(|v| v.as_str());
     let external_id = args.get("external_id").and_then(|v| v.as_str());
@@ -1595,7 +1595,7 @@ fn handle_remember_decision(db: &Axil, args: &Value) -> ToolCallResult {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    match db.remember_decision(axil_core::DecisionInput {
+    match db.remember_decision(crate::DecisionInput {
         summary,
         reason,
         files: if files.is_empty() {
@@ -1606,7 +1606,7 @@ fn handle_remember_decision(db: &Axil, args: &Value) -> ToolCallResult {
         agent_id,
         external_id,
         force_new,
-        source: axil_core::WriteSource::Mcp,
+        source: crate::WriteSource::Mcp,
     }) {
         Ok(r) => ToolCallResult::json(&json!({
             "id": r.id.to_string(),
@@ -1623,7 +1623,7 @@ fn handle_remember_error(db: &Axil, args: &Value) -> ToolCallResult {
     };
     let root_cause = args.get("root_cause").and_then(|v| v.as_str());
     let fix = args.get("fix").and_then(|v| v.as_str());
-    let files_vec = axil_core::util::extract_str_array(args, "files");
+    let files_vec = crate::util::extract_str_array(args, "files");
     let files: Vec<&str> = files_vec.iter().map(String::as_str).collect();
     let agent_id = args.get("agent_id").and_then(|v| v.as_str());
     let external_id = args.get("external_id").and_then(|v| v.as_str());
@@ -1632,7 +1632,7 @@ fn handle_remember_error(db: &Axil, args: &Value) -> ToolCallResult {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    match db.remember_error(axil_core::ErrorInput {
+    match db.remember_error(crate::ErrorInput {
         error,
         root_cause,
         fix,
@@ -1644,7 +1644,7 @@ fn handle_remember_error(db: &Axil, args: &Value) -> ToolCallResult {
         agent_id,
         external_id,
         force_new,
-        source: axil_core::WriteSource::Mcp,
+        source: crate::WriteSource::Mcp,
     }) {
         Ok(r) => ToolCallResult::json(&json!({
             "id": r.id.to_string(),
@@ -1670,7 +1670,7 @@ fn handle_resolve_error(db: &Axil, args: &Value) -> ToolCallResult {
         None => None,
     };
     let reopen = args.get("reopen").and_then(|v| v.as_bool()).unwrap_or(false);
-    match db.resolve_error(axil_core::ResolveInput {
+    match db.resolve_error(crate::ResolveInput {
         error_id: &error_id,
         by: by.as_ref(),
         note: args.get("note").and_then(|v| v.as_str()),
@@ -1726,10 +1726,10 @@ fn handle_boot(db: &Axil, args: &Value) -> ToolCallResult {
         .and_then(|v| v.as_u64())
         .map(|n| n as usize);
     let topic = args.get("topic").and_then(|v| v.as_str()).map(String::from);
-    let scope_vec = axil_core::util::extract_str_array(args, "scope");
+    let scope_vec = crate::util::extract_str_array(args, "scope");
     let scope = (!scope_vec.is_empty()).then_some(scope_vec);
 
-    match db.boot(axil_core::BootOptions {
+    match db.boot(crate::BootOptions {
         token_budget,
         topic,
         scope,
@@ -1837,8 +1837,8 @@ fn handle_recall_delta(db: &Axil, args: &Value) -> ToolCallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axil_core::Axil;
-    use axil_indexer::{IndexConfig, ProjectIndexer};
+    use crate::Axil;
+    use crate::indexer::{IndexConfig, ProjectIndexer};
 
     fn temp_db_with_index() -> (Axil, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -2260,7 +2260,7 @@ mod tests {
     fn read_only_tools_name_real_tools() {
         let mut names: std::collections::HashSet<String> =
             tool_definitions().into_iter().map(|t| t.name).collect();
-        for surface in axil_bundle::builtin_mcp_surfaces(&axil_core::AxilConfig::default()) {
+        for surface in crate::bundle::builtin_mcp_surfaces(&crate::AxilConfig::default()) {
             names.extend(surface.tools.into_iter().map(|t| t.name));
         }
         for name in READ_ONLY_TOOLS {
@@ -2379,12 +2379,12 @@ mod tests {
     #[cfg(feature = "vector")]
     #[test]
     fn add_vector_and_similar_tools_default_space() {
-        use axil_vector::AxilBuilderVectorExt;
+        use crate::vector::AxilBuilderVectorExt;
         let dir = tempfile::tempdir().unwrap();
         let db = Axil::open(dir.path().join("vec.axil"))
             .with_vector(3)
             .unwrap();
-        let db = axil_vector::with_vector_spaces(db).build().unwrap();
+        let db = crate::vector::with_vector_spaces(db).build().unwrap();
         let a = db.insert("v", json!({"n": "a"})).unwrap();
         let b = db.insert("v", json!({"n": "b"})).unwrap();
 
@@ -2404,12 +2404,12 @@ mod tests {
     #[cfg(feature = "vector")]
     #[test]
     fn similar_tool_id_threshold_named_space() {
-        use axil_vector::AxilBuilderVectorExt;
+        use crate::vector::AxilBuilderVectorExt;
         let dir = tempfile::tempdir().unwrap();
         let db = Axil::open(dir.path().join("fp.axil"))
             .with_vector(3)
             .unwrap();
-        let db = axil_vector::with_vector_spaces(db).build().unwrap();
+        let db = crate::vector::with_vector_spaces(db).build().unwrap();
         let a = db.insert("fp", json!({"n": "a"})).unwrap();
         let b = db.insert("fp", json!({"n": "b"})).unwrap();
         let c = db.insert("fp", json!({"n": "c"})).unwrap();
@@ -2432,7 +2432,7 @@ mod tests {
     #[cfg(feature = "graph")]
     #[test]
     fn lineage_tool_walks_chain_with_deltas() {
-        use axil_graph::AxilBuilderGraphExt;
+        use crate::graph::AxilBuilderGraphExt;
         let dir = tempfile::tempdir().unwrap();
         let db = Axil::open(dir.path().join("lin.axil"))
             .with_graph_engine()

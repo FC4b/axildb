@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::manifest::{Dependency, Ecosystem};
+use crate::docs::manifest::{Dependency, Ecosystem};
 
 /// Minimum useful local-doc length in characters. A dependency whose
 /// on-disk docs are shorter is flagged sparse — the caller should
@@ -116,7 +116,7 @@ fn extract_cargo(name: &str, version: &str) -> Result<(String, String), NotFound
 fn cargo_registry_src() -> Option<PathBuf> {
     let cargo_home = match std::env::var_os("CARGO_HOME") {
         Some(h) => PathBuf::from(h),
-        None => axil_core::home_dir()?.join(".cargo"),
+        None => crate::home_dir()?.join(".cargo"),
     };
     Some(cargo_home.join("registry").join("src"))
 }
@@ -295,7 +295,7 @@ fn go_mod_cache() -> Option<PathBuf> {
     if let Some(gopath) = std::env::var_os("GOPATH") {
         return Some(PathBuf::from(gopath).join("pkg").join("mod"));
     }
-    axil_core::home_dir().map(|h| h.join("go").join("pkg").join("mod"))
+    crate::home_dir().map(|h| h.join("go").join("pkg").join("mod"))
 }
 
 /// Escape a module path for the Go module cache: an uppercase letter
@@ -341,7 +341,7 @@ fn extract_java(name: &str, version: &str) -> Result<(String, String), NotFound>
 
 /// `~/.m2/repository`.
 fn maven_repo() -> Option<PathBuf> {
-    axil_core::home_dir().map(|h| h.join(".m2").join("repository"))
+    crate::home_dir().map(|h| h.join(".m2").join("repository"))
 }
 
 /// Extract the `<description>` text from a `pom.xml`.
@@ -423,7 +423,7 @@ fn read_readme(dir: &Path) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{DepKind, Dependency};
+    use crate::docs::manifest::{DepKind, Dependency};
     use std::fs;
 
     fn npm_dep(name: &str, version: Option<&str>) -> Dependency {

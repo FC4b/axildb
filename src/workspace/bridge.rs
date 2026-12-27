@@ -9,9 +9,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{MemberId, WorkspaceId};
+use crate::workspace::manifest::{MemberId, WorkspaceId};
 
-/// redb-storable table name for bridges, kept here so axil-core can use
+/// redb-storable table name for bridges, kept here so the core can use
 /// a single constant. Prefixed with underscore to hide from default
 /// listings.
 pub const BRIDGES_TABLE: &str = "_entity_bridges";

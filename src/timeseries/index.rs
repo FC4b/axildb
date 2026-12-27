@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use axil_core::RecordId;
+use crate::RecordId;
 
 /// A time-indexed entry linking a record to its timestamps.
 #[derive(Debug, Clone, Serialize, Deserialize)]

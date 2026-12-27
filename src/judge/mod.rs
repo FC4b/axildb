@@ -5,7 +5,7 @@
 //! [`Calibration`] picks the label, turns its logit into a score calibrated
 //! against the decision's own labels with a fitted temperature, and cuts it
 //! at a threshold.
-//! [`PairClassifier`] implements [`axil_core::PairJudge`], the seam core
+//! [`PairClassifier`] implements [`crate::PairJudge`], the seam core
 //! code calls.
 //!
 //! Models are opt-in downloads pinned by Hugging Face revision and sha256
@@ -26,7 +26,7 @@
 //! scores on x86-64, where loading it fails ([`Calibration::check_processor`]).
 //!
 //! ```no_run
-//! use axil_decide::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
+//! use axildb::judge::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
 //!
 //! let dir = U1.default_dir().expect("home directory");
 //! // Verifies what is there, fetches what is missing, repairs what is corrupt.
@@ -36,7 +36,7 @@
 //! let new = "Auth tokens expire after 24 hours.";
 //! let scores = judge.score_pairs(&[(old, new)])?;
 //! println!("p = {:.3}, flagged = {}", scores[0].probability, scores[0].flagged);
-//! # Ok::<(), axil_decide::DecideError>(())
+//! # Ok::<(), axildb::judge::DecideError>(())
 //! ```
 
 mod calibration;
@@ -61,5 +61,5 @@ pub enum DecideError {
     Inference(String),
 }
 
-/// Result alias for this crate.
+/// Result alias for this module.
 pub type Result<T> = std::result::Result<T, DecideError>;

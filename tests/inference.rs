@@ -2,10 +2,12 @@
 //!
 //! Tests transitive inference, reasoning chains, and why-fact explanations.
 
-use axil_core::{Axil, InferenceEngine};
-use axil_graph::AxilBuilderGraphExt;
-use axil_memory::types::TABLE_ENTITIES;
-use axil_memory::AgentMemory;
+#![cfg(all(feature = "graph", feature = "memory"))]
+
+use axildb::{Axil, InferenceEngine};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::memory::types::TABLE_ENTITIES;
+use axildb::memory::AgentMemory;
 use serde_json::json;
 use tempfile::TempDir;
 

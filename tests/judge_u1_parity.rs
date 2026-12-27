@@ -3,14 +3,16 @@
 //! These tests need model downloads (87 MB, and 284 MB for the fp32 one) and
 //! the repo's `benchmarks/typed-decisions/sets`, so they are ignored by
 //! default. Run them with
-//! `cargo test --release -p axil-decide --test u1_parity -- --ignored --nocapture`.
+//! `cargo test --release --features decide --test judge_u1_parity -- --ignored --nocapture`.
 //! `AXIL_DECIDE_MODEL_DIR` / `AXIL_DECIDE_FP32_DIR` point them at existing
 //! model directories; otherwise the files download to `~/.axil/models/`.
+
+#![cfg(feature = "decide")]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use axil_decide::{
+use axildb::judge::{
     Calibration, ModelFile, PairClassifier, PairModel, NLI_DEBERTA_V3_XSMALL_QINT8 as U1,
 };
 use serde_json::Value;
@@ -29,7 +31,7 @@ const TOLERANCE: f64 = 1e-4;
 /// `(old, new)` text of every U1 pair, by id.
 fn u1_texts() -> HashMap<String, (String, String)> {
     let sets =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../benchmarks/typed-decisions/sets");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("benchmarks/typed-decisions/sets");
     let mut out = HashMap::new();
     for name in ["u1_lme.jsonl", "u1_repo.jsonl"] {
         let text = std::fs::read_to_string(sets.join(name)).expect("U1 set");

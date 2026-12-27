@@ -1,10 +1,10 @@
 // Axil plugin ABI — the host <-> guest contract for WASM Extensions.
 //
 // This is the WIT (WebAssembly Interface Types) mirror of the stable Rust
-// `axil_core::Extension` trait + the host capability surface. A WASM plugin is
+// `axildb::Extension` trait + the host capability surface. A WASM plugin is
 // a Component Model component that *exports* `extension` and *imports* `host`.
 // The host side is a single `WasmExtension` shim that implements
-// `axil_core::Extension` by calling across this boundary, so a loaded `.wasm`
+// `axildb::Extension` by calling across this boundary, so a loaded `.wasm`
 // plugin is "just another `dyn Extension`".
 //
 // The runtime that loads components against this world is `axil-runtime`
@@ -31,12 +31,12 @@
 package axil:plugin@1.0.0;
 
 /// Shared data types — the WIT mirror of the `#[non_exhaustive]` structs in
-/// `axil_core::extension`. All fields are owned (no borrows cross the boundary).
+/// `axildb::extension`. All fields are owned (no borrows cross the boundary).
 interface types {
     /// A `serde_json::Value` serialized as a canonical JSON string.
     type json = string;
 
-    /// Direction for a graph traversal (mirrors `axil_core::Direction`).
+    /// Direction for a graph traversal (mirrors `axildb::Direction`).
     enum direction {
         out,
         in,
@@ -198,7 +198,7 @@ interface host {
     log: func(level: log-level, message: string);
 }
 
-/// Guest exports — the WIT mirror of `axil_core::Extension`. The host calls the
+/// Guest exports — the WIT mirror of `axildb::Extension`. The host calls the
 /// metadata funcs once at load (cached); the handlers on demand.
 interface extension {
     use types.{cli-surface, mcp-surface, cli-invocation, dispatch-cli, mcp-call,

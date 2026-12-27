@@ -1,9 +1,11 @@
 //! Integration tests for combined graph + query builder operations,
 //! and graph + vector combined queries.
 
-use axil_core::{Axil, Op};
-use axil_graph::AxilBuilderGraphExt;
-use axil_vector::AxilBuilderVectorExt;
+#![cfg(all(feature = "graph", feature = "vector"))]
+
+use axildb::{Axil, Op};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 
 // ── Helpers ────────────────────────────────────────────────────────
@@ -247,7 +249,7 @@ fn query_traverse_order_by_sorts_endpoints() {
         .query()
         .table("sessions")
         .traverse("->modified")
-        .order_by("priority", axil_core::SortDirection::Asc)
+        .order_by("priority", axildb::SortDirection::Asc)
         .exec()
         .unwrap();
 

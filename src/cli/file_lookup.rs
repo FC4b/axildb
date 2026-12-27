@@ -6,7 +6,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use axil_core::Record;
+use axildb::Record;
 use serde_json::Value;
 
 use crate::cli_io;
@@ -142,7 +142,7 @@ fn resolve(path: &Path) -> PathBuf {
 /// `path` as an absolute one with neither `.` nor `..`, by its text alone.
 fn absolute(path: &Path) -> PathBuf {
     // Windows doesn't take `/` or `..` in a path that starts with `\\?\`.
-    axil_core::absolute_path(Path::new(&with_slashes(&path.to_string_lossy())))
+    axildb::absolute_path(Path::new(&with_slashes(&path.to_string_lossy())))
 }
 
 /// A relative path without `.` and doubled slashes. None if it has a `..`,

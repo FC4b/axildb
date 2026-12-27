@@ -1,4 +1,4 @@
-//! `axil-checkpoint` — structured session-checkpoint memory.
+//! `checkpoint` — structured session-checkpoint memory.
 //!
 //! A *checkpoint* is the durable answer to "what would the next agent need
 //! to pick this up?" — stored once, replayed automatically by `axil
@@ -28,7 +28,7 @@
 //! ## Path C dispatch
 //!
 //! [`CheckpointExtension`] implements every dispatch method on
-//! [`axil_core::Extension`]: a CLI surface `axil checkpoint …`, an MCP
+//! [`crate::Extension`]: a CLI surface `axil checkpoint …`, an MCP
 //! tool `checkpoint`, and a `boot_block` that renders "Resume Here" at
 //! the top of `axil boot`. When no explicit checkpoint has been written,
 //! the boot block falls back to a derived view assembled from the
@@ -43,7 +43,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, AxilError, Op, Record, RecordId, Result, SortDirection};
+use crate::{Axil, AxilError, Op, Record, RecordId, Result, SortDirection};
 
 /// Table that holds explicit checkpoint records.
 ///
@@ -65,7 +65,7 @@ pub const REF_KIND_FILE: &str = "file";
 
 /// Where in the source `_sessions` table to look for the most recent
 /// session. The constant is hard-coded rather than pulled from
-/// `axil-memory` so this crate stays a leaf — checkpoint doesn't need
+/// `memory` so this module stays a leaf — checkpoint doesn't need
 /// memory's full lifecycle API, just to read/append the table.
 const TABLE_SESSIONS: &str = "_sessions";
 const SESSION_ACTIVE: &str = "active";
@@ -225,7 +225,7 @@ pub fn write_for_session(
 /// latest one — older snapshots exist so an agent can glance a step or two
 /// back, not forever. Keeping a small window bounds `_checkpoint_records`
 /// growth on the write path itself, with no background sweep and no
-/// dependency on axil-memory's decay machinery. `final` checkpoints are
+/// dependency on `memory`'s decay machinery. `final` checkpoints are
 /// never pruned.
 const SNAPSHOTS_RETAINED_PER_SESSION: usize = 3;
 
@@ -328,7 +328,7 @@ fn snapshot_written_at(record: &Record) -> &str {
 }
 
 /// Find the most-recent active session, or start a new minimal one if
-/// none exists. The created session matches the shape `axil-memory`
+/// none exists. The created session matches the shape `memory`
 /// writes (status="active", started_at, record_count=0) so the
 /// existing session tooling continues to see it as a normal session.
 fn ensure_active_session(db: &Axil) -> std::result::Result<Record, CheckpointError> {
@@ -373,7 +373,7 @@ const DERIVED_FILES_MAX: usize = 10;
 
 /// Internal adapter — derive a best-effort checkpoint from the latest
 /// session record when no explicit checkpoint has been stored. Surfaces
-/// the `summary` and `files_touched` that `axil-memory::end_session`
+/// the `summary` and `files_touched` that `memory::end_session`
 /// writes, or the `files_changed` of a hook's closing row, plus open
 /// questions mined from unresolved error rows.
 ///
@@ -529,13 +529,13 @@ pub fn render_resume_block(db: &Axil, checkpoint: &Checkpoint) -> Option<String>
 /// from its current state. Returns `None` if the id is malformed, the
 /// record is gone, or the record has no recognizable display field.
 ///
-/// Delegates to [`axil_core::util::value_text_legacy`] for the field
+/// Delegates to [`crate::util::value_text_legacy`] for the field
 /// walk so checkpoint stays consistent with the rest of the project's
 /// "what's the display text for this record?" convention.
 fn resolve_record_reference(db: &Axil, id: &str) -> Option<String> {
     let rid = RecordId::from_string(id).ok()?;
     let row = db.get(&rid).ok().flatten()?;
-    let text = axil_core::util::value_text_legacy(&row.data);
+    let text = crate::util::value_text_legacy(&row.data);
     if text.is_empty() {
         // Final fall-through: some record kinds (e.g. plans, prefs) use
         // `title` and aren't covered by `value_text_legacy`.
@@ -817,7 +817,7 @@ mod tests {
     /// own row is newer than the checkpoint while its edits are not.
     #[test]
     fn the_resume_block_says_when_files_were_edited_since() {
-        use axil_core::Extension;
+        use crate::Extension;
         let (db, _dir) = temp_db();
         let block = |db: &Axil| CheckpointExtension.boot_block(db).expect("a block");
         let session_edited_at = |at: DateTime<Utc>| {

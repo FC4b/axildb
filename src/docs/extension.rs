@@ -1,28 +1,28 @@
-//! `axil-docs` as a Tier-2 [`Extension`] — the canonical reference
+//! `docs` as a Tier-2 [`Extension`] — the canonical reference
 //! implementation for the rest of the project to model against.
 //!
-//! Implements every method on the [`axil_core::Extension`] trait:
+//! Implements every method on the [`crate::Extension`] trait:
 //! identity + table-prefix registration, a boot block summarising
 //! manifest drift, `mcp_tools` + `handle_mcp` covering the
 //! `deps_status` and `dep_docs` tools, and `handle_cli` covering all
-//! 5 `axil deps …` subcommands. JSON shapes mirror what `axil-cli`
-//! and `axil-mcp` produce so Adapters can fall through (Path C)
+//! 5 `axil deps …` subcommands. JSON shapes mirror what the CLI
+//! and `mcp` produce so Adapters can fall through (Path C)
 //! without behavior drift.
 
 use std::path::PathBuf;
 
-use axil_core::{
+use crate::{
     Axil, CliInvocation, CliOutput, Dispatch, Extension, McpCall, McpSurface, McpTool,
 };
-use axil_core::error::Result as CoreResult;
+use crate::error::Result as CoreResult;
 use serde_json::json;
 
-use crate::{detect_manifests, manifest_drift, TABLE_DEPS, TABLE_DEP_MANIFESTS};
+use crate::docs::{detect_manifests, manifest_drift, TABLE_DEPS, TABLE_DEP_MANIFESTS};
 
-/// `axil-docs` as an Axil Extension.
+/// `docs` as an Axil Extension.
 ///
 /// Construct with [`DocsExtension::default`] and register through
-/// [`axil_core::AxilBuilder::with_extension`].
+/// [`crate::AxilBuilder::with_extension`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DocsExtension;
 
@@ -35,7 +35,7 @@ impl Extension for DocsExtension {
         "Dependency Docs"
     }
 
-    /// Tables owned by `axil-docs`: `_deps`, `_dep_docs`,
+    /// Tables owned by `docs`: `_deps`, `_dep_docs`,
     /// `_dep_manifests`. The single declared prefix `_dep` is a prefix
     /// of all three.
     ///
@@ -49,7 +49,7 @@ impl Extension for DocsExtension {
         &["_dep"]
     }
 
-    /// Mirror the `dep_docs_freshness` block `axil-cli` already emits.
+    /// Mirror the `dep_docs_freshness` block the CLI already emits.
     ///
     /// Returns a one-line summary when at least one manifest is drifted
     /// *and* the project has synced at least once (the same gate the
@@ -84,13 +84,13 @@ impl Extension for DocsExtension {
         ))
     }
 
-    /// MCP tool surface for `axil-docs`.
+    /// MCP tool surface for `docs`.
     ///
     /// Today this exposes the read-only `deps_status` tool (the same
-    /// shape `axil-mcp` already serves via its hard-coded handler).
+    /// shape `mcp` already serves via its hard-coded handler).
     /// `dep_docs` is intentionally not yet included — it has parameter
-    /// validation that's easier to migrate once `axil-mcp` switches to
-    /// the composed-surface dispatch path. Until then `axil-mcp` keeps
+    /// validation that's easier to migrate once `mcp` switches to
+    /// the composed-surface dispatch path. Until then `mcp` keeps
     /// its hard-coded `dep_docs` handler; Path C's NotHandled fallback
     /// means everything keeps working.
     fn mcp_tools(&self) -> Option<McpSurface> {
@@ -120,8 +120,8 @@ impl Extension for DocsExtension {
     /// MCP dispatch handler.
     ///
     /// Routes `deps_status` to its existing logic (mirror of
-    /// `axil-mcp::tools::handle_deps_status`). Any other tool name —
-    /// including `dep_docs`, which still lives in `axil-mcp` until
+    /// `mcp::tools::handle_deps_status`). Any other tool name —
+    /// including `dep_docs`, which still lives in `mcp` until
     /// migration — returns `Dispatch::NotHandled` so the Adapter
     /// falls back to its hard-coded path.
     fn handle_mcp(
@@ -156,7 +156,7 @@ impl Extension for DocsExtension {
                     .get("include_superseded")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let hits = crate::query_dep_docs(db, query, top_k, dep, include_superseded)
+                let hits = crate::docs::query_dep_docs(db, query, top_k, dep, include_superseded)
                     .map_err(wrap_io_err)?;
                 let value = serde_json::to_value(&hits).unwrap_or_else(|_| json!([]));
                 Ok(Dispatch::Handled(value))
@@ -168,10 +168,10 @@ impl Extension for DocsExtension {
 
     /// CLI dispatch handler.
     ///
-    /// Handles `deps status [--path <dir>]`, mirroring `axil-cli`'s
+    /// Handles `deps status [--path <dir>]`, mirroring the CLI's
     /// `run_deps`'s `DepsCommand::Status` JSON shape exactly. Path C
     /// semantics: every other subcommand returns `Dispatch::NotHandled`
-    /// so `axil-cli` falls back to its hard-coded handler.
+    /// so the CLI falls back to its hard-coded handler.
     ///
     /// Migrating more subcommands is a follow-up; `status` is the
     /// simplest read-only example and serves as the proof point for
@@ -199,7 +199,7 @@ impl Extension for DocsExtension {
 
 impl DocsExtension {
     /// Migrated handler for `axil deps status [--path <dir>]`.
-    /// JSON-shape compatible with axil-cli's pre-migration `run_deps`
+    /// JSON-shape compatible with the CLI's pre-migration `run_deps`
     /// `DepsCommand::Status` branch.
     fn handle_deps_status(
         &self,
@@ -225,14 +225,14 @@ impl DocsExtension {
     }
 
     /// Migrated handler for `axil deps list [--path <dir>] [--dev]`.
-    /// JSON-shape compatible with axil-cli's pre-migration `run_deps`
+    /// JSON-shape compatible with the CLI's pre-migration `run_deps`
     /// `DepsCommand::List` branch. Read-only — does not open the DB.
     fn handle_deps_list(&self, invocation: &CliInvocation) -> CoreResult<Dispatch<CliOutput>> {
         let path = parse_path_arg(&invocation.args).unwrap_or_else(|| PathBuf::from("."));
         let include_dev = flag_set(&invocation.args, "--dev");
 
         let manifests = detect_manifests(&path);
-        let list = match crate::collect_unique_deps(&manifests, include_dev) {
+        let list = match crate::docs::collect_unique_deps(&manifests, include_dev) {
             Ok(v) => v,
             Err(e) => return Err(wrap_io_err(e)),
         };
@@ -259,7 +259,7 @@ impl DocsExtension {
 
     /// Migrated handler for
     /// `axil deps sync [--path <dir>] [--offline] [--transitive]`.
-    /// JSON shape matches axil-cli's pre-migration `run_deps`
+    /// JSON shape matches the CLI's pre-migration `run_deps`
     /// `DepsCommand::Sync` branch.
     fn handle_deps_sync(
         &self,
@@ -272,10 +272,10 @@ impl DocsExtension {
         // forward-compat parity with the clap surface.
         let _offline = flag_set(&invocation.args, "--offline");
 
-        let manifests = crate::detect_manifests(&path);
+        let manifests = crate::docs::detect_manifests(&path);
         let mut summary =
-            crate::ingest_manifests(db, &manifests, &path, transitive).map_err(wrap_io_err)?;
-        let removed = crate::sweep_removed_for_manifests(db, &manifests).map_err(wrap_io_err)?;
+            crate::docs::ingest_manifests(db, &manifests, &path, transitive).map_err(wrap_io_err)?;
+        let removed = crate::docs::sweep_removed_for_manifests(db, &manifests).map_err(wrap_io_err)?;
         summary["removed"] = json!(removed);
         summary["manifests"] = json!(manifests.len());
         Ok(Dispatch::Handled(json_stdout(summary)))
@@ -283,7 +283,7 @@ impl DocsExtension {
 
     /// Migrated handler for
     /// `axil deps refresh [--path <dir>] [--if-stale] [--transitive]`.
-    /// JSON shape matches axil-cli's pre-migration `run_deps`
+    /// JSON shape matches the CLI's pre-migration `run_deps`
     /// `DepsCommand::Refresh` branch.
     fn handle_deps_refresh(
         &self,
@@ -294,7 +294,7 @@ impl DocsExtension {
         let if_stale = flag_set(&invocation.args, "--if-stale");
         let transitive = flag_set(&invocation.args, "--transitive");
 
-        let all = crate::detect_manifests(&path);
+        let all = crate::docs::detect_manifests(&path);
         let (drift_json, stale) = drift_report(db, &all, false)?;
 
         // `--if-stale` fast exit: nothing changed since the last sync.
@@ -307,10 +307,10 @@ impl DocsExtension {
             return Ok(Dispatch::Handled(json_stdout(value)));
         }
 
-        let to_sync: &[crate::DetectedManifest] = if if_stale { &stale } else { &all };
+        let to_sync: &[crate::docs::DetectedManifest] = if if_stale { &stale } else { &all };
         let mut summary =
-            crate::ingest_manifests(db, to_sync, &path, transitive).map_err(wrap_io_err)?;
-        let removed = crate::sweep_removed_for_manifests(db, &all).map_err(wrap_io_err)?;
+            crate::docs::ingest_manifests(db, to_sync, &path, transitive).map_err(wrap_io_err)?;
+        let removed = crate::docs::sweep_removed_for_manifests(db, &all).map_err(wrap_io_err)?;
         summary["removed"] = json!(removed);
         summary["manifests"] = json!(all.len());
         summary["refreshed"] = json!(to_sync.len());
@@ -322,8 +322,8 @@ impl DocsExtension {
     /// `axil deps ingest --dep <name@version> --ecosystem <eco> [--file <path>] [--from-web]`.
     /// Reads the doc text from the named file, from stdin (if no file),
     /// or — when the `web-docs` cargo feature is enabled — from the
-    /// network. Calls [`crate::ingest_dep_docs`] and returns the same
-    /// JSON shape `axil-cli`'s `DepsCommand::Ingest` branch produces.
+    /// network. Calls [`crate::docs::ingest_dep_docs`] and returns the same
+    /// JSON shape the CLI's `DepsCommand::Ingest` branch produces.
     fn handle_deps_ingest(
         &self,
         db: &Axil,
@@ -342,15 +342,15 @@ impl DocsExtension {
             Some(v) => v,
             None => return Err(wrap_input_err("deps ingest: --ecosystem is required")),
         };
-        let eco = match crate::Ecosystem::from_str(&eco_arg) {
+        let eco = match crate::docs::Ecosystem::from_str(&eco_arg) {
             Some(e) => e,
             None => return Err(wrap_input_err(&format!("unknown ecosystem: {eco_arg}"))),
         };
 
-        let dependency = crate::Dependency {
+        let dependency = crate::docs::Dependency {
             name: name.to_string(),
             ecosystem: eco,
-            kind: crate::DepKind::Direct,
+            kind: crate::docs::DepKind::Direct,
             declared_range: "agent".to_string(),
             version: Some(version.to_string()),
         };
@@ -361,7 +361,7 @@ impl DocsExtension {
         let (text, source): (String, &str) = if from_web {
             #[cfg(feature = "web-docs")]
             {
-                match crate::fetch_web_doc(&dependency) {
+                match crate::docs::fetch_web_doc(&dependency) {
                     Some(t) => (t, "web"),
                     None => {
                         return Err(wrap_input_err(&format!(
@@ -393,12 +393,12 @@ impl DocsExtension {
             }
         };
 
-        let n = crate::ingest_dep_docs(
+        let n = crate::docs::ingest_dep_docs(
             db,
             &dependency,
             &text,
             source,
-            crate::DEFAULT_MAX_CHUNKS_PER_DEP,
+            crate::docs::DEFAULT_MAX_CHUNKS_PER_DEP,
         )
         .map_err(wrap_io_err)?;
         let value = json!({
@@ -421,9 +421,9 @@ impl DocsExtension {
 /// drops it to match the historical `run_deps` shape.
 fn drift_report(
     db: &Axil,
-    manifests: &[crate::DetectedManifest],
+    manifests: &[crate::docs::DetectedManifest],
     include_ecosystem: bool,
-) -> CoreResult<(Vec<serde_json::Value>, Vec<crate::DetectedManifest>)> {
+) -> CoreResult<(Vec<serde_json::Value>, Vec<crate::docs::DetectedManifest>)> {
     let mut report = Vec::with_capacity(manifests.len());
     let mut stale = Vec::new();
     for manifest in manifests {
@@ -452,19 +452,19 @@ fn json_stdout(value: serde_json::Value) -> CliOutput {
     }
 }
 
-/// Map an `axil-docs` domain error into the host's plugin-error
+/// Map a `docs` domain error into the host's plugin-error
 /// variant. Used by every `handle_cli` / `handle_mcp` arm that needs
 /// to propagate a `DocsError` (or any `Display`) through
-/// `axil_core::Result`.
-fn wrap_io_err<E: std::fmt::Display>(e: E) -> axil_core::AxilError {
-    axil_core::AxilError::plugin(e.to_string())
+/// `crate::Result`.
+fn wrap_io_err<E: std::fmt::Display>(e: E) -> crate::AxilError {
+    crate::AxilError::plugin(e.to_string())
 }
 
 /// CLI argument validation failure — semantically an
-/// [`axil_core::AxilError::InvalidQuery`], surfaced as such so the
+/// [`crate::AxilError::InvalidQuery`], surfaced as such so the
 /// Adapter can map to a usage-error exit code.
-fn wrap_input_err(msg: &str) -> axil_core::AxilError {
-    axil_core::AxilError::InvalidQuery(msg.to_string())
+fn wrap_input_err(msg: &str) -> crate::AxilError {
+    crate::AxilError::InvalidQuery(msg.to_string())
 }
 
 /// `true` if `args` contains a bare `--<flag>` token.
@@ -488,10 +488,6 @@ fn named_arg(args: &[String], name: &str) -> Option<String> {
     None
 }
 
-// `collect_unique_deps` previously lived here; it is now in
-// `crate::pipeline` and re-exported from the crate root. Callers in
-// this module use `crate::collect_unique_deps`.
-
 /// Parse `--path <value>` (or `--path=<value>`) from a flat CLI args
 /// vector. Returns the first match.
 fn parse_path_arg(args: &[String]) -> Option<PathBuf> {
@@ -508,10 +504,10 @@ fn parse_path_arg(args: &[String]) -> Option<PathBuf> {
 }
 
 /// Walk up from the database path looking for a directory that contains
-/// at least one of the project markers `axil-docs` knows about. Returns
+/// at least one of the project markers `docs` knows about. Returns
 /// the project root, or `None` if none found.
 ///
-/// Mirrors `axil-cli`'s `detect_project_root` but lives here so the
+/// Mirrors the CLI's `detect_project_root` but lives here so the
 /// Extension impl is self-contained.
 fn detect_project_root(db_path: &std::path::Path) -> Option<std::path::PathBuf> {
     let start = db_path.parent()?;
@@ -547,7 +543,7 @@ fn detect_project_root(db_path: &std::path::Path) -> Option<std::path::PathBuf> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TABLE_DEP_DOCS, TABLE_DEPS};
+    use crate::docs::{TABLE_DEP_DOCS, TABLE_DEPS};
 
     #[test]
     fn id_and_display_name() {
@@ -661,7 +657,7 @@ mod tests {
     /// byte-identical-shape verification.
     ///
     /// Asserts that the JSON shape `DocsExtension::handle_cli`
-    /// produces for `deps status` matches what `axil-cli`'s
+    /// produces for `deps status` matches what the CLI's
     /// hardcoded `run_deps` `DepsCommand::Status` branch produces:
     /// `{ synced_deps, deps: [sorted by name], manifests }`.
     /// If this test breaks, the dispatch swap is no longer
@@ -676,7 +672,7 @@ mod tests {
         // Seed the DB with two _deps rows in *unsorted* insertion
         // order so the sort assertion is meaningful.
         db.insert(
-            crate::TABLE_DEPS,
+            crate::docs::TABLE_DEPS,
             json!({
                 "name": "zeta",
                 "ecosystem": "cargo",
@@ -685,7 +681,7 @@ mod tests {
         )
         .unwrap();
         db.insert(
-            crate::TABLE_DEPS,
+            crate::docs::TABLE_DEPS,
             json!({
                 "name": "alpha",
                 "ecosystem": "cargo",
@@ -979,7 +975,7 @@ mod tests {
 
     #[test]
     fn end_to_end_dispatch_via_compose_helpers() {
-        use axil_core::{compose_mcp_surface, dispatch_mcp};
+        use crate::{compose_mcp_surface, dispatch_mcp};
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.axil");

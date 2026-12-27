@@ -3,14 +3,16 @@
 //! other store. A write waits for it, a read falls back to core only, and a
 //! command that does neither says the database is busy, which is what the
 //! hook drainer looks for before it queues a job again.
+
+#![cfg(feature = "cli")]
 #![cfg(feature = "fts")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use axil_core::Axil;
-use axil_fts::{AxilBuilderFtsExt, FtsEngine};
+use axildb::Axil;
+use axildb::fts::{AxilBuilderFtsExt, FtsEngine};
 use serde_json::json;
 
 /// A database holding one record and a full-text index, in a directory that

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 
-use axil_core::{Axil, RecordId};
+use axildb::{Axil, RecordId};
 
 use crate::Output;
 
@@ -135,7 +135,7 @@ impl Index {
                 count: number("chunk_count").unwrap_or(0),
                 hash: text("file_hash").unwrap_or_default().to_string(),
                 rank: (
-                    !axil_core::is_superseded_record(&record),
+                    !axildb::is_superseded_record(&record),
                     record.created_at.timestamp_micros(),
                     position,
                 ),
@@ -279,7 +279,7 @@ fn store_file(db: &Axil, options: &Options, path: &Path, chunks: &[String], hash
     let mut stored: Vec<Stored> = Vec::with_capacity(chunks.len());
     let now = chrono::Utc::now();
     for (index, chunk) in chunks.iter().enumerate() {
-        let record = axil_core::Record::new(
+        let record = axildb::Record::new(
             options.table,
             json!({
                 "path": rel.display().to_string(),
@@ -390,7 +390,7 @@ pub(crate) fn run_pass(
                     }
                 };
                 // The indexer's hash, so one function catches changes everywhere.
-                let hash = axil_indexer::indexer::hash_content(&text);
+                let hash = axildb::indexer::indexer::hash_content(&text);
                 content = Some(text);
                 hash
             }
@@ -422,7 +422,7 @@ pub(crate) fn run_pass(
                 continue;
             }
         };
-        let hash = axil_indexer::indexer::hash_content(&content);
+        let hash = axildb::indexer::indexer::hash_content(&content);
 
         // The new chunks replace every earlier one of this path. Those go
         // last: until the new ones are all stored, the file answers with its
@@ -667,8 +667,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use axil_core::plugin::{Capability, Engine, VectorIndex};
-    use axil_core::Record;
+    use axildb::plugin::{Capability, Engine, VectorIndex};
+    use axildb::Record;
 
     use crate::OutputFormat;
 
@@ -688,26 +688,26 @@ mod tests {
             vec![Capability::VectorSearch]
         }
 
-        fn on_record_insert(&self, _record: &Record) -> axil_core::Result<()> {
+        fn on_record_insert(&self, _record: &Record) -> axildb::Result<()> {
             let left = self.failures.load(Ordering::SeqCst);
             if left > 0 {
                 self.failures.store(left - 1, Ordering::SeqCst);
-                return Err(axil_core::AxilError::plugin("injected index failure"));
+                return Err(axildb::AxilError::plugin("injected index failure"));
             }
             Ok(())
         }
 
-        fn on_record_delete(&self, _id: &RecordId) -> axil_core::Result<()> {
+        fn on_record_delete(&self, _id: &RecordId) -> axildb::Result<()> {
             Ok(())
         }
     }
 
     impl VectorIndex for FlakyIndex {
-        fn add(&self, _id: RecordId, _vector: &[f32]) -> axil_core::Result<()> {
+        fn add(&self, _id: RecordId, _vector: &[f32]) -> axildb::Result<()> {
             Ok(())
         }
 
-        fn search(&self, _query: &[f32], _top_k: usize) -> axil_core::Result<Vec<(RecordId, f32)>> {
+        fn search(&self, _query: &[f32], _top_k: usize) -> axildb::Result<Vec<(RecordId, f32)>> {
             Ok(Vec::new())
         }
 
@@ -851,7 +851,7 @@ mod tests {
             f.db.update(id, data).unwrap();
         };
         let is_hidden =
-            |id: &RecordId| axil_core::is_superseded_record(&f.db.get(id).unwrap().unwrap());
+            |id: &RecordId| axildb::is_superseded_record(&f.db.get(id).unwrap().unwrap());
         let chunk_of = |name: &str| {
             let path = json!(f.root.join(name).display().to_string());
             let mut all = f.db.list("notes").unwrap();

@@ -17,9 +17,11 @@
 //! Determinism: an in-test xorshift PRNG (no `rand` dependency) drives the
 //! fan-out workload; the seed is printed on failure so any flake reproduces.
 
-use axil_core::{Axil, Engine, HealingConfig, RecordId, Severity, TextEmbedder, VectorIndex};
-use axil_fts::AxilBuilderFtsExt;
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(all(feature = "fts", feature = "graph", feature = "indexer", feature = "vector"))]
+
+use axildb::{Axil, Engine, HealingConfig, RecordId, Severity, TextEmbedder, VectorIndex};
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::json;
 
 // ── Deterministic PRNG (xorshift64*) — no `rand` dependency ──────────────
@@ -63,7 +65,7 @@ impl XorShift64 {
 struct FrontWindowEmbedder;
 
 impl TextEmbedder for FrontWindowEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let window = text.chars().take(100).collect::<String>().to_lowercase();
         Ok(vec![
             if window.contains("auth") { 1.0 } else { 0.0 },
@@ -79,7 +81,7 @@ impl TextEmbedder for FrontWindowEmbedder {
 fn full_db() -> (Axil, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
     let db = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(FrontWindowEmbedder))
@@ -147,7 +149,7 @@ fn orphaned_vector_is_detected_and_healed() {
 }
 
 /// The `orphaned_vectors` check from `doctor`.
-fn orphaned_vectors_check(db: &Axil) -> axil_core::CheckResult {
+fn orphaned_vectors_check(db: &Axil) -> axildb::CheckResult {
     db.doctor()
         .unwrap()
         .checks
@@ -401,7 +403,7 @@ fn pinned_seed_regression() {
 /// Open `path` with its default vector store attached, as a healthy CLI open
 /// does.
 fn open_with_vectors(path: &std::path::Path) -> Axil {
-    let vector = axil_vector::VectorEngine::open(path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(path, 4).unwrap();
     Axil::open(path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(FrontWindowEmbedder))
@@ -412,7 +414,7 @@ fn open_with_vectors(path: &std::path::Path) -> Axil {
 /// Open `path` without a vector index while its `.vec` store is on disk: what
 /// the CLI does when the store fails to open or `[engines] disabled` lists it.
 fn open_detached(path: &std::path::Path) -> Axil {
-    assert!(axil_vector::vector_db_path(path).exists());
+    assert!(axildb::vector::vector_db_path(path).exists());
     Axil::open(path).build().unwrap()
 }
 
@@ -527,9 +529,9 @@ fn a_record_reinserted_with_other_text_while_detached_is_embedded_afresh() {
 /// the interleaving a concurrent `insert_preserving` produces between an
 /// orphan sweep's scan and its removal, made deterministic.
 struct ReinsertDuringRemoval {
-    inner: axil_vector::VectorEngine,
+    inner: axildb::vector::VectorEngine,
     db: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<Axil>>>,
-    record: std::sync::Arc<std::sync::Mutex<Option<axil_core::Record>>>,
+    record: std::sync::Arc<std::sync::Mutex<Option<axildb::Record>>>,
 }
 
 impl ReinsertDuringRemoval {
@@ -548,22 +550,22 @@ impl Engine for ReinsertDuringRemoval {
     fn name(&self) -> &str {
         self.inner.name()
     }
-    fn capabilities(&self) -> Vec<axil_core::Capability> {
+    fn capabilities(&self) -> Vec<axildb::Capability> {
         self.inner.capabilities()
     }
-    fn on_record_insert(&self, record: &axil_core::Record) -> axil_core::Result<()> {
+    fn on_record_insert(&self, record: &axildb::Record) -> axildb::Result<()> {
         self.inner.on_record_insert(record)
     }
-    fn on_record_delete(&self, id: &RecordId) -> axil_core::Result<()> {
+    fn on_record_delete(&self, id: &RecordId) -> axildb::Result<()> {
         self.inner.on_record_delete(id)
     }
 }
 
 impl VectorIndex for ReinsertDuringRemoval {
-    fn add(&self, id: RecordId, vector: &[f32]) -> axil_core::Result<()> {
+    fn add(&self, id: RecordId, vector: &[f32]) -> axildb::Result<()> {
         self.inner.add(id, vector)
     }
-    fn remove_batch(&self, ids: &[RecordId]) -> axil_core::Result<usize> {
+    fn remove_batch(&self, ids: &[RecordId]) -> axildb::Result<usize> {
         self.reinsert_first();
         self.inner.remove_batch(ids)
     }
@@ -571,11 +573,11 @@ impl VectorIndex for ReinsertDuringRemoval {
         &self,
         ids: &[RecordId],
         doomed: &dyn Fn(&RecordId) -> bool,
-    ) -> axil_core::Result<usize> {
+    ) -> axildb::Result<usize> {
         self.reinsert_first();
         self.inner.remove_batch_if(ids, doomed)
     }
-    fn search(&self, query: &[f32], top_k: usize) -> axil_core::Result<Vec<(RecordId, f32)>> {
+    fn search(&self, query: &[f32], top_k: usize) -> axildb::Result<Vec<(RecordId, f32)>> {
         self.inner.search(query, top_k)
     }
     fn count(&self) -> usize {
@@ -584,10 +586,10 @@ impl VectorIndex for ReinsertDuringRemoval {
     fn dimensions(&self) -> usize {
         self.inner.dimensions()
     }
-    fn all_ids(&self) -> axil_core::Result<Vec<RecordId>> {
+    fn all_ids(&self) -> axildb::Result<Vec<RecordId>> {
         self.inner.all_ids()
     }
-    fn get_vector(&self, id: &RecordId) -> axil_core::Result<Option<Vec<f32>>> {
+    fn get_vector(&self, id: &RecordId) -> axildb::Result<Option<Vec<f32>>> {
         self.inner.get_vector(id)
     }
 }
@@ -599,7 +601,7 @@ fn orphan_cleanup_keeps_the_vector_of_a_record_reinserted_meanwhile() {
     let slot = std::sync::Arc::new(std::sync::OnceLock::new());
     let reinsert = std::sync::Arc::new(std::sync::Mutex::new(None));
     let index = ReinsertDuringRemoval {
-        inner: axil_vector::VectorEngine::open(&path, 4).unwrap(),
+        inner: axildb::vector::VectorEngine::open(&path, 4).unwrap(),
         db: slot.clone(),
         record: reinsert.clone(),
     };
@@ -664,7 +666,7 @@ fn cleanup_deletes_while_detached_leave_no_orphans() {
                 json!({"summary": "auth timeout in the pool, again. ".repeat(200)}),
             )
             .unwrap();
-        axil_indexer::ProjectIndexer::new(&db, axil_indexer::IndexConfig::default())
+        axildb::indexer::ProjectIndexer::new(&db, axildb::indexer::IndexConfig::default())
             .index_full(&project)
             .unwrap();
         assert!(
@@ -679,7 +681,7 @@ fn cleanup_deletes_while_detached_leave_no_orphans() {
         let report = db.compact().unwrap();
         assert_eq!(report.purged_expired, 1);
         assert!(db.delete(&long_id).unwrap());
-        axil_indexer::ProjectIndexer::new(&db, axil_indexer::IndexConfig::default())
+        axildb::indexer::ProjectIndexer::new(&db, axildb::indexer::IndexConfig::default())
             .index_full(&project)
             .unwrap();
     }

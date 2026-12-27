@@ -22,7 +22,7 @@
 # Exit codes:
 #   0  passed
 #   1  setup/usage error
-#   3  regression detected (matches `EXIT_BENCH_REGRESSION` in axil-cli)
+#   3  regression detected (matches `EXIT_BENCH_REGRESSION` in src/cli/)
 
 set -euo pipefail
 

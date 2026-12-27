@@ -87,8 +87,8 @@ Attach the cipher at the builder — every read/write through the resulting
 
 ```rust
 # #[cfg(feature = "encryption")]
-# fn demo() -> axil_core::error::Result<()> {
-use axil_core::{Axil, crypto::Cipher};
+# fn demo() -> axildb::error::Result<()> {
+use axildb::{Axil, crypto::Cipher};
 
 let db = Axil::open("./memory.axil")
     .with_cipher(Cipher::from_env()?) // reads AXIL_ENC_KEY
@@ -140,7 +140,7 @@ clear.
 
 ## Performance
 
-Reproduce with `cargo bench -p axil-core --features encryption --bench
+Reproduce with `cargo bench --features encryption --bench
 encryption_benchmarks` (criterion 0.5). The figures below are estimates from one
 run on the project's dev host (Windows, software XChaCha20-Poly1305 — no AES-NI
 assumption); run it yourself for host-specific numbers. Two operations isolate

@@ -3,13 +3,15 @@
 //! Tests cover: scoring, temporal parsing, entity extraction, feedback,
 //! consolidation, auto-linking, and predictive pre-fetch.
 
-use axil_core::{
+#![cfg(all(feature = "fts", feature = "graph", feature = "vector"))]
+
+use axildb::{
     extract_entities, parse_temporal, temporal_boost, Axil, EntityType, FeedbackStore,
     PrefetchEngine, RecordId, ScoreWeights, TemporalTarget,
 };
-use axil_fts::AxilBuilderFtsExt;
-use axil_graph::AxilBuilderGraphExt;
-use axil_vector::VectorEngine;
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::vector::VectorEngine;
 use chrono::{TimeZone, Utc};
 use serde_json::json;
 
@@ -33,8 +35,8 @@ fn temp_db_with_graph() -> (Axil, tempfile::TempDir) {
 
 struct FrontWindowEmbedder;
 
-impl axil_core::TextEmbedder for FrontWindowEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+impl axildb::TextEmbedder for FrontWindowEmbedder {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let window = text.chars().take(100).collect::<String>().to_lowercase();
         Ok(vec![
             if window.contains("auth") { 1.0 } else { 0.0 },
@@ -97,12 +99,12 @@ fn scoring_recency_decay_works() {
     let half_life = 168.0; // 1 week in hours
 
     // At time=0, decay = 1.0
-    let decay_now = axil_core::scoring::recency_decay(&now, &now, half_life);
+    let decay_now = axildb::scoring::recency_decay(&now, &now, half_life);
     assert!((decay_now - 1.0).abs() < 0.01);
 
     // At half-life, decay = 0.5
     let week_ago = now - chrono::Duration::hours(168);
-    let decay_week = axil_core::scoring::recency_decay(&week_ago, &now, half_life);
+    let decay_week = axildb::scoring::recency_decay(&week_ago, &now, half_life);
     assert!((decay_week - 0.5).abs() < 0.02, "decay = {decay_week}");
 }
 
@@ -110,17 +112,17 @@ fn scoring_recency_decay_works() {
 fn scoring_keyword_overlap() {
     let keywords = vec!["auth".into(), "error".into(), "login".into()];
     let text = "Fixed auth error in the login handler";
-    let overlap = axil_core::scoring::keyword_overlap(&keywords, text);
+    let overlap = axildb::scoring::keyword_overlap(&keywords, text);
     assert!((overlap - 1.0).abs() < 0.01);
 
     let partial = "Auth module refactored";
-    let overlap2 = axil_core::scoring::keyword_overlap(&keywords, partial);
+    let overlap2 = axildb::scoring::keyword_overlap(&keywords, partial);
     assert!((overlap2 - 1.0 / 3.0).abs() < 0.01);
 }
 
 #[test]
 fn scoring_extract_keywords_filters_stopwords() {
-    let kw = axil_core::scoring::extract_keywords("the auth error in the login flow");
+    let kw = axildb::scoring::extract_keywords("the auth error in the login flow");
     assert!(kw.contains(&"auth".to_string()));
     assert!(kw.contains(&"error".to_string()));
     assert!(!kw.contains(&"the".to_string()));
@@ -129,16 +131,16 @@ fn scoring_extract_keywords_filters_stopwords() {
 
 #[test]
 fn scoring_fuse_produces_valid_score() {
-    let record = axil_core::Record::new("sessions", json!({"summary": "Fixed auth bug"}));
-    let signals = axil_core::SignalValues {
+    let record = axildb::Record::new("sessions", json!({"summary": "Fixed auth bug"}));
+    let signals = axildb::SignalValues {
         vector_similarity: 0.9,
         keyword_match: 0.5,
         graph_proximity: 0.3,
         feedback_boost: 0.1,
         ..Default::default()
     };
-    let config = axil_core::RecallConfig::default();
-    let (score, explanation) = axil_core::scoring::fuse_signals(&record, &signals, &config);
+    let config = axildb::RecallConfig::default();
+    let (score, explanation) = axildb::scoring::fuse_signals(&record, &signals, &config);
     assert!(score > 0.0);
     assert!(score <= 1.0);
     assert!(!explanation.signals.is_empty());
@@ -338,16 +340,16 @@ fn feedback_serialization_round_trip() {
 
 #[test]
 fn consolidation_novel_on_low_similarity() {
-    let r1 = axil_core::Record::new("facts", json!({"summary": "Auth uses JWT"}));
-    let r2 = axil_core::Record::new("facts", json!({"summary": "DB uses PostgreSQL"}));
-    let result = axil_core::check_conflict(&r2, &r1, 0.5);
-    assert!(matches!(result, axil_core::ConflictResult::Novel));
+    let r1 = axildb::Record::new("facts", json!({"summary": "Auth uses JWT"}));
+    let r2 = axildb::Record::new("facts", json!({"summary": "DB uses PostgreSQL"}));
+    let result = axildb::check_conflict(&r2, &r1, 0.5);
+    assert!(matches!(result, axildb::ConflictResult::Novel));
 }
 
 #[test]
 fn consolidation_confidence_high_for_recent() {
     let now = Utc::now();
-    let score = axil_core::compute_confidence(5, &now, &now, 0);
+    let score = axildb::compute_confidence(5, &now, &now, 0);
     assert!(score.score > 0.6, "score = {}", score.score);
     assert_eq!(score.contradiction_penalty, 0.0);
 }
@@ -356,35 +358,35 @@ fn consolidation_confidence_high_for_recent() {
 fn consolidation_confidence_low_for_old_contradicted() {
     let now = Utc::now();
     let old = now - chrono::Duration::days(90);
-    let score = axil_core::compute_confidence(1, &old, &now, 2);
+    let score = axildb::compute_confidence(1, &old, &now, 2);
     assert!(score.score < 0.5, "score = {}", score.score);
 }
 
 #[test]
 fn consolidation_single_fact() {
-    let r = axil_core::Record::new("facts", json!({"summary": "Auth uses JWT"}));
-    let facts = vec![(r, axil_core::ConflictResult::Novel)];
-    let consolidated = axil_core::consolidate_facts("auth", &facts).unwrap();
+    let r = axildb::Record::new("facts", json!({"summary": "Auth uses JWT"}));
+    let facts = vec![(r, axildb::ConflictResult::Novel)];
+    let consolidated = axildb::consolidate_facts("auth", &facts).unwrap();
     assert_eq!(consolidated.summary, "Auth uses JWT");
     assert_eq!(consolidated.source_ids.len(), 1);
 }
 
 #[test]
 fn consolidation_superseding_chain() {
-    let mut r1 = axil_core::Record::new("facts", json!({"summary": "Auth uses JWT"}));
+    let mut r1 = axildb::Record::new("facts", json!({"summary": "Auth uses JWT"}));
     r1.created_at = Utc::now() - chrono::Duration::days(10);
-    let r2 = axil_core::Record::new("facts", json!({"summary": "Auth uses session cookies"}));
+    let r2 = axildb::Record::new("facts", json!({"summary": "Auth uses session cookies"}));
     let facts = vec![
-        (r1, axil_core::ConflictResult::Novel),
+        (r1, axildb::ConflictResult::Novel),
         (
             r2,
-            axil_core::ConflictResult::Supersedes {
+            axildb::ConflictResult::Supersedes {
                 old_record_id: RecordId::new(),
                 similarity: 0.95,
             },
         ),
     ];
-    let cf = axil_core::consolidate_facts("auth", &facts).unwrap();
+    let cf = axildb::consolidate_facts("auth", &facts).unwrap();
     assert!(cf.summary.contains("Auth uses session cookies"));
     assert!(cf.summary.contains("Originally"));
     assert_eq!(cf.source_ids.len(), 2);
@@ -392,20 +394,20 @@ fn consolidation_superseding_chain() {
 
 #[test]
 fn consolidation_with_contradictions() {
-    let mut r1 = axil_core::Record::new("facts", json!({"summary": "API uses REST"}));
+    let mut r1 = axildb::Record::new("facts", json!({"summary": "API uses REST"}));
     r1.created_at = Utc::now() - chrono::Duration::days(5);
-    let r2 = axil_core::Record::new("facts", json!({"summary": "API uses GraphQL"}));
+    let r2 = axildb::Record::new("facts", json!({"summary": "API uses GraphQL"}));
     let facts = vec![
-        (r1, axil_core::ConflictResult::Novel),
+        (r1, axildb::ConflictResult::Novel),
         (
             r2,
-            axil_core::ConflictResult::Contradicts {
+            axildb::ConflictResult::Contradicts {
                 existing_record_id: RecordId::new(),
                 similarity: 0.93,
             },
         ),
     ];
-    let cf = axil_core::consolidate_facts("api", &facts).unwrap();
+    let cf = axildb::consolidate_facts("api", &facts).unwrap();
     assert!(cf.summary.contains("CONFLICT"));
 }
 
@@ -497,7 +499,7 @@ fn auto_link_finds_entity_in_entities_table() {
     db.relate(&record.id, "mentions", &r2.id, None).unwrap();
 
     let neighbors = db
-        .neighbors(&record.id, Some("mentions"), axil_core::Direction::Out)
+        .neighbors(&record.id, Some("mentions"), axildb::Direction::Out)
         .unwrap();
     assert!(neighbors.iter().any(|neighbor| neighbor.id == r2.id));
 }

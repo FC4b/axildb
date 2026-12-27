@@ -5,9 +5,11 @@
 //! from the first. These tests pin that auto-linking (semantic facts and
 //! episodes) never crosses a private boundary.
 
-use axil_core::{Axil, Direction, Record};
-use axil_graph::AxilBuilderGraphExt;
-use axil_memory::{AgentMemory, Outcome};
+#![cfg(all(feature = "graph", feature = "memory"))]
+
+use axildb::{Axil, Direction, Record};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::memory::{AgentMemory, Outcome};
 use tempfile::TempDir;
 
 fn graph_db() -> (Axil, TempDir) {

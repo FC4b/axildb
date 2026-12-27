@@ -1,5 +1,7 @@
-use axil_core::{Axil, TimeBucket};
-use axil_timeseries::AxilBuilderTimeSeriesExt;
+#![cfg(feature = "timeseries")]
+
+use axildb::{Axil, TimeBucket};
+use axildb::timeseries::AxilBuilderTimeSeriesExt;
 use serde_json::json;
 
 fn temp_ts_db() -> (Axil, tempfile::TempDir) {

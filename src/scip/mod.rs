@@ -2,7 +2,7 @@
 //!
 //! Parses a `*.scip` protobuf file, translates it into Axil records and
 //! edges, and upgrades any pre-existing provisional entities (from the
-//! regex extractor in `axil-core::entity`) to their grounded SCIP
+//! regex extractor in [`crate::entity`]) to their grounded SCIP
 //! canonical ids.
 //!
 //! **Intentionally narrow:** we consume SCIP, we do not produce it.
@@ -43,7 +43,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use axil_core::{Axil, AxilError, Record, RecordId, Result};
+use crate::{Axil, AxilError, Record, RecordId, Result};
 use serde::Serialize;
 
 pub use edited::edited_symbols;
@@ -365,7 +365,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     let progress_interval = (total_docs / 20).max(50);
     let progress_enabled = total_docs >= 100 && !opts.dry_run;
     if progress_enabled {
-        axil_core::diagln!(
+        crate::diagln!(
             "axil ingest-scip: {total_docs} documents, {} symbols",
             report.symbol_count
         );
@@ -374,7 +374,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     // Definition occurrences, and materialize file records if missing.
     for (doc_idx, doc) in index.documents.iter().enumerate() {
         if progress_enabled && doc_idx > 0 && doc_idx % progress_interval == 0 {
-            axil_core::diagln!(
+            crate::diagln!(
                 "axil ingest-scip: {}/{} docs, {} new entities, {} edges",
                 doc_idx,
                 total_docs,
@@ -515,7 +515,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
     changes.check_room(db)?;
     if !opts.dry_run {
         if progress_enabled {
-            axil_core::diagln!(
+            crate::diagln!(
                 "axil ingest-scip: writing {} new entities, {} new edges; removing {} edges, {} entities",
                 report.entities_created,
                 report.edges_added,

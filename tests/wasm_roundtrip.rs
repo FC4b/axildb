@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
-use axil_core::{Axil, AxilConfig};
-use axil_runtime::bindings::axil::plugin::types::{CliInvocation, DispatchCli};
-use axil_runtime::{Capabilities, PluginState, WasmExtension, WasmHost};
+use axildb::{Axil, AxilConfig};
+use axildb::runtime::bindings::axil::plugin::types::{CliInvocation, DispatchCli};
+use axildb::runtime::{Capabilities, PluginState, WasmExtension, WasmHost};
 
 const HELLO_COMPONENT: &[u8] = include_bytes!("fixtures/hello-guest.component.wasm");
 
@@ -65,7 +65,7 @@ fn hello_guest_exports_round_trip() {
 
 #[test]
 fn wasm_extension_behaves_as_a_native_extension() {
-    use axil_core::{dispatch_cli, CliInvocation as CoreInvocation, Dispatch, Extension};
+    use axildb::{dispatch_cli, CliInvocation as CoreInvocation, Dispatch, Extension};
 
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Axil::open(dir.path().join("t.axil")).build().unwrap());
@@ -108,7 +108,7 @@ fn wasm_extension_behaves_as_a_native_extension() {
 
 #[test]
 fn a_registered_plugin_does_not_keep_its_database_open() {
-    use axil_core::Extension;
+    use axildb::Extension;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.axil");

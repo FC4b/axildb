@@ -12,20 +12,20 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use axil_core::SCIP_ALIAS_TABLE;
-use axil_core::{Axil, AxilError, Direction, EdgeInfo, GraphIndex, Record, RecordId, Result};
+use crate::SCIP_ALIAS_TABLE;
+use crate::{Axil, AxilError, Direction, EdgeInfo, GraphIndex, Record, RecordId, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::names::{is_name_link, link_names};
-use crate::nodes::{is_of_one, is_stub, leave_only, scip_symbol, symbol_parts};
-use crate::nodes::{Leftovers, Nodes};
-use crate::source::{dir_under_base, language_of_symbol, project_base};
-use crate::{Confidence, EDGE_DEFINED_IN, EDGE_IMPORTS, EDGE_TYPES};
-use crate::{TABLE_ENTITIES, TABLE_IDX_FILES};
+use crate::scip::names::{is_name_link, link_names};
+use crate::scip::nodes::{is_of_one, is_stub, leave_only, scip_symbol, symbol_parts};
+use crate::scip::nodes::{Leftovers, Nodes};
+use crate::scip::source::{dir_under_base, language_of_symbol, project_base};
+use crate::scip::{Confidence, EDGE_DEFINED_IN, EDGE_IMPORTS, EDGE_TYPES};
+use crate::scip::{TABLE_ENTITIES, TABLE_IDX_FILES};
 
 /// Edge property that names the project an edge came from; see
-/// [`crate::source`].
+/// [`crate::scip::source`].
 const SOURCE: &str = "scip_source";
 
 /// Where a stored edge came from.
@@ -397,7 +397,7 @@ pub(crate) fn nodes_of_others(
 
 /// The projects under the repository that the graph knows, but the disk has no
 /// file of any more: deleted, or moved, which makes them another project.
-/// Named as in [`IngestReport::source`](crate::IngestReport::source).
+/// Named as in [`IngestReport::source`](crate::scip::IngestReport::source).
 ///
 /// The indexer removes the rows of deleted files, and with them what tells
 /// which files a project had. Then it counts as gone if its directory is.
@@ -451,7 +451,7 @@ pub fn missing_projects(db: &Axil) -> Result<BTreeSet<String>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EdgeSource<'a> {
     /// This project, named as in
-    /// [`IngestReport::source`](crate::IngestReport::source).
+    /// [`IngestReport::source`](crate::scip::IngestReport::source).
     Project(&'a str),
     /// It is not known, as versions stored them that did not record it. The
     /// language is, for an edge that starts at a symbol that isn't local to a

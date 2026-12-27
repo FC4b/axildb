@@ -22,10 +22,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axil_core::{
+use axildb::{
     Axil, AxilConfig, CliInvocation, CliOutput, Dispatch, Extension, McpCall, RefreshOpts,
 };
-use axil_runtime::{Capabilities, PluginState, WasmExtension, WasmHost};
+use axildb::runtime::{Capabilities, PluginState, WasmExtension, WasmHost};
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -51,7 +51,7 @@ fn op(
     ext: &WasmExtension,
     db: &Axil,
     name: &str,
-) -> Result<Dispatch<CliOutput>, axil_core::AxilError> {
+) -> Result<Dispatch<CliOutput>, axildb::AxilError> {
     let inv = CliInvocation::new(vec!["conf".to_string()], vec![name.to_string()], None);
     ext.handle_cli(db, &inv)
 }

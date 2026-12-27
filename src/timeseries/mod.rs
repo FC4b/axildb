@@ -8,11 +8,11 @@ use chrono::Utc;
 use parking_lot::RwLock;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
-use axil_core::plugin::{Capability, Engine, TimeBucket, TimeSeriesIndex};
-use axil_core::record::{Record, RecordId};
-use axil_core::{companion_path, AxilBuilder, AxilError, Result};
+use crate::plugin::{Capability, Engine, TimeBucket, TimeSeriesIndex};
+use crate::record::{Record, RecordId};
+use crate::{companion_path, AxilBuilder, AxilError, Result};
 
-use crate::index::TimeEntry;
+use crate::timeseries::index::TimeEntry;
 
 // ── redb table definitions ──────────────────────────────────────────
 
@@ -239,7 +239,7 @@ impl TimeSeriesEngine {
                 match TimeEntry::from_bytes(bytes) {
                     Ok(te) => idx.add(te),
                     Err(e) => {
-                        axil_core::diagln!("warning: removing corrupt time entry {key}: {e}");
+                        crate::diagln!("warning: removing corrupt time entry {key}: {e}");
                         corrupt_keys.push(key);
                     }
                 }

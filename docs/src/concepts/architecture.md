@@ -50,20 +50,25 @@ Each database is a set of companion files derived from the base path:
 
 `Axil::open()` is the master coordinator that creates and manages all files.
 
-## Crate structure
+## Code structure
 
-| Crate | Tier | Purpose |
+One package, `axildb`, holds the library and the `axil` program. Each part is a
+module behind a Cargo feature:
+
+| Where | Tier | Purpose |
 |-------|------|---------|
-| `axil-core` | Host | Storage engine, records, query builder, trait surface for Engines/Extensions/Adapters |
-| `axil-vector` | Engine | HNSW vector index + ONNX embedding |
-| `axil-graph` | Engine | Graph storage (edges, traversal) |
-| `axil-fts` | Engine | Full-text search (Tantivy wrapper) |
-| `axil-timeseries` | Engine | Time-series index (range queries, bucketing) |
-| `axil-memory` | Extension | Agent memory types (5 types + session) |
-| `axil-docs` | Extension | Dependency documentation memory (Phase 16) |
-| `axil-ql` | Adapter | AxilQL query language parser |
-| `axil-mcp` | Adapter | MCP protocol server |
-| `axil-cli` | Adapter | CLI binary |
+| `src/*.rs` | Host | Storage engine, records, query builder, trait surface for Engines/Extensions/Adapters |
+| `src/vector/` | Engine | HNSW vector index + ONNX embedding |
+| `src/graph/` | Engine | Graph storage (edges, traversal) |
+| `src/fts/` | Engine | Full-text search (Tantivy wrapper) |
+| `src/timeseries/` | Engine | Time-series index (range queries, bucketing) |
+| `src/memory/` | Extension | Agent memory types (5 types + session) |
+| `src/indexer/`, `src/scip/` | Extension | Code structure and the code graph |
+| `src/docs/` | Extension | Dependency documentation memory |
+| `src/checkpoint/`, `src/cache/`, `src/workspace/` | Extension | Session checkpoints, answer cache, several projects |
+| `src/ql/` | Adapter | AxilQL query language parser |
+| `src/mcp/` | Adapter | MCP protocol server |
+| `src/cli/` | Adapter | The `axil` program |
 
 > The three-tier model is documented in [Extending Axil](../extending/overview.md). "Engine" is the Tier-1 storage substrate, named the `Engine` trait in code.
 

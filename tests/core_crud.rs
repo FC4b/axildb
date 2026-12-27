@@ -1,4 +1,4 @@
-use axil_core::{Axil, RecordId};
+use axildb::{Axil, RecordId};
 use chrono::{TimeZone, Utc};
 use serde_json::json;
 

@@ -1,8 +1,6 @@
-# axil-docs
+# Dependency documentation memory
 
-Dependency documentation memory for Axil — **Phase 16**.
-
-> **This crate is the reference [Extension](../../docs/src/extending/extensions.md) (Tier 2) in Axil's three-tier extensibility model.** If you're authoring a new Extension, read [`docs/src/extending/extensions.md`](../../docs/src/extending/extensions.md) for the contract this crate implements, then use `axil-docs`'s modules (`manifest.rs`, `resolve.rs`, `local.rs`, `ingest.rs`, `refresh.rs`, `query.rs`) as the canonical pattern.
+> **This module is the reference [Extension](../../docs/src/extending/extensions.md) (Tier 2) in Axil's three-tier extensibility model.** If you're authoring a new Extension, read [`docs/src/extending/extensions.md`](../../docs/src/extending/extensions.md) for the contract this module implements, then use its files (`manifest.rs`, `resolve.rs`, `local.rs`, `ingest.rs`, `refresh.rs`, `query.rs`) as the canonical pattern.
 
 Pre-loads version-pinned documentation for a project's dependencies into
 Axil memory, so an agent can recall library docs without re-reading
@@ -12,7 +10,7 @@ and re-ingest when that version changes.
 
 **Scope:** five ecosystems — Cargo, npm, Python, Go and Java.
 
-This crate is wired behind the `deps` Cargo feature of `axil-cli`
+This module is behind the `deps` Cargo feature
 (in `default` and `full`; absent from minimal `core` builds).
 
 ## Pipeline

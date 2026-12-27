@@ -2,7 +2,9 @@
 //!
 //! Covers: parser (30+ queries), compiler, error messages, edge cases, fuzz safety.
 
-use axil_ql::{ast::*, parse};
+#![cfg(all(feature = "graph", feature = "ql"))]
+
+use axildb::ql::{ast::*, parse};
 
 // ═══════════════════════════════════════════════════════════════════════
 // Parser tests — all keyword combinations
@@ -502,17 +504,17 @@ fn e13_trailing_garbage() {
 // Compiler tests — integration with Axil database
 // ═══════════════════════════════════════════════════════════════════════
 
-fn setup_db() -> (tempfile::TempDir, axil_core::Axil) {
+fn setup_db() -> (tempfile::TempDir, axildb::Axil) {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("test.axil");
-    let db = axil_core::Axil::open(&db_path).build().unwrap();
+    let db = axildb::Axil::open(&db_path).build().unwrap();
     (dir, db)
 }
 
 #[test]
 fn c01_count_empty() {
     let (_dir, db) = setup_db();
-    let result = axil_ql::run(&db, "COUNT").unwrap();
+    let result = axildb::ql::run(&db, "COUNT").unwrap();
     assert_eq!(result.count, 0);
 }
 
@@ -523,10 +525,10 @@ fn c02_count_with_data() {
     db.insert("t", serde_json::json!({"a": 2})).unwrap();
     db.insert("u", serde_json::json!({"b": 3})).unwrap();
 
-    let result = axil_ql::run(&db, "COUNT FROM t").unwrap();
+    let result = axildb::ql::run(&db, "COUNT FROM t").unwrap();
     assert_eq!(result.count, 2);
 
-    let result = axil_ql::run(&db, "COUNT").unwrap();
+    let result = axildb::ql::run(&db, "COUNT").unwrap();
     assert_eq!(result.count, 3);
 }
 
@@ -536,7 +538,7 @@ fn c03_get_existing() {
     let r = db.insert("t", serde_json::json!({"msg": "hello"})).unwrap();
     let id = r.id.to_string();
 
-    let result = axil_ql::run(&db, &format!(r#"GET "{id}""#)).unwrap();
+    let result = axildb::ql::run(&db, &format!(r#"GET "{id}""#)).unwrap();
     assert_eq!(result.count, 1);
     assert_eq!(result.results[0]["data"]["msg"], "hello");
 }
@@ -544,15 +546,15 @@ fn c03_get_existing() {
 #[test]
 fn c04_get_missing() {
     let (_dir, db) = setup_db();
-    let fake = axil_core::RecordId::new();
-    let result = axil_ql::run(&db, &format!(r#"GET "{fake}""#)).unwrap();
+    let fake = axildb::RecordId::new();
+    let result = axildb::ql::run(&db, &format!(r#"GET "{fake}""#)).unwrap();
     assert_eq!(result.count, 0);
 }
 
 #[test]
 fn c05_explain_returns_plan() {
     let (_dir, db) = setup_db();
-    let result = axil_ql::run(&db, r#"EXPLAIN RECALL "test" TOP 5"#).unwrap();
+    let result = axildb::ql::run(&db, r#"EXPLAIN RECALL "test" TOP 5"#).unwrap();
     assert!(result.plan.is_some());
     assert_eq!(result.count, 0); // EXPLAIN doesn't execute
 }
@@ -560,21 +562,21 @@ fn c05_explain_returns_plan() {
 #[test]
 fn c06_explain_count() {
     let (_dir, db) = setup_db();
-    let result = axil_ql::run(&db, "EXPLAIN COUNT FROM t").unwrap();
+    let result = axildb::ql::run(&db, "EXPLAIN COUNT FROM t").unwrap();
     assert!(result.plan.is_some());
 }
 
 #[test]
 fn c07_explain_get() {
     let (_dir, db) = setup_db();
-    let result = axil_ql::run(&db, r#"EXPLAIN GET "01ABCDEFGHHJKMNPQRSTVWX""#).unwrap();
+    let result = axildb::ql::run(&db, r#"EXPLAIN GET "01ABCDEFGHHJKMNPQRSTVWX""#).unwrap();
     assert!(result.plan.is_some());
 }
 
 #[test]
 fn c08_error_response_format() {
-    let err = axil_ql::run(&setup_db().1, "INVALID QUERY").unwrap_err();
-    let resp = axil_ql::ErrorResponse::from(&err);
+    let err = axildb::ql::run(&setup_db().1, "INVALID QUERY").unwrap_err();
+    let resp = axildb::ql::ErrorResponse::from(&err);
     assert!(!resp.error.is_empty());
     // Parse errors should have position info
     assert!(resp.line.is_some());
@@ -583,7 +585,7 @@ fn c08_error_response_format() {
 #[test]
 fn c09_elapsed_ms_present() {
     let (_dir, db) = setup_db();
-    let result = axil_ql::run(&db, "COUNT").unwrap();
+    let result = axildb::ql::run(&db, "COUNT").unwrap();
     assert!(result.elapsed_ms >= 0.0);
 }
 
@@ -725,7 +727,7 @@ fn serialize_ast() {
 #[test]
 fn serialize_query_result() {
     let (_dir, db) = setup_db();
-    let result = axil_ql::run(&db, "COUNT").unwrap();
+    let result = axildb::ql::run(&db, "COUNT").unwrap();
     let json = serde_json::to_string(&result).unwrap();
     assert!(json.contains("count"));
     assert!(json.contains("elapsed_ms"));
@@ -812,11 +814,11 @@ fn p62_traverse_known_requires_at() {
 
 #[test]
 fn c60_traverse_known_at_filters_by_edge_creation_time() {
-    use axil_graph::AxilBuilderGraphExt;
+    use axildb::graph::AxilBuilderGraphExt;
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("kt.axil");
-    let db = axil_core::Axil::open(&db_path)
+    let db = axildb::Axil::open(&db_path)
         .with_graph_engine()
         .unwrap()
         .build()
@@ -832,21 +834,21 @@ fn c60_traverse_known_at_filters_by_edge_creation_time() {
 
     // No cutoff: the edge is traversable.
     let q = format!(r#"TRAVERSE ->depends_on FROM "{}""#, a.id);
-    assert_eq!(axil_ql::run(&db, &q).unwrap().count, 1);
+    assert_eq!(axildb::ql::run(&db, &q).unwrap().count, 1);
 
     // Knowledge cutoff before the edge was recorded: filtered out.
     let q = format!(
         r#"TRAVERSE ->depends_on FROM "{}" KNOWN AT '2020-01-01T00:00:00Z'"#,
         a.id
     );
-    assert_eq!(axil_ql::run(&db, &q).unwrap().count, 0);
+    assert_eq!(axildb::ql::run(&db, &q).unwrap().count, 0);
 
     // Cutoff after the edge was recorded: visible again.
     let q = format!(
         r#"TRAVERSE ->depends_on FROM "{}" KNOWN AT '2030-01-01T00:00:00Z'"#,
         a.id
     );
-    assert_eq!(axil_ql::run(&db, &q).unwrap().count, 1);
+    assert_eq!(axildb::ql::run(&db, &q).unwrap().count, 1);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -999,7 +1001,7 @@ fn c70_where_on_field_named_at_executes() {
     db.insert("ev", serde_json::json!({"at": "2026-07-01T00:00:00Z"}))
         .unwrap();
 
-    let result = axil_ql::run(&db, r#"COUNT FROM ev WHERE at > "2026-01-01""#).unwrap();
+    let result = axildb::ql::run(&db, r#"COUNT FROM ev WHERE at > "2026-01-01""#).unwrap();
     assert_eq!(result.count, 2);
 }
 
@@ -1007,11 +1009,11 @@ fn c70_where_on_field_named_at_executes() {
 // KNOWN AT on a table-seeded TRAVERSE
 // ═══════════════════════════════════════════════════════════════════════
 
-fn setup_graph_db() -> (tempfile::TempDir, axil_core::Axil) {
-    use axil_graph::AxilBuilderGraphExt;
+fn setup_graph_db() -> (tempfile::TempDir, axildb::Axil) {
+    use axildb::graph::AxilBuilderGraphExt;
 
     let dir = tempfile::tempdir().unwrap();
-    let db = axil_core::Axil::open(dir.path().join("kt.axil"))
+    let db = axildb::Axil::open(dir.path().join("kt.axil"))
         .with_graph_engine()
         .unwrap()
         .build()
@@ -1020,8 +1022,8 @@ fn setup_graph_db() -> (tempfile::TempDir, axil_core::Axil) {
 }
 
 /// Endpoint ids of a query result, in result order.
-fn result_ids(db: &axil_core::Axil, q: &str) -> Vec<String> {
-    axil_ql::run(db, q)
+fn result_ids(db: &axildb::Axil, q: &str) -> Vec<String> {
+    axildb::ql::run(db, q)
         .unwrap_or_else(|e| panic!("{q}: {e}"))
         .results
         .iter()
@@ -1031,7 +1033,7 @@ fn result_ids(db: &axil_core::Axil, q: &str) -> Vec<String> {
 
 /// Two seeds in `svc`, three endpoints in `lib`. `s1->l1` and `s2->l2` are
 /// recorded before the returned cutoff; `s1->l3` and `s2->l1` after it.
-fn seed_edges_around_cutoff(db: &axil_core::Axil) -> String {
+fn seed_edges_around_cutoff(db: &axildb::Axil) -> String {
     use serde_json::json;
 
     let s1 = db.insert("svc", json!({"name": "s1", "tier": 1})).unwrap();
@@ -1056,7 +1058,7 @@ fn c61_traverse_from_table_known_at_applies_cutoff() {
     let cutoff = seed_edges_around_cutoff(&db);
 
     let names = |q: &str| -> Vec<String> {
-        let mut v: Vec<String> = axil_ql::run(&db, q)
+        let mut v: Vec<String> = axildb::ql::run(&db, q)
             .unwrap_or_else(|e| panic!("{q}: {e}"))
             .results
             .iter()
@@ -1132,7 +1134,7 @@ fn c64_traverse_from_table_known_at_orders_before_paging() {
     // ORDER BY ranks every endpoint before OFFSET/LIMIT page them, so this is
     // the true top of the ordering, not a sorted sample of the first few
     // endpoints the walk happened to reach.
-    let result = axil_ql::run(
+    let result = axildb::ql::run(
         &db,
         "TRAVERSE ->has FROM hub KNOWN AT '2999-01-01T00:00:00Z' ORDER BY i DESC LIMIT 3 OFFSET 1",
     )
@@ -1154,7 +1156,7 @@ fn c65_known_at_rejects_chained_traverse() {
             let q = format!(
                 r#"{prefix}TRAVERSE ->a FROM "{from}" KNOWN AT '2026-01-01T00:00:00Z' TRAVERSE ->b"#
             );
-            let err = axil_ql::run(&db, &q).unwrap_err().to_string();
+            let err = axildb::ql::run(&db, &q).unwrap_err().to_string();
             assert!(err.contains("chained TRAVERSE"), "{q}: {err}");
         }
     }
@@ -1168,7 +1170,7 @@ fn c63_explain_traverse_known_at_shows_cutoff() {
 
     for from in [seed.id.to_string(), "svc".to_string()] {
         let q = format!(r#"EXPLAIN TRAVERSE ->uses FROM "{from}" KNOWN AT '{ts}'"#);
-        let plan = axil_ql::run(&db, &q).unwrap().plan.expect("plan");
+        let plan = axildb::ql::run(&db, &q).unwrap().plan.expect("plan");
         let step = plan
             .plan
             .iter()
@@ -1178,7 +1180,7 @@ fn c63_explain_traverse_known_at_shows_cutoff() {
 
         // Without KNOWN AT the plan carries no cutoff.
         let q = format!(r#"EXPLAIN TRAVERSE ->uses FROM "{from}""#);
-        let plan = axil_ql::run(&db, &q).unwrap().plan.expect("plan");
+        let plan = axildb::ql::run(&db, &q).unwrap().plan.expect("plan");
         let step = plan
             .plan
             .iter()
@@ -1200,20 +1202,20 @@ fn c80_count_and_agg_are_not_capped_at_a_page() {
             .unwrap();
     }
 
-    assert_eq!(axil_ql::run(&db, "COUNT FROM runs").unwrap().count, 130);
+    assert_eq!(axildb::ql::run(&db, "COUNT FROM runs").unwrap().count, 130);
     assert_eq!(
-        axil_ql::run(&db, "COUNT FROM runs WHERE v > 0")
+        axildb::ql::run(&db, "COUNT FROM runs WHERE v > 0")
             .unwrap()
             .count,
         130
     );
-    assert_eq!(axil_ql::run(&db, "COUNT WHERE v > 0").unwrap().count, 130);
+    assert_eq!(axildb::ql::run(&db, "COUNT WHERE v > 0").unwrap().count, 130);
 
-    let out = axil_ql::run(&db, "AGG count, sum(v) FROM runs WHERE v > 0").unwrap();
+    let out = axildb::ql::run(&db, "AGG count, sum(v) FROM runs WHERE v > 0").unwrap();
     assert_eq!(out.results[0]["total_rows"], 130);
     assert_eq!(out.results[0]["groups"][0]["sum_v"], 8515.0);
 
-    let out = axil_ql::run(&db, "AGG count, max(v) FROM runs GROUP BY kind").unwrap();
+    let out = axildb::ql::run(&db, "AGG count, max(v) FROM runs GROUP BY kind").unwrap();
     assert_eq!(out.results[0]["groups"][0]["count"], 130);
     assert_eq!(out.results[0]["groups"][0]["max_v"], 130.0);
 }

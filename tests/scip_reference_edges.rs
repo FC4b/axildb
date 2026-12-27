@@ -2,10 +2,12 @@
 //! callable, a `references` edge to another of the project's symbols, or
 //! nothing.
 
-use axil_core::{Axil, Direction};
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::proto::{self, symbol_role};
-use axil_scip::{ingest_scip, IngestReport, EDGE_CALLS, EDGE_REFERENCES};
+#![cfg(feature = "scip")]
+
+use axildb::{Axil, Direction};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::proto::{self, symbol_role};
+use axildb::scip::{ingest_scip, IngestReport, EDGE_CALLS, EDGE_REFERENCES};
 use prost::Message;
 
 const HANDLE: &str = "rust-analyzer cargo app 0.1.0 api/handle().";
@@ -79,7 +81,7 @@ fn ingest_into(
     std::fs::write(&path, index.encode_to_vec()).unwrap();
     let report = ingest_scip(db, &path).unwrap();
 
-    let symbol = |id: &axil_core::RecordId| {
+    let symbol = |id: &axildb::RecordId| {
         let record = db.get(id).unwrap().unwrap();
         record.data["canonical_id"].as_str().map(str::to_string)
     };

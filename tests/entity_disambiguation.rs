@@ -1,7 +1,9 @@
 //! Integration tests for entity alias resolution and disambiguation.
 
-use axil_core::Axil;
-use axil_memory::AgentMemory;
+#![cfg(feature = "memory")]
+
+use axildb::Axil;
+use axildb::memory::AgentMemory;
 use tempfile::TempDir;
 
 fn temp_db() -> (Axil, TempDir) {

@@ -3,6 +3,9 @@
 //! Tests config init/show/get/set, report generate/list/import,
 //! and skill install/list/uninstall.
 
+// Runs the program with everything a default build has.
+#![cfg(feature = "default")]
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -10,10 +13,7 @@ use serde_json::Value;
 
 /// Path to the built CLI binary (debug profile).
 fn axil_bin() -> PathBuf {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.pop(); // crates/
-    path.pop(); // workspace root
-    path.push("target/debug/axil");
+    let mut path = PathBuf::from(env!("CARGO_BIN_EXE_axil"));
     // On Windows the binary is `axil.exe`; EXE_EXTENSION is "" elsewhere.
     path.set_extension(std::env::consts::EXE_EXTENSION);
     assert!(
@@ -488,10 +488,6 @@ fn test_config_walks_up_directories() {
 #[test]
 fn test_skill_files_have_frontmatter() {
     let skills_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
         .join("skills");
 
     for name in &[

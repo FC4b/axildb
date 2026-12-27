@@ -1,6 +1,6 @@
 # Hubness of fallback-embedded records
 
-`searchable_text` (`crates/axil-core/src/util.rs`) gives a record's text from
+`searchable_text` (`src/util.rs`) gives a record's text from
 the first of its key fields (`SEARCHABLE_TEXT_KEYS`: `full_text`, `content`,
 `text`, `description`, `message`, `summary`, `fact`, `error`, `statement`).
 A record with none of them falls back to every string value joined, ids,
@@ -14,7 +14,7 @@ python3 benchmarks/hubness/run.py \
     --out benchmarks/results/hubness-<date>-<snapshot>.json
 ```
 
-It builds `crates/engines/axil-vector/examples/hubness.rs` (or takes
+It builds `examples/hubness.rs` (or takes
 `--example-bin`), hashes the snapshot's `memory.axil` before anything opens a
 database (opening one rewrites the file, so a hash of an opened copy would not
 name the snapshot), then works on two copies. The snapshot itself is only

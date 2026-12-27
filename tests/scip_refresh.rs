@@ -1,13 +1,15 @@
 //! `axil scip refresh` keeps the code graph to the projects that are there,
 //! through the `axil` binary and with stand-ins for the external indexers.
+
+#![cfg(feature = "cli")]
 #![cfg(feature = "scip")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use axil_core::{Axil, Direction};
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::proto::{self, symbol_role};
+use axildb::{Axil, Direction};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::proto::{self, symbol_role};
 use prost::Message;
 use serde_json::{json, Value};
 

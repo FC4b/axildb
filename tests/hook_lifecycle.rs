@@ -3,20 +3,20 @@
 //! queued job that a detached drainer runs; counters survive parallel hooks;
 //! failed commands and completed tasks are seen.
 
+// Runs the program with everything a default build has.
+#![cfg(feature = "default")]
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use axil_core::Axil;
+use axildb::Axil;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
 fn axil_bin() -> PathBuf {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.pop();
-    path.pop();
-    path.push("target/debug/axil");
+    let mut path = PathBuf::from(env!("CARGO_BIN_EXE_axil"));
     path.set_extension(std::env::consts::EXE_EXTENSION);
     assert!(
         path.exists(),

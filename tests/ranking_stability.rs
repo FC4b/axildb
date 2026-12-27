@@ -10,8 +10,10 @@
 //! ranking is only meaningful on a consistent store, so this guards the
 //! substrate the deterministic ranking sits on.
 
-use axil_core::{Axil, RecordId};
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(feature = "graph")]
+
+use axildb::{Axil, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
 use proptest::prelude::*;
 use serde_json::json;
 

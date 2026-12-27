@@ -26,19 +26,19 @@
 //! time but is gone now).
 //!
 //! This module reads the `_idx_code_proxies` table directly by name rather
-//! than depending on `axil-indexer`, keeping `axil-cache` a leaf crate —
-//! the same approach `axil-checkpoint` takes when it reads `_sessions`
-//! without depending on `axil-memory`.
+//! than depending on `indexer`, keeping `cache` a leaf module —
+//! the same approach `checkpoint` takes when it reads `_sessions`
+//! without depending on `memory`.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use axil_core::{Axil, Op};
+use crate::{Axil, Op};
 
-/// The structural-proxy table owned by `axil-indexer`. Duplicated here as a
-/// string constant so `axil-cache` needs no dependency on the indexer crate
+/// The structural-proxy table owned by `indexer`. Duplicated here as a
+/// string constant so `cache` needs no dependency on the indexer
 /// (proxies are plain JSON rows readable through the core query API).
 pub const TABLE_CODE_PROXIES: &str = "_idx_code_proxies";
 

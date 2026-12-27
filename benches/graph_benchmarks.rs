@@ -2,9 +2,9 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use serde_json::json;
 use tempfile::TempDir;
 
-use axil_core::plugin::{Direction, GraphIndex};
-use axil_core::record::RecordId;
-use axil_graph::GraphEngine;
+use axildb::plugin::{Direction, GraphIndex};
+use axildb::record::RecordId;
+use axildb::graph::GraphEngine;
 
 fn open_graph() -> (GraphEngine, TempDir) {
     let dir = TempDir::new().unwrap();
@@ -100,8 +100,8 @@ fn bench_traverse(c: &mut Criterion) {
 
     for depth in [1, 2, 3, 5] {
         let label = format!("depth_{depth}");
-        let steps: Vec<axil_core::plugin::TraversalStep> = (0..depth)
-            .map(|_| axil_core::plugin::TraversalStep {
+        let steps: Vec<axildb::plugin::TraversalStep> = (0..depth)
+            .map(|_| axildb::plugin::TraversalStep {
                 edge_type: "linked".to_string(),
                 direction: Direction::Out,
             })

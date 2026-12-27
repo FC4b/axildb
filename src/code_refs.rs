@@ -10,7 +10,7 @@
 //! the storage write commits, so any caller (CLI, MCP server, embedded
 //! library) maintains it transparently. Callers that bypass the index
 //! still get the old O(records × refs) fallback walk in
-//! `axil_indexer::recall::related_memories_for_proxies`.
+//! `crate::indexer::recall::related_memories_for_proxies`.
 //!
 //! Anchor keys are flat strings derived per code_ref entry:
 //!

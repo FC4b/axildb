@@ -7,7 +7,7 @@
 //! deciding whether a long-lived process should cache it.
 //!
 //! ```text
-//! cargo run --release -p axil-indexer --example freshness_timing -- \
+//! cargo run --release --example freshness_timing -- \
 //!     <db path> <project root> [iterations]
 //! ```
 //!
@@ -17,9 +17,9 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use axil_indexer::freshness::{check_freshness, stale_file_paths};
-use axil_indexer::indexer::{hash_content, TABLE_FILES};
-use axil_indexer::scanner::scan_files;
+use axildb::indexer::freshness::{check_freshness, stale_file_paths};
+use axildb::indexer::indexer::{hash_content, TABLE_FILES};
+use axildb::indexer::scanner::scan_files;
 use serde_json::json;
 
 fn main() {
@@ -32,11 +32,11 @@ fn main() {
     let root = PathBuf::from(&args[1]);
     let iterations: usize = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(20);
 
-    let db = axil_core::Axil::open(&db_path)
+    let db = axildb::Axil::open(&db_path)
         .build()
         .unwrap_or_else(|e| panic!("open {}: {e}", db_path.display()));
     // The same config lookup `axil recall` does for its project root.
-    let config = axil_core::load_config_from(&root)
+    let config = axildb::load_config_from(&root)
         .unwrap_or_else(|e| panic!("config: {e}"))
         .index;
 

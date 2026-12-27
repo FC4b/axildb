@@ -46,7 +46,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use axil_core::Axil;
+use axildb::Axil;
 
 thread_local! {
     static REQ: RefCell<Option<ReqCtx>> = const { RefCell::new(None) };
@@ -281,12 +281,12 @@ pub fn err_fmt(args: fmt::Arguments<'_>, newline: bool) {
     }
 }
 
-/// Send the engines' diagnostic lines ([`axil_core::diagln!`]) through
+/// Send the engines' diagnostic lines ([`axildb::diagln!`]) through
 /// [`err_fmt`], so a command run in-process gets the warnings its engines
 /// print on its own stderr. Without a request they go to the process's
 /// stderr as before. Setting it again does nothing.
 pub fn install_diagnostic_sink() {
-    axil_core::diag::set_diagnostic_sink(|args| err_fmt(args, true));
+    axildb::diag::set_diagnostic_sink(|args| err_fmt(args, true));
 }
 
 /// `println!` through the capture layer.
@@ -1236,7 +1236,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// The library crates print only through `axil_core::diagln!`, which a
+    /// The library prints only through `axildb::diagln!`, which a
     /// host running commands in-process points at the request's stderr. The
     /// exceptions print where no request is: recall's ranking (`query.rs`,
     /// and `Axil::recall` in `db.rs`, which runs on recall workers too) and
@@ -1244,22 +1244,14 @@ pub(crate) mod tests {
     /// above, and the MCP server and AxilQL print their protocol's output.
     #[test]
     fn the_libraries_print_only_through_the_diagnostic_sink() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let allowed = [
-            ("crates/axil-core/src/query.rs", 2),
-            ("crates/axil-core/src/db.rs", 1),
-            ("crates/axil-core/src/diag.rs", 1),
+            ("src/query.rs", 2),
+            ("src/db.rs", 1),
+            ("src/diag.rs", 1),
         ];
-        let mut dirs = vec![
-            root.join("crates/axil-core/src"),
-            root.join("crates/axil-bundle/src"),
-            root.join("crates/adapters/axil-runtime/src"),
-        ];
-        for group in ["crates/engines", "crates/extensions"] {
-            for entry in std::fs::read_dir(root.join(group)).unwrap() {
-                dirs.push(entry.unwrap().path().join("src"));
-            }
-        }
+        let not_a_library = ["src/cli", "src/mcp", "src/ql"].map(|d| root.join(d));
+        let mut dirs = vec![root.join("src")];
         let mut files = 0;
         let mut found = Vec::new();
         while let Some(dir) = dirs.pop() {
@@ -1269,7 +1261,9 @@ pub(crate) mod tests {
             for entry in entries {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    dirs.push(path);
+                    if !not_a_library.contains(&path) {
+                        dirs.push(path);
+                    }
                     continue;
                 }
                 if path.extension().and_then(|e| e.to_str()) != Some("rs") {
@@ -2115,7 +2109,7 @@ pub(crate) mod tests {
                 if c.name.starts_with("store") && c.volatile && run.2 == 0 {
                     let stored: serde_json::Value = serde_json::from_slice(&run.0).unwrap();
                     let id = stored["id"].as_str().unwrap();
-                    let id = axil_core::RecordId::from_string(id).unwrap();
+                    let id = axildb::RecordId::from_string(id).unwrap();
                     assert!(
                         warm.db().get(&id).unwrap().is_some(),
                         "{}: the record went somewhere other than the warm handle",
@@ -2153,7 +2147,7 @@ pub(crate) mod tests {
             let proj = build_fixture(tmp.path());
             let db_path = proj.join(".axil/memory.axil");
             let db = db_path.to_str().unwrap();
-            let companion = |suffix: &str| axil_core::companion_path(&db_path, suffix);
+            let companion = |suffix: &str| axildb::companion_path(&db_path, suffix);
             for suffix in [".fts", ".ts"] {
                 let _ = std::fs::remove_dir_all(companion(suffix));
                 let _ = std::fs::remove_file(companion(suffix));
@@ -2236,7 +2230,7 @@ pub(crate) mod tests {
             let proj = build_fixture(tmp.path());
             let db_path = proj.join(".axil/memory.axil");
             let db = db_path.to_str().unwrap();
-            let ts = axil_core::companion_path(&db_path, ".ts");
+            let ts = axildb::companion_path(&db_path, ".ts");
             let _ = std::fs::remove_dir_all(&ts);
             let _ = std::fs::remove_file(&ts);
             let since = ["--db", db, "since", "1h"];
@@ -2278,7 +2272,7 @@ pub(crate) mod tests {
         #[test]
         fn a_warm_handle_with_a_plugin_closes_when_released() {
             const HELLO: &[u8] =
-                include_bytes!("../../axil-runtime/tests/fixtures/hello-guest.component.wasm");
+                include_bytes!("../../tests/fixtures/hello-guest.component.wasm");
             let tmp = tempfile::tempdir().unwrap();
             let proj = build_fixture(tmp.path());
             std::fs::create_dir_all(proj.join(".axil/plugins")).unwrap();
@@ -2307,7 +2301,7 @@ pub(crate) mod tests {
         #[test]
         fn warm_boot_shows_installed_plugins_like_one_shot() {
             const HELLO: &[u8] =
-                include_bytes!("../../axil-runtime/tests/fixtures/hello-guest.component.wasm");
+                include_bytes!("../../tests/fixtures/hello-guest.component.wasm");
             let tmp = tempfile::tempdir().unwrap();
             let fixture = build_fixture(&tmp.path().join("fixture"));
             std::fs::create_dir_all(fixture.join(".axil/plugins")).unwrap();

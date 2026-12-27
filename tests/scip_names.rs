@@ -1,12 +1,14 @@
 //! Which symbol a name in a memory is linked to, and that the link follows
 //! the code.
 
+#![cfg(feature = "scip")]
+
 use std::path::PathBuf;
 
-use axil_core::{Axil, RecordId};
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::proto::{self, symbol_role};
-use axil_scip::{ingest_scip, link_names, NameLinks, SymbolNames, EDGE_NAMES};
+use axildb::{Axil, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::proto::{self, symbol_role};
+use axildb::scip::{ingest_scip, link_names, NameLinks, SymbolNames, EDGE_NAMES};
 use prost::Message;
 use serde_json::json;
 
@@ -87,7 +89,7 @@ impl Repo {
     /// What the names in this memory are linked to, without the crate.
     fn meant_in(&self, memory: &RecordId) -> Vec<String> {
         let graph = self.db.graph_index_ref().unwrap();
-        let out = axil_core::Direction::Out;
+        let out = axildb::Direction::Out;
         let names = graph.neighbors(memory.clone(), Some("mentions"), out);
         let symbols = names
             .unwrap()
@@ -249,7 +251,7 @@ fn the_link_follows_the_code_and_leaves_the_memory_as_it_is() {
     let memory = repo.remember("`snapshot_all` holds the lock");
     let own_links = || {
         let graph = repo.db.graph_index_ref().unwrap();
-        let links = graph.edges(memory.clone(), None, axil_core::Direction::Both);
+        let links = graph.edges(memory.clone(), None, axildb::Direction::Both);
         json!(links.unwrap()).to_string()
     };
     let before = own_links();

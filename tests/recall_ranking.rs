@@ -19,13 +19,15 @@
 //!   ranks on relevance alone when none are. A record's `event_time`, when
 //!   it has one, says where in time it falls.
 
+#![cfg(all(feature = "fts", feature = "graph", feature = "vector"))]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use axil_core::scoring::QtcConfig;
-use axil_core::{Axil, RecallConfig, ScoreWeights, TextEmbedder};
-use axil_graph::GraphEngine;
-use axil_vector::VectorEngine;
+use axildb::scoring::QtcConfig;
+use axildb::{Axil, RecallConfig, ScoreWeights, TextEmbedder};
+use axildb::graph::GraphEngine;
+use axildb::vector::VectorEngine;
 use chrono::{Duration, Utc};
 use serde_json::json;
 
@@ -61,11 +63,11 @@ struct Bag {
 }
 
 impl TextEmbedder for Bag {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         Ok(bag(text))
     }
 
-    fn embed_batch(&self, texts: &[&str]) -> axil_core::Result<Vec<Vec<f32>>> {
+    fn embed_batch(&self, texts: &[&str]) -> axildb::Result<Vec<Vec<f32>>> {
         self.batched_texts.fetch_add(texts.len(), Ordering::Relaxed);
         Ok(texts.iter().map(|t| bag(t)).collect())
     }
@@ -84,11 +86,11 @@ fn open(path: &std::path::Path, embedder: Arc<Bag>, graph: bool) -> Axil {
 struct SharedBag(Arc<Bag>);
 
 impl TextEmbedder for SharedBag {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         self.0.embed(text)
     }
 
-    fn embed_batch(&self, texts: &[&str]) -> axil_core::Result<Vec<Vec<f32>>> {
+    fn embed_batch(&self, texts: &[&str]) -> axildb::Result<Vec<Vec<f32>>> {
         self.0.embed_batch(texts)
     }
 }
@@ -238,7 +240,7 @@ fn only_the_window_is_embedded_at_query_time() {
     // Insert with FTS only, so nothing gets a vector.
     {
         let db = Axil::open(&path)
-            .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+            .with_fts_index(Arc::new(axildb::fts::FtsEngine::open(&path).unwrap()))
             .build()
             .unwrap();
         for i in 0..12 {
@@ -251,7 +253,7 @@ fn only_the_window_is_embedded_at_query_time() {
     let db = Axil::open(&path)
         .with_vector_index(Box::new(VectorEngine::open(&path, DIMS).unwrap()))
         .with_embedder(Box::new(SharedBag(bag.clone())))
-        .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+        .with_fts_index(Arc::new(axildb::fts::FtsEngine::open(&path).unwrap()))
         .build()
         .unwrap();
 
@@ -322,7 +324,7 @@ fn equal_scores_come_back_in_record_id_order() {
     let db = Axil::open(&path)
         .with_vector_index(Box::new(VectorEngine::open(&path, DIMS).unwrap()))
         .with_embedder(Box::new(SharedBag(Arc::default())))
-        .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+        .with_fts_index(Arc::new(axildb::fts::FtsEngine::open(&path).unwrap()))
         .build()
         .unwrap();
 
@@ -344,7 +346,7 @@ fn equal_scores_come_back_in_record_id_order() {
     // Re-index half of them, so the full-text index holds them after the
     // others and its own tie order is no longer the id order.
     for id in &expected[..6] {
-        let id = axil_core::RecordId::from_string(id).unwrap();
+        let id = axildb::RecordId::from_string(id).unwrap();
         let record = db.get(&id).unwrap().unwrap();
         db.update(&id, record.data).unwrap();
     }
@@ -377,7 +379,7 @@ fn equal_scores_come_back_in_record_id_order() {
     // Without vectors, recall's candidates come in the full-text index's
     // order alone.
     let db = Axil::open(&path)
-        .with_fts_index(Arc::new(axil_fts::FtsEngine::open(&path).unwrap()))
+        .with_fts_index(Arc::new(axildb::fts::FtsEngine::open(&path).unwrap()))
         .build()
         .unwrap();
     for _ in 0..20 {
@@ -548,7 +550,7 @@ fn a_long_record_gets_a_vector_per_turn() {
             .and_then(|ids| ids.as_array().map(Vec::len))
             .unwrap_or(0)
     };
-    let units = axil_core::util::recall_units(&text);
+    let units = axildb::util::recall_units(&text);
     assert_eq!(units.len(), turns.len(), "one unit per turn: {units:#?}");
     assert_eq!(unit_count(&db), units.len());
 

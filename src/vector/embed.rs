@@ -3,9 +3,9 @@ use std::collections::HashMap;
 #[cfg(feature = "embed")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::models::EmbeddingModel;
+use crate::vector::models::EmbeddingModel;
 #[cfg(feature = "embed")]
-use crate::models::PoolingStrategy;
+use crate::vector::models::PoolingStrategy;
 
 /// Environment variable: override ONNX session pool size.
 ///
@@ -103,7 +103,7 @@ impl Runtime {
             .map_err(|e| format!("failed to set truncation: {e}"))?;
 
         if files.pool_size > 1 {
-            axil_core::diagln!("[axil-vector] session pool size = {}", files.pool_size);
+            crate::diagln!("[axil-vector] session pool size = {}", files.pool_size);
         }
 
         Ok(Self {
@@ -280,7 +280,7 @@ impl Embedder {
             let _ = text;
             Err(format!(
                 "local embedding requires the `embed` feature. \
-                 Rebuild with `cargo build --features axil-vector/embed`, \
+                 Rebuild with `--features embed`, \
                  or provide pre-computed vectors via add_vector(). Model: {}",
                 self.model.name()
             ))
@@ -642,7 +642,7 @@ fn env_pool_size() -> usize {
 #[cfg(feature = "embed")]
 fn log_execution_provider_once(msg: &str) {
     static LOGGED: std::sync::Once = std::sync::Once::new();
-    axil_core::util::log_once_if_verbose(&LOGGED, &format!("[axil-vector] {msg}"));
+    crate::util::log_once_if_verbose(&LOGGED, &format!("[axil-vector] {msg}"));
 }
 
 /// Windows only: diagnose the DLL-resolution setup that makes ort fail at
@@ -786,7 +786,7 @@ fn build_session(
         };
         if let Ok(gpu_builder) = attach(builder) {
             if log_ep {
-                axil_core::diagln!("[axil-vector] {label} execution provider enabled");
+                crate::diagln!("[axil-vector] {label} execution provider enabled");
             }
             return gpu_builder
                 .commit_from_file(model_file)
@@ -796,9 +796,9 @@ fn build_session(
 
     if log_ep {
         if attempts.is_empty() {
-            axil_core::diagln!("[axil-vector] CPU execution provider (no GPU feature compiled in)");
+            crate::diagln!("[axil-vector] CPU execution provider (no GPU feature compiled in)");
         } else {
-            axil_core::diagln!("[axil-vector] CPU execution provider (GPU EPs attempted but did not register — check driver/runtime libs)");
+            crate::diagln!("[axil-vector] CPU execution provider (GPU EPs attempted but did not register — check driver/runtime libs)");
         }
     }
     fresh_builder()?
@@ -933,7 +933,7 @@ impl MultiEmbedder {
 #[cfg(all(test, feature = "embed"))]
 mod tests {
     use super::*;
-    use crate::models::PoolingStrategy;
+    use crate::vector::models::PoolingStrategy;
 
     #[test]
     fn a_model_that_fails_to_load_fails_at_the_first_embed() {
@@ -964,7 +964,7 @@ mod tests {
     #[test]
     fn a_batch_matches_one_text_at_a_time_across_groups() {
         let model = EmbeddingModel::BgeSmall;
-        if !crate::download::is_model_available(&model) {
+        if !crate::vector::download::is_model_available(&model) {
             eprintln!("skipped: {} is not installed", model.name());
             return;
         }
@@ -1010,7 +1010,7 @@ mod tests {
     #[test]
     fn a_recall_window_scores_the_same_in_one_batch_as_one_per_record() {
         let model = EmbeddingModel::BgeSmall;
-        if !crate::download::is_model_available(&model) {
+        if !crate::vector::download::is_model_available(&model) {
             eprintln!("skipped: {} is not installed", model.name());
             return;
         }

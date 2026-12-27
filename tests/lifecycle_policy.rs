@@ -6,8 +6,10 @@
 //! auto-supersede demoted them as revisions and auto-heal compaction then
 //! hard-deleted the history.
 
-use axil_core::config::{CompactMode, LifecycleConfig, TableLifecycle};
-use axil_core::{Axil, HealingConfig};
+#![cfg(all(feature = "timeseries", feature = "vector"))]
+
+use axildb::config::{CompactMode, LifecycleConfig, TableLifecycle};
+use axildb::{Axil, HealingConfig};
 use serde_json::json;
 
 /// Deterministic 4-dim mock embedder (no ONNX model needed). Same pattern as
@@ -15,8 +17,8 @@ use serde_json::json;
 /// → cosine similarity 1.0, comfortably above the 0.92 supersede threshold.
 struct FrontWindowEmbedder;
 
-impl axil_core::TextEmbedder for FrontWindowEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+impl axildb::TextEmbedder for FrontWindowEmbedder {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let window = text.chars().take(100).collect::<String>().to_lowercase();
         Ok(vec![
             if window.contains("auth") { 1.0 } else { 0.0 },
@@ -46,7 +48,7 @@ fn open_with_mock_vector(
     threshold: Option<f32>,
 ) -> Axil {
     let path = dir.path().join("test.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
     let mut builder = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(FrontWindowEmbedder));
@@ -59,7 +61,7 @@ fn open_with_mock_vector(
     builder.build().unwrap()
 }
 
-fn superseded_flag(db: &Axil, id: &axil_core::RecordId) -> bool {
+fn superseded_flag(db: &Axil, id: &axildb::RecordId) -> bool {
     db.get(id)
         .unwrap()
         .unwrap()
@@ -69,7 +71,7 @@ fn superseded_flag(db: &Axil, id: &axil_core::RecordId) -> bool {
         .unwrap_or(false)
 }
 
-fn mark_superseded(db: &Axil, id: &axil_core::RecordId) {
+fn mark_superseded(db: &Axil, id: &axildb::RecordId) {
     let mut data = db.get(id).unwrap().unwrap().data;
     data.as_object_mut()
         .unwrap()
@@ -236,7 +238,7 @@ fn heal_all_with_auto_compact_false_skips_purge() {
 
 #[test]
 fn brain_threshold_above_one_disables_supersede_resolution() {
-    use axil_core::{remember, MemorySource, Observation, PipelineAction};
+    use axildb::{remember, MemorySource, Observation, PipelineAction};
 
     fn observe(db: &Axil, text: &str) -> PipelineAction {
         let mut obs = Observation::from_text(text).with_source(MemorySource::Agent);
@@ -328,7 +330,7 @@ supersede = false
     .unwrap();
 
     let path = dir.path().join("test.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
     let db = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(FrontWindowEmbedder))
@@ -357,7 +359,7 @@ supersede = false
         .iter()
         .find(|c| c.name == "lifecycle_config")
         .expect("doctor must report the malformed lifecycle entry");
-    assert_eq!(check.status, axil_core::Severity::Warning);
+    assert_eq!(check.status, axildb::Severity::Warning);
 
     // And the protection is real: no demotion on insert, no purge on heal.
     let v1 = db
@@ -399,7 +401,7 @@ fn clean_lifecycle_config_has_no_warnings() {
 
 #[test]
 fn downsample_never_purges_protected_tables() {
-    use axil_timeseries::AxilBuilderTimeSeriesExt;
+    use axildb::timeseries::AxilBuilderTimeSeriesExt;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.axil");
@@ -435,7 +437,7 @@ fn downsample_never_purges_protected_tables() {
 
 #[test]
 fn brain_remember_stores_every_event_in_append_only_table() {
-    use axil_core::{remember, MemorySource, Observation, PipelineAction};
+    use axildb::{remember, MemorySource, Observation, PipelineAction};
 
     let dir = tempfile::tempdir().unwrap();
     let db = open_with_mock_vector(&dir, Some(append_only_policy("autopsies")), None);

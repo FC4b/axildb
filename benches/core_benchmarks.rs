@@ -2,7 +2,7 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use serde_json::json;
 use tempfile::TempDir;
 
-use axil_core::{Axil, Op, SortDirection};
+use axildb::{Axil, Op, SortDirection};
 
 /// Open a fresh Axil database in a temporary directory.
 fn open_temp_db() -> (Axil, TempDir) {

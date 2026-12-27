@@ -2,11 +2,11 @@
 
 use serde::Deserialize;
 
-use crate::model::PairModel;
-use crate::{DecideError, Result};
+use crate::judge::model::PairModel;
+use crate::judge::{DecideError, Result};
 
 /// The U1 calibration, fitted by `benchmarks/typed-decisions/calibrate_u1.py`.
-const U1_JSON: &str = include_str!("../calibration/u1-nli-deberta-v3-xsmall-qint8.json");
+const U1_JSON: &str = include_str!("calibration/u1-nli-deberta-v3-xsmall-qint8.json");
 
 /// How one decision reads a pair classifier: which model label's logit it
 /// scores, the temperature that calibrates that score against the decision's
@@ -25,7 +25,7 @@ const U1_JSON: &str = include_str!("../calibration/u1-nli-deberta-v3-xsmall-qint
 /// more than the model's name: the graph and tokenizer files, the truncation
 /// length, the processor architecture, the onnxruntime version, the graph
 /// optimisation level and whether pairs were batched all move them. It records
-/// each of these, and [`crate::PairClassifier::load`] refuses a model,
+/// each of these, and [`crate::judge::PairClassifier::load`] refuses a model,
 /// processor or runtime that differs in any (see [`Calibration::check_fit`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Calibration {
@@ -33,7 +33,7 @@ pub struct Calibration {
     /// verdicts create, e.g. `u1@2026-10-04` (decision and fitting date).
     #[serde(default)]
     pub id: String,
-    /// Model name the calibration was fitted for (see [`crate::PairModel::name`]).
+    /// Model name the calibration was fitted for (see [`crate::judge::PairModel::name`]).
     pub model: String,
     /// Hugging Face revision of that model.
     pub revision: String,
@@ -69,7 +69,7 @@ pub struct Calibration {
 
 impl Calibration {
     /// The U1 judge: a contradiction-model score (premise = OLD, hypothesis =
-    /// NEW) from [`crate::NLI_DEBERTA_V3_XSMALL_QINT8`], calibrated against
+    /// NEW) from [`crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8`], calibrated against
     /// U1 labels (replace, update or contradict) and cut at a threshold
     /// chosen for a low false-positive rate. A review signal, not an update
     /// detector: it flags few plain updates. Fit and test
@@ -89,7 +89,7 @@ impl Calibration {
 
     /// Check the values are usable: a finite temperature above 0 and a
     /// threshold strictly between 0 and 1. [`Calibration::from_json`] and
-    /// every [`crate::PairClassifier`] load run it, so a calibration built
+    /// every [`crate::judge::PairClassifier`] load run it, so a calibration built
     /// field by field is checked too.
     pub fn validate(&self) -> Result<()> {
         if !(self.temperature.is_finite() && self.temperature > 0.0) {
@@ -109,7 +109,7 @@ impl Calibration {
 
     /// Check that this calibration was fitted on scores from a processor like
     /// this one, so that a caller can say so before it downloads a model that
-    /// [`crate::PairClassifier::load`] would refuse to run.
+    /// [`crate::judge::PairClassifier::load`] would refuse to run.
     pub fn check_processor(&self) -> Result<()> {
         self.check_architecture(std::env::consts::ARCH)
     }
@@ -329,13 +329,13 @@ mod tests {
 
     #[test]
     fn bundled_u1_calibration_fits_the_u1_model_and_the_loaded_runtime() {
-        let runtime = crate::classifier::loaded_runtime_version().unwrap();
+        let runtime = crate::judge::classifier::loaded_runtime_version().unwrap();
         let index = Calibration::u1()
             .check_fit(
-                &crate::NLI_DEBERTA_V3_XSMALL_QINT8,
+                &crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8,
                 "aarch64",
                 &runtime,
-                crate::classifier::OPTIMIZATION_LEVEL,
+                crate::judge::classifier::OPTIMIZATION_LEVEL,
             )
             .unwrap();
         assert_eq!(index, 0);
@@ -343,21 +343,21 @@ mod tests {
 
     #[test]
     fn check_fit_refuses_every_mismatch() {
-        let u1 = crate::NLI_DEBERTA_V3_XSMALL_QINT8;
+        let u1 = crate::judge::NLI_DEBERTA_V3_XSMALL_QINT8;
         let (arm, all) = ("aarch64", "ORT_ENABLE_ALL");
         let ok = Calibration::u1();
         assert!(ok.check_fit(&u1, arm, "1.22.0", all).is_ok());
 
         // Same name and revision, different files or settings.
         let other_graph = PairModel {
-            onnx: crate::ModelFile {
+            onnx: crate::judge::ModelFile {
                 sha256: "7105da41f625c42eca24e9465ec99150d02a80e644659d7a1daa93a6357155d4",
                 ..u1.onnx
             },
             ..u1
         };
         let other_tokenizer = PairModel {
-            tokenizer: crate::ModelFile {
+            tokenizer: crate::judge::ModelFile {
                 sha256: "0000000000000000000000000000000000000000000000000000000000000000",
                 ..u1.tokenizer
             },

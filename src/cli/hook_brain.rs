@@ -60,7 +60,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::TableIndexState;
+use axildb::TableIndexState;
 
 use crate::detach::{spawn_detached, Log};
 
@@ -1018,7 +1018,7 @@ pub(crate) fn hook_time_left() -> Option<Duration> {
 /// Whether this process runs under a hook's deadline: a hook's lookup,
 /// killed when the hook's time runs out. Such a process never converts a
 /// legacy table index or repairs a file not closed cleanly
-/// ([`axil_core::storage::defer_table_index_conversion`]).
+/// ([`axildb::storage::defer_table_index_conversion`]).
 pub(crate) fn defers_table_index_conversion() -> bool {
     hook_time_left().is_some()
 }
@@ -1402,7 +1402,7 @@ impl HookCtx {
     /// under the harness's kill timeout. The one exception is the graph's
     /// first read after an older binary wrote edges, which brings its
     /// adjacency tables up to date in commits a kill can't leave half done
-    /// (see `GraphEngine::prepare` in axil-graph). Converting a table index
+    /// (see `GraphEngine::prepare` in `graph`). Converting a table index
     /// left in the legacy layout is not one: it is a single commit that
     /// takes seconds on a large file, so no lookup runs while a file needs
     /// it ([`HookCtx::table_index_left_to_drainer`]), and a lookup's own
@@ -1462,7 +1462,7 @@ impl HookCtx {
     /// a repair under the budget.
     fn table_index_left_to_drainer(&self, db: &Path) -> bool {
         *self.table_index_left.get_or_init(|| {
-            match axil_core::Storage::table_index_state(db) {
+            match axildb::Storage::table_index_state(db) {
                 Ok(TableIndexState::Legacy | TableIndexState::Unclean) => {}
                 _ => return false,
             }
@@ -1494,7 +1494,7 @@ impl HookCtx {
         while Instant::now() < stop {
             std::thread::sleep(Duration::from_millis(50));
             if matches!(
-                axil_core::Storage::table_index_state(db),
+                axildb::Storage::table_index_state(db),
                 Ok(TableIndexState::Keyed)
             ) {
                 return true;
@@ -1919,7 +1919,7 @@ impl HookCtx {
         }
         // An absolute path stays what it is.
         let source = std::fs::read_to_string(self.project_dir.join(file_path));
-        axil_scip::edited_symbols(file_path, &source.unwrap_or_default(), replaced)
+        axildb::scip::edited_symbols(file_path, &source.unwrap_or_default(), replaced)
     }
 
     #[cfg(not(feature = "scip"))]
@@ -2759,7 +2759,7 @@ fn other_databases(db: &Path) -> Vec<String> {
                 .filter(|(name, path)| {
                     if *name == own {
                         false
-                    } else if axil_core::is_database_file_name(&own, name) {
+                    } else if axildb::is_database_file_name(&own, name) {
                         name.strip_prefix(&branch)
                             .is_some_and(|rest| !rest.is_empty() && !rest.contains('.'))
                     } else {
@@ -2914,7 +2914,7 @@ const CONVERT_BUSY_WAIT: Duration = Duration::from_secs(2);
 fn convert_table_index_waiting(db: &Path, dir: &Path, busy_wait: Duration) {
     let started = Instant::now();
     let opened = loop {
-        match axil_core::Storage::table_index_state(db) {
+        match axildb::Storage::table_index_state(db) {
             Ok(TableIndexState::Legacy | TableIndexState::Unclean) => {}
             Err(e) if e.is_busy() && started.elapsed() < busy_wait => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -2923,7 +2923,7 @@ fn convert_table_index_waiting(db: &Path, dir: &Path, busy_wait: Duration) {
             // Keyed, missing, or held all this time.
             _ => return,
         }
-        match axil_core::Storage::open(db) {
+        match axildb::Storage::open(db) {
             Err(e) if e.is_busy() && started.elapsed() < busy_wait => {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -5535,21 +5535,21 @@ mod tests {
         assert_eq!(stub_calls(dir.path()).len(), 1);
     }
 
-    /// [`axil_core::Storage::table_index_state`], waiting out a busy file
+    /// [`axildb::Storage::table_index_state`], waiting out a busy file
     /// (see [`crate::retry_while_contended`]).
     #[cfg(unix)]
     fn state_of(path: &Path) -> TableIndexState {
-        crate::retry_while_contended(|| axil_core::Storage::table_index_state(path)).unwrap()
+        crate::retry_while_contended(|| axildb::Storage::table_index_state(path)).unwrap()
     }
 
     /// A database at `path` with one record, its table index in the legacy
     /// layout a build from before the keyed index writes.
     #[cfg(unix)]
     fn legacy_database(path: &Path) {
-        let db = axil_core::Axil::open(path).build().unwrap();
+        let db = axildb::Axil::open(path).build().unwrap();
         db.insert("notes", json!({ "summary": "kept" })).unwrap();
         drop(db);
-        crate::retry_while_contended(|| axil_core::Storage::open(path))
+        crate::retry_while_contended(|| axildb::Storage::open(path))
             .unwrap()
             .downgrade_table_index()
             .unwrap();
@@ -5563,7 +5563,7 @@ mod tests {
         let source = path.with_extension("source");
         legacy_database(&source);
         let held = crate::retry_while_contended(|| {
-            redb::Database::create(&source).map_err(axil_core::AxilError::from)
+            redb::Database::create(&source).map_err(axildb::AxilError::from)
         })
         .unwrap();
         let txn = held.begin_write().unwrap();
@@ -5637,7 +5637,7 @@ mod tests {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(300));
                 loop {
-                    match axil_core::Storage::open(&db) {
+                    match axildb::Storage::open(&db) {
                         Err(e) if e.is_busy() => std::thread::sleep(Duration::from_millis(5)),
                         other => break drop(other.unwrap()),
                     }
@@ -5673,7 +5673,7 @@ mod tests {
         assert!(!brain.sfile("booted").exists());
 
         // The stub drainer converts nothing: this does.
-        drop(crate::retry_while_contended(|| axil_core::Storage::open(&db)).unwrap());
+        drop(crate::retry_while_contended(|| axildb::Storage::open(&db)).unwrap());
         let mut brain = stub_brain(dir.path(), Since::Prints("2"));
         brain.event.kind = EventKind::PreTool;
         brain.on_pre_tool().unwrap();
@@ -5705,7 +5705,7 @@ mod tests {
             };
             assert!(log.contains(done), "{log}");
             let handle =
-                crate::retry_while_contended(|| axil_core::Axil::open(&db).build()).unwrap();
+                crate::retry_while_contended(|| axildb::Axil::open(&db).build()).unwrap();
             assert_eq!(handle.list("notes").unwrap().len(), 1);
             drop(handle);
 

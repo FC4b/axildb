@@ -8,14 +8,16 @@
 //!   further with every call until it has it.
 //! - The vectors can be made ahead, with the database closed meanwhile.
 
+#![cfg(feature = "vector")]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axil_core::piece_vectors::embed_pieces;
-use axil_core::scoring::QtcConfig;
-use axil_core::{Axil, RecallConfig, TextEmbedder};
-use axil_vector::VectorEngine;
+use axildb::piece_vectors::embed_pieces;
+use axildb::scoring::QtcConfig;
+use axildb::{Axil, RecallConfig, TextEmbedder};
+use axildb::vector::VectorEngine;
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::json;
 
@@ -54,7 +56,7 @@ impl Bag {
 }
 
 impl TextEmbedder for Bag {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let mut v = vec![0.0f32; DIMS];
         for word in text.split_whitespace() {
             let sum = word
@@ -67,7 +69,7 @@ impl TextEmbedder for Bag {
         Ok(v)
     }
 
-    fn embed_batch(&self, texts: &[&str]) -> axil_core::Result<Vec<Vec<f32>>> {
+    fn embed_batch(&self, texts: &[&str]) -> axildb::Result<Vec<Vec<f32>>> {
         self.texts.fetch_add(texts.len(), Ordering::Relaxed);
         std::thread::sleep(self.pace * texts.len() as u32);
         texts.iter().map(|t| self.embed(t)).collect()
@@ -92,7 +94,7 @@ fn open(path: &std::path::Path, bag: &Bag) -> Axil {
 
 /// `count` notes, the last one long enough for two chunks but too short to be
 /// split at insert.
-fn fill(db: &Axil, count: usize) -> Vec<axil_core::Record> {
+fn fill(db: &Axil, count: usize) -> Vec<axildb::Record> {
     let topics = ["pool", "timeout", "cache", "retry", "index", "hook", "lock"];
     (0..count)
         .map(|i| {

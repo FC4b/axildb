@@ -7,12 +7,13 @@
 //! `HOME` points at the temp dir so a user-level `~/.config/axil/config.toml`
 //! cannot change the configured model.
 
+#![cfg(feature = "cli")]
 #![cfg(feature = "embed")]
 
 use std::path::Path;
 use std::process::{Command, Output};
 
-use axil_core::VectorIndex;
+use axildb::VectorIndex;
 use serde_json::Value;
 
 /// Run `axil` with `args` from `cwd`, isolated from the caller's environment.
@@ -48,7 +49,7 @@ fn configure_model(dir: &Path, model: &str) {
 }
 
 fn stored_dims(db: &Path) -> Option<usize> {
-    axil_vector::read_stored_dimensions(db).unwrap()
+    axildb::vector::read_stored_dimensions(db).unwrap()
 }
 
 #[test]
@@ -83,7 +84,7 @@ fn init_records_the_configured_model_in_the_store() {
 
     let output = axil_in(dir.path(), &["init", db.to_str().unwrap()]);
     assert!(output.status.success(), "init failed: {}", stderr(&output));
-    let stored = axil_vector::read_stored_model(&db).unwrap().unwrap();
+    let stored = axildb::vector::read_stored_model(&db).unwrap().unwrap();
     assert_eq!(
         stored.model.as_deref(),
         Some("granite-embedding-small-english-r2")
@@ -231,11 +232,11 @@ fn heal_reports_repairing_a_vector_store_that_was_not_closed_cleanly() {
     // for bge-base while the config is bge-small, so `heal --reindex` stops
     // before the open (which would load a model) and after the probe that
     // repairs it.
-    let engine = axil_vector::VectorEngine::open(&live, 768).unwrap();
-    engine.add(axil_core::RecordId::new(), &[0.5; 768]).unwrap();
+    let engine = axildb::vector::VectorEngine::open(&live, 768).unwrap();
+    engine.add(axildb::RecordId::new(), &[0.5; 768]).unwrap();
     std::fs::copy(
-        axil_vector::vector_db_path(&live),
-        axil_vector::vector_db_path(&db),
+        axildb::vector::vector_db_path(&live),
+        axildb::vector::vector_db_path(&db),
     )
     .unwrap();
     drop(engine);

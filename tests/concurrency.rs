@@ -16,7 +16,7 @@
 //! These tests pin that contract so a later redb bump or refactor can't quietly
 //! change it.
 
-use axil_core::{Axil, AxilError, RecordId, Storage};
+use axildb::{Axil, AxilError, RecordId, Storage};
 use serde_json::json;
 
 /// A second writable open of a file already held for writing fails with the
@@ -109,7 +109,7 @@ fn read_only_storage_rejects_writes() {
     }
 
     let ro = Storage::open_read_only(&path).expect("read-only open");
-    let rec = axil_core::Record::new("context", json!({"summary": "blocked"}));
+    let rec = axildb::Record::new("context", json!({"summary": "blocked"}));
     match ro.insert(&rec) {
         Ok(_) => panic!("a read-only handle must reject inserts"),
         Err(err) => assert!(err.is_busy(), "expected Busy on read-only write, got {err:?}"),

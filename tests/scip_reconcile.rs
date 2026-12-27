@@ -4,19 +4,21 @@
 //! Most tests compare the whole graph with what a fresh ingest gives, so that
 //! nothing has to be listed that should be gone.
 
+#![cfg(feature = "scip")]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use axil_core::plugin::{Capability, Engine};
-use axil_core::{
+use axildb::plugin::{Capability, Engine};
+use axildb::{
     Axil, AxilError, Direction, EdgeInfo, GraphIndex, Record, RecordId, TraversalStep,
 };
-use axil_graph::GraphEngine;
-use axil_scip::proto::{self, symbol_role};
-use axil_scip::{ingest_scip, ingest_scip_opts, missing_projects, remove_sources};
-use axil_scip::{EdgeSource, IngestOptions, IngestReport};
+use axildb::graph::GraphEngine;
+use axildb::scip::proto::{self, symbol_role};
+use axildb::scip::{ingest_scip, ingest_scip_opts, missing_projects, remove_sources};
+use axildb::scip::{EdgeSource, IngestOptions, IngestReport};
 use prost::Message;
 use serde_json::{json, Value};
 
@@ -115,7 +117,7 @@ impl Failing {
     }
 }
 
-fn failure<T>() -> axil_core::Result<T> {
+fn failure<T>() -> axildb::Result<T> {
     Err(AxilError::plugin("the test's graph fails here"))
 }
 
@@ -126,13 +128,13 @@ impl Engine for Failing {
     fn capabilities(&self) -> Vec<Capability> {
         self.inner.capabilities()
     }
-    fn on_record_insert(&self, record: &Record) -> axil_core::Result<()> {
+    fn on_record_insert(&self, record: &Record) -> axildb::Result<()> {
         self.inner.on_record_insert(record)
     }
-    fn on_record_delete(&self, id: &RecordId) -> axil_core::Result<()> {
+    fn on_record_delete(&self, id: &RecordId) -> axildb::Result<()> {
         self.inner.on_record_delete(id)
     }
-    fn on_records_delete(&self, ids: &[RecordId]) -> axil_core::Result<()> {
+    fn on_records_delete(&self, ids: &[RecordId]) -> axildb::Result<()> {
         if self.may_write() {
             return self.inner.on_records_delete(ids);
         }
@@ -148,13 +150,13 @@ impl GraphIndex for Failing {
         edge_type: &str,
         to: RecordId,
         props: Value,
-    ) -> axil_core::Result<RecordId> {
+    ) -> axildb::Result<RecordId> {
         self.inner.relate(from, edge_type, to, props)
     }
     fn relate_batch(
         &self,
         edges: Vec<(RecordId, String, RecordId, Value)>,
-    ) -> axil_core::Result<Vec<RecordId>> {
+    ) -> axildb::Result<Vec<RecordId>> {
         // All or nothing, being one transaction.
         let may_write = self.may_write();
         if may_write || self.part(1) == 1 {
@@ -163,24 +165,24 @@ impl GraphIndex for Failing {
         }
         failure()
     }
-    fn unrelate(&self, edge_id: &RecordId) -> axil_core::Result<bool> {
+    fn unrelate(&self, edge_id: &RecordId) -> axildb::Result<bool> {
         self.inner.unrelate(edge_id)
     }
-    fn unrelate_batch(&self, ids: &[RecordId]) -> axil_core::Result<usize> {
+    fn unrelate_batch(&self, ids: &[RecordId]) -> axildb::Result<usize> {
         if self.may_write() {
             return self.inner.unrelate_batch(ids);
         }
         self.inner.unrelate_batch(&ids[..self.part(ids.len())])?;
         failure()
     }
-    fn for_each_edge(&self, visit: &mut dyn FnMut(EdgeInfo)) -> axil_core::Result<()> {
+    fn for_each_edge(&self, visit: &mut dyn FnMut(EdgeInfo)) -> axildb::Result<()> {
         self.inner.for_each_edge(visit)
     }
     fn traverse(
         &self,
         start: RecordId,
         path: &[TraversalStep],
-    ) -> axil_core::Result<Vec<RecordId>> {
+    ) -> axildb::Result<Vec<RecordId>> {
         self.inner.traverse(start, path)
     }
     fn neighbors(
@@ -188,7 +190,7 @@ impl GraphIndex for Failing {
         id: RecordId,
         edge_type: Option<&str>,
         direction: Direction,
-    ) -> axil_core::Result<Vec<RecordId>> {
+    ) -> axildb::Result<Vec<RecordId>> {
         self.inner.neighbors(id, edge_type, direction)
     }
     fn edges(
@@ -196,7 +198,7 @@ impl GraphIndex for Failing {
         id: RecordId,
         edge_type: Option<&str>,
         direction: Direction,
-    ) -> axil_core::Result<Vec<EdgeInfo>> {
+    ) -> axildb::Result<Vec<EdgeInfo>> {
         self.inner.edges(id, edge_type, direction)
     }
     fn edge_count(&self) -> usize {

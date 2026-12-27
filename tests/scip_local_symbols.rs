@@ -2,11 +2,13 @@
 //! to do with `local 1` in another. These pin that an ingest keeps them out of
 //! the graph, where they would join unrelated files through one shared node.
 
-use axil_core::{Axil, Direction, RecordId};
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::proto::{self, symbol_role};
-use axil_scip::{ingest_scip, ingest_scip_opts, IngestOptions, IngestReport};
-use axil_scip::{EDGE_CALLS, EDGE_DEFINED_IN, EDGE_IMPORTS};
+#![cfg(feature = "scip")]
+
+use axildb::{Axil, Direction, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::proto::{self, symbol_role};
+use axildb::scip::{ingest_scip, ingest_scip_opts, IngestOptions, IngestReport};
+use axildb::scip::{EDGE_CALLS, EDGE_DEFINED_IN, EDGE_IMPORTS};
 use prost::Message;
 use serde_json::{json, Value};
 
@@ -148,7 +150,7 @@ fn locals_of_two_files_do_not_join_them() {
 
     assert_eq!(canonical_ids(&db, "_entities"), [LOGIN, RUN]);
     assert!(
-        canonical_ids(&db, axil_core::SCIP_ALIAS_TABLE)
+        canonical_ids(&db, axildb::SCIP_ALIAS_TABLE)
             .iter()
             .all(|id| !id.starts_with("local ")),
         "a local variable's name must not become a project-wide alias"

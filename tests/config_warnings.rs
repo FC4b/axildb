@@ -3,6 +3,8 @@
 //! it itself, and `config show` explains why a malformed `[lifecycle]` entry
 //! resolved to the protective policy.
 
+#![cfg(feature = "cli")]
+
 use std::path::Path;
 use std::process::{Command, Output};
 

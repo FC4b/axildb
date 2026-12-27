@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 
-use axil_core::IndexConfig;
+use crate::IndexConfig;
 
 /// Detected project type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,7 +304,7 @@ pub fn skipped_large_warning(skipped: &[SkippedFile], max_file_size_kb: u64) -> 
 }
 
 /// A database's own files: its core file and every companion Axil derives
-/// from its path ([`axil_core::is_database_file_name`]). `memory.axil.ts`
+/// from its path ([`crate::is_database_file_name`]). `memory.axil.ts`
 /// would otherwise read as TypeScript.
 struct DatabaseFiles {
     /// The directory holding the database, canonicalized.
@@ -329,7 +329,7 @@ impl DatabaseFiles {
             return false;
         };
         // Only an entry named like the database pays for a canonicalize.
-        axil_core::is_database_file_name(&self.name, &name.to_string_lossy())
+        crate::is_database_file_name(&self.name, &name.to_string_lossy())
             && path
                 .parent()
                 .and_then(|p| std::fs::canonicalize(p).ok())

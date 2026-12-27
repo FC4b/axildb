@@ -146,93 +146,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "axil-core"
+name = "axildb"
 version = "3.0.0"
 dependencies = [
  "chrono",
  "crc32fast",
  "flate2",
- "parking_lot",
- "redb",
- "regex",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.18",
- "toml",
- "ulid",
-]
-
-[[package]]
-name = "axil-fts"
-version = "2.1.4"
-dependencies = [
- "axil-core",
- "parking_lot",
- "serde",
- "serde_json",
- "tantivy",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "axil-graph"
-version = "2.1.4"
-dependencies = [
- "axil-core",
- "chrono",
- "parking_lot",
- "redb",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "ulid",
-]
-
-[[package]]
-name = "axil-indexer"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "chrono",
+ "hnsw_rs",
  "ignore",
  "ort",
+ "parking_lot",
+ "redb",
  "regex",
  "serde",
  "serde_json",
  "sha2",
+ "tantivy",
  "thiserror 2.0.18",
  "tokenizers",
  "tokio",
  "toml",
- "walkdir",
-]
-
-[[package]]
-name = "axil-memory"
-version = "2.2.0"
-dependencies = [
- "axil-core",
- "chrono",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "axil-vector"
-version = "3.0.0"
-dependencies = [
- "axil-core",
- "hnsw_rs",
- "ort",
- "parking_lot",
- "redb",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.18",
- "tokenizers",
+ "ulid",
  "ureq",
 ]
 
@@ -1196,12 +1130,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 name = "longmemeval-bench"
 version = "0.1.0"
 dependencies = [
- "axil-core",
- "axil-fts",
- "axil-graph",
- "axil-indexer",
- "axil-memory",
- "axil-vector",
+ "axildb",
  "chrono",
  "clap",
  "num_cpus",
@@ -2431,6 +2360,7 @@ version = "1.52.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8fc7f01b389ac15039e4dc9531aa973a135d7a4135281b12d7c1bc79fd57fffe"
 dependencies = [
+ "bytes",
  "pin-project-lite",
  "tokio-macros",
 ]

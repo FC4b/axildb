@@ -2,12 +2,12 @@
 //!
 //! Walks a repository, finds every Cargo / npm manifest, and parses the
 //! dependencies it declares. Version *resolution* (pinning each dep to a
-//! lockfile version) is [`crate::resolve`]'s job — the [`Dependency`]
+//! lockfile version) is [`crate::docs::resolve`]'s job — the [`Dependency`]
 //! values produced here carry `version: None`.
 
 use std::path::{Path, PathBuf};
 
-use crate::DocsError;
+use crate::docs::DocsError;
 
 /// A dependency ecosystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -81,7 +81,7 @@ impl DepKind {
 
 /// A single dependency declared in a manifest.
 ///
-/// `version` is `None` until [`crate::resolve_dependencies`] pins it from
+/// `version` is `None` until [`crate::docs::resolve_dependencies`] pins it from
 /// the lockfile; a dependency that stays `None` after resolution is
 /// *unpinned* (no lockfile exists, or it is absent from the lockfile).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -195,7 +195,7 @@ fn find_lockfile(dir: &Path, names: &[&str], walk_up: bool) -> Option<PathBuf> {
 /// Parse a detected manifest into its declared dependencies.
 ///
 /// The returned dependencies are unresolved (`version: None`); call
-/// [`crate::resolve_dependencies`] to pin them.
+/// [`crate::docs::resolve_dependencies`] to pin them.
 pub fn parse_manifest(manifest: &DetectedManifest) -> Result<Vec<Dependency>, DocsError> {
     match manifest.ecosystem {
         Ecosystem::Cargo => parse_cargo_manifest(&manifest.path),

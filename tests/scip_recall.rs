@@ -1,14 +1,16 @@
 //! What an ingested SCIP index lets `recall-for-entity` and `recall-for-file`
 //! find, through the `axil` binary: the memories about code this code really
 //! uses, and not those about code that only happens to use `String` too.
+
+#![cfg(feature = "cli")]
 #![cfg(feature = "scip")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use axil_core::{Axil, RecordId};
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::proto::{self, symbol_role};
+use axildb::{Axil, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::proto::{self, symbol_role};
 use prost::Message;
 use serde_json::{json, Value};
 

@@ -1,6 +1,6 @@
 //! Query-time fan-out across sibling DBs.
 //!
-//! `axil-workspace` does not link against the plugin crates; it provides a
+//! `workspace` does not use the engines itself; it provides a
 //! generic fan-out driver that accepts a caller-supplied "open + query"
 //! closure so the CLI stays in charge of which plugins each sibling gets.
 //!
@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::consent::{MatchContext, ReadConsent};
-use crate::manifest::{Member, MemberId, RoleId, WorkspaceId, WorkspaceManifest};
+use crate::workspace::consent::{MatchContext, ReadConsent};
+use crate::workspace::manifest::{Member, MemberId, RoleId, WorkspaceId, WorkspaceManifest};
 
 /// Single result row from fan-out, carrying its provenance so the caller
 /// can still write back to the originating DB.
@@ -169,7 +169,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::MANIFEST_FILENAME;
+    use crate::workspace::manifest::MANIFEST_FILENAME;
     use serde_json::json;
     use std::fs;
     use tempfile::TempDir;

@@ -1,14 +1,16 @@
 //! What an agent is told before it edits a file, through `axil hook run`: what
 //! is remembered about the very function it is going to change comes first.
+
+#![cfg(feature = "cli")]
 #![cfg(feature = "scip")]
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use axil_core::Axil;
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::proto::{self, symbol_role};
+use axildb::Axil;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::proto::{self, symbol_role};
 use prost::Message;
 use serde_json::{json, Value};
 
@@ -315,7 +317,7 @@ fn a_function_nothing_is_known_about_is_asked_for_once() {
 fn a_graph_in_use_is_asked_again() {
     let p = Project::new(&["`check_login` must not block"]);
     let lookup = ["recall-for-file", "src/auth.rs", "--symbol", "check_login"];
-    let other = axil_graph::GraphEngine::open(p.db()).unwrap();
+    let other = axildb::graph::GraphEngine::open(p.db()).unwrap();
     assert!(other.edge_count() > 0);
     let found = p.axil(&lookup);
     assert_eq!(found["matches"], 0, "{found}");

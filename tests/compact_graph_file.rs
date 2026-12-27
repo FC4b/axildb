@@ -3,14 +3,15 @@
 //! only writable handle, so the command has to close it first; these tests
 //! drive the built binary to check it does.
 
+#![cfg(feature = "cli")]
 #![cfg(feature = "graph")]
 
 use std::path::Path;
 use std::process::Command;
 
-use axil_core::plugin::Direction;
-use axil_core::{Axil, RecordId};
-use axil_graph::AxilBuilderGraphExt;
+use axildb::plugin::Direction;
+use axildb::{Axil, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::{json, Value};
 
 fn compact(db: &Path) -> Value {

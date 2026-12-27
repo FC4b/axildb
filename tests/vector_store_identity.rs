@@ -5,15 +5,17 @@
 //! vector owner into a store that records the new model. A bag-of-words
 //! embedder stands in for a real model wherever text is embedded.
 
+#![cfg(feature = "vector")]
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
-use axil_core::plugin::{TextEmbedder, VectorIndex};
-use axil_core::{Axil, RecordId, Severity};
-use axil_vector::models::EmbeddingModel;
-use axil_vector::{
+use axildb::plugin::{TextEmbedder, VectorIndex};
+use axildb::{Axil, RecordId, Severity};
+use axildb::vector::models::EmbeddingModel;
+use axildb::vector::{
     open_store_for_model, read_stored_model, stored_vector_ids, vector_db_path, with_model_store,
     AxilBuilderVectorExt, ModelStore, VectorEngine,
 };
@@ -27,7 +29,7 @@ const GRANITE: &str = "granite-embedding-small-english-r2";
 struct Bag;
 
 impl TextEmbedder for Bag {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let mut v = vec![0.0f32; DIMS];
         for word in text.split_whitespace() {
             let bucket = word.to_lowercase().bytes().map(usize::from).sum::<usize>() % (DIMS - 1);
@@ -96,7 +98,7 @@ fn collect(args: fmt::Arguments<'_>) {
 /// Run `f`, and return what it returned with the diagnostic lines it printed.
 fn printed_by<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     // A process sets its sink once; every test here sets the same one.
-    let _ = axil_core::diag::set_diagnostic_sink(collect);
+    let _ = axildb::diag::set_diagnostic_sink(collect);
     CAUGHT.with(|c| *c.borrow_mut() = Some(Vec::new()));
     let value = f();
     (value, CAUGHT.with(|c| c.borrow_mut().take()).unwrap())
@@ -161,7 +163,7 @@ fn a_model_passed_in_does_not_take_over_the_configured_models_legacy_store() {
     let custom = |dir: &Path| EmbeddingModel::Custom {
         path: dir.join("mine/model.onnx"),
         dimensions: DIMS,
-        pooling: axil_vector::models::PoolingStrategy::Cls,
+        pooling: axildb::vector::models::PoolingStrategy::Cls,
         max_seq_len: 512,
     };
     let dir = tempfile::tempdir().unwrap();
@@ -194,7 +196,7 @@ fn a_custom_model_passed_in_takes_over_its_legacy_store() {
     let custom = EmbeddingModel::Custom {
         path: dir.path().join("mine/model.onnx"),
         dimensions: DIMS,
-        pooling: axil_vector::models::PoolingStrategy::Cls,
+        pooling: axildb::vector::models::PoolingStrategy::Cls,
         max_seq_len: 512,
     };
 

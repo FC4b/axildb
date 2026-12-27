@@ -14,18 +14,18 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Record, RecordId};
+use crate::{Axil, Record, RecordId};
 
-use crate::config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
-use crate::markdown::{section_canonical_id, split_sections};
-use crate::parser::{self, ParsedFile};
-use crate::progress::{IndexProgress, NoopProgress};
-use crate::proxy::{
+use crate::indexer::config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
+use crate::indexer::markdown::{section_canonical_id, split_sections};
+use crate::indexer::parser::{self, ParsedFile};
+use crate::indexer::progress::{IndexProgress, NoopProgress};
+use crate::indexer::proxy::{
     build_proxy, proxy_to_record, CodeProxy, ProxyInput, ProxyKind, TABLE_CODE_PROXIES,
 };
-use crate::scanner::{self, Language, ProjectType, ScannedFile, SkippedFile};
-use crate::token;
-use axil_core::IndexConfig;
+use crate::indexer::scanner::{self, Language, ProjectType, ScannedFile, SkippedFile};
+use crate::indexer::token;
+use crate::IndexConfig;
 
 // ── Table names ──────────────────────────────────────────────────────
 
@@ -151,7 +151,7 @@ impl<'a> ProjectIndexer<'a> {
     }
 
     /// Run a full index of the project at `root`.
-    pub fn index_full(&self, root: &Path) -> axil_core::Result<IndexResult> {
+    pub fn index_full(&self, root: &Path) -> crate::Result<IndexResult> {
         // Detect project
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
@@ -321,7 +321,7 @@ impl<'a> ProjectIndexer<'a> {
     /// Compares stored content hashes against current file hashes.
     /// Only changed files are re-parsed and their records updated.
     /// Parent modules and the project overview are regenerated.
-    pub fn index_incremental(&self, root: &Path) -> axil_core::Result<IndexResult> {
+    pub fn index_incremental(&self, root: &Path) -> crate::Result<IndexResult> {
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
 
@@ -414,7 +414,7 @@ impl<'a> ProjectIndexer<'a> {
         // can skip insert+embed for unchanged proxies. The post-pass prune
         // loop deletes survivors whose path is gone or whose proxy_id was
         // never re-emitted (i.e. the symbol/section was removed).
-        let proxies_before_pass: Vec<axil_core::Record> =
+        let proxies_before_pass: Vec<crate::Record> =
             self.db.list(TABLE_CODE_PROXIES).unwrap_or_default();
 
         // Re-index changed files (using cached source strings — no re-read)
@@ -636,7 +636,7 @@ impl<'a> ProjectIndexer<'a> {
         &self,
         root: &Path,
         skipped_large: &[SkippedFile],
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         let Some(record) = self.db.list(TABLE_PROJECT)?.into_iter().next() else {
             return Ok(());
         };
@@ -651,7 +651,7 @@ impl<'a> ProjectIndexer<'a> {
 
     /// Remove the rows of an earlier index, but for those of files: see
     /// [`ProjectIndexer::store_files`].
-    fn clear_index_tables(&self) -> axil_core::Result<()> {
+    fn clear_index_tables(&self) -> crate::Result<()> {
         for table in &[
             TABLE_PROJECT,
             TABLE_MODULES,
@@ -667,7 +667,7 @@ impl<'a> ProjectIndexer<'a> {
     }
 
     /// The rows there are for files.
-    fn stored_files(&self) -> axil_core::Result<StoredFiles> {
+    fn stored_files(&self) -> crate::Result<StoredFiles> {
         let mut stored = StoredFiles::default();
         for record in self.db.list(TABLE_FILES)? {
             let text = |field| record.data.get(field).and_then(|v| v.as_str());
@@ -708,7 +708,7 @@ impl<'a> ProjectIndexer<'a> {
         &self,
         stored: &StoredFiles,
         files: Vec<Value>,
-    ) -> axil_core::Result<Vec<RecordId>> {
+    ) -> crate::Result<Vec<RecordId>> {
         let rows: Vec<Record> = files
             .into_iter()
             .map(|data| {
@@ -753,7 +753,7 @@ impl<'a> ProjectIndexer<'a> {
         &self,
         proxy: &CodeProxy,
         dedup: Option<&mut ProxyDedupCache>,
-    ) -> axil_core::Result<RecordId> {
+    ) -> crate::Result<RecordId> {
         if let Some(cache) = dedup {
             cache.touched.insert(proxy.proxy_id.clone());
             if let Some(existing) = cache.existing.get(&proxy.proxy_id) {
@@ -885,7 +885,7 @@ impl<'a> ProjectIndexer<'a> {
         project_name: &str,
         scip_defs: &ScipDefMap,
         dedup: Option<&mut ProxyDedupCache>,
-    ) -> axil_core::Result<usize> {
+    ) -> crate::Result<usize> {
         let mut count = 0usize;
         let module = std::path::Path::new(&scanned.rel_path)
             .parent()
@@ -968,7 +968,7 @@ impl<'a> ProjectIndexer<'a> {
 
         // ── Section proxies ────────────────────────────
         // Markdown headings (P0) + TOML/JSON top-level sections (P1).
-        let sections: Vec<crate::markdown::ParsedSection> = match scanned.language {
+        let sections: Vec<crate::indexer::markdown::ParsedSection> = match scanned.language {
             Language::Markdown => split_sections(source),
             Language::Toml => split_toml_sections(source),
             Language::Json => split_json_sections(source),
@@ -1053,7 +1053,7 @@ impl<'a> ProjectIndexer<'a> {
         &self,
         _root: &Path,
         file_records: &[(String, RecordId, ParsedFile)],
-    ) -> axil_core::Result<usize> {
+    ) -> crate::Result<usize> {
         // Group files by parent directory
         let mut dir_files: HashMap<String, Vec<&(String, RecordId, ParsedFile)>> = HashMap::new();
 
@@ -1172,7 +1172,7 @@ impl<'a> ProjectIndexer<'a> {
     fn index_symbols_with_records(
         &self,
         symbols: &[(String, parser::ParsedSymbol)],
-    ) -> axil_core::Result<Vec<(String, parser::ParsedSymbol, RecordId)>> {
+    ) -> crate::Result<Vec<(String, parser::ParsedSymbol, RecordId)>> {
         let mut out = Vec::with_capacity(symbols.len());
         for (file_path, sym) in symbols {
             let data = json!({
@@ -1197,7 +1197,7 @@ impl<'a> ProjectIndexer<'a> {
     fn create_graph_edges(
         &self,
         file_records: &[(String, RecordId, ParsedFile)],
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         if !self.db.has_graph_index() {
             return Ok(());
         }
@@ -1261,7 +1261,7 @@ impl<'a> ProjectIndexer<'a> {
 
     /// Remove graph edges created by the indexer.
     /// Used during incremental re-indexing before recreating edges.
-    fn clear_graph_edges(&self) -> axil_core::Result<()> {
+    fn clear_graph_edges(&self) -> crate::Result<()> {
         if !self.db.has_graph_index() {
             return Ok(());
         }
@@ -1269,7 +1269,7 @@ impl<'a> ProjectIndexer<'a> {
         // Remove edges originating from module records
         let modules = self.db.list(TABLE_MODULES)?;
         for module in &modules {
-            if let Ok(edges) = self.db.edges(&module.id, None, axil_core::Direction::Out) {
+            if let Ok(edges) = self.db.edges(&module.id, None, crate::Direction::Out) {
                 for edge in &edges {
                     let _ = self.db.unrelate(&edge.id);
                 }
@@ -1283,7 +1283,7 @@ impl<'a> ProjectIndexer<'a> {
         &self,
         root: &Path,
         project_type: ProjectType,
-    ) -> axil_core::Result<usize> {
+    ) -> crate::Result<usize> {
         let deps = parse_dependencies(root, project_type);
         let mut count = 0;
         for dep in deps {
@@ -1304,7 +1304,7 @@ impl<'a> ProjectIndexer<'a> {
         total_lines: usize,
         file_records: &[(String, RecordId, ParsedFile)],
         total_source_tokens: usize,
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         // Detect tech stack from imports
         let mut tech_stack: Vec<String> = Vec::new();
         let mut all_imports: HashMap<String, usize> = HashMap::new();
@@ -1867,10 +1867,10 @@ mod tests {
             json!([{"path": "big.rs", "size_bytes": 2100}])
         );
         assert_eq!(
-            crate::freshness::indexed_root(&db).as_deref(),
+            crate::indexer::freshness::indexed_root(&db).as_deref(),
             Some(canonical.as_path())
         );
-        let stats = crate::recall::stats(&db, None, None).unwrap();
+        let stats = crate::indexer::recall::stats(&db, None, None).unwrap();
         assert_eq!(stats["index"]["skipped_large"][0]["path"], "big.rs");
     }
 

@@ -1,7 +1,9 @@
 //! Integration tests for working memory (session lifecycle).
 
-use axil_core::Axil;
-use axil_memory::{AgentMemory, Outcome};
+#![cfg(feature = "memory")]
+
+use axildb::Axil;
+use axildb::memory::{AgentMemory, Outcome};
 use serde_json::json;
 use tempfile::TempDir;
 

@@ -1,6 +1,6 @@
 //! Encryption-at-rest overhead benchmark (XChaCha20-Poly1305 on record bodies).
 //!
-//! Run: `cargo bench -p axil-core --features encryption --bench encryption_benchmarks`
+//! Run: `cargo bench --features encryption --bench encryption_benchmarks`
 //!
 //! Measures (a) the isolated AEAD seal/unseal cost at several body sizes, and
 //! (b) the full `Storage` insert/get path with vs without a cipher attached — so
@@ -14,8 +14,8 @@ use criterion::{
 use serde_json::json;
 use tempfile::TempDir;
 
-use axil_core::crypto::Cipher;
-use axil_core::{Record, Storage};
+use axildb::crypto::Cipher;
+use axildb::{Record, Storage};
 
 fn bench_cipher() -> Cipher {
     Cipher::from_key_bytes(&[7u8; 32]).expect("32-byte key")

@@ -61,13 +61,13 @@ pub use types::{MemoryType, Outcome, MEMORY_TABLES};
 /// touches only global records. Superseding, graph links, and entity merges
 /// stay within a scope the same way.
 pub struct AgentMemory<'a> {
-    db: &'a axil_core::Axil,
+    db: &'a crate::Axil,
     agent: Option<String>,
 }
 
 impl<'a> AgentMemory<'a> {
     /// Create a new agent memory layer over an existing database.
-    pub fn new(db: &'a axil_core::Axil) -> Self {
+    pub fn new(db: &'a crate::Axil) -> Self {
         Self { db, agent: None }
     }
 
@@ -78,7 +78,7 @@ impl<'a> AgentMemory<'a> {
     /// never modify a global or another agent's record; reads see the agent's
     /// records plus unscoped (global) ones — memory that predates scoping
     /// stays visible to everyone.
-    pub fn for_agent(db: &'a axil_core::Axil, agent: &str) -> Self {
+    pub fn for_agent(db: &'a crate::Axil, agent: &str) -> Self {
         Self {
             db,
             agent: Some(agent.to_string()),
@@ -86,7 +86,7 @@ impl<'a> AgentMemory<'a> {
     }
 
     /// Access the underlying database handle.
-    pub fn db(&self) -> &axil_core::Axil {
+    pub fn db(&self) -> &crate::Axil {
         self.db
     }
 
@@ -164,7 +164,7 @@ impl<'a> AgentMemory<'a> {
         &self,
         query: &str,
         opts: RecallOptions,
-    ) -> axil_core::Result<Vec<RecallResult>> {
+    ) -> crate::Result<Vec<RecallResult>> {
         recall::remember_scoped(self.db, query, opts, self.agent.as_deref())
     }
 }
@@ -224,7 +224,7 @@ pub fn stamp_agent(data: &mut serde_json::Value, agent: Option<&str>) {
 #[cfg(test)]
 mod agent_scope_tests {
     use super::*;
-    use axil_core::Axil;
+    use crate::Axil;
 
     fn temp_db() -> (Axil, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -277,7 +277,7 @@ mod agent_scope_tests {
 
         agent_a
             .preference()
-            .set("test-runner", "cargo nextest", crate::preference::PreferenceSource::User)
+            .set("test-runner", "cargo nextest", crate::memory::preference::PreferenceSource::User)
             .unwrap();
 
         // Agent A reads its own rule back.
@@ -298,7 +298,7 @@ mod agent_scope_tests {
         agent_a.semantic().know("deploy", "ship on friday", None).unwrap();
         agent_b.semantic().know("deploy-b", "ship on monday", None).unwrap();
 
-        let opts = crate::recall::RecallOptions::default();
+        let opts = crate::memory::recall::RecallOptions::default();
         let results = agent_a.remember("deploy", opts).unwrap();
         assert!(
             results
@@ -311,7 +311,7 @@ mod agent_scope_tests {
 
     #[test]
     fn remember_with_vectors_respects_agent_scope() {
-        let (db, _mock, _dir) = crate::test_support::vector_db();
+        let (db, _mock, _dir) = crate::memory::test_support::vector_db();
         let claude = AgentMemory::for_agent(&db, "claude");
         let codex = AgentMemory::for_agent(&db, "codex");
         claude
@@ -345,7 +345,7 @@ mod agent_scope_tests {
         );
     }
 
-    use crate::preference::PreferenceSource;
+    use crate::memory::preference::PreferenceSource;
 
     fn pref_value(mem: &AgentMemory<'_>, key: &str) -> Option<String> {
         mem.preference().get(key).unwrap().and_then(|r| {
@@ -359,7 +359,7 @@ mod agent_scope_tests {
     /// The unstamped (global) preference rows for `key`, read straight from
     /// the table so no accessor's resolution rules are involved.
     fn global_pref_values(db: &Axil, key: &str) -> Vec<String> {
-        db.list(crate::types::TABLE_PREFERENCES)
+        db.list(crate::memory::types::TABLE_PREFERENCES)
             .unwrap()
             .into_iter()
             .filter(|r| r.data.get("key").and_then(|v| v.as_str()) == Some(key))
@@ -489,11 +489,11 @@ mod agent_scope_tests {
 
         assert_eq!(pref_value(&codex, "style").as_deref(), Some("user choice"));
         assert_eq!(global_pref_values(&db, "style"), vec!["user choice"]);
-        assert_eq!(db.list(crate::types::TABLE_PREFERENCES).unwrap().len(), 1);
+        assert_eq!(db.list(crate::memory::types::TABLE_PREFERENCES).unwrap().len(), 1);
     }
 
     fn procedure_rows(db: &Axil, name: &str) -> Vec<Record> {
-        db.list(crate::types::TABLE_PROCEDURES)
+        db.list(crate::memory::types::TABLE_PROCEDURES)
             .unwrap()
             .into_iter()
             .filter(|r| r.data.get("pattern_name").and_then(|v| v.as_str()) == Some(name))
@@ -504,7 +504,7 @@ mod agent_scope_tests {
         r.data.get("confidence").and_then(|v| v.as_f64()).unwrap()
     }
 
-    use axil_core::Record;
+    use crate::Record;
 
     #[test]
     fn scoped_learn_does_not_reinforce_the_global_procedure() {
@@ -589,7 +589,7 @@ mod agent_scope_tests {
         // Another agent's private procedure is not addressable at all.
         assert!(codex
             .procedural()
-            .record_outcome(&private.id, crate::Outcome::Failure)
+            .record_outcome(&private.id, crate::memory::Outcome::Failure)
             .is_err());
         assert_eq!(
             confidence(&db.get(&private.id).unwrap().unwrap()),
@@ -599,7 +599,7 @@ mod agent_scope_tests {
         // Feedback on a shared procedure lands on the agent's own copy.
         let own = codex
             .procedural()
-            .record_outcome(&global.id, crate::Outcome::Failure)
+            .record_outcome(&global.id, crate::memory::Outcome::Failure)
             .unwrap();
         assert_ne!(own.id, global.id);
         assert_eq!(own.data["_agent"], "codex");
@@ -612,7 +612,7 @@ mod agent_scope_tests {
         // A second outcome reuses that copy instead of forking again.
         let again = codex
             .procedural()
-            .record_outcome(&global.id, crate::Outcome::Success)
+            .record_outcome(&global.id, crate::memory::Outcome::Success)
             .unwrap();
         assert_eq!(again.id, own.id);
         assert_eq!(procedure_rows(&db, "fix-timeout").len(), 2);
@@ -628,7 +628,7 @@ mod agent_scope_tests {
             .episodic()
             .create(
                 "Fixed the flaky deploy",
-                crate::Outcome::Success,
+                crate::memory::Outcome::Success,
                 None,
                 None,
             )
@@ -640,12 +640,12 @@ mod agent_scope_tests {
 
     #[test]
     fn scoped_episode_similarity_stays_in_scope() {
-        let (db, _mock, _dir) = crate::test_support::vector_db();
+        let (db, _mock, _dir) = crate::memory::test_support::vector_db();
         let claude = AgentMemory::for_agent(&db, "claude");
         let codex = AgentMemory::for_agent(&db, "codex");
         claude
             .episodic()
-            .create("deploy rollback drill", crate::Outcome::Success, None, None)
+            .create("deploy rollback drill", crate::memory::Outcome::Success, None, None)
             .unwrap();
 
         assert_eq!(
@@ -686,7 +686,7 @@ mod agent_scope_tests {
         assert_eq!(moved, 1, "only claude's own fact is re-pointed");
 
         let pg_facts: Vec<String> = db
-            .list(crate::types::TABLE_ENTITIES)
+            .list(crate::memory::types::TABLE_ENTITIES)
             .unwrap()
             .into_iter()
             .filter(|r| r.data["entity"] == "pg")

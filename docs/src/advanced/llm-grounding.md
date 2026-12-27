@@ -59,7 +59,7 @@ aren't already present are added on top. So enabling an LLM can only
 *add* recall signal for person/concept entities that regex can't catch —
 it never drops the code identifiers the regex path already found. The
 extraction and consolidation logic is in
-[`crates/axil-core/src/db.rs`](../../../crates/axil-core/src/db.rs)
+[`src/db.rs`](../../../src/db.rs)
 (`extract_entities_enhanced`, `consolidate_entity_enhanced`).
 
 ## Configuring a provider
@@ -102,7 +102,7 @@ defaults are conservative:
 A value of `0` (or `0.0` for the budget) disables that particular limit.
 Per-1M-token input/output costs are also configurable for accurate cost
 tracking. The limit and tracking types live in
-[`crates/axil-core/src/llm.rs`](../../../crates/axil-core/src/llm.rs).
+[`src/llm.rs`](../../../src/llm.rs).
 
 ## Graceful fallback
 

@@ -7,10 +7,10 @@
 use chrono::Utc;
 use serde_json::json;
 
-use axil_core::{Axil, Record, RecordId, Result};
+use crate::{Axil, Record, RecordId, Result};
 
-use crate::ttl::set_meta_field;
-use crate::types::{EDGE_SUPERSEDES, META_RECORDED_AT, META_VALID_FROM};
+use crate::memory::ttl::set_meta_field;
+use crate::memory::types::{EDGE_SUPERSEDES, META_RECORDED_AT, META_VALID_FROM};
 
 /// Default similarity threshold for auto-superseding.
 pub const DEFAULT_SUPERSEDE_THRESHOLD: f32 = 0.92;
@@ -83,7 +83,7 @@ impl<'a> SupersedeEngine<'a> {
             // pinned, recency, already superseded) is enforced by
             // `mark_superseded` itself, which also writes the canonical
             // markers, links the `supersedes` edge and captures the event.
-            if !crate::agent_owns(owner, &candidate.data) {
+            if !crate::memory::agent_owns(owner, &candidate.data) {
                 continue;
             }
 
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn set_bitemporal_adds_timestamps() {
-        use crate::ttl::get_meta_str;
+        use crate::memory::ttl::get_meta_str;
         let mut data = json!({"fact": "test"});
         set_bitemporal(&mut data, None);
         assert!(get_meta_str(&data, META_RECORDED_AT).is_some());
@@ -199,15 +199,15 @@ mod tests {
         assert!(!text.is_empty());
     }
 
-    use crate::test_support::vector_db;
-    use crate::AgentMemory;
+    use crate::memory::test_support::vector_db;
+    use crate::memory::AgentMemory;
 
     const PLAN: &str = "ship friday after the release freeze lifts";
     // Similar enough to PLAN to supersede it (cosine ~0.94 under the mock).
     const REVISED_PLAN: &str = "ship friday after the release freeze lifts 5pm";
 
     fn superseded(db: &Axil, id: &RecordId) -> bool {
-        crate::ttl::is_record_superseded(&db.get(id).unwrap().unwrap())
+        crate::memory::ttl::is_record_superseded(&db.get(id).unwrap().unwrap())
     }
 
     #[test]

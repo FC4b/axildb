@@ -1,4 +1,4 @@
-use axil_core::{Axil, Op, SortDirection};
+use axildb::{Axil, Op, SortDirection};
 use serde_json::json;
 
 fn setup_db() -> (Axil, tempfile::TempDir) {

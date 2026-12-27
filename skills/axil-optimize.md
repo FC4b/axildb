@@ -28,15 +28,15 @@ Always benchmark before making changes:
 
 ```bash
 # Run all benchmarks
-cargo bench --workspace
+cargo bench
 
 # Run specific component benchmarks
-cargo bench -p axil-core
-cargo bench -p axil-vector
+cargo bench --bench core_benchmarks
+cargo bench --bench vector_benchmarks
 
 # Save baseline
 mkdir -p benches/baselines
-cargo bench --workspace 2>&1 | tee benches/baselines/$(date +%Y%m%d).txt
+cargo bench 2>&1 | tee benches/baselines/$(date +%Y%m%d).txt
 ```
 
 ### 3. Analyze Hot Paths
@@ -133,7 +133,7 @@ for id in records.iter().map(|r| &r.id) { ... }
 
 ```bash
 # Run benchmarks again
-cargo bench --workspace 2>&1 | tee benches/baselines/$(date +%Y%m%d)-after.txt
+cargo bench 2>&1 | tee benches/baselines/$(date +%Y%m%d)-after.txt
 
 # Compare
 diff benches/baselines/$(date +%Y%m%d).txt benches/baselines/$(date +%Y%m%d)-after.txt
@@ -144,7 +144,7 @@ Never claim improvement without measurement.
 ### 8. Verify
 
 ```bash
-cargo test --workspace
+cargo test
 cargo clippy --workspace --all-features -- -D warnings
 ```
 

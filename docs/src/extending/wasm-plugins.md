@@ -6,7 +6,7 @@ A **WASM plugin** is a Tier-2 Extension shipped as a `.wasm` Component-Model com
 
 ## The ABI
 
-Plugins implement the `axil:plugin@1.0.0` **WIT world** ([`wit/axil-plugin.wit`](https://github.com/FC4b/axildb/blob/main/wit/axil-plugin.wit)). It mirrors the stable `axil_core::Extension` trait:
+Plugins implement the `axil:plugin@1.0.0` **WIT world** ([`wit/axil-plugin.wit`](https://github.com/FC4b/axildb/blob/main/wit/axil-plugin.wit)). It mirrors the stable `axildb::Extension` trait:
 
 - **You export** the `extension` interface: `id`, `display-name`, `table-prefixes`, `cli-commands`, `mcp-tools`, `handle-cli`, `handle-mcp`, `boot-block`, `refresh`, `recall-for-file`.
 - **You may import** the `host` interface to call back into Axil: record CRUD, `recall`, `embed-text`, graph `relate`/`neighbors`, `fts-search`, `config-get`, `log` — each **capability-gated** (see below).
@@ -29,7 +29,7 @@ It emits a **detached, buildable** crate: a cdylib `Cargo.toml` with its own `[w
 
 ## Write one (Rust)
 
-The reference plugin lives at [`crates/adapters/axil-runtime/test-guest`](https://github.com/FC4b/axildb/tree/main/crates/adapters/axil-runtime/test-guest). The essentials:
+The reference plugin lives at [`tests/guests/test-guest`](https://github.com/FC4b/axildb/tree/main/tests/guests/test-guest). The essentials:
 
 ```toml
 # Cargo.toml
@@ -51,7 +51,7 @@ path = "path/to/wit"        # point at Axil's wit/ dir
 world = "plugin"
 ```
 
-The generated `Guest` trait requires all ten methods. The reference guest ships a tiny `sdk` module ([`test-guest/src/sdk.rs`](https://github.com/FC4b/axildb/blob/main/crates/adapters/axil-runtime/test-guest/src/sdk.rs)) that flips that: implement `sdk::Plugin` and override **only what you need** — everything else defaults to "decline / empty" — then `export_plugin!` generates the real `Guest` impl and the component export.
+The generated `Guest` trait requires all ten methods. Axil ships a tiny `sdk` module ([`plugin_sdk.rs`](https://github.com/FC4b/axildb/blob/main/src/runtime/plugin_sdk.rs)) that flips that: implement `sdk::Plugin` and override **only what you need** — everything else defaults to "decline / empty" — then `export_plugin!` generates the real `Guest` impl and the component export.
 
 ```rust
 // src/lib.rs
@@ -94,7 +94,7 @@ Any Component-Model language works; Rust is just the best-supported path.
 
 ```sh
 axil ext install ./my_plugin.wasm    # validates it loads, copies into .axil/plugins/
-axil my-plugin hello                  # its command works — zero code in axil-cli
+axil my-plugin hello                  # its command works — zero code in the CLI
 axil ext list                         # key, id, prefixes, granted caps, load status
 axil ext info my-plugin
 axil ext remove my-plugin
@@ -125,4 +125,4 @@ Capabilities: `records.read`, `records.write` (own-prefix only), `recall`, `embe
 
 ## Status
 
-Shipped: the ABI, runtime, host imports, the `WasmExtension` shim, discovery, the `axil ext` commands, the capability model, **load-time ABI-version negotiation** (a clear error when a plugin's `axil:plugin@X.Y.Z` isn't one this host implements — its version shows in `ext list`/`info`), a **compiled-module cache** (`.axil/plugins/.cache/` — repeat invocations deserialize a precompiled artifact instead of recompiling, ~16× faster), a **host-ABI conformance suite** (a real guest exercises every host import across the boundary, asserting capability gating, prefix enforcement, marshalling, and fault isolation — `crates/adapters/axil-runtime/conformance-guest/`), an **ergonomic authoring layer** (the `sdk::Plugin` trait + `export_plugin!` macro — implement only the methods you need), and a **project scaffold** (`axil ext new <name> [--caps …]` emits a detached, buildable guest crate bundling that layer + the WIT). Still polish: packaging the authoring layer as a standalone *published* crate, and a fuzz harness.
+Shipped: the ABI, runtime, host imports, the `WasmExtension` shim, discovery, the `axil ext` commands, the capability model, **load-time ABI-version negotiation** (a clear error when a plugin's `axil:plugin@X.Y.Z` isn't one this host implements — its version shows in `ext list`/`info`), a **compiled-module cache** (`.axil/plugins/.cache/` — repeat invocations deserialize a precompiled artifact instead of recompiling, ~16× faster), a **host-ABI conformance suite** (a real guest exercises every host import across the boundary, asserting capability gating, prefix enforcement, marshalling, and fault isolation — `src/runtime/conformance-guest/`), an **ergonomic authoring layer** (the `sdk::Plugin` trait + `export_plugin!` macro — implement only the methods you need), and a **project scaffold** (`axil ext new <name> [--caps …]` emits a detached, buildable guest crate bundling that layer + the WIT). Still polish: packaging the authoring layer as a standalone *published* crate, and a fuzz harness.

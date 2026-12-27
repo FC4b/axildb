@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::names::base_name;
+use crate::scip::names::base_name;
 
 /// An edit that touches more than this isn't about any of them in particular.
 const MOST_SYMBOLS: usize = 5;

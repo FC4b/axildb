@@ -5,6 +5,8 @@
 //! so it only builds with the `embed` feature). `--rerank llm` with no LLM
 //! configured stands in for a reranker: it keeps recall's order, so the test
 //! needs no reranker model.
+
+#![cfg(feature = "cli")]
 #![cfg(feature = "embed")]
 
 use std::path::Path;

@@ -19,7 +19,7 @@
 #[allow(dead_code, clippy::all)] // generated; consumed by the host ABI + shim
 pub mod bindings {
     wasmtime::component::bindgen!({
-        path: "../../../wit",
+        path: "wit",
         world: "plugin",
     });
 }
@@ -336,12 +336,12 @@ mod host {
         ///
         /// `add_to_linker` registers every host import (record CRUD, recall,
         /// graph, fts, embed, config, log) so the guest's calls back into Axil
-        /// resolve to the [`PluginState`](crate::PluginState) host impl.
+        /// resolve to the [`PluginState`](crate::runtime::PluginState) host impl.
         pub fn instantiate(
             &self,
             component: &Component,
-            state: crate::abi::PluginState,
-        ) -> Result<(Store<crate::abi::PluginState>, crate::bindings::Plugin)> {
+            state: crate::runtime::abi::PluginState,
+        ) -> Result<(Store<crate::runtime::abi::PluginState>, crate::runtime::bindings::Plugin)> {
             let mut store = Store::new(&self.engine, state);
             // Seed the CPU budget so the guest can run; a CPU-bound plugin
             // exhausts it and traps rather than hanging the host. The shim
@@ -354,7 +354,7 @@ mod host {
             // past it traps instead of hanging the host.
             store.set_epoch_deadline(self.deadline_ticks);
             let linker = self.host_linker()?;
-            let plugin = crate::bindings::Plugin::instantiate(&mut store, component, &linker)?;
+            let plugin = crate::runtime::bindings::Plugin::instantiate(&mut store, component, &linker)?;
             Ok((store, plugin))
         }
 
@@ -362,11 +362,11 @@ mod host {
         /// Exposed so the host-import wiring can be verified without a guest
         /// component (a guest is required for full instantiation, since that
         /// also binds the guest's exports).
-        pub fn host_linker(&self) -> Result<Linker<crate::abi::PluginState>> {
-            let mut linker = Linker::<crate::abi::PluginState>::new(&self.engine);
+        pub fn host_linker(&self) -> Result<Linker<crate::runtime::abi::PluginState>> {
+            let mut linker = Linker::<crate::runtime::abi::PluginState>::new(&self.engine);
             // WASI (deny-by-default ctx) so std-using guests instantiate.
             wasmtime_wasi::add_to_linker_sync(&mut linker)?;
-            crate::bindings::Plugin::add_to_linker(&mut linker, |s| s)?;
+            crate::runtime::bindings::Plugin::add_to_linker(&mut linker, |s| s)?;
             Ok(linker)
         }
     }
@@ -421,7 +421,7 @@ pub use abi::{Capabilities, PluginState};
 pub use shim::WasmExtension;
 
 /// Makes a loaded `.wasm` component "just another `dyn Extension`":
-/// [`WasmExtension`] implements [`axil_core::Extension`] by calling the guest's
+/// [`WasmExtension`] implements [`crate::Extension`] by calling the guest's
 /// exports across the sandbox boundary, so a loaded plugin registers into
 /// `db.extensions()` and flows through dispatch / dynamic CLI / boot exactly
 /// like a native Extension — with zero per-plugin host code.
@@ -429,16 +429,16 @@ pub use shim::WasmExtension;
 mod shim {
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    use axil_core::{
+    use crate::{
         AxilError, CliArg, CliInvocation, CliOutput, CliSubcommand, CliSurface, Dispatch, Extension,
         Hit, McpCall, McpSurface, McpTool, RefreshOpts, RefreshReport,
     };
     use wasmtime::component::Component;
     use wasmtime::Store;
 
-    use crate::bindings::axil::plugin::types as wit;
-    use crate::bindings::Plugin;
-    use crate::{AbiVersion, EpochTicker, PluginState, WasmHost};
+    use crate::runtime::bindings::axil::plugin::types as wit;
+    use crate::runtime::bindings::Plugin;
+    use crate::runtime::{AbiVersion, EpochTicker, PluginState, WasmHost};
 
     /// The instantiated guest + its store. Wasmtime's `Store` is `!Sync`, so the
     /// `WasmExtension` wraps this in a `Mutex` to satisfy `Extension: Send + Sync`
@@ -614,7 +614,7 @@ mod shim {
             self.mcp.clone()
         }
 
-        fn boot_block(&self, _db: &axil_core::Axil) -> Option<String> {
+        fn boot_block(&self, _db: &crate::Axil) -> Option<String> {
             // Infallible in the trait, but a guest error/trap is logged (not
             // silently swallowed) so an operator can see why a plugin's block is
             // missing — and `call_guest` poisons the instance on a trap.
@@ -623,11 +623,11 @@ mod shim {
             }) {
                 Ok(Ok(block)) => block,
                 Ok(Err(e)) => {
-                    axil_core::diagln!("[plugin {}] boot_block error: {e:?}", self.id);
+                    crate::diagln!("[plugin {}] boot_block error: {e:?}", self.id);
                     None
                 }
                 Err(e) => {
-                    axil_core::diagln!("[plugin {}] boot_block failed: {e}", self.id);
+                    crate::diagln!("[plugin {}] boot_block failed: {e}", self.id);
                     None
                 }
             }
@@ -635,7 +635,7 @@ mod shim {
 
         fn handle_cli(
             &self,
-            _db: &axil_core::Axil,
+            _db: &crate::Axil,
             invocation: &CliInvocation,
         ) -> Result<Dispatch<CliOutput>, AxilError> {
             let wit_inv = wit::CliInvocation {
@@ -661,7 +661,7 @@ mod shim {
 
         fn handle_mcp(
             &self,
-            _db: &axil_core::Axil,
+            _db: &crate::Axil,
             call: &McpCall,
         ) -> Result<Dispatch<serde_json::Value>, AxilError> {
             let wit_call = wit::McpCall {
@@ -686,7 +686,7 @@ mod shim {
 
         fn refresh(
             &self,
-            _db: &axil_core::Axil,
+            _db: &crate::Axil,
             opts: RefreshOpts,
         ) -> Result<RefreshReport, AxilError> {
             let wit_opts = wit::RefreshOpts {
@@ -714,7 +714,7 @@ mod shim {
 
         fn recall_for_file(
             &self,
-            _db: &axil_core::Axil,
+            _db: &crate::Axil,
             path: &std::path::Path,
         ) -> Result<Vec<Hit>, AxilError> {
             let p = path.to_string_lossy().into_owned();
@@ -785,10 +785,10 @@ mod shim {
 mod abi {
     use std::sync::{Arc, Weak};
 
-    use axil_core::{Axil, AxilConfig, AxilError, RecordId};
+    use crate::{Axil, AxilConfig, AxilError, RecordId};
     use serde_json::Value;
 
-    use crate::bindings::axil::plugin::types as wit;
+    use crate::runtime::bindings::axil::plugin::types as wit;
 
     /// Generates the `Capabilities` struct and its name<->field plumbing from a
     /// single list, so a new capability can't be added to one place (a struct
@@ -923,7 +923,7 @@ mod abi {
         }
 
         /// Set the table prefixes this plugin may write to. Called by
-        /// [`crate::WasmExtension::load`] from the guest's own
+        /// [`crate::runtime::WasmExtension::load`] from the guest's own
         /// `table-prefixes()` declaration — a plugin writes to exactly the
         /// tables it declares it owns.
         pub fn set_prefixes(&mut self, prefixes: Vec<String>) {
@@ -1007,9 +1007,9 @@ mod abi {
 
     // The `types` interface defines only data types, but bindgen still emits an
     // (empty) Host trait for it that the store data must satisfy.
-    impl crate::bindings::axil::plugin::types::Host for PluginState {}
+    impl crate::runtime::bindings::axil::plugin::types::Host for PluginState {}
 
-    impl crate::bindings::axil::plugin::host::Host for PluginState {
+    impl crate::runtime::bindings::axil::plugin::host::Host for PluginState {
         fn insert(
             &mut self,
             table: String,
@@ -1146,9 +1146,9 @@ mod abi {
             (|| {
                 self.require(self.caps.graph, "graph")?;
                 let direction = match dir {
-                    wit::Direction::Out => axil_core::Direction::Out,
-                    wit::Direction::In => axil_core::Direction::In,
-                    wit::Direction::Both => axil_core::Direction::Both,
+                    wit::Direction::Out => crate::Direction::Out,
+                    wit::Direction::In => crate::Direction::In,
+                    wit::Direction::Both => crate::Direction::Both,
                 };
                 let recs = self
                     .db()?
@@ -1195,7 +1195,7 @@ mod abi {
                 if is_secret_config_key(&key) {
                     return Ok(None);
                 }
-                Ok(axil_core::get_config_value(&self.config, &key))
+                Ok(crate::get_config_value(&self.config, &key))
             })()
         }
 
@@ -1207,14 +1207,14 @@ mod abi {
                 wit::LogLevel::Warn => "WARN",
                 wit::LogLevel::Error => "ERROR",
             };
-            axil_core::diagln!("[plugin {lvl}] {message}");
+            crate::diagln!("[plugin {lvl}] {message}");
         }
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::bindings::axil::plugin::host::Host;
+        use crate::runtime::bindings::axil::plugin::host::Host;
 
         fn state(caps: Capabilities) -> (PluginState, tempfile::TempDir) {
             let dir = tempfile::tempdir().unwrap();

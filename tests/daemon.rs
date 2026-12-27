@@ -6,6 +6,7 @@
 //! it. Every daemon is started with a short idle timeout and stopped when
 //! its test ends, pass or fail.
 
+#![cfg(all(feature = "cli", feature = "vector"))]
 #![cfg(unix)]
 
 use std::io::{Read, Write};
@@ -41,8 +42,8 @@ struct Fixture {
 fn model_available() -> bool {
     #[cfg(feature = "embed")]
     {
-        use axil_vector::models::EmbeddingModel;
-        if axil_vector::download::is_model_available(&EmbeddingModel::BgeSmall) {
+        use axildb::vector::models::EmbeddingModel;
+        if axildb::vector::download::is_model_available(&EmbeddingModel::BgeSmall) {
             return true;
         }
     }

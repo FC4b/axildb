@@ -6,7 +6,7 @@
 //! MCP tool surface, brain hooks, and drift-refresh logic.
 //!
 //! See `docs/src/extending/extensions.md` for the full authoring guide
-//! and `axil-docs` for the reference implementation.
+//! and `docs` for the reference implementation.
 //!
 //! # Stability
 //!
@@ -52,8 +52,8 @@ use crate::error::Result;
 ///   shim invokes across the sandbox boundary on demand, and are `Result`- or
 ///   `Option`-returning so a guest failure has somewhere to go.
 pub trait Extension: Send + Sync {
-    /// Stable extension id, kebab-case, must match the crate name minus
-    /// the `axil-` prefix (e.g. `axil-docs` → `"docs"`).
+    /// Stable extension id, kebab-case: for a built-in one the name of its
+    /// module (e.g. `"docs"`).
     fn id(&self) -> &str;
 
     /// Human-readable display name (used in `axil status`, `axil boot`).
@@ -201,11 +201,11 @@ impl CliInvocation {
 /// What an Extension returns from a successful CLI dispatch.
 ///
 /// The Adapter translates this into its protocol's native output
-/// (writes stdout/stderr and propagates exit code for `axil-cli`,
+/// (writes stdout/stderr and propagates exit code for the CLI,
 /// serializes to JSON for an HTTP Adapter, etc.).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CliOutput {
-    /// Exit code. `0` for success. Convention matches `axil-cli`:
+    /// Exit code. `0` for success. Convention matches the CLI:
     /// `1` for runtime error, `2` for usage error.
     pub exit_code: i32,
     /// Stdout text. Should not include a trailing newline; Adapters
@@ -259,8 +259,8 @@ impl McpCall {
 
 /// Adapter-agnostic description of an Extension's CLI subcommand surface.
 ///
-/// A CLI Adapter (e.g. `axil-cli`) translates this into its native
-/// argument-parsing structure (`clap::Command` for `axil-cli`). The
+/// A command-line Adapter (the `axil` program) translates this into its native
+/// argument-parsing structure (`clap::Command` for the CLI). The
 /// `Extension` trait stays free of `clap` so any Adapter can compose
 /// its surface.
 ///
@@ -384,7 +384,7 @@ impl CliArg {
 
 /// Adapter-agnostic description of an Extension's MCP tool surface.
 ///
-/// The MCP Adapter (`axil-mcp`) translates each tool into an MCP
+/// The MCP Adapter (`mcp`) translates each tool into an MCP
 /// `tools/list` entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpSurface {

@@ -1,8 +1,10 @@
 //! Integration tests for memory superseding and TTL.
 
-use axil_core::Axil;
-use axil_memory::types::{META_SUPERSEDED, META_SUPERSEDED_BY};
-use axil_memory::AgentMemory;
+#![cfg(feature = "memory")]
+
+use axildb::Axil;
+use axildb::memory::types::{META_SUPERSEDED, META_SUPERSEDED_BY};
+use axildb::memory::AgentMemory;
 use chrono::Duration;
 use serde_json::json;
 use tempfile::TempDir;
@@ -109,7 +111,7 @@ fn entity_history_shows_all_versions() {
 
 #[test]
 fn supersede_marks_old_record() {
-    use axil_memory::supersede::SupersedeEngine;
+    use axildb::memory::supersede::SupersedeEngine;
 
     let (db, _dir) = temp_db();
 
@@ -127,12 +129,12 @@ fn supersede_marks_old_record() {
     // Manually mark as superseded (since we don't have embeddings in this test).
     let engine = SupersedeEngine::new(&db);
     let mut old_data = old.data.clone();
-    axil_memory::ttl::set_meta_field(&mut old_data, META_SUPERSEDED, json!(true));
-    axil_memory::ttl::set_meta_field(&mut old_data, META_SUPERSEDED_BY, json!("new-record-id"));
+    axildb::memory::ttl::set_meta_field(&mut old_data, META_SUPERSEDED, json!(true));
+    axildb::memory::ttl::set_meta_field(&mut old_data, META_SUPERSEDED_BY, json!("new-record-id"));
     db.update(&old.id, old_data).unwrap();
 
     let updated = db.get(&old.id).unwrap().unwrap();
-    assert!(axil_memory::ttl::is_record_superseded(&updated));
+    assert!(axildb::memory::ttl::is_record_superseded(&updated));
 
     // History should still show superseded records.
     let history = engine.history("auth", "_entities").unwrap();
@@ -186,7 +188,7 @@ fn superseded_records_excluded_from_list() {
     let all = db.list("_entities").unwrap();
     let first = &all[0];
     let mut data = first.data.clone();
-    axil_memory::ttl::set_meta_field(&mut data, META_SUPERSEDED, json!(true));
+    axildb::memory::ttl::set_meta_field(&mut data, META_SUPERSEDED, json!(true));
     db.update(&first.id, data).unwrap();
 
     // list_facts should exclude superseded.
@@ -214,7 +216,7 @@ fn filter_expired_and_superseded_combined() {
 
     // Supersede r3.
     let mut data = r3.data.clone();
-    axil_memory::ttl::set_meta_field(&mut data, META_SUPERSEDED, json!(true));
+    axildb::memory::ttl::set_meta_field(&mut data, META_SUPERSEDED, json!(true));
     db.update(&r3.id, data).unwrap();
 
     // filter_active should remove both expired and superseded.

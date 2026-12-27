@@ -1,8 +1,10 @@
 //! Integration tests for preference memory.
 
-use axil_core::Axil;
-use axil_memory::preference::PreferenceSource;
-use axil_memory::AgentMemory;
+#![cfg(feature = "memory")]
+
+use axildb::Axil;
+use axildb::memory::preference::PreferenceSource;
+use axildb::memory::AgentMemory;
 use tempfile::TempDir;
 
 fn temp_db() -> (Axil, TempDir) {

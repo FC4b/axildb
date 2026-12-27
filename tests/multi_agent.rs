@@ -1,6 +1,6 @@
 //! Integration tests for multi-agent record tagging and filtering.
 
-use axil_core::Axil;
+use axildb::Axil;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -123,7 +123,7 @@ fn query_builder_filters_by_agent() {
     let results = db
         .query()
         .table("logs")
-        .where_field("_agent", axil_core::Op::Eq, json!("cursor"))
+        .where_field("_agent", axildb::Op::Eq, json!("cursor"))
         .exec()
         .unwrap();
 

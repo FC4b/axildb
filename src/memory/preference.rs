@@ -8,9 +8,9 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use axil_core::{Axil, Op, Record, Result};
+use crate::{Axil, Op, Record, Result};
 
-use crate::types::TABLE_PREFERENCES;
+use crate::memory::types::TABLE_PREFERENCES;
 
 /// Source of a preference: explicit from user or auto-detected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,13 +31,13 @@ impl PreferenceSource {
 }
 
 impl std::str::FromStr for PreferenceSource {
-    type Err = axil_core::AxilError;
+    type Err = crate::AxilError;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s {
             "user" => Ok(PreferenceSource::User),
             "detected" => Ok(PreferenceSource::Detected),
-            other => Err(axil_core::AxilError::InvalidQuery(format!(
+            other => Err(crate::AxilError::InvalidQuery(format!(
                 "unknown preference source: {other} (expected user or detected)"
             ))),
         }
@@ -114,7 +114,7 @@ impl<'a> PreferenceMemory<'a> {
             "source": source.as_str(),
             "synthetic_doc": build_synthetic_doc(key, value),
         });
-        crate::stamp_agent(&mut data, self.agent.as_deref());
+        crate::memory::stamp_agent(&mut data, self.agent.as_deref());
 
         let record = self.db.insert(TABLE_PREFERENCES, data)?;
 
@@ -133,10 +133,10 @@ impl<'a> PreferenceMemory<'a> {
     pub fn get(&self, key: &str) -> Result<Option<Record>> {
         let mut fallback = None;
         for record in self.rows_for_key(key)? {
-            if crate::agent_owns(self.agent.as_deref(), &record.data) {
+            if crate::memory::agent_owns(self.agent.as_deref(), &record.data) {
                 return Ok(Some(record));
             }
-            if fallback.is_none() && crate::agent_visible(self.agent.as_deref(), &record.data) {
+            if fallback.is_none() && crate::memory::agent_visible(self.agent.as_deref(), &record.data) {
                 fallback = Some(record);
             }
         }
@@ -152,17 +152,17 @@ impl<'a> PreferenceMemory<'a> {
             .db
             .list(TABLE_PREFERENCES)?
             .into_iter()
-            .filter(|r| crate::agent_visible(self.agent.as_deref(), &r.data))
+            .filter(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
             .collect();
         let own_keys: HashSet<String> = records
             .iter()
-            .filter(|r| crate::agent_owns(self.agent.as_deref(), &r.data))
+            .filter(|r| crate::memory::agent_owns(self.agent.as_deref(), &r.data))
             .filter_map(|r| rule_key(r).map(String::from))
             .collect();
-        let records = crate::drop_shadowed(self.agent.as_deref(), records, &own_keys, |r| {
+        let records = crate::memory::drop_shadowed(self.agent.as_deref(), records, &own_keys, |r| {
             (&r.data, rule_key(r))
         });
-        Ok(crate::ttl::filter_expired(records))
+        Ok(crate::memory::ttl::filter_expired(records))
     }
 
     /// Delete a rule by key.
@@ -199,7 +199,7 @@ impl<'a> PreferenceMemory<'a> {
         Ok(self
             .rows_for_key(key)?
             .into_iter()
-            .find(|r| crate::agent_owns(scope, &r.data)))
+            .find(|r| crate::memory::agent_owns(scope, &r.data)))
     }
 
     /// Keys of the rules this agent-scoped handle owns (empty when unscoped).
@@ -245,13 +245,13 @@ impl<'a> PreferenceMemory<'a> {
         let filtered: Vec<(Record, f32)> = results
             .into_iter()
             .filter(|(r, _)| r.table == TABLE_PREFERENCES)
-            .filter(|(r, _)| !crate::ttl::is_record_expired(r))
-            .filter(|(r, _)| !crate::ttl::is_record_superseded(r))
-            .filter(|(r, _)| crate::agent_visible(self.agent.as_deref(), &r.data))
+            .filter(|(r, _)| !crate::memory::ttl::is_record_expired(r))
+            .filter(|(r, _)| !crate::memory::ttl::is_record_superseded(r))
+            .filter(|(r, _)| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
             .collect();
         let own_keys = self.own_keys()?;
         let mut filtered =
-            crate::drop_shadowed(self.agent.as_deref(), filtered, &own_keys, |(r, _)| {
+            crate::memory::drop_shadowed(self.agent.as_deref(), filtered, &own_keys, |(r, _)| {
                 (&r.data, rule_key(r))
             });
 

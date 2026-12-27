@@ -76,7 +76,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axil_core::GraphState;
+use axildb::GraphState;
 use serde_json::{json, Value};
 
 use super::drain::QueueStats;
@@ -1094,7 +1094,7 @@ impl Server {
             #[cfg(debug_assertions)]
             Op::DebugOpenGuard => {
                 let key = self.key.clone();
-                let tripped = panic::catch_unwind(move || axil_core::open_guard(&key)).is_err();
+                let tripped = panic::catch_unwind(move || axildb::open_guard(&key)).is_err();
                 write_json(
                     &mut stream,
                     &json!({"op": "debug_open_guard", "tripped": tripped}),
@@ -2550,7 +2550,7 @@ mod tests {
         });
         let warm = server.state.get().unwrap().handle().unwrap();
         for (id, summary) in &stored {
-            let id = axil_core::RecordId::from_string(id).unwrap();
+            let id = axildb::RecordId::from_string(id).unwrap();
             let record = warm.db().get(&id).unwrap().expect("stored");
             assert_eq!(record.data["summary"], summary.as_str());
         }
@@ -2614,7 +2614,7 @@ mod tests {
         // A build without the store or the graph has neither to lose.
         let mut expected = 2;
         if cfg!(feature = "fts") {
-            axil_core::drop_engine_companion(&db, "fts").unwrap();
+            axildb::drop_engine_companion(&db, "fts").unwrap();
             after_change();
             let fts = send_settled(&server, &["fts", "cache"], &cwd);
             expected += 1;
@@ -2753,7 +2753,7 @@ mod tests {
         assert_eq!(exit, 0, "{}", String::from_utf8_lossy(&err));
         assert_eq!(reloads(), 1);
         let record: Value = serde_json::from_slice(&out).unwrap();
-        let id = axil_core::RecordId::from_string(record["id"].as_str().unwrap()).unwrap();
+        let id = axildb::RecordId::from_string(record["id"].as_str().unwrap()).unwrap();
         let warm = server.state.get().unwrap().handle().unwrap();
         assert!(warm.db().get(&id).unwrap().is_some());
         drop(warm);
@@ -2837,7 +2837,7 @@ mod tests {
         // That one writes to a companion store alone, in a build with one.
         let last = server.busy();
         #[cfg(feature = "graph")]
-        touch_ahead(&axil_core::companion_path(&db, ".graph"));
+        touch_ahead(&axildb::companion_path(&db, ".graph"));
         drop(next);
         assert!(server.gate(None, true).is_ok());
         drop(last);
@@ -3074,10 +3074,10 @@ mod tests {
         // out.
         let closed_cleanly = || {
             for suffix in ["", ".graph", ".ts", ".vec"] {
-                let path = axil_core::companion_path(&db, suffix);
+                let path = axildb::companion_path(&db, suffix);
                 if path.exists() {
                     crate::retry_while_contended(|| {
-                        redb::ReadOnlyDatabase::open(&path).map_err(axil_core::AxilError::from)
+                        redb::ReadOnlyDatabase::open(&path).map_err(axildb::AxilError::from)
                     })
                     .unwrap_or_else(|e| panic!("{} was left open: {e:#}", path.display()));
                 }
@@ -3208,7 +3208,7 @@ mod tests {
         assert_eq!(server.hello().state, "leased");
         // The holder can open it, as no process could while the daemon
         // had it open.
-        drop(axil_core::Axil::open(&db).build().unwrap());
+        drop(axildb::Axil::open(&db).build().unwrap());
         let outcome = send(&server, &["boot"], &proj, None);
         assert_eq!(outcome.reply, RunReply::Leased);
         // A client of the protocol from before `leased` is told only that
@@ -3335,7 +3335,7 @@ mod tests {
 
         let (reply, held) = ask(&server, &server.key, 10_000);
         assert_eq!(reply, LeaseReply::granted());
-        let holder = crate::retry_while_contended(|| axil_core::Axil::open(&db).build()).unwrap();
+        let holder = crate::retry_while_contended(|| axildb::Axil::open(&db).build()).unwrap();
         holder
             .insert("decisions", json!({"summary": "written under the lease"}))
             .unwrap();
@@ -3363,7 +3363,7 @@ mod tests {
         // A backup renamed over the database, which another process opens
         // before the daemon reopens it.
         fs::rename(&backup, &db).unwrap();
-        let holder = axil_core::Axil::open(&db).build().unwrap();
+        let holder = axildb::Axil::open(&db).build().unwrap();
         thread::sleep(FRESH_FOR + Duration::from_millis(50));
         let first = send(&server, &["boot"], &proj, None);
         assert!(unavailable(&first), "{first:?}");
@@ -3520,7 +3520,7 @@ mod tests {
         let (reply, held) = ask(&server, &server.key, 10_000);
         assert_eq!(reply, LeaseReply::granted());
         // The reopen waits for the holder, which keeps the database open.
-        let holder = crate::retry_while_contended(|| axil_core::Axil::open(&db).build()).unwrap();
+        let holder = crate::retry_while_contended(|| axildb::Axil::open(&db).build()).unwrap();
         drop(held);
         wait_for_phase(&server, Phase::Reloading);
         let (reply, other) = ask(&server, &server.key, 0);

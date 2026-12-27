@@ -98,14 +98,14 @@ impl std::fmt::Display for Outcome {
 }
 
 impl std::str::FromStr for Outcome {
-    type Err = axil_core::AxilError;
+    type Err = crate::AxilError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "success" => Ok(Outcome::Success),
             "failure" => Ok(Outcome::Failure),
             "partial" => Ok(Outcome::Partial),
-            other => Err(axil_core::AxilError::InvalidQuery(format!(
+            other => Err(crate::AxilError::InvalidQuery(format!(
                 "unknown outcome: {other} (expected success, failure, or partial)"
             ))),
         }
@@ -180,14 +180,14 @@ pub const MAX_PREFERENCE_VALUE_LEN: usize = 8_192;
 pub const MIN_ENTITY_NAME_LEN_FOR_MATCH: usize = 3;
 
 /// Validate an entity name length.
-pub fn validate_entity_name(name: &str) -> axil_core::Result<()> {
+pub fn validate_entity_name(name: &str) -> crate::Result<()> {
     if name.is_empty() {
-        return Err(axil_core::AxilError::InvalidQuery(
+        return Err(crate::AxilError::InvalidQuery(
             "entity name cannot be empty".into(),
         ));
     }
     if name.len() > MAX_ENTITY_NAME_LEN {
-        return Err(axil_core::AxilError::InvalidQuery(format!(
+        return Err(crate::AxilError::InvalidQuery(format!(
             "entity name exceeds maximum length of {MAX_ENTITY_NAME_LEN} bytes"
         )));
     }
@@ -195,9 +195,9 @@ pub fn validate_entity_name(name: &str) -> axil_core::Result<()> {
 }
 
 /// Validate text content length.
-pub fn validate_text(text: &str, field_name: &str) -> axil_core::Result<()> {
+pub fn validate_text(text: &str, field_name: &str) -> crate::Result<()> {
     if text.len() > MAX_TEXT_LEN {
-        return Err(axil_core::AxilError::InvalidQuery(format!(
+        return Err(crate::AxilError::InvalidQuery(format!(
             "{field_name} exceeds maximum length of {MAX_TEXT_LEN} bytes"
         )));
     }

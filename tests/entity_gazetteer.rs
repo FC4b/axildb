@@ -2,8 +2,10 @@
 //! tools and services, the crates and dependencies of the project a
 //! database belongs to, and the names of its `_deps` rows.
 
-use axil_core::{Axil, Direction, RecordId};
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(feature = "graph")]
+
+use axildb::{Axil, Direction, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::{json, Value};
 
 fn open_with_graph(path: &std::path::Path) -> Axil {

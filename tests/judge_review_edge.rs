@@ -3,21 +3,23 @@
 //! holds does not, and no record is changed.
 //!
 //! Needs the pinned U1 model (87 MB), so it is ignored by default:
-//! `cargo test --release -p axil-decide --test review_edge -- --ignored`.
+//! `cargo test --release --features decide --test judge_review_edge -- --ignored`.
 //! Candidates come from a keyword embedder, so no embedding model is needed.
 
-use axil_core::util::edge_types::POSSIBLY_CONTRADICTS;
-use axil_core::{Axil, Direction, PairJudge, ReviewOptions};
-use axil_decide::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(feature = "decide")]
+
+use axildb::util::edge_types::POSSIBLY_CONTRADICTS;
+use axildb::{Axil, Direction, PairJudge, ReviewOptions};
+use axildb::judge::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::json;
 
 /// Records about CI embed alike, records about deploys alike, and the two
 /// subjects far apart, below the candidate floor.
 struct SubjectEmbedder;
 
-impl axil_core::TextEmbedder for SubjectEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+impl axildb::TextEmbedder for SubjectEmbedder {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         Ok(vec![
             if text.contains("CI") { 1.0 } else { 0.0 },
             if text.contains("Deploys") { 1.0 } else { 0.0 },
@@ -35,7 +37,7 @@ fn the_u1_judge_flags_an_update_and_changes_nothing() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("memory.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 3).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 3).unwrap();
     let db = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(SubjectEmbedder))

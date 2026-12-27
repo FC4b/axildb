@@ -6,10 +6,10 @@
 //! `axil dep-docs` command exposes: vector similarity + full-text search
 //! over `_dep_docs` only.
 
-use axil_core::Axil;
+use crate::Axil;
 
-use crate::ingest::TABLE_DEP_DOCS;
-use crate::DocsError;
+use crate::docs::ingest::TABLE_DEP_DOCS;
+use crate::docs::DocsError;
 
 /// One documentation chunk matched by a query.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -57,7 +57,7 @@ pub fn query_dep_docs(
     // Over-fetch: the search backends rank across *all* records, so a
     // generous window is needed before filtering down to `_dep_docs`.
     let fetch = top_k.max(10).saturating_mul(8);
-    let mut by_id: HashMap<String, (axil_core::Record, f32)> = HashMap::new();
+    let mut by_id: HashMap<String, (crate::Record, f32)> = HashMap::new();
 
     if let Ok(hits) = db.similar_to(query, fetch) {
         for (rec, score) in hits {
@@ -78,7 +78,7 @@ pub fn query_dep_docs(
         .into_values()
         .filter_map(|(rec, score)| {
             let data = &rec.data;
-            let archived = crate::ingest::is_archived(data);
+            let archived = crate::docs::ingest::is_archived(data);
             if archived && !include_superseded {
                 return None;
             }

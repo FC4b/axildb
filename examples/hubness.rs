@@ -30,7 +30,7 @@
 //! its own and, past one recall chunk, one per chunk.
 //!
 //! ```text
-//! cargo run --release -p axil-vector --features embed --example hubness -- \
+//! cargo run --release --features embed --example hubness -- \
 //!     --db <copy>/memory.axil \
 //!     --questions benchmarks/dogfood-recall/questions.jsonl \
 //!     [--cutoff 2026-09-28T02:00:00Z] [--k 10] [--what-if commits|none]
@@ -39,14 +39,14 @@
 //! Point it at a copy: opening a database can migrate it. It prints one JSON
 //! report on stdout; `benchmarks/hubness/run.py` wraps it.
 //!
-//! [`SEARCHABLE_TEXT_KEYS`]: axil_core::util::SEARCHABLE_TEXT_KEYS
+//! [`SEARCHABLE_TEXT_KEYS`]: axildb::util::SEARCHABLE_TEXT_KEYS
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use axil_core::{util, Axil, RecordId};
-use axil_vector::models::EmbeddingModel;
-use axil_vector::AxilBuilderVectorExt;
+use axildb::{util, Axil, RecordId};
+use axildb::vector::models::EmbeddingModel;
+use axildb::vector::AxilBuilderVectorExt;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
@@ -810,7 +810,7 @@ fn what_if(
 fn main() {
     let args = parse_args();
     let dir = args.db.parent().unwrap_or(std::path::Path::new("."));
-    let config = axil_core::load_config_from(dir).unwrap_or_default();
+    let config = axildb::load_config_from(dir).unwrap_or_default();
     let model = config
         .database
         .embedding_model

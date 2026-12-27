@@ -99,7 +99,7 @@ fn truncate_encoding_triplet(
 
 /// The text the cross-encoder scores for one candidate: a top-level
 /// `summary`, else `data` — a string, or a record object (what the CLI
-/// passes), read through [`axil_core::util::searchable_text`].
+/// passes), read through [`crate::util::searchable_text`].
 #[cfg(any(feature = "rerank", test))]
 fn passage_text(candidate: &Value) -> String {
     if let Some(summary) = candidate.get("summary").and_then(Value::as_str) {
@@ -109,7 +109,7 @@ fn passage_text(candidate: &Value) -> String {
     }
     match candidate.get("data") {
         Some(Value::String(text)) => text.clone(),
-        Some(data @ Value::Object(_)) => axil_core::util::searchable_text(data),
+        Some(data @ Value::Object(_)) => crate::util::searchable_text(data),
         _ => String::new(),
     }
 }
@@ -297,7 +297,7 @@ fn passage_windows(passage: &str) -> Vec<String> {
     if passage.len() <= WINDOW_SKIP_BELOW_BYTES {
         return vec![passage.to_string()];
     }
-    axil_core::util::overlapping_chunks(passage, WINDOW_MAX_BYTES, WINDOW_OVERLAP_BYTES)
+    crate::util::overlapping_chunks(passage, WINDOW_MAX_BYTES, WINDOW_OVERLAP_BYTES)
 }
 
 #[cfg(feature = "rerank")]
@@ -373,7 +373,7 @@ fn load_runtime(model_path: &std::path::Path) -> Result<RerankRuntime, String> {
         match base.with_execution_providers([cuda_ep]) {
             Ok(gpu_builder) => {
                 static LOGGED: std::sync::Once = std::sync::Once::new();
-                axil_core::util::log_once_if_verbose(
+                crate::util::log_once_if_verbose(
                     &LOGGED,
                     "[rerank] CUDA execution provider enabled",
                 );

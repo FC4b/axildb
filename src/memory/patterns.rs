@@ -11,10 +11,10 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Record, Result};
+use crate::{Axil, Record, Result};
 
-use crate::ttl;
-use crate::types::{TABLE_ENTITIES, TABLE_EPISODES};
+use crate::memory::ttl;
+use crate::memory::types::{TABLE_ENTITIES, TABLE_EPISODES};
 
 /// Table name for detected patterns.
 pub const TABLE_PATTERNS: &str = "_patterns";
@@ -84,7 +84,7 @@ impl PatternType {
 }
 
 impl std::str::FromStr for PatternType {
-    type Err = axil_core::AxilError;
+    type Err = crate::AxilError;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s {
@@ -92,7 +92,7 @@ impl std::str::FromStr for PatternType {
             "hot_spot" => Ok(PatternType::HotSpot),
             "knowledge_gap" => Ok(PatternType::KnowledgeGap),
             "workflow" => Ok(PatternType::Workflow),
-            other => Err(axil_core::AxilError::InvalidQuery(format!(
+            other => Err(crate::AxilError::InvalidQuery(format!(
                 "unknown pattern type: {other}"
             ))),
         }
@@ -322,7 +322,7 @@ impl<'a> PatternEngine<'a> {
                 .get("summary")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let extracted = axil_core::extract_entities(summary);
+            let extracted = crate::extract_entities(summary);
             for entity in extracted {
                 if !known_entities.contains(&entity.name) {
                     *mentioned.entry(entity.name).or_default() += 1;

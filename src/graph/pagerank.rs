@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use axil_core::RecordId;
+use crate::RecordId;
 
 /// Compute PageRank scores for all nodes in the graph.
 ///

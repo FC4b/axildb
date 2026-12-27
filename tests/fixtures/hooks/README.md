@@ -1,7 +1,7 @@
 # Hook dialect fixtures
 
 Golden regression fixtures for the agent hook **dialects** in
-[`hook_brain.rs`](../../../src/hook_brain.rs). Each `<dialect>.json` pairs
+[`hook_brain.rs`](../../../src/cli/hook_brain.rs). Each `<dialect>.json` pairs
 representative hook payloads with the canonical parse they must produce; the
 test `hook_brain::tests::dialect_fixtures_parse_as_expected` feeds every
 `payload` through the dialect parser and asserts the result equals `expect`.
@@ -39,7 +39,7 @@ session and locking it are the same step.
 
 1. Wire the probe as the agent's hook command temporarily:
    `axil hook capture --dialect <dialect>` (see the
-   [Terminal Agents](../../../../../../docs/src/agents/terminal-agents.md) guide).
+   [Terminal Agents](../../../docs/src/agents/terminal-agents.md) guide).
 2. Drive a normal session, then open `.axil/hook-capture.jsonl`.
 3. For any line where `parsed.tool` is `"other"` next to a `raw` payload that
    clearly names a file edit or command, the mapping is wrong — fix the field

@@ -11,7 +11,7 @@ See [Engines (Storage Plugins)](../concepts/plugins.md) for the full trait defin
 ## Implementing a custom Engine
 
 ```rust
-use axil_core::{Engine, Capability, Record, RecordId, Result};
+use axildb::{Engine, Capability, Record, RecordId, Result};
 
 struct MyEngine;
 
@@ -33,8 +33,8 @@ impl Engine for MyEngine {
 
 | Engine | Crate | Storage |
 |--------|-------|---------|
-| `HnswIndex` | `axil-vector` | `*.axil.vec` (mmap) |
-| `OnnxEmbedder` | `axil-vector` | ONNX model files |
-| `GraphStorage` | `axil-graph` | `*.axil.graph` (redb) |
-| `TantivyIndex` | `axil-fts` | `*.axil.fts/` (directory) |
-| `TimeSeriesEngine` | `axil-core` | `*.axil.ts` |
+| `HnswIndex` | `axildb::vector` | `*.axil.vec` (mmap) |
+| `OnnxEmbedder` | `axildb::vector` | ONNX model files |
+| `GraphStorage` | `axildb::graph` | `*.axil.graph` (redb) |
+| `TantivyIndex` | `axildb::fts` | `*.axil.fts/` (directory) |
+| `TimeSeriesEngine` | `axildb::timeseries` | `*.axil.ts` |

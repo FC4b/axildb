@@ -19,7 +19,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 # Path-only: the fuzz target exercises the in-tree parser, never a published
 # version.
-axil-ql = { path = "../crates/adapters/axil-ql" }
+axildb = { path = "..", default-features = false, features = ["ql"] }
 
 [[bin]]
 name = "ql_parse"

@@ -1,9 +1,11 @@
+#![cfg(feature = "graph")]
+
 use std::sync::Arc;
 
-use axil_core::plugin::{Capability, Engine};
-use axil_core::{Axil, AxilError, Direction, EdgeInfo, GraphIndex, Metrics, OpType};
-use axil_core::{Record, RecordId, Result, Severity, TraversalStep};
-use axil_graph::AxilBuilderGraphExt;
+use axildb::plugin::{Capability, Engine};
+use axildb::{Axil, AxilError, Direction, EdgeInfo, GraphIndex, Metrics, OpType};
+use axildb::{Record, RecordId, Result, Severity, TraversalStep};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::json;
 
 fn temp_db() -> (Axil, tempfile::TempDir) {
@@ -113,19 +115,19 @@ fn doctor_detects_orphaned_edges() {
 
 #[test]
 fn doctor_exit_codes() {
-    let report = axil_core::DoctorReport {
+    let report = axildb::DoctorReport {
         status: Severity::Ok,
         checks: vec![],
     };
     assert_eq!(report.exit_code(), 0);
 
-    let report = axil_core::DoctorReport {
+    let report = axildb::DoctorReport {
         status: Severity::Warning,
         checks: vec![],
     };
     assert_eq!(report.exit_code(), 1);
 
-    let report = axil_core::DoctorReport {
+    let report = axildb::DoctorReport {
         status: Severity::Error,
         checks: vec![],
     };
@@ -178,7 +180,7 @@ fn explain_shows_plan_for_filtered_query() {
     let plan = db
         .query()
         .table("items")
-        .where_field("score", axil_core::Op::Gt, json!(10))
+        .where_field("score", axildb::Op::Gt, json!(10))
         .limit(5)
         .explain();
 
@@ -197,7 +199,7 @@ fn explain_shows_traversal_plan() {
 
     let types: Vec<&str> = plan.plan.iter().map(|s| s.step_type.as_str()).collect();
     assert!(types.contains(&"graph_traverse"));
-    assert_eq!(plan.estimated_cost, axil_core::EstimatedCost::High);
+    assert_eq!(plan.estimated_cost, axildb::EstimatedCost::High);
 }
 
 #[test]
@@ -388,11 +390,11 @@ fn audit_log_of_a_large_batch_keeps_the_newest() {
 
 #[test]
 fn human_bytes_formatting() {
-    assert_eq!(axil_core::human_bytes(0), "0 B");
-    assert_eq!(axil_core::human_bytes(500), "500 B");
-    assert_eq!(axil_core::human_bytes(1024), "1.0 KB");
-    assert_eq!(axil_core::human_bytes(1024 * 1024), "1.0 MB");
-    assert_eq!(axil_core::human_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
+    assert_eq!(axildb::human_bytes(0), "0 B");
+    assert_eq!(axildb::human_bytes(500), "500 B");
+    assert_eq!(axildb::human_bytes(1024), "1.0 KB");
+    assert_eq!(axildb::human_bytes(1024 * 1024), "1.0 MB");
+    assert_eq!(axildb::human_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
 }
 
 // ── The size of the graph ─────────────────────────────────────────────
@@ -449,7 +451,7 @@ impl GraphIndex for GraphOf {
     }
 }
 
-fn doctor_checks(graph: GraphOf) -> Vec<axil_core::CheckResult> {
+fn doctor_checks(graph: GraphOf) -> Vec<axildb::CheckResult> {
     let dir = tempfile::tempdir().unwrap();
     let db = Axil::open(dir.path().join("test.axil"))
         .with_graph_index(Arc::new(graph))

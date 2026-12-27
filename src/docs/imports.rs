@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::manifest::Ecosystem;
+use crate::docs::manifest::Ecosystem;
 
 /// Cap on source files scanned, so the walk cannot run away on a
 /// pathological tree.

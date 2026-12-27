@@ -14,7 +14,7 @@
 //! and records the file's length in both layouts.
 //!
 //! Usage:
-//!   cargo run --release -p axil-core --example write_cost -- \
+//!   cargo run --release --example write_cost -- \
 //!     [--sizes 0,1000,10000,30000,85000] [--samples 200] [--migration]
 //!
 //! Prints one JSON object on stdout; progress goes to stderr.
@@ -22,7 +22,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use axil_core::{Axil, Storage};
+use axildb::{Axil, Storage};
 use serde_json::{json, Value};
 
 const CONTROL_ROWS: usize = 100;

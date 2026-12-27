@@ -9,14 +9,16 @@
 //! - `code_refs` stored on a memory survive line movement (match by
 //!   `proxy_id`/`canonical_id` before path/line).
 
+#![cfg(all(feature = "fts", feature = "graph", feature = "indexer"))]
+
 use std::fs;
 
 use serde_json::{json, Value};
 
-use axil_core::Axil;
-use axil_fts::AxilBuilderFtsExt;
-use axil_indexer::recall::{recall_with_related, related_memories_for_proxies, RecallResult};
-use axil_indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES, TABLE_CODE_REFS_INDEX};
+use axildb::Axil;
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::indexer::recall::{recall_with_related, related_memories_for_proxies, RecallResult};
+use axildb::indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES, TABLE_CODE_REFS_INDEX};
 
 fn temp_db() -> (Axil, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -306,13 +308,13 @@ fn scip_backfill_reaches_the_text_index() {
     let mut alias = json!({"alias": "recall", "scope": "file:src/lib.rs"});
     alias["canonical_id"] = json!("scip cargo fixture alpha recall().");
     let row = db
-        .insert(axil_core::SCIP_ALIAS_TABLE, alias.clone())
+        .insert(axildb::SCIP_ALIAS_TABLE, alias.clone())
         .unwrap();
-    axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
     assert_eq!((find("alpha"), find("beta")), (1, 0));
     alias["canonical_id"] = json!("scip cargo fixture beta recall().");
     db.update(&row.id, alias).unwrap();
-    axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
     let of_a_proxy = |word| {
         let found = db.search_field(word, "canonical_id", 10).unwrap();
         let mut tables = found.into_iter().map(|(record, _)| record.table);
@@ -352,7 +354,7 @@ fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     // Insert a SCIP alias matching this proxy.
     let canonical = "rust-analyzer cargo fixture 0.1.0 src/lib.rs/recall().";
     db.insert(
-        axil_core::SCIP_ALIAS_TABLE,
+        axildb::SCIP_ALIAS_TABLE,
         json!({
             "alias": "recall",
             "scope": "file:src/lib.rs",
@@ -364,17 +366,17 @@ fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     // path+name but distinct canonical_ids. Backfill should *not* pick
     // one — these should land in `ambiguous`.
     db.insert(
-        axil_core::SCIP_ALIAS_TABLE,
+        axildb::SCIP_ALIAS_TABLE,
         json!({"alias": "vector_search", "scope": "file:src/lib.rs", "canonical_id": "cid-A"}),
     )
     .unwrap();
     db.insert(
-        axil_core::SCIP_ALIAS_TABLE,
+        axildb::SCIP_ALIAS_TABLE,
         json!({"alias": "vector_search", "scope": "file:src/lib.rs", "canonical_id": "cid-B"}),
     )
     .unwrap();
 
-    let report = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    let report = axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
     assert_eq!(report.upgraded, 1, "expected exactly recall to upgrade");
     assert_eq!(
         report.ambiguous, 1,
@@ -396,7 +398,7 @@ fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     );
 
     // Idempotent: running backfill again is a no-op for this proxy.
-    let report2 = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    let report2 = axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
     assert_eq!(report2.upgraded, 0);
     // vector_search is still ambiguous and still unupgraded.
     assert_eq!(report2.ambiguous, 1);
@@ -405,7 +407,7 @@ fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     // follows, or nothing would lead from it to the graph any more.
     let released = "rust-analyzer cargo fixture 0.2.0 src/lib.rs/recall().";
     let alias = db
-        .list(axil_core::SCIP_ALIAS_TABLE)
+        .list(axildb::SCIP_ALIAS_TABLE)
         .unwrap()
         .into_iter()
         .find(|r| r.data["canonical_id"] == canonical)
@@ -415,8 +417,8 @@ fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     db.update(&alias.id, data).unwrap();
     // The version before may still be known, for a project that calls it.
     let before = json!({"alias": "recall", "scope": "global", "canonical_id": canonical});
-    db.insert(axil_core::SCIP_ALIAS_TABLE, before).unwrap();
-    let report3 = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    db.insert(axildb::SCIP_ALIAS_TABLE, before).unwrap();
+    let report3 = axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
     assert_eq!(report3.upgraded, 1);
     let moved = db.get(&after.id).unwrap().unwrap();
     assert_eq!(moved.data["canonical_id"].as_str(), Some(released));
@@ -428,14 +430,14 @@ fn scip_backfill_upgrades_canonical_id_and_proxy_id() {
     let mut data = moved.data.clone();
     data["canonical_id"] = json!("by-place");
     db.update(&moved.id, data).unwrap();
-    let report4 = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    let report4 = axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
     assert_eq!(report4.upgraded, 0);
 }
 
 #[test]
 fn same_file_edges_emitted_when_graph_plugin_present() {
-    use axil_core::{Axil, Direction};
-    use axil_graph::AxilBuilderGraphExt;
+    use axildb::{Axil, Direction};
+    use axildb::graph::AxilBuilderGraphExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("g.axil");
     let db = Axil::open(&path)
@@ -476,7 +478,7 @@ fn same_file_edges_emitted_when_graph_plugin_present() {
         kind: Some("file".to_string()),
         ..Default::default()
     }];
-    let neighbors = axil_indexer::recall::graph_neighbors_for_proxies(&db, &direct, 5).unwrap();
+    let neighbors = axildb::indexer::recall::graph_neighbors_for_proxies(&db, &direct, 5).unwrap();
     let symbols: Vec<&str> = neighbors
         .iter()
         .filter_map(|r| r.symbol.as_deref())
@@ -493,8 +495,8 @@ fn same_file_edges_emitted_when_graph_plugin_present() {
 
 #[test]
 fn tests_edges_emitted_for_test_files_by_naming_convention() {
-    use axil_core::{Axil, Direction};
-    use axil_graph::AxilBuilderGraphExt;
+    use axildb::{Axil, Direction};
+    use axildb::graph::AxilBuilderGraphExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("g.axil");
     let db = Axil::open(&path)
@@ -564,8 +566,8 @@ fn graph_neighbors_expand_via_scip_edges() {
     // a `canonical_id` that matches a proxy `canonical_id`. Then verify
     // that `graph_neighbors_for_proxies` surfaces the callee proxy when
     // the caller proxy is a direct hit.
-    use axil_core::{Axil, Direction};
-    use axil_graph::AxilBuilderGraphExt;
+    use axildb::{Axil, Direction};
+    use axildb::graph::AxilBuilderGraphExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("graph.axil");
     let db = Axil::open(&path)
@@ -635,7 +637,7 @@ fn graph_neighbors_expand_via_scip_edges() {
         canonical_id: Some(recall_cid.to_string()),
         ..Default::default()
     }];
-    let neighbors = axil_indexer::recall::graph_neighbors_for_proxies(&db, &direct, 5).unwrap();
+    let neighbors = axildb::indexer::recall::graph_neighbors_for_proxies(&db, &direct, 5).unwrap();
     // With same_file edges enabled, the recall proxy now also has
     // a same_file neighbor (the file proxy and vector_search). Assert
     // that the SCIP `calls` neighbor is present and explains itself, and
@@ -666,14 +668,14 @@ fn graph_neighbors_expand_via_scip_edges() {
     }];
     db.relate(&vector_entity.id, "calls", &recall_entity.id, None)
         .unwrap();
-    let define_in = |path: &str, entities: &[&axil_core::RecordId]| {
+    let define_in = |path: &str, entities: &[&axildb::RecordId]| {
         let file = db.insert("_idx_files", json!({ "path": path })).unwrap();
         for entity in entities {
             db.relate(entity, "defined_in", &file.id, None).unwrap();
         }
     };
     let called_by = |hit: &[RecallResult]| -> Vec<Option<String>> {
-        let found = axil_indexer::recall::graph_neighbors_for_proxies(&db, hit, 5).unwrap();
+        let found = axildb::indexer::recall::graph_neighbors_for_proxies(&db, hit, 5).unwrap();
         let is_call = |n: &RecallResult| n.why.as_deref().unwrap_or("").contains("via calls");
         found
             .into_iter()
@@ -691,8 +693,8 @@ fn graph_neighbors_expand_via_scip_edges() {
 
 #[test]
 fn files_are_not_connected_by_a_name_that_both_define() {
-    use axil_core::Axil;
-    use axil_graph::AxilBuilderGraphExt;
+    use axildb::Axil;
+    use axildb::graph::AxilBuilderGraphExt;
     let dir = tempfile::tempdir().unwrap();
     let db = Axil::open(dir.path().join("graph.axil"))
         .with_graph_engine()
@@ -706,7 +708,7 @@ fn files_are_not_connected_by_a_name_that_both_define() {
     let temp_db = insert("_entities", json!({ "name": "temp_db" }));
     relate(&temp_db, "defined_in", &login);
     relate(&temp_db, "defined_in", &export);
-    let connected = || axil_indexer::why_connected(&db, "tests/login.rs", "tests/export.rs");
+    let connected = || axildb::indexer::why_connected(&db, "tests/login.rs", "tests/export.rs");
     assert!(connected().unwrap().is_empty());
 
     let checks_login = insert("_entities", json!({ "name": "checks_login" }));

@@ -9,8 +9,10 @@
 //! - Multi-field deduplication: a record matching in 2 fields appears once
 //! - Score ordering: more relevant matches rank higher
 
-use axil_core::Axil;
-use axil_fts::AxilBuilderFtsExt;
+#![cfg(feature = "fts")]
+
+use axildb::Axil;
+use axildb::fts::AxilBuilderFtsExt;
 use serde_json::json;
 
 fn temp_fts_db() -> (Axil, tempfile::TempDir) {

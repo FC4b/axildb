@@ -1,13 +1,13 @@
 //! Integration tests covering the cross-crate contract:
-//! manifest + consent on `axil_core::Record` + bridges + blast radius.
+//! manifest + consent on `axildb::Record` + bridges + blast radius.
 
 use std::fs;
 
-use axil_core::Axil;
-use axil_workspace::bridge::{BridgeEvidence, EntityBridge};
-use axil_workspace::consent::{MatchContext, ReadConsent, WriteConsent};
-use axil_workspace::manifest::MANIFEST_FILENAME;
-use axil_workspace::{discover_manifest, resolve_member};
+use axildb::Axil;
+use axildb::workspace::bridge::{BridgeEvidence, EntityBridge};
+use axildb::workspace::consent::{MatchContext, ReadConsent, WriteConsent};
+use axildb::workspace::manifest::MANIFEST_FILENAME;
+use axildb::workspace::{discover_manifest, resolve_member};
 use serde_json::json;
 use tempfile::TempDir;
 

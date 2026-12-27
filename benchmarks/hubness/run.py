@@ -7,7 +7,7 @@ string value joined, ids and timestamps included. The worry is that such a
 vector sits close to everything and turns up in top-k lists for unrelated
 queries (hubness). Two measurements, on copies of one frozen snapshot:
 
-  vector  crates/engines/axil-vector/examples/hubness.rs: exact cosine search
+  vector  examples/hubness.rs: exact cosine search
           over the default vector index with the CLI's embedder. N_k (how many
           queries have a record in their top k) for the dogfood questions and
           for every record's own vector, split by fallback / keyed / internal,
@@ -56,7 +56,7 @@ def build_example() -> Path:
     env = dict(os.environ)
     env.setdefault("CARGO_BUILD_JOBS", "2")
     subprocess.run(
-        ["cargo", "build", "--release", "-p", "axil-vector", "--features", "embed",
+        ["cargo", "build", "--release", "--features", "embed",
          "--example", "hubness"],
         cwd=ROOT, env=env, check=True,
     )

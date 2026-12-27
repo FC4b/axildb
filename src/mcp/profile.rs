@@ -90,11 +90,11 @@ fn is_builtin_tool(tool: &str) -> bool {
     static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
     NAMES
         .get_or_init(|| {
-            let mut names: HashSet<String> = crate::tools::tool_definitions()
+            let mut names: HashSet<String> = crate::mcp::tools::tool_definitions()
                 .into_iter()
                 .map(|t| t.name)
                 .collect();
-            for ext in axil_bundle::builtin_extensions_all() {
+            for ext in crate::bundle::builtin_extensions_all() {
                 if let Some(surface) = ext.mcp_tools() {
                     names.extend(surface.tools.into_iter().map(|t| t.name));
                 }

@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use crate::models::EmbeddingModel;
+use crate::vector::models::EmbeddingModel;
 
 /// HuggingFace base URL for model files.
 const HF_BASE: &str = "https://huggingface.co";
@@ -316,13 +316,13 @@ where
     let dest = dir.join(file.local);
     match check(&dest, file) {
         Ok(()) => {
-            axil_core::diagln!("  [ok] {} (matches the pinned sha256)", file.local);
+            crate::diagln!("  [ok] {} (matches the pinned sha256)", file.local);
             return Ok(());
         }
-        Err(e) if dest.exists() => axil_core::diagln!("  [replace] {e}"),
+        Err(e) if dest.exists() => crate::diagln!("  [replace] {e}"),
         Err(_) => {}
     }
-    axil_core::diagln!("  [download] {url} → {}", dest.display());
+    crate::diagln!("  [download] {url} → {}", dest.display());
     let mut last = String::new();
     for attempt in 1..=ATTEMPTS {
         let tmp = temp_path(dir, file.local);
@@ -331,7 +331,7 @@ where
             last = e;
             if attempt < ATTEMPTS {
                 let wait = 2u64.pow(attempt);
-                axil_core::diagln!(
+                crate::diagln!(
                     "  [retry] attempt {attempt}/{ATTEMPTS} failed: {last} — retrying in {wait}s"
                 );
                 std::thread::sleep(Duration::from_secs(wait));
@@ -349,7 +349,7 @@ where
         return match fs::rename(&tmp, &dest) {
             Ok(()) => {
                 let size_mb = file.size as f64 / (1024.0 * 1024.0);
-                axil_core::diagln!(
+                crate::diagln!(
                     "  [done] {} ({size_mb:.1} MB, sha256 verified)",
                     dest.display()
                 );
@@ -680,7 +680,7 @@ mod tests {
         let custom = EmbeddingModel::Custom {
             path: PathBuf::from("/models/mine.onnx"),
             dimensions: 8,
-            pooling: crate::models::PoolingStrategy::Cls,
+            pooling: crate::vector::models::PoolingStrategy::Cls,
             max_seq_len: 16,
         };
         assert!(pinned_model(&custom).is_none());

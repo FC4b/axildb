@@ -6,11 +6,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Result};
+use crate::{Axil, Result};
 
-use crate::indexer::TABLE_MODULES;
-use crate::rules::TABLE_RULES;
-use crate::token::estimate_json_tokens;
+use crate::indexer::indexer::TABLE_MODULES;
+use crate::indexer::rules::TABLE_RULES;
+use crate::indexer::token::estimate_json_tokens;
 
 // ── Types ───────────────────────────────────────────────────────────
 
@@ -263,7 +263,7 @@ pub fn prefetch_file(db: &Axil, file_path: &str, max_tokens: usize) -> Result<Pr
     let mut total_tokens = 0usize;
 
     // 1. File info
-    let files = db.list(crate::indexer::TABLE_FILES).unwrap_or_default();
+    let files = db.list(crate::indexer::indexer::TABLE_FILES).unwrap_or_default();
     let file_rec = files.iter().find(|r| {
         r.data
             .get("path")
@@ -300,7 +300,7 @@ pub fn prefetch_file(db: &Axil, file_path: &str, max_tokens: usize) -> Result<Pr
     if let Some(rec) = file_rec {
         if db.has_graph_index() {
             // Outbound edges = imports
-            if let Ok(neighbors) = db.neighbors(&rec.id, None, axil_core::Direction::Out) {
+            if let Ok(neighbors) = db.neighbors(&rec.id, None, crate::Direction::Out) {
                 let mut items = Vec::new();
                 for n in &neighbors {
                     let entry = serde_json::json!({
@@ -318,7 +318,7 @@ pub fn prefetch_file(db: &Axil, file_path: &str, max_tokens: usize) -> Result<Pr
             }
 
             // Inbound edges = dependents
-            if let Ok(neighbors) = db.neighbors(&rec.id, None, axil_core::Direction::In) {
+            if let Ok(neighbors) = db.neighbors(&rec.id, None, crate::Direction::In) {
                 let mut items = Vec::new();
                 for n in &neighbors {
                     let entry = serde_json::json!({

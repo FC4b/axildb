@@ -28,18 +28,18 @@
 //! The harness deliberately reuses the *same* indexed DB and the *same*
 //! recall path the agent uses in production, so the numbers track real
 //! behavior rather than a synthetic model. Token counts use the shared
-//! [`crate::token::estimate_tokens`] heuristic (~4 chars/token) so they
+//! [`crate::indexer::token::estimate_tokens`] heuristic (~4 chars/token) so they
 //! are consistent with every other token figure Axil reports.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-use axil_core::Axil;
+use crate::Axil;
 
-use crate::indexer::TABLE_FILES;
-use crate::recall::{recall, RecallResult};
-use crate::token::estimate_tokens;
+use crate::indexer::indexer::TABLE_FILES;
+use crate::indexer::recall::{recall, RecallResult};
+use crate::indexer::token::estimate_tokens;
 
 /// One task to measure — just a query the agent might ask.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,7 +95,7 @@ pub struct SavingsReport {
 /// Default task set — reuses the dogfood eval queries so this harness and
 /// `code-recall-bench` describe the same workload.
 pub fn default_tasks() -> Vec<TaskSpec> {
-    crate::code_recall_eval::axil_dogfood_cases()
+    crate::indexer::code_recall_eval::axil_dogfood_cases()
         .into_iter()
         .map(|c| TaskSpec::new(c.query))
         .collect()
@@ -330,8 +330,8 @@ fn fmt_int(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::indexer::ProjectIndexer;
-    use axil_core::IndexConfig;
+    use crate::indexer::indexer::ProjectIndexer;
+    use crate::IndexConfig;
 
     fn temp_db() -> (Axil, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

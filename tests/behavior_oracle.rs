@@ -3,8 +3,8 @@
 //! Every fixture case in `fixtures/behavior_oracle/v1.jsonl` describes one
 //! surface-agnostic operation and its exact expected outcome. The runner
 //! replays each case through every surface the fixture lists — the direct
-//! Rust API (`Axil` methods / `QueryBuilder`), AxilQL (`axil_ql::run`), and
-//! MCP tool dispatch (`axil_mcp::tools::dispatch`) — normalizes each surface's
+//! Rust API (`Axil` methods / `QueryBuilder`), AxilQL (`axildb::ql::run`), and
+//! MCP tool dispatch (`axildb::mcp::tools::dispatch`) — normalizes each surface's
 //! raw output into one canonical [`Outcome`], and asserts:
 //!
 //! 1. every surface matches the fixture's `expect`, and
@@ -26,14 +26,16 @@
 //! that note and restricts `surfaces` to the surface whose behavior is
 //! deterministic, pinning what IS.
 
+#![cfg(all(feature = "fts", feature = "graph", feature = "mcp", feature = "ql"))]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use axil_core::{Axil, Direction, Op, QueryBuilder, Record, RecordId, SortDirection};
-use axil_fts::AxilBuilderFtsExt;
-use axil_graph::AxilBuilderGraphExt;
-use axil_ql::{run, QueryError};
+use axildb::{Axil, Direction, Op, QueryBuilder, Record, RecordId, SortDirection};
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::ql::{run, QueryError};
 use serde_json::{json, Value};
 
 /// A record projected to its stable, surface-invariant fields. Timestamps,
@@ -183,9 +185,9 @@ fn fts_field_api(db: &Axil, query: &str, field: &str, op: &Value) -> Vec<Record>
         .map(|(r, _)| r)
         .collect();
     if let Some(ws) = op.get("where").and_then(|v| v.as_array()) {
-        let clauses: Vec<axil_core::query::WhereClause> = ws
+        let clauses: Vec<axildb::query::WhereClause> = ws
             .iter()
-            .map(|w| axil_core::query::WhereClause {
+            .map(|w| axildb::query::WhereClause {
                 field: w["field"].as_str().unwrap().to_string(),
                 op: parse_op(w),
                 value: w["value"].clone(),
@@ -194,14 +196,14 @@ fn fts_field_api(db: &Axil, query: &str, field: &str, op: &Value) -> Vec<Record>
         recs.retain(|r| {
             clauses
                 .iter()
-                .all(|c| axil_core::query::matches_where(r, c))
+                .all(|c| axildb::query::matches_where(r, c))
         });
     }
     if let Some(ob) = op.get("order_by") {
         let sort_field = ob["field"].as_str().unwrap();
         let desc = ob["dir"].as_str().unwrap() == "desc";
         recs.sort_by(|a, b| {
-            let ord = axil_core::query::compare_json_values(
+            let ord = axildb::query::compare_json_values(
                 a.data.get(sort_field),
                 b.data.get(sort_field),
             );
@@ -281,9 +283,9 @@ fn api_surface(
             let from = names.get(op["from"].as_str().unwrap()).unwrap();
             let mut rs = db.traverse(from, op["path"].as_str().unwrap()).unwrap();
             if let Some(ws) = op.get("where").and_then(|v| v.as_array()) {
-                let clauses: Vec<axil_core::query::WhereClause> = ws
+                let clauses: Vec<axildb::query::WhereClause> = ws
                     .iter()
-                    .map(|w| axil_core::query::WhereClause {
+                    .map(|w| axildb::query::WhereClause {
                         field: w["field"].as_str().unwrap().to_string(),
                         op: parse_op(w),
                         value: w["value"].clone(),
@@ -292,7 +294,7 @@ fn api_surface(
                 rs.retain(|r| {
                     clauses
                         .iter()
-                        .all(|c| axil_core::query::matches_where(r, c))
+                        .all(|c| axildb::query::matches_where(r, c))
                 });
             }
             mk_records(rs.iter().map(canon_rec).collect(), ordered)
@@ -440,7 +442,7 @@ fn ql_surface(db: &Axil, op: &Value, names: &BTreeMap<String, RecordId>, ordered
 
 // ── MCP surface ──────────────────────────────────────────────────────────
 
-fn mcp_text(res: &axil_mcp::protocol::ToolCallResult) -> (String, bool) {
+fn mcp_text(res: &axildb::mcp::protocol::ToolCallResult) -> (String, bool) {
     let is_err = res.is_error.unwrap_or(false);
     let text = res
         .content
@@ -459,7 +461,7 @@ fn mcp_surface(
     match op["kind"].as_str().unwrap() {
         "get" => {
             let target = resolve_target(op["target"].as_str().unwrap(), names);
-            let res = axil_mcp::tools::dispatch(db, "get", &json!({ "id": target }));
+            let res = axildb::mcp::tools::dispatch(db, "get", &json!({ "id": target }));
             let (text, is_err) = mcp_text(&res);
             if is_err {
                 classify_mcp_error(&text)
@@ -475,7 +477,7 @@ fn mcp_surface(
             // clause-bearing (field/where/order/offset) cases off mcp, so this
             // hardcoded fallback limit is only ever reached by clause-free cases.
             let limit = op.get("limit").and_then(|v| v.as_u64()).unwrap_or(50);
-            let res = axil_mcp::tools::dispatch(
+            let res = axildb::mcp::tools::dispatch(
                 db,
                 "search",
                 &json!({ "query": op["query"].as_str().unwrap(), "limit": limit }),
@@ -489,7 +491,7 @@ fn mcp_surface(
         }
         "delete" => {
             let target = resolve_target(op["target"].as_str().unwrap(), names);
-            let res = axil_mcp::tools::dispatch(db, "delete", &json!({ "id": target }));
+            let res = axildb::mcp::tools::dispatch(db, "delete", &json!({ "id": target }));
             let (text, is_err) = mcp_text(&res);
             if is_err {
                 classify_mcp_error(&text)
@@ -612,10 +614,10 @@ fn eval_surface(
 /// document why (see [`validate_surfaces`]).
 ///
 /// Grounding (verified against source):
-/// - AxilQL supports only `RECALL`/`FIND`/`TRAVERSE`/`GET`/`COUNT` (`axil-ql`
+/// - AxilQL supports only `RECALL`/`FIND`/`TRAVERSE`/`GET`/`COUNT` (`ql`
 ///   `Query` enum) — no `SCAN`, `DELETE`, `NEIGHBORS`, or `UPDATE`.
 /// - MCP exposes `get`/`search`/`delete` (among others) but `search` takes only
-///   `query`+`limit` (`axil-mcp` `handle_search`) — no field or clause params.
+///   `query`+`limit` (`mcp` `handle_search`) — no field or clause params.
 /// - The direct API has `db.search_field` for field-scoped FTS, plus
 ///   `scan`/`neighbors`/`update` with no other surface.
 fn capable_surfaces(op: &Value) -> &'static [&'static str] {
@@ -623,7 +625,7 @@ fn capable_surfaces(op: &Value) -> &'static [&'static str] {
         "get" => &["api", "axilql", "mcp"],
         "fts" => {
             let has_field = op.get("field").and_then(|v| v.as_str()).is_some();
-            // MCP `search` takes `query` + `limit` (axil-mcp `handle_search`),
+            // MCP `search` takes `query` + `limit` (`mcp` `handle_search`),
             // so a plain `limit` does NOT exclude it — only field scoping and
             // the clauses it cannot express (WHERE / ORDER BY / OFFSET) do.
             // Fixture authors: a plain-FTS `limit` below the match count makes
@@ -770,7 +772,7 @@ fn run_case(case: &Value) {
 
 #[test]
 fn behavior_oracle_v1() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/behavior_oracle/v1.jsonl");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/behavior_oracle/v1.jsonl");
     let text = fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read fixture {}: {e}", path.display()));
 

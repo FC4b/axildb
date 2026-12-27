@@ -13,17 +13,12 @@ set -euo pipefail
 BASELINE_DIR="${BENCH_BASELINE_DIR:-target/criterion-baseline}"
 THRESHOLD="${BENCH_THRESHOLD:-5}" # percent
 
-# Map bench target -> package so cargo can find them from the workspace root.
-# These are the per-crate benches under crates/*/benches/ (workspace members).
-# The combined `criterion-suite` crate under benchmarks/ is tracked but
-# `exclude`d from the workspace — run it via
+# The benches in benches/ that are watched. Each names the features it needs in
+# Cargo.toml; these turn on all of them. The combined `criterion-suite` under
+# benchmarks/ is a package of its own — run it via
 # `--manifest-path benchmarks/criterion-suite/Cargo.toml` when desired.
-declare -A BENCH_PKGS=(
-    [core_benchmarks]=axil-core
-    [vector_benchmarks]=axil-vector
-    [graph_benchmarks]=axil-graph
-    [fts_benchmarks]=axil-fts
-)
+BENCHES=(core_benchmarks vector_benchmarks graph_benchmarks fts_benchmarks)
+FEATURES=(--no-default-features --features vector,graph,fts)
 
 # Criterion's output on stdin; prints "<benchmark> +<pct>%" for each benchmark
 # Criterion calls regressed whose middle change estimate is above THRESHOLD.
@@ -52,9 +47,8 @@ regressions_in() {
 save_baseline() {
     echo "Saving benchmark baseline to $BASELINE_DIR..."
     rm -rf "$BASELINE_DIR"
-    for bench in "${!BENCH_PKGS[@]}"; do
-        pkg="${BENCH_PKGS[$bench]}"
-        cargo bench -p "$pkg" --bench "$bench" -- --save-baseline main 2>&1 | tail -5
+    for bench in "${BENCHES[@]}"; do
+        cargo bench "${FEATURES[@]}" --bench "$bench" -- --save-baseline main 2>&1 | tail -5
     done
     echo '{"status": "saved", "baseline_dir": "'"$BASELINE_DIR"'"}'
 }
@@ -73,15 +67,14 @@ run_and_report() {
     # shellcheck disable=SC2064 # expand now: $log is local to this function
     trap "rm -f '$log'" EXIT
 
-    for bench in "${!BENCH_PKGS[@]}"; do
-        pkg="${BENCH_PKGS[$bench]}"
-        echo "--- $bench ($pkg) ---"
+    for bench in "${BENCHES[@]}"; do
+        echo "--- $bench ---"
 
         # Streamed as it runs, so a run stopped by a timeout shows the
         # benchmark it stopped in; kept in $log for the regression count,
         # which covers the benchmarks a failed suite got through.
         local suite_ok=1
-        cargo bench -p "$pkg" --bench "$bench" -- "$@" 2>&1 | tee "$log" || suite_ok=0
+        cargo bench "${FEATURES[@]}" --bench "$bench" -- "$@" 2>&1 | tee "$log" || suite_ok=0
         found=$(regressions_in < "$log")
 
         while IFS= read -r line; do
@@ -140,9 +133,8 @@ watch_baseline() {
 
 run_all() {
     echo "Running all Criterion benchmarks..."
-    for bench in "${!BENCH_PKGS[@]}"; do
-        pkg="${BENCH_PKGS[$bench]}"
-        cargo bench -p "$pkg" --bench "$bench" 2>&1
+    for bench in "${BENCHES[@]}"; do
+        cargo bench "${FEATURES[@]}" --bench "$bench" 2>&1
     done
     echo '{"status": "complete"}'
 }

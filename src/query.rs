@@ -101,8 +101,8 @@ pub struct WhereClause {
 /// Cross-encoder rerank stage — a bring-your-own seam for embedded library
 /// users: implement this and attach it via [`QueryBuilder::with_reranker`].
 /// Kept minimal and dep-free at the core level so the heavy ONNX/tokenizer
-/// machinery stays out of `axil-core`; the shipped CLI/MCP recall rerank lives
-/// in `axil-indexer` (the `rerank` feature) with the LLM reranker in the CLI.
+/// machinery stays out of the core; the shipped CLI/MCP recall rerank lives
+/// in `indexer` (the `rerank` feature) with the LLM reranker in the CLI.
 /// The trait is intentionally minimal: take a query + the resolved records and
 /// reorder them in place. Errors are reported via a return value so the
 /// pipeline can continue with the unreranked list on failure — the reranker is
@@ -1977,7 +1977,7 @@ mod tests {
         /// RRF fusion is byte-stable: fusing the same tie-heavy corpus twice
         /// yields identical orderings. `reciprocal_rank_fusion` is private, so
         /// this proptest must live in-module rather than under
-        /// `crates/axil-tests/`.
+        /// `tests/`.
         #[test]
         fn rrf_ranking_is_deterministic(seed in proptest::prelude::any::<u64>()) {
             // Deterministic splitmix64 PRNG (no `rand` dep in the workspace).

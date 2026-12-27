@@ -4,7 +4,7 @@
 # (insert/get/recall/relate/fts/embed/config/log) so the host test can assert
 # capability gating, prefix enforcement, marshalling, and fault isolation.
 #
-# Detached from the parent workspace (own `[workspace]`) because it builds for
+# A package of its own (own `[workspace]`) because it builds for
 # wasm32-wasip1 via `cargo component`, not as a native member.
 [package]
 name = "axil-conformance-guest"
@@ -24,7 +24,7 @@ crate-type = ["cdylib"]
 package = "axil:conformance-guest"
 
 [package.metadata.component.target]
-path = "../../../../wit"
+path = "../../../wit"
 world = "plugin"
 
 [package.metadata.component.dependencies]

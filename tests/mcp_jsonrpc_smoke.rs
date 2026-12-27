@@ -7,7 +7,9 @@
 //! protocol-shape regression (renamed `serverInfo.name`, dropped `recall`, a
 //! changed tool-call envelope) fails the build instead of the docs.
 
-use axil_mcp::McpServer;
+#![cfg(feature = "mcp")]
+
+use axildb::mcp::McpServer;
 use serde_json::Value;
 
 // The three frames from the doc's smoke-test snippet, verbatim.

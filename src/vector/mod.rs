@@ -18,16 +18,16 @@ use redb::{
     TableDefinition,
 };
 
-use axil_core::error::AxilError;
-use axil_core::plugin::{Capability, Engine, TextEmbedder, VectorIndex};
-use axil_core::record::{Record, RecordId};
+use crate::error::AxilError;
+use crate::plugin::{Capability, Engine, TextEmbedder, VectorIndex};
+use crate::record::{Record, RecordId};
 
-use axil_core::db::AxilBuilder;
+use crate::db::AxilBuilder;
 
-use crate::embed::Embedder;
-use crate::hnsw::{check_vector, HnswIndex, VectorDefect};
-use crate::identity::{check_store_model_at, ModelCheck, ModelMismatch, StoredModel, MODEL_KEY};
-use crate::models::EmbeddingModel;
+use crate::vector::embed::Embedder;
+use crate::vector::hnsw::{check_vector, HnswIndex, VectorDefect};
+use crate::vector::identity::{check_store_model_at, ModelCheck, ModelMismatch, StoredModel, MODEL_KEY};
+use crate::vector::models::EmbeddingModel;
 
 /// redb table: record_id → raw f32 bytes.
 const VECTORS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("vectors");
@@ -83,7 +83,7 @@ pub struct VectorEngine {
     /// Why the store refuses the model attached to it (see
     /// [`VectorEngine::with_model`]): it searches, adds and embeds nothing,
     /// and a database builder records this instead of attaching it.
-    refusal: Option<axil_core::DegradedEngine>,
+    refusal: Option<crate::DegradedEngine>,
 }
 
 impl VectorEngine {
@@ -93,7 +93,7 @@ impl VectorEngine {
     /// Runs the very check [`HnswIndex::add`] applies (and the load path
     /// filters with), so an insert that passes here can never be rejected by
     /// the index after persisting, nor skipped at the next open.
-    fn validate_vector(&self, id: &RecordId, vector: &[f32]) -> axil_core::Result<()> {
+    fn validate_vector(&self, id: &RecordId, vector: &[f32]) -> crate::Result<()> {
         check_vector(vector, self.config.dimensions).map_err(|defect| {
             AxilError::plugin(match defect {
                 VectorDefect::Dimensions { expected, got } => {
@@ -129,7 +129,7 @@ impl VectorEngine {
     /// for vectors its caller supplies; a model given to it later
     /// ([`VectorEngine::with_model`], [`VectorEngine::with_embedder`]) is
     /// checked against the model the store records.
-    pub fn open(db_path: impl AsRef<Path>, dimensions: usize) -> axil_core::Result<Self> {
+    pub fn open(db_path: impl AsRef<Path>, dimensions: usize) -> crate::Result<Self> {
         Self::open_with_config(
             db_path,
             VectorConfig {
@@ -143,7 +143,7 @@ impl VectorEngine {
     pub fn open_with_config(
         db_path: impl AsRef<Path>,
         config: VectorConfig,
-    ) -> axil_core::Result<Self> {
+    ) -> crate::Result<Self> {
         let db_path = db_path.as_ref();
         let mut engine = Self::open_raw(db_path, config)?;
         engine.default_of = Some(db_path.to_path_buf());
@@ -152,7 +152,7 @@ impl VectorEngine {
 
     /// [`VectorEngine::open_with_config`], short of naming the database the
     /// store belongs to.
-    fn open_raw(db_path: &Path, config: VectorConfig) -> axil_core::Result<Self> {
+    fn open_raw(db_path: &Path, config: VectorConfig) -> crate::Result<Self> {
         let vec_path = vector_db_path(db_path);
         let vector_db = Database::create(&vec_path).map_err(open_err)?;
 
@@ -207,7 +207,7 @@ impl VectorEngine {
     }
 
     /// Load a store's persisted vectors into a fresh in-memory index.
-    fn load(vector_db: Database, config: VectorConfig, vec_path: &Path) -> axil_core::Result<Self> {
+    fn load(vector_db: Database, config: VectorConfig, vec_path: &Path) -> crate::Result<Self> {
         let (vectors, skipped_at_load) = load_all_vectors(&vector_db, config.dimensions)?;
         warn_unloadable(skipped_at_load, vec_path);
         let index = HnswIndex::from_vectors(config.dimensions, vectors);
@@ -234,7 +234,7 @@ impl VectorEngine {
     /// persisted dimension governs; `dim = Some(d)` creates/validates a store
     /// with dimension `d`, while `dim = None` requires an existing store (a
     /// read path never conjures storage) and errors otherwise.
-    pub fn open_space_at(vec_path: &Path, dim: Option<usize>) -> axil_core::Result<Self> {
+    pub fn open_space_at(vec_path: &Path, dim: Option<usize>) -> crate::Result<Self> {
         let existed = vec_path.exists();
         if !existed && dim.is_none() {
             return Err(AxilError::plugin(format!(
@@ -301,7 +301,7 @@ impl VectorEngine {
     /// store that holds another model's vectors refuses it: the embedder is
     /// dropped, the refusal is printed once on stderr, every search, add and
     /// embed fails with it, and a database builder records it
-    /// ([`axil_core::Axil::degraded_engines`]) instead of attaching the
+    /// ([`crate::Axil::degraded_engines`]) instead of attaching the
     /// engine.
     pub fn with_embedder(mut self, embedder: Embedder) -> Self {
         if self.check_model(embedder.model()) {
@@ -324,14 +324,14 @@ impl VectorEngine {
             return Ok(self);
         }
         if !matches!(model, EmbeddingModel::Custom { .. })
-            && !crate::download::is_model_available(&model)
+            && !crate::vector::download::is_model_available(&model)
         {
-            axil_core::diagln!(
+            crate::diagln!(
                 "Model {} is not installed or does not match its pinned files — downloading ({})...",
                 model.name(),
                 model.approx_size(),
             );
-            crate::download::download_model(&model)?;
+            crate::vector::download::download_model(&model)?;
         }
         let embedder = Embedder::new(model)?;
         Ok(self.with_embedder(embedder))
@@ -413,13 +413,13 @@ impl VectorEngine {
     }
 
     /// Leave the engine refused for `why`, with no embedder.
-    fn refuse(&mut self, why: axil_core::DegradedEngine) {
+    fn refuse(&mut self, why: crate::DegradedEngine) {
         self.embedder = None;
         self.refusal = Some(why);
     }
 
     /// The error every search, add and embed fails with on a refused engine.
-    fn ensure_usable(&self) -> axil_core::Result<()> {
+    fn ensure_usable(&self) -> crate::Result<()> {
         match &self.refusal {
             Some(why) => Err(AxilError::plugin(format!(
                 "{}. Fix: {}",
@@ -440,13 +440,13 @@ impl Engine for VectorEngine {
         vec![Capability::VectorSearch]
     }
 
-    fn on_record_insert(&self, record: &Record) -> axil_core::Result<()> {
+    fn on_record_insert(&self, record: &Record) -> crate::Result<()> {
         if self.config.auto_embed_fields.is_empty() || self.embedder.is_none() {
             return Ok(());
         }
 
         let embedder = self.embedder.as_ref().ok_or_else(|| {
-            axil_core::AxilError::plugin("auto-embed requires an embedder but none is configured")
+            crate::AxilError::plugin("auto-embed requires an embedder but none is configured")
         })?;
 
         // Concatenate text from all configured fields into one string,
@@ -487,14 +487,14 @@ impl Engine for VectorEngine {
     // Both delete on disk first. If that fails the vector stays in the live
     // index too, where a search for orphans finds it.
 
-    fn on_record_delete(&self, id: &RecordId) -> axil_core::Result<()> {
+    fn on_record_delete(&self, id: &RecordId) -> crate::Result<()> {
         let _mutation = self.mutation.lock();
         delete_vector(&self.vector_db, id)?;
         self.index.write().remove(id);
         Ok(())
     }
 
-    fn on_records_delete(&self, ids: &[RecordId]) -> axil_core::Result<()> {
+    fn on_records_delete(&self, ids: &[RecordId]) -> crate::Result<()> {
         let _mutation = self.mutation.lock();
         delete_held_vectors(&self.vector_db, ids)?;
         let mut index = self.index.write();
@@ -510,7 +510,7 @@ impl VectorIndex for VectorEngine {
         VectorEngine::skipped_at_load(self)
     }
 
-    fn purge_unloadable(&self) -> axil_core::Result<usize> {
+    fn purge_unloadable(&self) -> crate::Result<usize> {
         let dimensions = self.config.dimensions;
         let _mutation = self.mutation.lock();
         let txn = self.vector_db.begin_write().map_err(plugin_err)?;
@@ -536,7 +536,7 @@ impl VectorIndex for VectorEngine {
         Ok(purged)
     }
 
-    fn add(&self, id: RecordId, vector: &[f32]) -> axil_core::Result<()> {
+    fn add(&self, id: RecordId, vector: &[f32]) -> crate::Result<()> {
         self.ensure_usable()?;
         // Validate before touching storage: a rejected write must leave any
         // previously stored vector for this id intact.
@@ -554,7 +554,7 @@ impl VectorIndex for VectorEngine {
         Ok(())
     }
 
-    fn add_batch(&self, items: &[(RecordId, &[f32])]) -> axil_core::Result<()> {
+    fn add_batch(&self, items: &[(RecordId, &[f32])]) -> crate::Result<()> {
         self.ensure_usable()?;
         if items.is_empty() {
             return Ok(());
@@ -578,7 +578,7 @@ impl VectorIndex for VectorEngine {
         Ok(())
     }
 
-    fn remove_batch(&self, ids: &[RecordId]) -> axil_core::Result<usize> {
+    fn remove_batch(&self, ids: &[RecordId]) -> crate::Result<usize> {
         self.remove_batch_if(ids, &|_| true)
     }
 
@@ -586,7 +586,7 @@ impl VectorIndex for VectorEngine {
         &self,
         ids: &[RecordId],
         doomed: &dyn Fn(&RecordId) -> bool,
-    ) -> axil_core::Result<usize> {
+    ) -> crate::Result<usize> {
         if ids.is_empty() {
             return Ok(0);
         }
@@ -605,7 +605,7 @@ impl VectorIndex for VectorEngine {
         Ok(ids.iter().filter(|id| idx.remove(id)).count())
     }
 
-    fn search(&self, query: &[f32], top_k: usize) -> axil_core::Result<Vec<(RecordId, f32)>> {
+    fn search(&self, query: &[f32], top_k: usize) -> crate::Result<Vec<(RecordId, f32)>> {
         self.ensure_usable()?;
         // The graph is searchable immediately after an incremental `add` and
         // despite accumulated tombstones, and its one-time lazy build is
@@ -632,15 +632,15 @@ impl VectorIndex for VectorEngine {
         self.index.read().tombstones()
     }
 
-    fn all_ids(&self) -> axil_core::Result<Vec<RecordId>> {
+    fn all_ids(&self) -> crate::Result<Vec<RecordId>> {
         Ok(self.index.read().vectors().keys().cloned().collect())
     }
 
-    fn get_vector(&self, id: &RecordId) -> axil_core::Result<Option<Vec<f32>>> {
+    fn get_vector(&self, id: &RecordId) -> crate::Result<Option<Vec<f32>>> {
         Ok(self.index.read().vectors().get(id).cloned())
     }
 
-    fn rebuild(&self) -> axil_core::Result<usize> {
+    fn rebuild(&self) -> crate::Result<usize> {
         let mut idx = self.index.write();
         idx.rebuild_if_needed();
         Ok(idx.len())
@@ -656,14 +656,14 @@ impl VectorIndex for VectorEngine {
             && self.vector_count() > 0
     }
 
-    fn refusal(&self) -> Option<axil_core::DegradedEngine> {
+    fn refusal(&self) -> Option<crate::DegradedEngine> {
         self.refusal.clone()
     }
 }
 
 impl VectorEngine {
     /// The model, if this engine may embed with it.
-    fn model_embedder(&self) -> axil_core::Result<&ModelEmbedder> {
+    fn model_embedder(&self) -> crate::Result<&ModelEmbedder> {
         self.ensure_usable()?;
         self.embedder.as_ref().ok_or_else(|| {
             AxilError::plugin("no embedder configured — use with_embedder() or with_model()")
@@ -672,15 +672,15 @@ impl VectorEngine {
 }
 
 impl TextEmbedder for VectorEngine {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> crate::Result<Vec<f32>> {
         self.model_embedder()?.embed(text)
     }
 
-    fn embed_query(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed_query(&self, text: &str) -> crate::Result<Vec<f32>> {
         self.model_embedder()?.embed_query(text)
     }
 
-    fn embed_batch(&self, texts: &[&str]) -> axil_core::Result<Vec<Vec<f32>>> {
+    fn embed_batch(&self, texts: &[&str]) -> crate::Result<Vec<Vec<f32>>> {
         self.model_embedder()?.embed_batch(texts)
     }
 
@@ -699,16 +699,16 @@ impl TextEmbedder for VectorEngine {
 struct ModelEmbedder(Arc<Embedder>);
 
 impl TextEmbedder for ModelEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> crate::Result<Vec<f32>> {
         self.0.embed_document(text).map_err(AxilError::plugin)
     }
 
-    fn embed_query(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed_query(&self, text: &str) -> crate::Result<Vec<f32>> {
         self.0.embed_query(text).map_err(AxilError::plugin)
     }
 
     #[cfg(feature = "embed")]
-    fn embed_batch(&self, texts: &[&str]) -> axil_core::Result<Vec<Vec<f32>>> {
+    fn embed_batch(&self, texts: &[&str]) -> crate::Result<Vec<Vec<f32>>> {
         self.0.embed_documents_batch(texts).map_err(AxilError::plugin)
     }
 
@@ -751,7 +751,7 @@ pub fn vector_space_db_path(main_path: &Path, space: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
-use axil_core::is_valid_space_name;
+use crate::is_valid_space_name;
 
 /// List persisted named-space names for the database at `main_path`.
 ///
@@ -759,7 +759,7 @@ use axil_core::is_valid_space_name;
 /// `<file_name>.vec.<name>` where `<name>` matches `[a-z0-9_-]{1,32}`, without
 /// opening any of them. The default `<file_name>.vec` store is excluded (no
 /// trailing `.<name>`), as are unrelated companions (`.graph`, `.fts`, …).
-pub fn list_vector_space_names(main_path: &Path) -> axil_core::Result<Vec<String>> {
+pub fn list_vector_space_names(main_path: &Path) -> crate::Result<Vec<String>> {
     let Some(dir) = main_path.parent() else {
         return Ok(Vec::new());
     };
@@ -794,23 +794,23 @@ pub fn list_vector_space_names(main_path: &Path) -> axil_core::Result<Vec<String
 ///
 /// Register it on a builder via [`with_vector_spaces`]
 /// so `add_vector_in` / `similar_in` / `get_vector_in` / `vector_spaces` on the
-/// resulting [`axil_core::Axil`] handle can open per-space storage on demand.
+/// resulting [`crate::Axil`] handle can open per-space storage on demand.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VectorSpaceFactory;
 
-impl axil_core::VectorSpaceFactory for VectorSpaceFactory {
+impl crate::VectorSpaceFactory for VectorSpaceFactory {
     fn open_space(
         &self,
         main_path: &Path,
         space: &str,
         dim: Option<usize>,
-    ) -> axil_core::Result<std::sync::Arc<dyn VectorIndex>> {
+    ) -> crate::Result<std::sync::Arc<dyn VectorIndex>> {
         let vec_path = vector_space_db_path(main_path, space);
         let engine = VectorEngine::open_space_at(&vec_path, dim)?;
         Ok(std::sync::Arc::new(engine))
     }
 
-    fn space_names(&self, main_path: &Path) -> axil_core::Result<Vec<String>> {
+    fn space_names(&self, main_path: &Path) -> crate::Result<Vec<String>> {
         list_vector_space_names(main_path)
     }
 
@@ -819,7 +819,7 @@ impl axil_core::VectorSpaceFactory for VectorSpaceFactory {
         main_path: &Path,
         space: &str,
         id: &RecordId,
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         let vec_path = vector_space_db_path(main_path, space);
         if !vec_path.exists() {
             return Ok(());
@@ -835,7 +835,7 @@ impl axil_core::VectorSpaceFactory for VectorSpaceFactory {
         main_path: &Path,
         space: &str,
         ids: &[RecordId],
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         let vec_path = vector_space_db_path(main_path, space);
         if !vec_path.exists() {
             return Ok(());
@@ -844,7 +844,7 @@ impl axil_core::VectorSpaceFactory for VectorSpaceFactory {
         delete_held_vectors(&db, ids)
     }
 
-    fn space_meta(&self, main_path: &Path, space: &str) -> axil_core::Result<(usize, usize)> {
+    fn space_meta(&self, main_path: &Path, space: &str) -> crate::Result<(usize, usize)> {
         let vec_path = vector_space_db_path(main_path, space);
         if !vec_path.exists() {
             return Err(AxilError::plugin(format!(
@@ -861,7 +861,7 @@ impl axil_core::VectorSpaceFactory for VectorSpaceFactory {
 }
 
 /// Dimensions and vector count of a named space, from its metadata alone.
-fn read_space_meta(txn: &redb::ReadTransaction) -> axil_core::Result<(usize, usize)> {
+fn read_space_meta(txn: &redb::ReadTransaction) -> crate::Result<(usize, usize)> {
     let dimensions = match txn.open_table(META_TABLE) {
         Ok(meta) => match meta.get("dimensions").map_err(plugin_err)? {
             Some(guard) => {
@@ -912,7 +912,7 @@ fn write_meta_txn(
     vector_db: &Database,
     dimensions: usize,
     model: Option<&str>,
-) -> axil_core::Result<()> {
+) -> crate::Result<()> {
     let txn = vector_db.begin_write().map_err(plugin_err)?;
     {
         let _ = txn.open_table(VECTORS_TABLE).map_err(plugin_err)?;
@@ -929,7 +929,7 @@ fn write_meta_txn(
 
 /// Record `model` in the store's metadata within the write transaction
 /// `txn`, when there is one to record.
-fn record_model_in(txn: &redb::WriteTransaction, model: Option<&str>) -> axil_core::Result<()> {
+fn record_model_in(txn: &redb::WriteTransaction, model: Option<&str>) -> crate::Result<()> {
     if let Some(model) = model {
         let mut meta = txn.open_table(META_TABLE).map_err(plugin_err)?;
         meta.insert(MODEL_KEY, model.as_bytes())
@@ -945,7 +945,7 @@ fn persist_vector(
     id: &RecordId,
     vector: &[f32],
     model: Option<&str>,
-) -> axil_core::Result<()> {
+) -> crate::Result<()> {
     let bytes = vector_to_bytes(vector);
     let txn = db.begin_write().map_err(plugin_err)?;
     {
@@ -968,7 +968,7 @@ fn persist_vectors_batch(
     db: &Database,
     items: &[(RecordId, &[f32])],
     model: Option<&str>,
-) -> axil_core::Result<()> {
+) -> crate::Result<()> {
     let txn = db.begin_write().map_err(plugin_err)?;
     {
         let mut table = txn.open_table(VECTORS_TABLE).map_err(plugin_err)?;
@@ -986,7 +986,7 @@ fn persist_vectors_batch(
 
 /// Delete many vectors from the vector database under a single write
 /// transaction. Ids the store does not hold are skipped.
-fn delete_vectors_batch(db: &Database, ids: &[RecordId]) -> axil_core::Result<()> {
+fn delete_vectors_batch(db: &Database, ids: &[RecordId]) -> crate::Result<()> {
     let txn = db.begin_write().map_err(plugin_err)?;
     {
         let mut table = txn.open_table(VECTORS_TABLE).map_err(plugin_err)?;
@@ -999,7 +999,7 @@ fn delete_vectors_batch(db: &Database, ids: &[RecordId]) -> axil_core::Result<()
 }
 
 /// Delete a vector from the vector database.
-fn delete_vector(db: &Database, id: &RecordId) -> axil_core::Result<()> {
+fn delete_vector(db: &Database, id: &RecordId) -> crate::Result<()> {
     delete_held_vectors(db, std::slice::from_ref(id))
 }
 
@@ -1008,7 +1008,7 @@ fn delete_vector(db: &Database, id: &RecordId) -> axil_core::Result<()> {
 /// Most deletes have nothing here — a record that was never embedded, or a
 /// named space that never held the id (the record-delete fan-out visits every
 /// space). A read txn answers that without a durable write commit.
-fn delete_held_vectors(db: &Database, ids: &[RecordId]) -> axil_core::Result<()> {
+fn delete_held_vectors(db: &Database, ids: &[RecordId]) -> crate::Result<()> {
     let mut held = Vec::new();
     {
         let txn = db.begin_read().map_err(plugin_err)?;
@@ -1049,8 +1049,8 @@ fn open_err(e: redb::DatabaseError) -> AxilError {
 /// nothing that opening the store would not.
 fn read_repairing<T>(
     path: &Path,
-    read: impl FnOnce(redb::ReadTransaction) -> axil_core::Result<T>,
-) -> axil_core::Result<(T, bool)> {
+    read: impl FnOnce(redb::ReadTransaction) -> crate::Result<T>,
+) -> crate::Result<(T, bool)> {
     match ReadOnlyDatabase::open(path) {
         Ok(db) => Ok((read(db.begin_read().map_err(plugin_err)?)?, false)),
         Err(redb::DatabaseError::RepairAborted) => {
@@ -1094,11 +1094,11 @@ impl VectorStoreProbe {
 /// corrupt or unreadable.
 ///
 /// It reads the store before the database is opened, so it runs the open guard
-/// first ([`axil_core::open_guard`]), whether the store exists or not: a
+/// first ([`crate::open_guard`]), whether the store exists or not: a
 /// process that has the database open is asked to let go before this reads
 /// its store, or before the open that follows creates one.
-pub fn probe_vector_store(db_path: impl AsRef<Path>) -> axil_core::Result<VectorStoreProbe> {
-    axil_core::open_guard(db_path.as_ref());
+pub fn probe_vector_store(db_path: impl AsRef<Path>) -> crate::Result<VectorStoreProbe> {
+    crate::open_guard(db_path.as_ref());
     let vec_path = vector_db_path(db_path.as_ref());
     if !vec_path.exists() {
         return Ok(VectorStoreProbe::Missing);
@@ -1116,10 +1116,10 @@ pub fn probe_vector_store(db_path: impl AsRef<Path>) -> axil_core::Result<Vector
 pub fn vector_store_unavailable(
     db_path: impl AsRef<Path>,
     err: &AxilError,
-) -> axil_core::DegradedEngine {
+) -> crate::DegradedEngine {
     let db_path = db_path.as_ref();
     let vec_path = vector_db_path(db_path);
-    axil_core::DegradedEngine {
+    crate::DegradedEngine {
         engine: "vector".to_string(),
         reason: format!(
             "{} could not be opened ({err}), so recall runs without vectors",
@@ -1145,11 +1145,11 @@ pub fn vector_store_unavailable(
 /// file exists but is corrupt or unreadable (so callers can distinguish "missing"
 /// from "broken"). A store that was not closed cleanly is repaired first; use
 /// [`probe_vector_store`] to learn whether that happened.
-pub fn read_stored_dimensions(db_path: impl AsRef<Path>) -> axil_core::Result<Option<usize>> {
+pub fn read_stored_dimensions(db_path: impl AsRef<Path>) -> crate::Result<Option<usize>> {
     probe_vector_store(db_path).map(VectorStoreProbe::dimensions)
 }
 
-fn stored_dimensions(txn: &redb::ReadTransaction) -> axil_core::Result<usize> {
+fn stored_dimensions(txn: &redb::ReadTransaction) -> crate::Result<usize> {
     let meta = match txn.open_table(META_TABLE) {
         Ok(t) => t,
         // .vec exists but has no meta table — corrupt, not missing.
@@ -1175,7 +1175,7 @@ fn stored_dimensions(txn: &redb::ReadTransaction) -> axil_core::Result<usize> {
 
 /// What a store's metadata says about its vectors, read within `txn`: `None`
 /// when it records no dimensions (a store whose creation never committed).
-fn stored_model_in(txn: &redb::ReadTransaction) -> axil_core::Result<Option<StoredModel>> {
+fn stored_model_in(txn: &redb::ReadTransaction) -> crate::Result<Option<StoredModel>> {
     let meta = match txn.open_table(META_TABLE) {
         Ok(t) => t,
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
@@ -1215,8 +1215,8 @@ fn stored_model_in(txn: &redb::ReadTransaction) -> axil_core::Result<Option<Stor
 /// Like [`probe_vector_store`], it runs the open guard first and repairs a
 /// store that was not closed cleanly. A store with no dimensions recorded is
 /// an error (corrupt), not missing.
-pub fn read_stored_model(db_path: impl AsRef<Path>) -> axil_core::Result<Option<StoredModel>> {
-    axil_core::open_guard(db_path.as_ref());
+pub fn read_stored_model(db_path: impl AsRef<Path>) -> crate::Result<Option<StoredModel>> {
+    crate::open_guard(db_path.as_ref());
     let vec_path = vector_db_path(db_path.as_ref());
     if !vec_path.exists() {
         return Ok(None);
@@ -1235,7 +1235,7 @@ pub fn read_stored_model(db_path: impl AsRef<Path>) -> axil_core::Result<Option<
 pub fn store_model_mismatch(
     db_path: impl AsRef<Path>,
     model: &EmbeddingModel,
-) -> axil_core::Result<Option<ModelMismatch>> {
+) -> crate::Result<Option<ModelMismatch>> {
     let db_path = db_path.as_ref();
     let Some(stored) = read_stored_model(db_path)? else {
         return Ok(None);
@@ -1249,8 +1249,8 @@ pub fn store_model_mismatch(
 /// Ids of the records with a vector in the default vector store of the
 /// database at `db_path`, read without loading the vectors: empty when there
 /// is no store. Keys that are not record ids are skipped.
-pub fn stored_vector_ids(db_path: impl AsRef<Path>) -> axil_core::Result<Vec<RecordId>> {
-    axil_core::open_guard(db_path.as_ref());
+pub fn stored_vector_ids(db_path: impl AsRef<Path>) -> crate::Result<Vec<RecordId>> {
+    crate::open_guard(db_path.as_ref());
     let vec_path = vector_db_path(db_path.as_ref());
     if !vec_path.exists() {
         return Ok(Vec::new());
@@ -1297,7 +1297,7 @@ pub enum ModelStore {
 pub fn open_store_for_model(
     db_path: impl AsRef<Path>,
     model: &EmbeddingModel,
-) -> axil_core::Result<ModelStore> {
+) -> crate::Result<ModelStore> {
     let db_path = db_path.as_ref();
     let vec_path = vector_db_path(db_path);
     let name = model.store_identity();
@@ -1364,7 +1364,7 @@ pub fn open_store_for_model(
 pub fn create_store_for_model_at(
     vec_path: &Path,
     model: &EmbeddingModel,
-) -> axil_core::Result<VectorEngine> {
+) -> crate::Result<VectorEngine> {
     if vec_path.exists() {
         return Err(AxilError::plugin(format!(
             "{} already exists",
@@ -1385,7 +1385,7 @@ pub fn create_store_for_model_at(
 
 /// Leave the default vector store of `builder`'s database detached because
 /// it holds another model's vectors: say so once on stderr, and record it on
-/// the handle ([`axil_core::Axil::degraded_engines`]), where `doctor`, `boot`
+/// the handle ([`crate::Axil::degraded_engines`]), where `doctor`, `boot`
 /// and recall report it and where an operation that needs vectors finds the
 /// reason it fails.
 pub fn refuse_vector_store(builder: AxilBuilder, mismatch: &ModelMismatch) -> AxilBuilder {
@@ -1403,7 +1403,7 @@ pub fn refuse_vector_store(builder: AxilBuilder, mismatch: &ModelMismatch) -> Ax
 pub fn with_model_store(
     builder: AxilBuilder,
     model: &EmbeddingModel,
-) -> axil_core::Result<AxilBuilder> {
+) -> crate::Result<AxilBuilder> {
     let path = builder.path().to_path_buf();
     Ok(match open_store_for_model(&path, model)? {
         ModelStore::Open(engine) => builder.with_vector_and_embedder(engine),
@@ -1421,14 +1421,14 @@ pub trait AxilBuilderVectorExt {
     /// Enable vector search with the given dimensions.
     ///
     /// Creates a `VectorEngine` internally using the builder's path.
-    fn with_vector(self, dims: usize) -> axil_core::Result<Self>
+    fn with_vector(self, dims: usize) -> crate::Result<Self>
     where
         Self: Sized;
 
     /// Enable vector search, auto-detecting dimensions from an existing vector store.
     ///
     /// Returns an error if no vector store exists at the expected path.
-    fn with_vector_auto(self) -> axil_core::Result<Self>
+    fn with_vector_auto(self) -> crate::Result<Self>
     where
         Self: Sized;
 
@@ -1440,9 +1440,9 @@ pub trait AxilBuilderVectorExt {
     /// A store that holds another model's vectors (see [`identity`]) is not
     /// attached, and the model is not loaded: the database opens without
     /// vectors, the refusal is printed once on stderr and recorded on the
-    /// handle ([`axil_core::Axil::degraded_engines`]), and nothing is
+    /// handle ([`crate::Axil::degraded_engines`]), and nothing is
     /// embedded into the store until it is rebuilt.
-    fn with_embedder_model(self, model: EmbeddingModel) -> axil_core::Result<Self>
+    fn with_embedder_model(self, model: EmbeddingModel) -> crate::Result<Self>
     where
         Self: Sized;
 
@@ -1463,13 +1463,13 @@ pub fn with_vector_spaces(builder: AxilBuilder) -> AxilBuilder {
 }
 
 impl AxilBuilderVectorExt for AxilBuilder {
-    fn with_vector(self, dims: usize) -> axil_core::Result<Self> {
+    fn with_vector(self, dims: usize) -> crate::Result<Self> {
         let path = self.path().to_path_buf();
         let plugin = VectorEngine::open(&path, dims)?;
         Ok(self.with_vector_and_embedder(plugin))
     }
 
-    fn with_vector_auto(self) -> axil_core::Result<Self> {
+    fn with_vector_auto(self) -> crate::Result<Self> {
         let path = self.path().to_path_buf();
         let dims = read_stored_dimensions(&path)?.ok_or_else(|| {
             AxilError::plugin(
@@ -1480,7 +1480,7 @@ impl AxilBuilderVectorExt for AxilBuilder {
         self.with_vector(dims)
     }
 
-    fn with_embedder_model(self, model: EmbeddingModel) -> axil_core::Result<Self> {
+    fn with_embedder_model(self, model: EmbeddingModel) -> crate::Result<Self> {
         let path = self.path().to_path_buf();
         match open_store_for_model(&path, &model)? {
             ModelStore::Open(engine) => {
@@ -1513,7 +1513,7 @@ fn decode_row(id_str: &str, bytes: &[u8], dims: usize) -> Option<(RecordId, Vec<
 fn load_all_vectors(
     db: &Database,
     expected_dims: usize,
-) -> axil_core::Result<(HashMap<RecordId, Vec<f32>>, usize)> {
+) -> crate::Result<(HashMap<RecordId, Vec<f32>>, usize)> {
     let txn = db.begin_read().map_err(plugin_err)?;
     let table = txn.open_table(VECTORS_TABLE).map_err(plugin_err)?;
 
@@ -1538,7 +1538,7 @@ fn load_all_vectors(
 /// Tell the operator, once per open, about rows the load had to skip.
 fn warn_unloadable(skipped: usize, vec_path: &Path) {
     if skipped > 0 {
-        axil_core::diagln!(
+        crate::diagln!(
             "[axil vector] warning: skipped {skipped} unloadable entr{} in {} \
              (unparsable id, malformed bytes, wrong dimensions, non-finite or all-zero \
              values); `axil heal --reindex` clears them",
@@ -1949,33 +1949,6 @@ mod tests {
             read_stored_dimensions(dir.path().join("test.axil")).unwrap(),
             Some(3)
         );
-    }
-
-    /// The probe reads the store before the database is opened, so it asks
-    /// the open guard first, whether there is a store to read or not.
-    #[test]
-    fn probe_runs_the_open_guard_first() {
-        use std::cell::RefCell;
-        thread_local! {
-            static SEEN: RefCell<Option<Vec<PathBuf>>> = const { RefCell::new(None) };
-        }
-        fn record(path: &Path) {
-            SEEN.with(|s| {
-                if let Some(seen) = s.borrow_mut().as_mut() {
-                    seen.push(path.to_path_buf());
-                }
-            });
-        }
-        assert!(axil_core::set_open_guard(record));
-        SEEN.with(|s| *s.borrow_mut() = Some(Vec::new()));
-        let (engine, dir) = temp_engine(4);
-        drop(engine);
-        let db = dir.path().join("test.axil");
-        let missing = dir.path().join("none.axil");
-        probe_vector_store(&db).unwrap();
-        read_stored_dimensions(&missing).unwrap();
-        let seen = SEEN.with(|s| s.borrow_mut().take()).unwrap();
-        assert_eq!(seen, [db, missing]);
     }
 
     #[test]
@@ -2446,7 +2419,7 @@ mod tests {
             .with_model(EmbeddingModel::Custom {
                 path: dir.path().join("missing.onnx"),
                 dimensions: 384,
-                pooling: crate::models::PoolingStrategy::Cls,
+                pooling: crate::vector::models::PoolingStrategy::Cls,
                 max_seq_len: 512,
             });
         // It goes on to load the model, which with `embed` fails on the

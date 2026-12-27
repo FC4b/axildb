@@ -71,17 +71,17 @@ No existing solution combines: embeddable, Rust-native, plugin-based, knowledge 
 ```
 ┌─────────────────────────────────────────┐
 │        Adapter Layer (Tier 3)           │
-│  • axil-cli — CLI + Skills (primary)    │
-│  • axil-mcp — MCP server (stdio)        │
-│  • axil-ql  — AxilQL query language     │
+│  • cli — CLI + Skills (primary)         │
+│  • mcp — MCP server (stdio)             │
+│  • ql  — AxilQL query language          │
 │  • Embedded Rust lib (direct API)       │
 │  • HTTP API (future)                    │
 ├─────────────────────────────────────────┤
 │      Extension Layer (Tier 2)           │
-│  • axil-docs — dependency-doc memory    │
-│  • axil-scip — code-graph ingest        │
-│  • axil-memory / indexer / rerank /     │
-│    workspace — capabilities             │
+│  • docs — dependency-doc memory         │
+│  • scip — code-graph ingest             │
+│  • memory / indexer / checkpoint /      │
+│    cache / workspace — capabilities     │
 │  Owns prefixed tables in core .axil.    │
 ├─────────────────────────────────────────┤
 │      LLM Intelligence (optional)        │
@@ -298,7 +298,7 @@ Unlike raw databases, Axil includes agent-specific memory patterns:
 Records can have a `valid_until` timestamp. Expired records are excluded from queries by default.
 
 ### Memory Superseding
-On insert, a same-table record at vector similarity ≥ 0.92 is treated as a near-duplicate and marked superseded, linked via graph edge `->supersedes->`. That collapses restatements; it does **not** catch real updates, which score far lower (median ~0.77 under bge-small on labeled update pairs). `axil detect-conflicts <id>` nominates candidates down to cosine 0.65 (`Axil::supersede_candidates`) and applies a rule-based judge (shared entities + asymmetric negation) that is precise but catches only ~1–10% of real updates. An opt-in model judge (`decide` Cargo feature plus `[decide] review = true`; U1 NLI cross-encoder in `axil-decide`, arm64 only: it refuses to run on x86-64, where its scores differ) scores the same candidates in the `axil worker run` pass and only flags possible contradictions as `possibly_contradicts` edges for review (`axil contradictions`, one count line in boot); it never supersedes, and never loads in a hook or `axil store`.
+On insert, a same-table record at vector similarity ≥ 0.92 is treated as a near-duplicate and marked superseded, linked via graph edge `->supersedes->`. That collapses restatements; it does **not** catch real updates, which score far lower (median ~0.77 under bge-small on labeled update pairs). `axil detect-conflicts <id>` nominates candidates down to cosine 0.65 (`Axil::supersede_candidates`) and applies a rule-based judge (shared entities + asymmetric negation) that is precise but catches only ~1–10% of real updates. An opt-in model judge (`decide` Cargo feature plus `[decide] review = true`; U1 NLI cross-encoder in `src/judge/`, arm64 only: it refuses to run on x86-64, where its scores differ) scores the same candidates in the `axil worker run` pass and only flags possible contradictions as `possibly_contradicts` edges for review (`axil contradictions`, one count line in boot); it never supersedes, and never loads in a hook or `axil store`.
 
 ### Recency-Weighted Recall
 The `recall()` function combines vector similarity with recency scoring, so newer memories rank higher when relevance is equal.
@@ -324,7 +324,7 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 - MCP server (stdio): recall, store, link, search, query_history, get, list, delete
 
 ### Phase 5: Agent Memory Patterns ✅
-- TTL/expiry (`axil-memory/ttl.rs`), memory superseding (near-duplicates at similarity ≥0.92 + graph edges; update detection is rule-based and rarely fires, see Memory Superseding above)
+- TTL/expiry (`src/memory/ttl.rs`), memory superseding (near-duplicates at similarity ≥0.92 + graph edges; update detection is rule-based and rarely fires, see Memory Superseding above)
 - Recency-weighted recall (per-memory-type alpha blending), session lifecycle (start/log/end → episodic)
 
 ### Phase 5b: Diagnostics & Observability ✅
@@ -352,8 +352,7 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 > LongMemEval / SQLite-compare / vector-latency / criterion-suite harnesses
 > live under `benchmarks/` with their sources committed (`git ls-files
 > benchmarks/`); only generated `data/`, `target/`, and `out/` are gitignored.
-> They are `exclude`d from the default workspace (so `cargo check --workspace`
-> stays fast/clean), not removed — run one with
+> They are packages of their own (so that `cargo check` stays fast/clean), not removed — run one with
 > `cargo run --release --manifest-path benchmarks/<name>/Cargo.toml`.
 > What CI runs (`.github/workflows/`):
 > - **Every PR (`ci.yml`):** the `sqlite-compare` speedup floor
@@ -387,7 +386,7 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
   snapshots, hook capture, entity extraction, token-budgeted recall, multi-agent, boot
   context, and the int8-quantized embedding *model* (`bge-small-int8`).
 - **Code present but not wired into any open or search path** (verified 2026-09-28, no
-  callers): int8 vector quantization (`axil-vector/src/quantize.rs`), binary embeddings
+  callers): int8 vector quantization (`src/vector/quantize.rs`), binary embeddings
   (`binary.rs`), mmap vectors (`mmap.rs`; the store is loaded into memory on open), and
   Matryoshka search (`HnswIndex::search_mrl`). Don't claim them until they are wired and
   benchmarked on a large store.
@@ -407,10 +406,10 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 ### Phase 13: Code-Aware Memory (SCIP) ✅
 - Canonical entity identity: `_entities.canonical_id` + scoped `_entity_aliases`, idempotent `Axil::open` migration
 - Code-symbol extractor (Rust/Python/TS/Go/Java regex) with `lang_hint` so cross-language `login` stays distinct
-- `axil-scip` crate parses SCIP protobuf via `prost`; emits `defined_in`/`references`/`implements`/`type_of` (direct) and `calls`/`imports` (heuristic) edges with `confidence` label
+- `src/scip/` parses SCIP protobuf via `prost`; emits `defined_in`/`references`/`implements`/`type_of` (direct) and `calls`/`imports` (heuristic) edges with `confidence` label
 - Provisional entity upgrade: regex-extracted `provisional:<sha>` rows rewritten to SCIP canonical id on unambiguous match; ambiguous cases stay provisional (no silent merge)
-- `axil ingest-scip <path> [--dry-run | --partial | --watch]` with size+mtime stabilization gate. An ingest makes the graph match the index: every edge carries `scip_source` (`<language>:<dir>`), what earlier indexes of the same project left is removed, other projects' edges and memory links stay (`axil-scip/src/reconcile.rs`); `--partial` only adds. A version bump renames entity rows in place.
-- `axil scip refresh [--language <lang>] [--if-stale --max-age-days N] [--in-background] [--skip-ingest]` — detects every `(language, project dir)` pair via a bounded subfolder walk (`axil-cli/src/scip_detect.rs`, depth ≤ 4, `node_modules`/`target`/dot-dirs/gitignored dirs skipped), runs each indexer (rust-analyzer / scip-typescript / scip-python / scip-go / scip-java) from its own project dir, and ingests all outputs in one sweep — a polyglot monorepo (`frontend/package.json` + `backend/pyproject.toml`, no root marker) is fully covered. Single-project repos write `.axil/index.scip`; polyglot repos write per-project `.axil/index-<lang>-<dir>-<hash>.scip` (hash defeats lossy-slug sibling collisions; legacy single file retired only after a full-coverage sweep). Missing indexer binaries skip that project with an install hint (non-actionable for the `--if-stale` fast path, hard error with explicit `--language`); `--if-stale` is checked per project; a failed ingest deletes its output so the next refresh self-heals. Brain hook calls `--if-stale --in-background --quiet` on first PreToolUse so refresh is opportunistic and never blocks the agent (lock at `.axil/scip-refresh.lock`, child runs under `nohup` so it survives parent shell exit).
+- `axil ingest-scip <path> [--dry-run | --partial | --watch]` with size+mtime stabilization gate. An ingest makes the graph match the index: every edge carries `scip_source` (`<language>:<dir>`), what earlier indexes of the same project left is removed, other projects' edges and memory links stay (`src/scip/reconcile.rs`); `--partial` only adds. A version bump renames entity rows in place.
+- `axil scip refresh [--language <lang>] [--if-stale --max-age-days N] [--in-background] [--skip-ingest]` — detects every `(language, project dir)` pair via a bounded subfolder walk (`src/cli/scip_detect.rs`, depth ≤ 4, `node_modules`/`target`/dot-dirs/gitignored dirs skipped), runs each indexer (rust-analyzer / scip-typescript / scip-python / scip-go / scip-java) from its own project dir, and ingests all outputs in one sweep — a polyglot monorepo (`frontend/package.json` + `backend/pyproject.toml`, no root marker) is fully covered. Single-project repos write `.axil/index.scip`; polyglot repos write per-project `.axil/index-<lang>-<dir>-<hash>.scip` (hash defeats lossy-slug sibling collisions; legacy single file retired only after a full-coverage sweep). Missing indexer binaries skip that project with an install hint (non-actionable for the `--if-stale` fast path, hard error with explicit `--language`); `--if-stale` is checked per project; a failed ingest deletes its output so the next refresh self-heals. Brain hook calls `--if-stale --in-background --quiet` on first PreToolUse so refresh is opportunistic and never blocks the agent (lock at `.axil/scip-refresh.lock`, child runs under `nohup` so it survives parent shell exit).
 - `axil scip status` — reports detected `(language, project dir)` pairs with each project's expected output file and age, indexer presence on PATH, existing `.scip` files with age/symbol counts, and per-language install hints.
 - `axil doctor` SCIP detection block: reports indexer/symbols/age; suggests installer (scip-rust, scip-python, scip-typescript, scip-go, scip-java) when index missing on code repo, and points at `axil scip refresh` as the one-liner
 - `axil recall-for-entity` (BFS over call/ref/impl/type edges + `--trace-graph`) and Pass 4 on `recall-for-file` — surfaces memories about callers/callees when agent edits a symbol
@@ -419,14 +418,14 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 - `_idx_code_proxies` table: structure-aware proxy records (file/symbol/section) with stable `proxy_id`, breadcrumb, signature, line range, optional SCIP `canonical_id`
 - `axil code-search` / `code-context` / `explain-code-hit` + MCP parity (`code_search`, `code_context`)
 - Pointer-attached memories: `axil store --code-ref <proxy_id|canonical_id|path:line>` resolves to `code_refs[]`; recall surfaces memories whose refs match returned proxies
-- Markdown heading splitter + TOML/JSON/YAML section splitters share `axil_indexer::{split_sections, split_toml_sections, split_json_sections, split_yaml_sections}`
+- Markdown heading splitter + TOML/JSON/YAML section splitters share `axildb::indexer::{split_sections, split_toml_sections, split_json_sections, split_yaml_sections}`
 - Graph composition: `same_file` and `tests` edges between proxies; `--trace-graph` walks SCIP call/ref/impl edges from proxy hits via canonical_id bridge
 - SCIP P0/P1: backfill provisional proxies via `_scip_aliases` (file-scoped), precise `line_end` from SCIP Definition `enclosing_range` stored on `_entities.def_line_*`
 - `axil code-recall-bench` + `scripts/code-recall-gate.sh` regression gate (`tests/fixtures/code-recall/`); P0 quality measured (45% ctx-token reduction on Axil dogfood, top-3 file/symbol 0%→20%, p95 19ms→15ms)
-- 13b.10 perf hardening: `ProxyDedupCache` skips re-embed on unchanged proxies (refreshes nav-only drift via `db.update`), one-shot `_entities` map kills O(symbols×entities), per-recall boost iterates fused entries instead of full proxy table, `_idx_code_refs` reverse index replaces N+1 walk over memory tables (auto-synced from `Axil::insert`/`update`/`delete` in `axil_core::code_refs`)
+- 13b.10 perf hardening: `ProxyDedupCache` skips re-embed on unchanged proxies (refreshes nav-only drift via `db.update`), one-shot `_entities` map kills O(symbols×entities), per-recall boost iterates fused entries instead of full proxy table, `_idx_code_refs` reverse index replaces N+1 walk over memory tables (auto-synced from `Axil::insert`/`update`/`delete` in `axildb::code_refs`)
 
 ### Phase 16: Dependency Doc Memory ✅ (P0 — 5 ecosystems)
-- New `crates/axil-docs/` crate behind the `deps` Cargo feature (in axil-cli `default`/`full`; excluded from minimal `core` builds — a true opt-out plugin)
+- `src/docs/` behind the `deps` Cargo feature (in `default`/`full`; excluded from minimal `core` builds — a true opt-out plugin)
 - Version-pinned library docs in memory: detect manifests → resolve exact lockfile versions → extract docs from the on-disk dependency copy → chunk + embed + FTS into `_dep_docs`. `axil dep-docs "<query>"` returns version-correct docs with zero network calls.
 - Three tables: `_dep_manifests` (drift state), `_deps` (resolved dependencies), `_dep_docs` (doc chunks, embedded + FTS-indexed)
 - Five ecosystems — Cargo, npm, Python, Go, Java. Lockfiles parsed: `Cargo.lock`; `package-lock.json` / `yarn.lock` (v1 + Berry) / `pnpm-lock.yaml`; `uv.lock` / `poetry.lock` / `Pipfile.lock`. Go and Java pin versions inline in `go.mod` / `pom.xml`.
@@ -441,125 +440,80 @@ local, gitignored `tasks/` dir — they are not shipped in the public repo.)
 - Deferred: `documents` graph edges (memory↔dep-doc chunks, no consumer yet); a dep-docs-specific CI gate (the repo now has CI — `.github/workflows/ci.yml` runs build/test/recall-quality on every PR — but it does not exercise dep-docs). Only P1 epic still open: 16.P1.d workspace-shared dep-doc cache (blocked on Phase 14, multi-project workspace).
 
 ### Phase 18: Session Checkpoint ✅
-- New `crates/extensions/axil-checkpoint/` (Tier-2 Extension behind the `checkpoint` Cargo feature, in axil-cli `default`/`full`). Templated on `DocsExtension`.
+- `src/checkpoint/` (Tier-2 Extension behind the `checkpoint` Cargo feature, in `default`/`full`). Templated on `DocsExtension`.
 - **Structured checkpoint record** replaces the free-text `context:session_summary` pattern. Fields: `goal`, `state`, `next_steps[]`, `open_questions[]`, `references[]` (typed pointers `{kind, ref, note?}`), optional `summary` headline. Stored in `_checkpoint_records` (prefix `_checkpoint_`) with a `session_checkpoint_for` graph edge to `_sessions`.
 - **Two write modes:** `axil checkpoint '<json|->'` writes a mid-session snapshot (kind `snapshot`, owning session keeps running, auto-creates an active session when none exists); `--final` stamps kind `final`. MCP parity via `checkpoint` + `checkpoint_show` tools.
-- **Implicit replay on boot:** Phase 17's `Extension::boot_block` is now actually wired — `axil_core::collect_extension_blocks(&db)` feeds both the `BootContext::CurrentScope.extension_blocks` map (v1 schema) and the default CLI flat-JSON boot path. `boot_to_narrative` renders contributed blocks at the top of `axil boot`, before rules/sessions/decisions. `CheckpointExtension::boot_block` emits "## Resume Here" — `references[]` of `kind: record` are resolved live so superseded decisions show current state, not stale snapshots.
+- **Implicit replay on boot:** Phase 17's `Extension::boot_block` is now actually wired — `axildb::collect_extension_blocks(&db)` feeds both the `BootContext::CurrentScope.extension_blocks` map (v1 schema) and the default CLI flat-JSON boot path. `boot_to_narrative` renders contributed blocks at the top of `axil boot`, before rules/sessions/decisions. `CheckpointExtension::boot_block` emits "## Resume Here" — `references[]` of `kind: record` are resolved live so superseded decisions show current state, not stale snapshots.
 - **Adapter fallback:** when no explicit checkpoint is stored, `derive_checkpoint_from_session` synthesizes one from the latest session's `summary`, `decisions_made`, `files_touched` plus unresolved errors, tagged `_(source: derived — no explicit checkpoint stored)_` so the agent knows the difference.
 - New `/axil-checkpoint` skill (Matt Pocock /handoff principles adapted to Axil's persistent model: compact, reference don't duplicate, redact, tailor to focus). Both project CLAUDE.md templates updated to point the post-task store pattern at `axil checkpoint`.
-- Tests: 26 in axil-checkpoint (types + write + derive + render + extension); 3 new in axil-core::boot (extension_blocks wiring); extension_audit picks up CheckpointExtension automatically (3/3 green).
+- Tests: 26 in `src/checkpoint/` (types + write + derive + render + extension); 3 new in `src/boot.rs` (extension_blocks wiring); extension_audit picks up CheckpointExtension automatically (3/3 green).
 
 ## Project Structure
 
+One package, `axildb`: a library and the `axil` program. (Up to 3.0.0 it was a
+workspace of 19 packages; their changelogs are in `docs/changelogs/`.)
+
 ```
 axil/
-├── Cargo.toml              # workspace root
-├── CLAUDE.md               # this file
-├── README.md
-├── LICENSE                 # PolyForm Noncommercial 1.0.0
-├── LICENSING.md            # dual-license: NC free + commercial path
-├── crates/
-│   ├── axil-core/          # storage engine, record types, traits
-│   │   ├── src/
-│   │   │   ├── lib.rs
-│   │   │   ├── db.rs       # Axil struct, open/build, doctor/stats/bench
-│   │   │   ├── record.rs   # Record, RecordId types
-│   │   │   ├── storage.rs  # redb storage backend
-│   │   │   ├── query.rs    # query builder, explain, profiling
-│   │   │   ├── plugin.rs   # Engine traits
-│   │   │   ├── error.rs    # error types
-│   │   │   ├── config.rs   # AxilConfig, axil.toml parsing
-│   │   │   ├── metrics.rs  # Metrics collector, counters, latency tracking
-│   │   │   ├── otel.rs     # OpenTelemetry instrumentation (behind `otel` feature)
-│   │   │   └── diagnostics.rs # DoctorReport, DatabaseStats, BenchReport types
-│   │   ├── benches/
-│   │   │   └── core_benchmarks.rs  # Criterion: insert, get, filter, combined query
-│   │   └── Cargo.toml
-│   ├── axil-vector/        # vector search plugin
-│   │   ├── src/
-│   │   │   ├── lib.rs
-│   │   │   ├── hnsw.rs     # HNSW index
-│   │   │   ├── embed.rs    # ONNX embedding + MultiEmbedder
-│   │   │   └── models.rs   # EmbeddingModel enum + custom model registry
-│   │   ├── benches/
-│   │   │   └── vector_benchmarks.rs  # Criterion: add, search, delete
-│   │   └── Cargo.toml
-│   ├── axil-graph/         # graph plugin
-│   │   ├── src/
-│   │   │   ├── lib.rs
-│   │   │   ├── edge.rs     # edge storage
-│   │   │   └── traverse.rs # traversal engine
-│   │   ├── benches/
-│   │   │   └── graph_benchmarks.rs  # Criterion: relate, neighbors, traverse
-│   │   └── Cargo.toml
-│   ├── axil-fts/           # full-text search plugin
-│   │   ├── src/
-│   │   │   ├── lib.rs
-│   │   │   └── index.rs    # tantivy wrapper
-│   │   ├── benches/
-│   │   │   └── fts_benchmarks.rs  # Criterion: index_text, search, fuzzy
-│   │   └── Cargo.toml
-│   ├── axil-scip/          # SCIP code-graph ingest (Phase 13)
-│   │   ├── src/
-│   │   │   ├── lib.rs      # ingest + provisional upgrade + watch stabilization
-│   │   │   └── proto.rs    # hand-written prost messages (no build.rs)
-│   │   └── Cargo.toml
-│   ├── axil-docs/          # dependency doc memory (Phase 16)
-│   │   ├── src/
-│   │   │   ├── lib.rs      # crate root: DocsError, find_row/delete_rows_where
-│   │   │   ├── manifest.rs # detect + parse manifests (5 ecosystems)
-│   │   │   ├── resolve.rs  # pin deps to exact lockfile versions
-│   │   │   ├── local.rs    # extract docs from the on-disk dep copy
-│   │   │   ├── ingest.rs   # chunk → embed → FTS → _dep_docs
-│   │   │   ├── refresh.rs  # manifest-hash drift detection
-│   │   │   ├── query.rs    # scoped recall over _dep_docs
-│   │   │   └── web.rs      # Path B HTTP fetcher (web-docs feature)
-│   │   └── Cargo.toml
-│   ├── axil-mcp/           # MCP server
-│   │   ├── src/
-│   │   │   ├── lib.rs
-│   │   │   ├── server.rs   # MCP protocol handler
-│   │   │   └── tools.rs    # tool definitions
-│   │   └── Cargo.toml
-│   ├── axil-ql/            # AxilQL query language parser
-│   │   ├── src/
-│   │   │   ├── lib.rs
-│   │   │   ├── lexer.rs    # tokenizer
-│   │   │   ├── parser.rs   # recursive descent parser
-│   │   │   ├── ast.rs      # AST types
-│   │   │   └── compiler.rs # AST → QueryBuilder
-│   │   └── Cargo.toml
-│   ├── axil-ui/            # React web UI (Vite + React 19)
-│   │   ├── src/
-│   │   │   ├── App.tsx
-│   │   │   ├── components/ # React components
-│   │   │   ├── pages/      # route pages
-│   │   │   └── hooks/      # custom hooks
-│   │   ├── package.json
-│   │   └── vite.config.ts
-│   └── axil-cli/           # CLI binary
-│       ├── src/
-│       │   └── main.rs
-│       └── Cargo.toml
-├── benchmarks/
-│   ├── criterion-suite/    # combined Criterion benchmarks (vector+graph+FTS hot paths)
-│   ├── locomo/             # LoCoMo retrieval quality benchmark
-│   └── longmemeval/        # LongMemEval retrieval accuracy benchmark
-├── scripts/
-│   └── bench-check.sh      # CI regression detection (>5% threshold)
-├── models/                 # ONNX embedding models (gitignored, downloaded at build)
-├── tests/                  # integration tests
-└── examples/               # usage examples
+├── Cargo.toml              # the package: every feature with what it's for
+├── CHANGELOG.md            # written by release-plz
+├── build.rs                # `axil --version`'s git describe
+├── src/
+│   ├── lib.rs              # the core at the root, the modules behind features
+│   ├── db.rs               # Axil struct, open/build, doctor/stats/bench
+│   ├── record.rs           # Record, RecordId types
+│   ├── storage.rs          # redb storage backend
+│   ├── query.rs            # query builder, explain, profiling
+│   ├── scoring.rs, brain.rs # recall ranking, the agent brain
+│   ├── plugin.rs           # Engine traits
+│   ├── extension.rs, adapter.rs # Extension and Adapter contracts
+│   ├── config.rs           # AxilConfig, axil.toml parsing
+│   ├── …                   # entity, decay, contradiction, worker, metrics …
+│   │
+│   ├── vector/             # Engine: HNSW, ONNX embedding, models
+│   ├── graph/              # Engine: edges, traversal, PageRank
+│   ├── fts/                # Engine: tantivy wrapper
+│   ├── timeseries/         # Engine: time buckets
+│   │
+│   ├── memory/             # Extension: 5 memory types, TTL, supersede, sessions
+│   ├── indexer/            # Extension: code proxies, sections, `rerank`
+│   ├── scip/               # Extension: SCIP code-graph ingest
+│   ├── docs/               # Extension: dependency docs (feature `deps`)
+│   ├── checkpoint/         # Extension: session checkpoints
+│   ├── cache/              # Extension: semantic answer cache
+│   ├── workspace/          # Extension: several projects, federation
+│   ├── judge/              # Extension: local NLI model (feature `decide`)
+│   ├── sync/, atlas_proto/ # Atlas sync client and its wire format
+│   ├── bundle/             # registry of the built-in Extensions
+│   │
+│   ├── mcp/                # Adapter: MCP server
+│   ├── ql/                 # Adapter: AxilQL lexer, parser, compiler
+│   ├── runtime/            # Adapter: WASM plugin host (feature `wasm-host`)
+│   └── cli/                # the `axil` program (feature `cli`)
+├── tests/                  # integration tests, each with its `#![cfg(feature)]`
+│   ├── module_layers.rs    # which module may use which
+│   ├── fixtures/
+│   └── guests/             # WASM components the plugin-host tests load
+├── benches/                # Criterion: core, vector, graph, fts, ingest, encryption
+├── examples/               # usage examples and measuring tools
+├── ui/                     # React web UI (Vite + React 19)
+├── wit/                    # the `axil:plugin` interface
+├── benchmarks/             # harnesses, packages of their own (longmemeval, locomo …)
+├── fuzz/                   # cargo-fuzz target for the AxilQL parser
+├── scripts/                # gates and measuring scripts
+└── docs/                   # the documentation site's sources
 ```
 
 ## Coding Conventions
 
-- Use `thiserror` for error types in library crates
-- Use `anyhow` in binary crates (CLI, MCP server)
+- Use `thiserror` for error types in the library
+- Use `anyhow` in the program and the MCP server
 - Prefer `&str` over `String` in function params
 - All public APIs must have doc comments
 - Use `#[cfg(feature = "...")]` for optional plugins
-- Tests in each crate + integration tests at workspace root
+- A module uses only the core and what `tests/module_layers.rs` allows it
+- Unit tests in the module; integration tests in `tests/`, named after the part
+  they test, with a `#![cfg(feature = "...")]` for what they need
 - Keep dependencies minimal — every dependency is a decision
 - File extension for databases: `.axil`
 - **Numbers integrity.** Every savings/compression/speed-up/reduction figure
@@ -576,7 +530,7 @@ axil/
   for *net-new, exact-oracle* surfaces only: a new Tier-1 Engine behind its
   trait + parity tests, a new adapter behind conformance tests, a new dep-docs
   ecosystem behind lockfile fixtures, or any semantics a behavior oracle pins
-  exactly. The mature recall core (`crates/axil-core/src/query.rs`,
+  exactly. The mature recall core (`src/query.rs`,
   `scoring.rs`, and the `brain.rs` recall paths) requires human review on
   *every* change: its quality oracle is threshold-based, not exact — the per-PR
   needle gate (`scripts/needle-recall-gate.sh`, FTS-only, fails if any planted

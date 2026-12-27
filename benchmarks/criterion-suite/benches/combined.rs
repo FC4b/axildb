@@ -7,12 +7,12 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use serde_json::json;
 use tempfile::TempDir;
 
-use axil_core::plugin::Direction;
-use axil_core::record::RecordId;
-use axil_core::Axil;
-use axil_fts::AxilBuilderFtsExt;
-use axil_graph::AxilBuilderGraphExt;
-use axil_vector::AxilBuilderVectorExt;
+use axildb::plugin::Direction;
+use axildb::record::RecordId;
+use axildb::Axil;
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::vector::AxilBuilderVectorExt;
 
 const DIMS: usize = 384;
 

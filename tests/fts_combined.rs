@@ -1,6 +1,8 @@
-use axil_core::{Axil, Direction};
-use axil_fts::AxilBuilderFtsExt;
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(all(feature = "fts", feature = "graph"))]
+
+use axildb::{Axil, Direction};
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::json;
 
 fn temp_fts_graph_db() -> (Axil, tempfile::TempDir) {
@@ -64,7 +66,7 @@ fn fts_query_with_where_filter() {
     let results = db
         .query()
         .search_text("auth")
-        .where_field("priority", axil_core::Op::Eq, json!("high"))
+        .where_field("priority", axildb::Op::Eq, json!("high"))
         .exec()
         .unwrap();
     assert_eq!(results.len(), 1);

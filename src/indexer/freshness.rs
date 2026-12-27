@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::Axil;
+use crate::Axil;
 
-use crate::indexer::{TABLE_FILES, TABLE_PROJECT};
-use crate::proxy::TABLE_CODE_PROXIES;
-use crate::scanner;
+use crate::indexer::indexer::{TABLE_FILES, TABLE_PROJECT};
+use crate::indexer::proxy::TABLE_CODE_PROXIES;
+use crate::indexer::scanner;
 
 /// Freshness status of the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +74,7 @@ pub struct FreshnessReport {
 pub fn check_freshness(
     db: &Axil,
     project_root: &Path,
-    config: &axil_core::IndexConfig,
+    config: &crate::IndexConfig,
 ) -> FreshnessReport {
     // Check if index exists
     let projects = db.list(TABLE_PROJECT).unwrap_or_default();
@@ -177,7 +177,7 @@ pub fn indexed_root(db: &Axil) -> Option<PathBuf> {
 pub fn stale_file_paths(
     db: &Axil,
     project_root: &Path,
-    config: &axil_core::IndexConfig,
+    config: &crate::IndexConfig,
 ) -> std::collections::HashSet<String> {
     stale_of(scan_file_drift(db, project_root, config, None))
 }
@@ -188,7 +188,7 @@ pub fn stale_file_paths(
 pub fn stale_among(
     db: &Axil,
     project_root: &Path,
-    config: &axil_core::IndexConfig,
+    config: &crate::IndexConfig,
     paths: &std::collections::HashSet<String>,
 ) -> std::collections::HashSet<String> {
     if paths.is_empty() {
@@ -219,7 +219,7 @@ struct FileDrift {
 fn scan_file_drift(
     db: &Axil,
     project_root: &Path,
-    config: &axil_core::IndexConfig,
+    config: &crate::IndexConfig,
     only: Option<&std::collections::HashSet<String>>,
 ) -> FileDrift {
     let stored_files = db.list(TABLE_FILES).unwrap_or_default();
@@ -254,7 +254,7 @@ fn scan_file_drift(
             Ok(s) => s,
             Err(_) => continue,
         };
-        let current_hash = crate::indexer::hash_content(&source);
+        let current_hash = crate::indexer::indexer::hash_content(&source);
         match stored_hashes.get(&file.rel_path) {
             Some(stored_hash) if *stored_hash == current_hash => {}
             Some(_) => {

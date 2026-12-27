@@ -1,8 +1,10 @@
 //! Combined integration tests — full agent workflow using all memory types.
 
-use axil_core::Axil;
-use axil_memory::preference::PreferenceSource;
-use axil_memory::{AgentMemory, Outcome};
+#![cfg(feature = "memory")]
+
+use axildb::Axil;
+use axildb::memory::preference::PreferenceSource;
+use axildb::memory::{AgentMemory, Outcome};
 use serde_json::json;
 use tempfile::TempDir;
 

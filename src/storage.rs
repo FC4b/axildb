@@ -807,7 +807,7 @@ impl Storage {
     ///
     /// Binaries that only know the legacy layout cannot open a migrated file:
     /// their open fails with an error that says to upgrade axil (`table_index
-    /// is of type Table<&str, axil_core::TableCounts (written by a newer
+    /// is of type Table<&str, crate::TableCounts (written by a newer
     /// axil; …)>`), rather than reading id lists that no longer change. To
     /// hand a file back to one, see [`Storage::downgrade_table_index`].
     ///

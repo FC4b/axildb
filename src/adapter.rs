@@ -12,8 +12,8 @@
 //! See `docs/src/extending/adapters.md` for the full authoring guide.
 //!
 //! Every in-tree adapter implements this trait: `axil_cli::CliAdapter`
-//! (argv), `axil_mcp::McpAdapter` (stdio JSON-RPC), and
-//! `axil_ql::QlAdapter` (the AxilQL query frontend); the
+//! (argv), `crate::mcp::McpAdapter` (stdio JSON-RPC), and
+//! `crate::ql::QlAdapter` (the AxilQL query frontend); the
 //! `examples/http_adapter.rs` `HttpAdapter` is the out-of-tree template.
 //! Helper functions for composing Extension surfaces
 //! (`compose_cli_surface`, `compose_mcp_surface`) let an Adapter discover
@@ -59,7 +59,7 @@ pub trait Adapter {
 /// compose every registered Extension's CLI surface
 /// into a flat list.
 ///
-/// An Adapter (typically `axil-cli`) calls this once after `bind()`
+/// An Adapter (typically the CLI) calls this once after `bind()`
 /// to learn which top-level subcommands the registered Extensions
 /// claim. The Adapter is then responsible for routing matching argv
 /// invocations to [`dispatch_cli`].
@@ -76,7 +76,7 @@ pub fn compose_cli_surface(extensions: &[Arc<dyn Extension>]) -> Vec<CliSurface>
 /// compose every registered Extension's MCP tool
 /// surface into a flat list.
 ///
-/// An Adapter (typically `axil-mcp`) calls this once after `bind()`
+/// An Adapter (typically `mcp`) calls this once after `bind()`
 /// to learn which MCP tools the registered Extensions claim. The
 /// Adapter then surfaces them in its `tools/list` response and routes
 /// matching `tools/call` requests to [`dispatch_mcp`].
@@ -150,9 +150,9 @@ pub fn dispatch_mcp(
 /// Transport / protocol an Adapter serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Protocol {
-    /// Command-line interface (argv → dispatch). `axil-cli`.
+    /// Command-line interface (argv → dispatch): the `axil` program.
     Cli,
-    /// Model Context Protocol over stdio JSON-RPC. `axil-mcp`.
+    /// Model Context Protocol over stdio JSON-RPC: `axil mcp`.
     Mcp,
     /// HTTP REST/JSON.
     Http,

@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axil_core::plugin::{Capability, Engine, TextEmbedder, VectorIndex};
-use axil_core::{Axil, Record, RecordId, Result};
+use crate::plugin::{Capability, Engine, TextEmbedder, VectorIndex};
+use crate::{Axil, Record, RecordId, Result};
 
 /// Embedding width. Each distinct word gets its own dimension (assigned on
 /// first sight), so similarity is plain bag-of-words cosine with no hash

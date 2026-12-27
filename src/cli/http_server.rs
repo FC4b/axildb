@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tower_http::cors::{Any, CorsLayer};
 
-use axil_core::{Axil, RecordId};
+use axildb::{Axil, RecordId};
 
 /// Shared application state.
 pub type AppState = Arc<Axil>;
@@ -312,7 +312,7 @@ async fn neighbors(
     let results = db.neighbors(
         &record_id,
         params.edge_type.as_deref(),
-        axil_core::Direction::Both,
+        axildb::Direction::Both,
     )?;
     let items: Vec<Value> = results.iter().map(record_to_json).collect();
     Ok(Json(json!(items)))
@@ -353,7 +353,7 @@ async fn schema(State(db): State<AppState>) -> Result<Json<Value>, AppError> {
     field_names.insert("created_at".into());
     field_names.insert("updated_at".into());
 
-    let syntax = axil_ql::syntax_metadata();
+    let syntax = axildb::ql::syntax_metadata();
 
     Ok(Json(json!({
         "tables": table_names,
@@ -368,7 +368,7 @@ async fn schema(State(db): State<AppState>) -> Result<Json<Value>, AppError> {
 
 // ── Helpers ───────────────────────────────────────────────────────────
 
-fn scored_results(results: &[(axil_core::Record, f32)]) -> Vec<Value> {
+fn scored_results(results: &[(axildb::Record, f32)]) -> Vec<Value> {
     results
         .iter()
         .map(|(r, score)| {
@@ -379,7 +379,7 @@ fn scored_results(results: &[(axil_core::Record, f32)]) -> Vec<Value> {
         .collect()
 }
 
-fn record_to_json(r: &axil_core::Record) -> Value {
+fn record_to_json(r: &axildb::Record) -> Value {
     json!({
         "id": r.id.to_string(),
         "table": r.table,
@@ -418,14 +418,14 @@ impl IntoResponse for AppError {
     }
 }
 
-impl From<axil_core::AxilError> for AppError {
-    fn from(e: axil_core::AxilError) -> Self {
+impl From<axildb::AxilError> for AppError {
+    fn from(e: axildb::AxilError) -> Self {
         match &e {
-            axil_core::AxilError::NotFound(_) => AppError {
+            axildb::AxilError::NotFound(_) => AppError {
                 status: StatusCode::NOT_FOUND,
                 message: e.to_string(),
             },
-            axil_core::AxilError::InvalidQuery(_) => AppError {
+            axildb::AxilError::InvalidQuery(_) => AppError {
                 status: StatusCode::BAD_REQUEST,
                 message: e.to_string(),
             },

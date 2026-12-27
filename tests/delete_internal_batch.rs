@@ -1,14 +1,16 @@
 //! Deleting many internal rows at once leaves every engine as deleting them
 //! one by one does.
 
+#![cfg(all(feature = "fts", feature = "graph", feature = "timeseries", feature = "vector"))]
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use axil_core::{Axil, Direction, Record, RecordId};
-use axil_fts::AxilBuilderFtsExt;
-use axil_graph::AxilBuilderGraphExt;
-use axil_timeseries::{AxilBuilderTimeSeriesExt, TimeSeriesEngine};
-use axil_vector::AxilBuilderVectorExt;
+use axildb::{Axil, Direction, Record, RecordId};
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::timeseries::{AxilBuilderTimeSeriesExt, TimeSeriesEngine};
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 
 fn open(path: &Path) -> Axil {
@@ -21,7 +23,7 @@ fn open(path: &Path) -> Axil {
         .unwrap()
         .with_timeseries_engine()
         .unwrap();
-    axil_vector::with_vector_spaces(builder).build().unwrap()
+    axildb::vector::with_vector_spaces(builder).build().unwrap()
 }
 
 /// Six rows of an internal table, each embedded in both vector spaces and

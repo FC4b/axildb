@@ -3,6 +3,9 @@
 //! These tests invoke the `axil` binary and verify JSON output, exit codes,
 //! env var support, piping, and end-to-end agent workflows.
 
+// Runs the program with everything a default build has.
+#![cfg(feature = "default")]
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -10,10 +13,7 @@ use serde_json::Value;
 
 /// Path to the built CLI binary (debug profile).
 fn axil_bin() -> PathBuf {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.pop(); // crates/
-    path.pop(); // workspace root
-    path.push("target/debug/axil");
+    let mut path = PathBuf::from(env!("CARGO_BIN_EXE_axil"));
     // On Windows the binary is `axil.exe`; EXE_EXTENSION is "" elsewhere.
     path.set_extension(std::env::consts::EXE_EXTENSION);
     assert!(

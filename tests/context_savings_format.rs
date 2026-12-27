@@ -5,6 +5,8 @@
 //!
 //! Drives the real binary: a debug build panics on a clap tree clash before
 //! it parses anything, which a release build never shows.
+
+#![cfg(feature = "cli")]
 #![cfg(feature = "indexer")]
 
 use std::path::Path;

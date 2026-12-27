@@ -6,16 +6,16 @@
 //! text comes from — local extraction or web fallback — is the caller's
 //! concern.
 //!
-//! axil-core tables are dynamic (no DDL), so the three dep-docs tables
+//! the core tables are dynamic (no DDL), so the three dep-docs tables
 //! exist simply by being written to under their reserved names.
 
 use std::collections::BTreeMap;
 
-use axil_core::{Axil, RecordId};
+use crate::{Axil, RecordId};
 use serde_json::json;
 
-use crate::manifest::{Dependency, Ecosystem};
-use crate::DocsError;
+use crate::docs::manifest::{Dependency, Ecosystem};
+use crate::docs::DocsError;
 
 /// One row per detected manifest file (drift detection).
 pub const TABLE_DEP_MANIFESTS: &str = "_dep_manifests";
@@ -165,8 +165,8 @@ fn active_dep_row(
     db: &Axil,
     name: &str,
     ecosystem: &str,
-) -> Result<Option<axil_core::Record>, DocsError> {
-    crate::find_row(db, TABLE_DEPS, |d| {
+) -> Result<Option<crate::Record>, DocsError> {
+    crate::docs::find_row(db, TABLE_DEPS, |d| {
         d.get("name").and_then(|v| v.as_str()) == Some(name)
             && d.get("ecosystem").and_then(|v| v.as_str()) == Some(ecosystem)
             && dep_status(d) == STATUS_ACTIVE
@@ -204,7 +204,7 @@ pub fn ingest_dep_docs(
         .version
         .clone()
         .unwrap_or_else(|| "unpinned".to_string());
-    let doc_hash = crate::refresh::hash_text(doc_text);
+    let doc_hash = crate::docs::refresh::hash_text(doc_text);
 
     // One small scan of `_deps` locates this dependency's active row.
     let existing = active_dep_row(db, &dep.name, dep.ecosystem.as_str())?;
@@ -239,7 +239,7 @@ pub fn ingest_dep_docs(
         // Same version, re-extracted: the live doc chunks are genuinely
         // stale. Replace only those — chunks archived by an earlier
         // bump stay archived, and migration notes are left intact.
-        crate::delete_rows_where(db, TABLE_DEP_DOCS, |d| {
+        crate::docs::delete_rows_where(db, TABLE_DEP_DOCS, |d| {
             d.get("dep_name").and_then(|v| v.as_str()) == Some(dep.name.as_str())
                 && d.get("ecosystem").and_then(|v| v.as_str()) == Some(dep.ecosystem.as_str())
                 && !is_archived(d)
@@ -334,7 +334,7 @@ fn write_dep_row(
     chunk_count: usize,
     source: &str,
     doc_hash: &str,
-    existing: Option<&axil_core::Record>,
+    existing: Option<&crate::Record>,
     version_changed: bool,
 ) -> Result<(), DocsError> {
     let data = json!({
@@ -623,7 +623,7 @@ pub fn diff_dep_docs(db: &Axil, dep: &Dependency, from_version: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{DepKind, Dependency, Ecosystem};
+    use crate::docs::manifest::{DepKind, Dependency, Ecosystem};
 
     fn sample_dep() -> Dependency {
         Dependency {
@@ -679,7 +679,7 @@ also fenced content
     #[test]
     fn ingest_writes_embeds_and_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
-        let db = axil_core::Axil::open(dir.path().join("m.axil"))
+        let db = crate::Axil::open(dir.path().join("m.axil"))
             .build()
             .unwrap();
         let dep = sample_dep();
@@ -707,7 +707,7 @@ Use the derive macro to implement the traits automatically.
     #[test]
     fn ingest_respects_the_chunk_cap() {
         let dir = tempfile::tempdir().unwrap();
-        let db = axil_core::Axil::open(dir.path().join("m.axil"))
+        let db = crate::Axil::open(dir.path().join("m.axil"))
             .build()
             .unwrap();
         let mut text = String::new();
@@ -724,7 +724,7 @@ Use the derive macro to implement the traits automatically.
     #[test]
     fn unchanged_reingest_skips_changed_reingest_replaces() {
         let dir = tempfile::tempdir().unwrap();
-        let db = axil_core::Axil::open(dir.path().join("m.axil"))
+        let db = crate::Axil::open(dir.path().join("m.axil"))
             .build()
             .unwrap();
         let dep = sample_dep();
@@ -734,7 +734,7 @@ Use the derive macro to implement the traits automatically.
 
         // Re-ingest identical text — skipped: the very same rows
         // survive (not deleted and recreated).
-        let row_ids = |db: &axil_core::Axil| -> Vec<String> {
+        let row_ids = |db: &crate::Axil| -> Vec<String> {
             let mut ids: Vec<String> = db
                 .list(TABLE_DEP_DOCS)
                 .unwrap()
@@ -763,7 +763,7 @@ Use the derive macro to implement the traits automatically.
     #[test]
     fn version_bump_archives_old_chunks_and_supersedes() {
         let dir = tempfile::tempdir().unwrap();
-        let db = axil_core::Axil::open(dir.path().join("m.axil"))
+        let db = crate::Axil::open(dir.path().join("m.axil"))
             .build()
             .unwrap();
         let mut dep = sample_dep(); // serde 1.0.210
@@ -804,7 +804,7 @@ Use the derive macro to implement the traits automatically.
     #[test]
     fn sweep_marks_dropped_dependency_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let db = axil_core::Axil::open(dir.path().join("m.axil"))
+        let db = crate::Axil::open(dir.path().join("m.axil"))
             .build()
             .unwrap();
         let serde = sample_dep();
@@ -846,7 +846,7 @@ Use the derive macro to implement the traits automatically.
     #[test]
     fn migration_note_stored_and_survives_a_doc_refresh() {
         let dir = tempfile::tempdir().unwrap();
-        let db = axil_core::Axil::open(dir.path().join("m.axil"))
+        let db = crate::Axil::open(dir.path().join("m.axil"))
             .build()
             .unwrap();
         let dep = sample_dep(); // serde 1.0.210
@@ -894,7 +894,7 @@ Use the derive macro to implement the traits automatically.
     #[test]
     fn doc_diff_records_added_removed_and_changed_sections() {
         let dir = tempfile::tempdir().unwrap();
-        let db = axil_core::Axil::open(dir.path().join("m.axil"))
+        let db = crate::Axil::open(dir.path().join("m.axil"))
             .build()
             .unwrap();
         let mut dep = sample_dep(); // serde 1.0.210
@@ -934,13 +934,13 @@ Use the derive macro to implement the traits automatically.
 
     // ── Deterministic test engines ──────────────────────────────────
     //
-    // axil-docs depends only on axil-core, so retrieval coverage uses
+    // `docs` depends only on the core, so retrieval coverage uses
     // in-test fake engines (no ONNX, no Tantivy) that record which record
     // ids were indexed. This verifies the *batched* ingest path drives both
     // embed + FTS for every chunk — the thing that breaks if a refactor
     // forgets a chunk.
 
-    use axil_core::plugin::{Capability, Engine, SearchIndex, TextEmbedder, VectorIndex};
+    use crate::plugin::{Capability, Engine, SearchIndex, TextEmbedder, VectorIndex};
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
 
@@ -958,20 +958,20 @@ Use the derive macro to implement the traits automatically.
         fn capabilities(&self) -> Vec<Capability> {
             vec![Capability::VectorSearch]
         }
-        fn on_record_insert(&self, _record: &axil_core::Record) -> axil_core::Result<()> {
+        fn on_record_insert(&self, _record: &crate::Record) -> crate::Result<()> {
             Ok(())
         }
-        fn on_record_delete(&self, _id: &RecordId) -> axil_core::Result<()> {
+        fn on_record_delete(&self, _id: &RecordId) -> crate::Result<()> {
             Ok(())
         }
     }
 
     impl VectorIndex for FakeVector {
-        fn add(&self, id: RecordId, _vector: &[f32]) -> axil_core::Result<()> {
+        fn add(&self, id: RecordId, _vector: &[f32]) -> crate::Result<()> {
             self.added.lock().unwrap().insert(id.to_string());
             Ok(())
         }
-        fn search(&self, _query: &[f32], _top_k: usize) -> axil_core::Result<Vec<(RecordId, f32)>> {
+        fn search(&self, _query: &[f32], _top_k: usize) -> crate::Result<Vec<(RecordId, f32)>> {
             Ok(Vec::new())
         }
         fn count(&self) -> usize {
@@ -983,7 +983,7 @@ Use the derive macro to implement the traits automatically.
     }
 
     impl TextEmbedder for FakeVector {
-        fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+        fn embed(&self, text: &str) -> crate::Result<Vec<f32>> {
             // Deterministic 8-dim vector from a content hash — enough for the
             // ingest path to have something to store.
             let mut v = vec![0.0_f32; 8];
@@ -1006,20 +1006,20 @@ Use the derive macro to implement the traits automatically.
         fn capabilities(&self) -> Vec<Capability> {
             vec![Capability::FullTextSearch]
         }
-        fn on_record_insert(&self, _record: &axil_core::Record) -> axil_core::Result<()> {
+        fn on_record_insert(&self, _record: &crate::Record) -> crate::Result<()> {
             Ok(())
         }
-        fn on_record_delete(&self, _id: &RecordId) -> axil_core::Result<()> {
+        fn on_record_delete(&self, _id: &RecordId) -> crate::Result<()> {
             Ok(())
         }
     }
 
     impl SearchIndex for FakeFts {
-        fn index_text(&self, id: &RecordId, _field: &str, _text: &str) -> axil_core::Result<()> {
+        fn index_text(&self, id: &RecordId, _field: &str, _text: &str) -> crate::Result<()> {
             self.indexed.lock().unwrap().insert(id.to_string());
             Ok(())
         }
-        fn search_text(&self, _query: &str, _limit: usize) -> axil_core::Result<Vec<(RecordId, f32)>> {
+        fn search_text(&self, _query: &str, _limit: usize) -> crate::Result<Vec<(RecordId, f32)>> {
             Ok(Vec::new())
         }
     }
@@ -1031,7 +1031,7 @@ Use the derive macro to implement the traits automatically.
         // are moved into the builder.
         let embedded: IdSet = IdSet::default();
         let fts_indexed: IdSet = IdSet::default();
-        let db = axil_core::Axil::open(dir.path().join("m.axil"))
+        let db = crate::Axil::open(dir.path().join("m.axil"))
             .with_vector_and_embedder(FakeVector {
                 added: embedded.clone(),
             })

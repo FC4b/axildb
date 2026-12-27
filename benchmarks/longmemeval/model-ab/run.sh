@@ -31,7 +31,7 @@ DATA_FILES=(
   "longmemeval_m_cleaned.json 2737100077 9d79e5524794a2e6900a3aa9cb7d9152c5a3e8319c9a87c25494ba1eacee495f"
 )
 
-# The pins in crates/engines/axil-vector/src/download.rs, one line per file:
+# The pins in src/vector/download.rs, one line per file:
 # model dir, repo, revision, remote path, local name, size, sha256.
 # `check` confirms every sha256 here is still in download.rs.
 MODEL_FILES=(
@@ -136,7 +136,7 @@ cmd_check() {
   for line in "${MODEL_FILES[@]}"; do
     read -r dir repo rev remote local_name size sum <<< "$line"
     verify "$MODELS/$dir/$local_name" "$size" "$sum" && echo "  [ok] model $dir/$local_name" || bad=1
-    grep -q "$sum" crates/engines/axil-vector/src/download.rs \
+    grep -q "$sum" src/vector/download.rs \
       || { echo "pin drift: $sum is not in download.rs"; bad=1; }
   done
   cmp -s "$HERE/Cargo.lock.pinned" "$LME_DIR/Cargo.lock" \

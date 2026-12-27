@@ -5,10 +5,10 @@
 Axil includes Criterion benchmarks for all hot paths:
 
 ```bash
-cargo bench -p axil-core
-cargo bench -p axil-vector
-cargo bench -p axil-graph
-cargo bench -p axil-fts
+cargo bench --bench core_benchmarks
+cargo bench --bench vector_benchmarks
+cargo bench --bench graph_benchmarks
+cargo bench --bench fts_benchmarks
 ```
 
 For per-release numbers and the regression-tracking workflow, see the [Evaluation Log](./eval-log.md).
@@ -30,7 +30,7 @@ embedding at a small quality cost. No committed benchmark measures the trade-off
 check it on your own data before switching.
 
 Stored vectors are full `f32`, and the vector store is loaded into memory when the database
-opens. Vector quantization and memory-mapped vectors exist as code in `axil-vector` but are
+opens. Vector quantization and memory-mapped vectors exist as code in `src/vector/` but are
 not wired in yet.
 
 ### Deferred indexing
@@ -52,10 +52,10 @@ Target: 5-10MB with all features. Use feature flags to reduce size:
 
 ```bash
 # Minimal (core only)
-cargo build --release -p axildb
+cargo build --release -p axildb --no-default-features --features core
 
 # Full (all engines)
-cargo build --release -p axildb --features full,memory
+cargo build --release -p axildb --features full
 ```
 
 ## Configuration for performance

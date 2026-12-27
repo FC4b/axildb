@@ -8,10 +8,10 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Direction, Record, Result};
+use crate::{Axil, Direction, Record, Result};
 
-use crate::ttl;
-use crate::types::{TABLE_ENTITIES, TABLE_EPISODES, TABLE_PREFERENCES, TABLE_PROCEDURES};
+use crate::memory::ttl;
+use crate::memory::types::{TABLE_ENTITIES, TABLE_EPISODES, TABLE_PREFERENCES, TABLE_PROCEDURES};
 
 /// Records older than this are excluded in `Recent` scope.
 const RECENT_DAYS: i64 = 30;
@@ -221,14 +221,14 @@ pub enum ReflectScope {
 }
 
 impl std::str::FromStr for ReflectScope {
-    type Err = axil_core::AxilError;
+    type Err = crate::AxilError;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s {
             "all" => Ok(ReflectScope::All),
             "recent" => Ok(ReflectScope::Recent),
             "entity" => Ok(ReflectScope::Entity),
-            other => Err(axil_core::AxilError::InvalidQuery(format!(
+            other => Err(crate::AxilError::InvalidQuery(format!(
                 "unknown scope: {other} (expected all, recent, or entity)"
             ))),
         }

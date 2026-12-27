@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, WorkspaceError};
+use crate::workspace::{Result, WorkspaceError};
 
 /// A single entry in the registry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,7 +98,7 @@ pub fn global_registry_path() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        if let Some(home) = axil_core::home_dir() {
+        if let Some(home) = crate::home_dir() {
             return home
                 .join("Library")
                 .join("Application Support")
@@ -113,7 +113,7 @@ pub fn global_registry_path() -> PathBuf {
                 return PathBuf::from(xdg).join("axil").join("workspaces.toml");
             }
         }
-        if let Some(home) = axil_core::home_dir() {
+        if let Some(home) = crate::home_dir() {
             return home.join(".config").join("axil").join("workspaces.toml");
         }
     }

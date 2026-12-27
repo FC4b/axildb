@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
-use axil_core::Axil;
+use axildb::Axil;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches};
@@ -230,11 +230,11 @@ impl std::error::Error for OpenPrinted {}
 /// print that it did, which would keep the database from being served for
 /// a line a one-shot run prints once, in the first command after the crash.
 ///
-/// The host's own open skips the open guard ([`axil_core::without_open_guard`]):
+/// The host's own open skips the open guard ([`axildb::without_open_guard`]):
 /// the guard asks the host to let go, or, in the daemon, checks that nothing
 /// but this opens the database.
 fn open_warm(path: &Path) -> anyhow::Result<WarmDb> {
-    let (stdout, stderr, warm) = axil_core::without_open_guard(|| {
+    let (stdout, stderr, warm) = axildb::without_open_guard(|| {
         repair_vector_store(path);
         cli_io::capture(ReqCtx::default(), || WarmDb::open(path))
     });
@@ -255,17 +255,17 @@ fn repair_vector_store(path: &Path) {
     {
         let disabled = path
             .parent()
-            .and_then(|dir| axil_core::load_config_from(dir).ok())
+            .and_then(|dir| axildb::load_config_from(dir).ok())
             .is_some_and(|config| config.is_engine_disabled("vec"));
         if disabled {
             return;
         }
-        if let Ok(axil_vector::VectorStoreProbe::Ready { repaired: true, .. }) =
-            axil_vector::probe_vector_store(path)
+        if let Ok(axildb::vector::VectorStoreProbe::Ready { repaired: true, .. }) =
+            axildb::vector::probe_vector_store(path)
         {
             errln!(
                 "axil: vector store {} was not closed cleanly; repaired it",
-                axil_vector::vector_db_path(path).display()
+                axildb::vector::vector_db_path(path).display()
             );
         }
     }
@@ -1260,7 +1260,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let proj = build_fixture(tmp.path());
         let db_path = proj.join(".axil/memory.axil");
-        let companion = |suffix: &str| axil_core::companion_path(&db_path, suffix);
+        let companion = |suffix: &str| axildb::companion_path(&db_path, suffix);
         for suffix in [".fts", ".ts"] {
             let _ = std::fs::remove_dir_all(companion(suffix));
             let _ = std::fs::remove_file(companion(suffix));
@@ -1552,7 +1552,7 @@ mod tests {
     fn panics_unwind() {
         assert!(cfg!(panic = "unwind"));
         let manifest: toml::Value =
-            toml::from_str(include_str!("../../../../../Cargo.toml")).unwrap();
+            toml::from_str(include_str!("../../../Cargo.toml")).unwrap();
         let profiles = manifest.get("profile").and_then(toml::Value::as_table);
         for (name, profile) in profiles.into_iter().flatten() {
             let strategy = profile.get("panic").and_then(toml::Value::as_str);
@@ -1652,7 +1652,7 @@ mod tests {
                 .into_iter()
                 .flat_map(|c| c.join().unwrap())
                 .map(|(id, summary)| {
-                    let record_id = axil_core::RecordId::from_string(&id).unwrap();
+                    let record_id = axildb::RecordId::from_string(&id).unwrap();
                     let record = warm.db().get(&record_id).unwrap().unwrap();
                     assert_eq!(record.data["summary"], summary.as_str());
                     id
@@ -1677,7 +1677,7 @@ mod tests {
         #[cfg(feature = "embed")]
         let dims = {
             let model = crate::resolve_embedding_model(&db);
-            if !axil_vector::download::is_model_available(&model) {
+            if !axildb::vector::download::is_model_available(&model) {
                 eprintln!("skipped: {} is not installed", model.name());
                 return;
             }
@@ -1685,9 +1685,9 @@ mod tests {
         };
         #[cfg(not(feature = "embed"))]
         let dims = 4;
-        drop(axil_vector::VectorEngine::open(&db, dims).unwrap());
+        drop(axildb::vector::VectorEngine::open(&db, dims).unwrap());
         {
-            let vec_file = axil_core::companion_path(&db, ".vec");
+            let vec_file = axildb::companion_path(&db, ".vec");
             let vectors = redb::Database::open(vec_file).unwrap();
             let txn = vectors.begin_write().unwrap();
             {
@@ -1721,8 +1721,8 @@ mod tests {
     #[cfg(feature = "embed")]
     #[test]
     fn a_database_whose_store_holds_another_models_vectors_is_not_served() {
-        use axil_core::plugin::VectorIndex;
-        use axil_vector::models::EmbeddingModel;
+        use axildb::plugin::VectorIndex;
+        use axildb::vector::models::EmbeddingModel;
         const GRANITE: &str = "granite-embedding-small-english-r2";
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1730,13 +1730,13 @@ mod tests {
         let db = proj.join(".axil/memory.axil");
         // granite's vectors are as wide as those of bge-small, the model the
         // fixture configures by having no axil.toml.
-        match axil_vector::open_store_for_model(&db, &EmbeddingModel::GraniteSmallR2).unwrap() {
-            axil_vector::ModelStore::Open(engine) => {
+        match axildb::vector::open_store_for_model(&db, &EmbeddingModel::GraniteSmallR2).unwrap() {
+            axildb::vector::ModelStore::Open(engine) => {
                 let mut v = vec![0.0f32; 384];
                 v[0] = 1.0;
-                engine.add(axil_core::RecordId::new(), &v).unwrap();
+                engine.add(axildb::RecordId::new(), &v).unwrap();
             }
-            axil_vector::ModelStore::Refused(m) => panic!("a new store is never refused: {m:?}"),
+            axildb::vector::ModelStore::Refused(m) => panic!("a new store is never refused: {m:?}"),
             _ => unreachable!(),
         }
 

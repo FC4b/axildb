@@ -1,10 +1,12 @@
 //! Integration tests for : Agent Runtime.
 
+#![cfg(all(feature = "fts", feature = "indexer"))]
+
 use serde_json::json;
 use std::fs;
 
-use axil_core::Axil;
-use axil_indexer::{IndexConfig, ProjectIndexer};
+use axildb::Axil;
+use axildb::indexer::{IndexConfig, ProjectIndexer};
 
 fn temp_db() -> (Axil, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -86,32 +88,32 @@ pub struct Pool { pub size: usize }
 
 #[test]
 fn ask_detects_vector_intent() {
-    let intent = axil_indexer::detect_intent("find something similar to auth bugs");
-    assert_eq!(intent, axil_indexer::QueryIntent::VectorSearch);
+    let intent = axildb::indexer::detect_intent("find something similar to auth bugs");
+    assert_eq!(intent, axildb::indexer::QueryIntent::VectorSearch);
 }
 
 #[test]
 fn ask_detects_temporal_intent() {
-    let intent = axil_indexer::detect_intent("what changed in the last 3 days");
-    assert_eq!(intent, axil_indexer::QueryIntent::Temporal);
+    let intent = axildb::indexer::detect_intent("what changed in the last 3 days");
+    assert_eq!(intent, axildb::indexer::QueryIntent::Temporal);
 }
 
 #[test]
 fn ask_detects_rule_intent() {
-    let intent = axil_indexer::detect_intent("what should I always do");
-    assert_eq!(intent, axil_indexer::QueryIntent::RuleLookup);
+    let intent = axildb::indexer::detect_intent("what should I always do");
+    assert_eq!(intent, axildb::indexer::QueryIntent::RuleLookup);
 }
 
 #[test]
 fn ask_detects_text_search_intent() {
-    let intent = axil_indexer::detect_intent("find the exact error message timeout");
-    assert_eq!(intent, axil_indexer::QueryIntent::TextSearch);
+    let intent = axildb::indexer::detect_intent("find the exact error message timeout");
+    assert_eq!(intent, axildb::indexer::QueryIntent::TextSearch);
 }
 
 #[test]
 fn ask_detects_graph_intent() {
-    let intent = axil_indexer::detect_intent("what depends on the auth module");
-    assert_eq!(intent, axil_indexer::QueryIntent::GraphTraversal);
+    let intent = axildb::indexer::detect_intent("what depends on the auth module");
+    assert_eq!(intent, axildb::indexer::QueryIntent::GraphTraversal);
 }
 
 #[test]
@@ -119,7 +121,7 @@ fn ask_returns_results() {
     let (db, _db_dir) = temp_db();
     let _project = create_and_index_rust_project(&db);
 
-    let result = axil_indexer::ask::ask(&db, "authentication", 5).unwrap();
+    let result = axildb::indexer::ask::ask(&db, "authentication", 5).unwrap();
     assert!(!result.results.is_empty(), "ask should return results");
     assert!(!result.strategies_used.is_empty());
     assert!(result.tokens > 0);
@@ -128,19 +130,19 @@ fn ask_returns_results() {
 #[test]
 fn parse_duration_from_query() {
     assert_eq!(
-        axil_indexer::parse_duration_from_query("last 3 days"),
+        axildb::indexer::parse_duration_from_query("last 3 days"),
         Some(3 * 86400)
     );
     assert_eq!(
-        axil_indexer::parse_duration_from_query("since yesterday"),
+        axildb::indexer::parse_duration_from_query("since yesterday"),
         Some(86400)
     );
     assert_eq!(
-        axil_indexer::parse_duration_from_query("last hour"),
+        axildb::indexer::parse_duration_from_query("last hour"),
         Some(3600)
     );
     // No duration pattern → returns None
-    assert!(axil_indexer::parse_duration_from_query("no duration here").is_none());
+    assert!(axildb::indexer::parse_duration_from_query("no duration here").is_none());
 }
 
 // ── 4e.3: Rules store ─────────────────────────────────────────────
@@ -150,10 +152,10 @@ fn rule_crud() {
     let (db, _dir) = temp_db();
 
     // Set
-    axil_indexer::set_rule(&db, "error_handling", "Use thiserror in libs", "user").unwrap();
+    axildb::indexer::set_rule(&db, "error_handling", "Use thiserror in libs", "user").unwrap();
 
     // Get
-    let rule = axil_indexer::get_rule(&db, "error_handling").unwrap();
+    let rule = axildb::indexer::get_rule(&db, "error_handling").unwrap();
     assert!(rule.is_some());
     let rule = rule.unwrap();
     assert_eq!(rule.key, "error_handling");
@@ -161,21 +163,21 @@ fn rule_crud() {
     assert_eq!(rule.source, "user");
 
     // List
-    let rules = axil_indexer::list_rules(&db).unwrap();
+    let rules = axildb::indexer::list_rules(&db).unwrap();
     assert_eq!(rules.len(), 1);
 
     // Delete
-    let deleted = axil_indexer::delete_rule(&db, "error_handling").unwrap();
+    let deleted = axildb::indexer::delete_rule(&db, "error_handling").unwrap();
     assert!(deleted);
 
-    let rules = axil_indexer::list_rules(&db).unwrap();
+    let rules = axildb::indexer::list_rules(&db).unwrap();
     assert!(rules.is_empty());
 }
 
 #[test]
 fn rule_get_missing_returns_none() {
     let (db, _dir) = temp_db();
-    let rule = axil_indexer::get_rule(&db, "nonexistent").unwrap();
+    let rule = axildb::indexer::get_rule(&db, "nonexistent").unwrap();
     assert!(rule.is_none());
 }
 
@@ -195,13 +197,13 @@ fn auto_extract_rules_from_claude_md() {
     )
     .unwrap();
 
-    let extracted = axil_indexer::auto_extract_rules(&db, project_dir.path()).unwrap();
+    let extracted = axildb::indexer::auto_extract_rules(&db, project_dir.path()).unwrap();
     assert!(
         !extracted.is_empty(),
         "should extract at least one rule from CLAUDE.md"
     );
 
-    let rules = axil_indexer::list_rules(&db).unwrap();
+    let rules = axildb::indexer::list_rules(&db).unwrap();
     assert!(rules.iter().any(|r| r.source == "detected"));
 }
 
@@ -213,7 +215,7 @@ fn impact_without_graph_returns_graceful_message() {
     let _project = create_and_index_rust_project(&db);
 
     // No graph plugin loaded, so impact should return gracefully
-    let report = axil_indexer::impact(&db, "src/auth.rs").unwrap();
+    let report = axildb::indexer::impact(&db, "src/auth.rs").unwrap();
     assert!(report.suggestion.contains("graph") || report.direct_dependents.is_empty());
 }
 
@@ -222,7 +224,7 @@ fn why_connected_without_graph() {
     let (db, _dir) = temp_db();
     let _project = create_and_index_rust_project(&db);
 
-    let chain = axil_indexer::why_connected(&db, "src/auth.rs", "src/db.rs").unwrap();
+    let chain = axildb::indexer::why_connected(&db, "src/auth.rs", "src/db.rs").unwrap();
     // Without graph plugin, should return empty (no connection found)
     assert!(chain.is_empty());
 }
@@ -234,11 +236,11 @@ fn analytics_logs_and_retrieves() {
     let (db, _dir) = temp_db();
 
     // Log some queries
-    axil_indexer::log_query(&db, "vector", "auth bugs", 3, 150).unwrap();
-    axil_indexer::log_query(&db, "fts", "error message", 1, 50).unwrap();
-    axil_indexer::log_query(&db, "vector", "db queries", 2, 100).unwrap();
+    axildb::indexer::log_query(&db, "vector", "auth bugs", 3, 150).unwrap();
+    axildb::indexer::log_query(&db, "fts", "error message", 1, 50).unwrap();
+    axildb::indexer::log_query(&db, "vector", "db queries", 2, 100).unwrap();
 
-    let analytics = axil_indexer::get_analytics(&db, 7).unwrap();
+    let analytics = axildb::indexer::get_analytics(&db, 7).unwrap();
     let queries = analytics
         .get("total_queries")
         .and_then(|v| v.as_u64())
@@ -259,7 +261,7 @@ fn prefetch_returns_sections() {
     let (db, _dir) = temp_db();
     let _project = create_and_index_rust_project(&db);
 
-    let result = axil_indexer::prefetch(&db, "fix auth timeout", 2000).unwrap();
+    let result = axildb::indexer::prefetch(&db, "fix auth timeout", 2000).unwrap();
     assert!(result.ready);
     assert!(result.total_tokens > 0);
     assert!(
@@ -276,31 +278,31 @@ fn full_agent_session_workflow() {
     let _project = create_and_index_rust_project(&db);
 
     // 1. Load context
-    let opts = axil_indexer::ContextOptions {
+    let opts = axildb::indexer::ContextOptions {
         max_tokens: 2000,
         ..Default::default()
     };
-    let context = axil_indexer::recall::context(&db, &opts).unwrap();
+    let context = axildb::indexer::recall::context(&db, &opts).unwrap();
     assert!(context.get("project").is_some());
 
     // 2. Ask a question
-    let ask_result = axil_indexer::ask::ask(&db, "how does authentication work", 5).unwrap();
+    let ask_result = axildb::indexer::ask::ask(&db, "how does authentication work", 5).unwrap();
     assert!(!ask_result.results.is_empty());
 
     // 3. Set a rule
-    axil_indexer::set_rule(&db, "test_convention", "Always test auth changes", "user").unwrap();
+    axildb::indexer::set_rule(&db, "test_convention", "Always test auth changes", "user").unwrap();
 
     // 4. Check rules
-    let rules = axil_indexer::list_rules(&db).unwrap();
+    let rules = axildb::indexer::list_rules(&db).unwrap();
     assert!(!rules.is_empty());
 
     // 5. Check analytics
-    let analytics = axil_indexer::get_analytics(&db, 7).unwrap();
+    let analytics = axildb::indexer::get_analytics(&db, 7).unwrap();
     // Analytics may or may not have entries depending on whether ask logs queries
     assert!(analytics.get("period").is_some());
 
     // 6. Prefetch for a task
-    let prefetch = axil_indexer::prefetch(&db, "fix auth bug", 1000).unwrap();
+    let prefetch = axildb::indexer::prefetch(&db, "fix auth bug", 1000).unwrap();
     assert!(prefetch.ready);
 }
 
@@ -309,7 +311,7 @@ fn full_agent_session_workflow() {
 /// and a relevant record from last month is outside "recently".
 #[test]
 fn ask_time_question_keeps_relevance_inside_the_window() {
-    use axil_fts::AxilBuilderFtsExt;
+    use axildb::fts::AxilBuilderFtsExt;
     let dir = tempfile::tempdir().unwrap();
     let db = Axil::open(dir.path().join("ask.axil"))
         .with_fts_engine()
@@ -343,7 +345,7 @@ fn ask_time_question_keeps_relevance_inside_the_window() {
         .id;
 
     let result =
-        axil_indexer::ask::ask(&db, "what changed recently in auth token refresh", 3).unwrap();
+        axildb::indexer::ask::ask(&db, "what changed recently in auth token refresh", 3).unwrap();
     let ids: Vec<&str> = result
         .results
         .iter()

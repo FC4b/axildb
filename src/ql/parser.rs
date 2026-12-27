@@ -3,8 +3,8 @@
 //! Converts a token stream into an AST. Produces clear error messages
 //! with position information and suggestions.
 
-use crate::ast::*;
-use crate::lexer::{Span, Token, TokenKind};
+use crate::ql::ast::*;
+use crate::ql::lexer::{Span, Token, TokenKind};
 
 /// Parse error with position and optional suggestion.
 #[derive(Debug, Clone)]
@@ -766,7 +766,7 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 /// Parse an AxilQL query string into an AST.
 pub fn parse(input: &str) -> Result<Query, ParseError> {
-    let tokens = crate::lexer::tokenize(input).map_err(|e| ParseError {
+    let tokens = crate::ql::lexer::tokenize(input).map_err(|e| ParseError {
         message: e.message,
         span: e.span,
         suggestion: None,

@@ -47,13 +47,13 @@ Map each problem's `component` to source files:
 
 | Component | Source Location |
 |-----------|----------------|
-| `storage` | `crates/axil-core/src/storage.rs`, `crates/axil-core/src/db.rs` |
-| `vector_search` | `crates/axil-vector/src/hnsw.rs` |
-| `graph` | `crates/axil-graph/src/edge.rs`, `crates/axil-graph/src/traverse.rs` |
-| `fts` | `crates/axil-fts/src/index.rs` |
-| `timeseries` | `crates/axil-timeseries/src/` |
-| `cli` | `crates/axil-cli/src/main.rs` |
-| `config` | `crates/axil-core/src/config.rs` |
+| `storage` | `src/storage.rs`, `src/db.rs` |
+| `vector_search` | `src/vector/hnsw.rs` |
+| `graph` | `src/graph/edge.rs`, `src/graph/traverse.rs` |
+| `fts` | `src/fts/index.rs` |
+| `timeseries` | `src/timeseries/` |
+| `cli` | `src/cli/main.rs` |
+| `config` | `src/config.rs` |
 
 ### 4. Common Fix Patterns
 
@@ -70,7 +70,7 @@ Map each problem's `component` to source files:
 
 **Data issues:**
 - Check serialization/deserialization round-trips
-- Verify query filter logic in `crates/axil-core/src/query.rs`
+- Verify query filter logic in `src/query.rs`
 - Check edge cases in graph traversal
 
 **Concurrency issues:**
@@ -82,18 +82,14 @@ Map each problem's `component` to source files:
 
 ```bash
 # After making fixes, run the full test suite
-cargo test --workspace
+cargo test
 
 # Run clippy
-cargo clippy --workspace --all-features -- -D warnings
+cargo clippy --all-targets -- -D warnings
 
-# Run specific crate tests
-cargo test -p axil-core
-cargo test -p axil-vector
-cargo test -p axil-graph
-cargo test -p axil-fts
-cargo test -p axil-timeseries
-cargo test -p axil-tests
+# Run one module's unit tests, or one test file
+cargo test --lib -- vector::
+cargo test --test graph_basic
 ```
 
 ### 6. Generate Fix Summary
@@ -126,8 +122,8 @@ Report #2 (report-2026-03-30.json):
   [warning] FTS returns 0 results for queries with brackets
     → Fixed: sanitize query input before passing to tantivy.
 
-Ran: cargo test --workspace — all pass
-Ran: cargo clippy --workspace — clean
+Ran: cargo test — all pass
+Ran: cargo clippy — clean
 
 Fixed 3 issues across 3 files.
 Working projects using path dependency will get fixes on next build.

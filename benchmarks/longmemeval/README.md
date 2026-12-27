@@ -120,8 +120,8 @@ promotes the result into the baseline for that configuration.
 
 `.github/workflows/longmemeval.yml` runs `scripts/longmemeval-gate.sh`:
 
-- **On PRs** that touch the recall core (`crates/axil-core/src/{query,scoring,brain,db}.rs`),
-  `crates/engines/axil-vector/`, the gate script or the workflow: a 20-question
+- **On PRs** that touch the recall core (`src/{query,scoring,brain,db}.rs`),
+  `src/vector/`, the gate script or the workflow: a 20-question
   `recall` smoke against `baselines/s-recall-k5-n20.json`, with 10 % tolerance.
 - **Nightly and on manual dispatch:** the full gate at its defaults (500
   questions, `recall-qtc`, 2 % tolerance) against `baseline.jsonl`.

@@ -13,12 +13,12 @@
 //! incremental instead of a full scan; `canonical.publish` ops (today
 //! `canonical_id` rides on the upsert payload when present); graph-edge ops.
 
-use axil_atlas_proto::{Lww, Op, OpKind, Tier};
-use axil_core::{Axil, DecayConfig, Record};
+use crate::atlas_proto::{Lww, Op, OpKind, Tier};
+use crate::{Axil, DecayConfig, Record};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::SyncError;
+use crate::sync::SyncError;
 
 /// Convention tables whose contents are promoted knowledge — the distillate.
 /// Mirrors the tables the brain/boot pipeline treats as durable knowledge.
@@ -47,7 +47,7 @@ impl Default for SelectOpts {
         Self {
             member: "local".into(),
             tables: DEFAULT_PROMOTED_TABLES.iter().map(|s| s.to_string()).collect(),
-            min_importance: axil_core::importance::ARCHIVE_THRESHOLD,
+            min_importance: crate::importance::ARCHIVE_THRESHOLD,
             embed: true,
             max_per_table: 100_000,
         }
@@ -64,7 +64,7 @@ pub fn select_distillate(db: &Axil, opts: &SelectOpts) -> Result<Vec<Op>, SyncEr
     let decay = db
         .path()
         .parent()
-        .and_then(|dir| axil_core::load_config_from(dir).ok())
+        .and_then(|dir| crate::load_config_from(dir).ok())
         .map(|c| c.decay)
         .unwrap_or_default();
     select_distillate_with_decay(db, opts, &decay)
@@ -113,7 +113,7 @@ fn record_to_op(
     // Prefer an explicit `content` field; fall back to the whole record body.
     // Strip Axil-internal (`_`-prefixed) fields first: the body carries volatile
     // local state — `_importance`, `_effective_importance`, `_access_count` —
-    // that decay/access sweeps rewrite in place (`axil_core::importance`), so
+    // that decay/access sweeps rewrite in place (`crate::importance`), so
     // hashing them would churn `op_id` on every sweep and leak that state across
     // the sync boundary. Both the content hash and the pushed payload use the
     // stripped body.
@@ -186,7 +186,7 @@ fn record_to_op(
 /// a stored `_effective_importance` if one exists, else 1.0 — always synced.
 fn record_importance(rec: &Record, half_life: f64, now_secs: i64) -> f32 {
     let data = &rec.data;
-    if data.get("_importance").is_none() && !axil_core::importance::is_pinned(data) {
+    if data.get("_importance").is_none() && !crate::importance::is_pinned(data) {
         return data
             .get("_effective_importance")
             .and_then(Value::as_f64)
@@ -194,7 +194,7 @@ fn record_importance(rec: &Record, half_life: f64, now_secs: i64) -> f32 {
             .unwrap_or(1.0);
     }
     let age_days = (now_secs - rec.created_at.timestamp()).max(0) as f64 / 86_400.0;
-    axil_core::importance::effective_importance(data, age_days, half_life)
+    crate::importance::effective_importance(data, age_days, half_life)
 }
 
 /// Seconds since the Unix epoch (0 if the clock is before it).
@@ -207,7 +207,7 @@ fn unix_now_secs() -> i64 {
 
 /// Drop Axil-internal (`_`-prefixed) top-level fields from a content value.
 ///
-/// Mirrors the canonicalization in `axil_core::portable` (source of truth for
+/// Mirrors the canonicalization in `crate::portable` (source of truth for
 /// the field set), which drops the same `_`-prefixed top-level keys before its
 /// export/import content hash — those fields are Axil-internal and drift on
 /// their own (importance decays, access counts climb, tiers change), so keeping
@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn min_importance_filters_records() {
         let now = unix_now_secs();
-        let half_life = axil_core::importance::DEFAULT_HALF_LIFE_DAYS;
+        let half_life = crate::importance::DEFAULT_HALF_LIFE_DAYS;
         let rec = |data| Record::new("decisions", data);
         // A fresh scored record: effective == base.
         let fresh = record_importance(&rec(json!({"_importance": 0.7})), half_life, now);

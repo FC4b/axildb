@@ -934,7 +934,7 @@ const COMPANION_SUFFIXES: &[&str] = &[".axil", ".fts", ".graph", ".vec"];
 
 /// Directories that open a project-relative path, sorted. A slash path
 /// without an extension is a file path only when it starts with one of
-/// these, a dot-directory or `~` (`crates/adapters/axil-cli`), since
+/// these, a dot-directory or `~` (`src/cli`), since
 /// `decisions/errors/context` and `Linux/Windows` are lists of words.
 const PROJECT_DIRS: &[&str] = &[
     "apps",
@@ -2194,7 +2194,7 @@ mod tests {
         assert!(a.starts_with("provisional:"));
     }
 
-    /// Pin the JSON shape of `EntityType::CodeSymbol`. `axil-scip`'s
+    /// Pin the JSON shape of `EntityType::CodeSymbol`. `scip`'s
     /// provisional-upgrade loader reads `entity_type.code_symbol.lang_hint`;
     /// if serde ever stops snake-casing this variant, the upgrade path
     /// would silently start missing all `(name, lang)` matches.

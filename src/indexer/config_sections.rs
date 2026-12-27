@@ -23,10 +23,10 @@
 //! splitter handles a large fraction of the value once a future YAML
 //! pass converts to JSON-equivalent.
 //!
-//! The output uses `crate::markdown::ParsedSection` so downstream code
+//! The output uses `crate::indexer::markdown::ParsedSection` so downstream code
 //! (proxy builder, recall) doesn't need a second type.
 
-use crate::markdown::ParsedSection;
+use crate::indexer::markdown::ParsedSection;
 
 /// Split a TOML source into top-level table sections.
 ///

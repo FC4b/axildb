@@ -11,7 +11,7 @@
 //! after any `cargo build`, Path A (`deps ingest`) covers the rare gap,
 //! and scraping rendered HTML doc sites is an explicit non-goal.
 
-use crate::manifest::{Dependency, Ecosystem};
+use crate::docs::manifest::{Dependency, Ecosystem};
 
 /// Fetch documentation for a dependency over HTTP.
 ///

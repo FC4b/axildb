@@ -2,7 +2,9 @@
 //! (boot contract) MCP tools. Exercise the dispatch path end-to-end so
 //! the tools' JSON shapes stay pinned.
 
-use axil_mcp::McpServer;
+#![cfg(feature = "mcp")]
+
+use axildb::mcp::McpServer;
 use serde_json::json;
 
 fn temp_db_path() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -12,7 +14,7 @@ fn temp_db_path() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 fn dispatch_json(server: &McpServer, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let result = axil_mcp::tools::dispatch(server.db_for_tests(), tool, &args);
+    let result = axildb::mcp::tools::dispatch(server.db_for_tests(), tool, &args);
     assert!(
         result.is_error.is_none(),
         "{tool} returned an error: {:?}",
@@ -65,7 +67,7 @@ fn remember_error_requires_error_field() {
     let (_tmp, path) = temp_db_path();
     let server = McpServer::open(&path).unwrap();
     // Missing `error` must produce a structured error, not a crash.
-    let result = axil_mcp::tools::dispatch(
+    let result = axildb::mcp::tools::dispatch(
         server.db_for_tests(),
         "remember_error",
         &json!({"fix": "nothing"}),
@@ -127,7 +129,7 @@ fn boot_returns_schema_2_with_fixed_section_order() {
 
     // Schema 2: rows are one-line strings (schema 1 carried whole records).
     assert_eq!(out["schema_version"], "2");
-    assert_eq!(out["schema_version"], axil_core::BOOT_SCHEMA_VERSION);
+    assert_eq!(out["schema_version"], axildb::BOOT_SCHEMA_VERSION);
     let sections = out["sections"].as_array().expect("sections array");
     let kinds: Vec<&str> = sections.iter().filter_map(|s| s["kind"].as_str()).collect();
     assert_eq!(
@@ -158,7 +160,7 @@ fn boot_defaults_to_the_core_budget() {
     let (_tmp, path) = temp_db_path();
     let server = McpServer::open(&path).unwrap();
     let out = dispatch_json(&server, "boot", json!({}));
-    assert_eq!(out["token_budget"], axil_core::DEFAULT_TOKEN_BUDGET);
+    assert_eq!(out["token_budget"], axildb::DEFAULT_TOKEN_BUDGET);
 }
 
 /// The MCP tool shares `Axil::boot`, so its rows are one-liners and its
@@ -218,7 +220,7 @@ fn boot_rows_are_one_liners_within_budget() {
     let rows = rows_of("active_failures");
     assert!(!rows.is_empty(), "failures are never dropped");
     if !rows_of("recent_decisions").is_empty() {
-        assert_eq!(rows.len(), axil_core::boot::MAX_OPEN_ERRORS, "{out}");
+        assert_eq!(rows.len(), axildb::boot::MAX_OPEN_ERRORS, "{out}");
         assert!(out["omitted_by_section"].get("active_failures").is_none());
     }
     for row in rows {
@@ -233,7 +235,7 @@ fn boot_rows_are_one_liners_within_budget() {
 fn tool_definitions_include_new_tools() {
     // The MCP server's tool listing must advertise every new tool; this
     // is what Cursor / Claude Code discovers via tools/list.
-    let defs = axil_mcp::tools::tool_definitions();
+    let defs = axildb::mcp::tools::tool_definitions();
     let names: std::collections::HashSet<&str> = defs.iter().map(|d| d.name.as_str()).collect();
     for expected in [
         "remember_decision",

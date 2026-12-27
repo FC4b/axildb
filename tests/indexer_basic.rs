@@ -1,10 +1,12 @@
 //! Integration tests for the project indexer.
 
+#![cfg(feature = "indexer")]
+
 use serde_json::json;
 use std::fs;
 
-use axil_core::Axil;
-use axil_indexer::{IndexConfig, ProjectIndexer};
+use axildb::Axil;
+use axildb::indexer::{IndexConfig, ProjectIndexer};
 
 // ── Test helpers ─────────────────────────────────────────────────────
 
@@ -262,7 +264,7 @@ fn recall_finds_relevant_results() {
     indexer.index_full(project_dir.path()).unwrap();
 
     // Search for auth-related content
-    let results = axil_indexer::recall::recall(&db, "authentication middleware", 5).unwrap();
+    let results = axildb::indexer::recall::recall(&db, "authentication middleware", 5).unwrap();
     assert!(
         !results.is_empty(),
         "expected recall results for 'authentication middleware'"
@@ -284,11 +286,11 @@ fn context_respects_token_budget() {
     let indexer = ProjectIndexer::new(&db, config);
     indexer.index_full(project_dir.path()).unwrap();
 
-    let opts = axil_indexer::ContextOptions {
+    let opts = axildb::indexer::ContextOptions {
         max_tokens: 500,
         ..Default::default()
     };
-    let result = axil_indexer::recall::context(&db, &opts).unwrap();
+    let result = axildb::indexer::recall::context(&db, &opts).unwrap();
 
     // Should have a tokens_used field
     let tokens_used = result
@@ -316,12 +318,12 @@ fn context_with_focus() {
     let indexer = ProjectIndexer::new(&db, config);
     indexer.index_full(project_dir.path()).unwrap();
 
-    let opts = axil_indexer::ContextOptions {
+    let opts = axildb::indexer::ContextOptions {
         max_tokens: 2000,
         focus: vec!["auth".to_string()],
         ..Default::default()
     };
-    let result = axil_indexer::recall::context(&db, &opts).unwrap();
+    let result = axildb::indexer::recall::context(&db, &opts).unwrap();
     assert!(result.get("modules").is_some());
 }
 
@@ -335,7 +337,7 @@ fn stats_shows_compression_ratio() {
     let indexer = ProjectIndexer::new(&db, config);
     indexer.index_full(project_dir.path()).unwrap();
 
-    let stats = axil_indexer::recall::stats(&db, None, None).unwrap();
+    let stats = axildb::indexer::recall::stats(&db, None, None).unwrap();
     let index = stats.get("index").unwrap();
 
     // Should have all table counts

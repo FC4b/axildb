@@ -10,8 +10,8 @@ use tantivy::schema::{Field, IndexRecordOption, Schema, Value, STORED, STRING, T
 use tantivy::snippet::SnippetGenerator;
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, TantivyError, Term};
 
-use axil_core::record::RecordId;
-use axil_core::AxilError;
+use crate::record::RecordId;
+use crate::AxilError;
 
 /// Maximum query length in bytes to prevent resource exhaustion from
 /// complex wildcard/regex patterns in tantivy's Lucene-like parser.
@@ -96,7 +96,7 @@ impl FtsIndex {
     }
 
     /// Create or open an FTS index at the given directory path.
-    pub fn new(path: &Path) -> axil_core::Result<Self> {
+    pub fn new(path: &Path) -> crate::Result<Self> {
         std::fs::create_dir_all(path).map_err(|e| {
             AxilError::plugin(format!(
                 "failed to create FTS directory {}: {e}",
@@ -157,7 +157,7 @@ impl FtsIndex {
     /// The index's one writer. While another handle holds it, in this process
     /// or another, this fails with [`AxilError::Busy`] as the database's other
     /// stores do, so a caller can wait and open again.
-    fn open_writer(index: &Index) -> axil_core::Result<IndexWriter> {
+    fn open_writer(index: &Index) -> crate::Result<IndexWriter> {
         index.writer(WRITER_HEAP_BYTES).map_err(|e| match e {
             TantivyError::LockFailure(LockError::LockBusy, _) => AxilError::Busy,
             e => AxilError::plugin(format!("failed to create FTS writer: {e}")),
@@ -165,7 +165,7 @@ impl FtsIndex {
     }
 
     /// The writer, locked.
-    fn writer(&self) -> axil_core::Result<MappedMutexGuard<'_, IndexWriter>> {
+    fn writer(&self) -> crate::Result<MappedMutexGuard<'_, IndexWriter>> {
         MutexGuard::try_map(self.writer.lock(), Option::as_mut).map_err(|_| {
             AxilError::plugin("FTS writer unavailable: reopening it after a merge wait failed")
         })
@@ -186,7 +186,7 @@ impl FtsIndex {
         )
     }
 
-    fn rebuild_index_dir(path: &Path) -> axil_core::Result<()> {
+    fn rebuild_index_dir(path: &Path) -> crate::Result<()> {
         // Atomic rebuild: create new empty dir, rename old → .old, rename new → target,
         // then remove .old. If we crash between renames, .old still has data.
         let old_path = path.with_extension("fts.old");
@@ -228,7 +228,7 @@ impl FtsIndex {
         &self,
         id: &RecordId,
         fields: &HashMap<String, String>,
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         self.add_document_impl(id, fields, true)
     }
 
@@ -238,7 +238,7 @@ impl FtsIndex {
         &self,
         id: &RecordId,
         fields: &HashMap<String, String>,
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         self.add_document_impl(id, fields, false)
     }
 
@@ -247,7 +247,7 @@ impl FtsIndex {
         id: &RecordId,
         fields: &HashMap<String, String>,
         do_commit: bool,
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         let mut writer = self.writer()?;
         let term = Term::from_field_text(self.id_field, id.as_str());
         writer.delete_term(term);
@@ -269,7 +269,7 @@ impl FtsIndex {
     }
 
     /// Index a single field for a record (per-field upsert).
-    pub fn index_field(&self, id: &RecordId, field: &str, text: &str) -> axil_core::Result<()> {
+    pub fn index_field(&self, id: &RecordId, field: &str, text: &str) -> crate::Result<()> {
         self.index_field_impl(id, field, text, true)
     }
 
@@ -279,7 +279,7 @@ impl FtsIndex {
         id: &RecordId,
         field: &str,
         text: &str,
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         self.index_field_impl(id, field, text, false)
     }
 
@@ -289,7 +289,7 @@ impl FtsIndex {
         field: &str,
         text: &str,
         do_commit: bool,
-    ) -> axil_core::Result<()> {
+    ) -> crate::Result<()> {
         let mut writer = self.writer()?;
         let key = Self::doc_key(id, field);
         let key_term = Term::from_field_text(self.doc_key_field, &key);
@@ -310,13 +310,13 @@ impl FtsIndex {
     }
 
     /// Remove all indexed documents for a record ID.
-    pub fn remove_document(&self, id: &RecordId) -> axil_core::Result<()> {
+    pub fn remove_document(&self, id: &RecordId) -> crate::Result<()> {
         self.remove_documents(std::slice::from_ref(id))
     }
 
     /// Remove all indexed documents for each of these record IDs, with one
     /// commit.
-    pub fn remove_documents(&self, ids: &[RecordId]) -> axil_core::Result<()> {
+    pub fn remove_documents(&self, ids: &[RecordId]) -> crate::Result<()> {
         let mut writer = self.writer()?;
         for id in ids {
             writer.delete_term(Term::from_field_text(self.id_field, id.as_str()));
@@ -325,7 +325,7 @@ impl FtsIndex {
     }
 
     /// Search all fields, returning deduplicated ranked results.
-    pub fn search(&self, query: &str, limit: usize) -> axil_core::Result<Vec<(RecordId, f32)>> {
+    pub fn search(&self, query: &str, limit: usize) -> crate::Result<Vec<(RecordId, f32)>> {
         self.search_internal(query, None, limit)
     }
 
@@ -335,7 +335,7 @@ impl FtsIndex {
         query: &str,
         distance: u8,
         limit: usize,
-    ) -> axil_core::Result<Vec<(RecordId, f32)>> {
+    ) -> crate::Result<Vec<(RecordId, f32)>> {
         if query.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
@@ -362,7 +362,7 @@ impl FtsIndex {
         query: &str,
         field: &str,
         limit: usize,
-    ) -> axil_core::Result<Vec<(RecordId, f32)>> {
+    ) -> crate::Result<Vec<(RecordId, f32)>> {
         self.search_internal(query, Some(field), limit)
     }
 
@@ -372,7 +372,7 @@ impl FtsIndex {
         query: &str,
         limit: usize,
         max_snippet_chars: usize,
-    ) -> axil_core::Result<Vec<(RecordId, f32, String)>> {
+    ) -> crate::Result<Vec<(RecordId, f32, String)>> {
         if query.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
@@ -408,7 +408,7 @@ impl FtsIndex {
         query: &str,
         field_scope: Option<&str>,
         limit: usize,
-    ) -> axil_core::Result<Vec<(RecordId, f32)>> {
+    ) -> crate::Result<Vec<(RecordId, f32)>> {
         if query.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
@@ -448,7 +448,7 @@ impl FtsIndex {
 
     // ── Shared helpers ─────────────────────────────────────────────
 
-    fn validate_query(query: &str) -> axil_core::Result<()> {
+    fn validate_query(query: &str) -> crate::Result<()> {
         if query.len() > MAX_QUERY_LEN {
             return Err(AxilError::InvalidQuery(format!(
                 "FTS query exceeds maximum length of {MAX_QUERY_LEN} bytes"
@@ -470,7 +470,7 @@ impl FtsIndex {
         searcher: &tantivy::Searcher,
         query: &dyn tantivy::query::Query,
         limit: usize,
-    ) -> axil_core::Result<Vec<(f32, tantivy::DocAddress)>> {
+    ) -> crate::Result<Vec<(f32, tantivy::DocAddress)>> {
         let fetch_limit = limit.saturating_mul(DEDUP_OVER_FETCH);
         searcher
             .search(query, &TopDocs::with_limit(fetch_limit))
@@ -490,7 +490,7 @@ impl FtsIndex {
         searcher: &tantivy::Searcher,
         top_docs: &[(f32, tantivy::DocAddress)],
         apply_boost: bool,
-    ) -> axil_core::Result<Vec<RankedDoc>> {
+    ) -> crate::Result<Vec<RankedDoc>> {
         let mut docs = Vec::with_capacity(top_docs.len());
         for (score, doc_address) in top_docs {
             let doc: TantivyDocument = searcher
@@ -534,7 +534,7 @@ impl FtsIndex {
         top_docs: &[(f32, tantivy::DocAddress)],
         limit: usize,
         apply_boost: bool,
-    ) -> axil_core::Result<Vec<(RecordId, f32)>> {
+    ) -> crate::Result<Vec<(RecordId, f32)>> {
         let mut results: Vec<(RecordId, f32)> = self
             .best_doc_per_record(searcher, top_docs, apply_boost)?
             .into_iter()
@@ -552,7 +552,7 @@ impl FtsIndex {
     }
 
     /// Return all unique record IDs currently in the FTS index.
-    pub fn all_indexed_ids(&self) -> axil_core::Result<Vec<RecordId>> {
+    pub fn all_indexed_ids(&self) -> crate::Result<Vec<RecordId>> {
         let searcher = self.reader.searcher();
         let mut ids = std::collections::HashSet::new();
         for segment_reader in searcher.segment_readers() {
@@ -573,7 +573,7 @@ impl FtsIndex {
     }
 
     /// Commit any pending writes to disk.
-    pub fn commit(&self) -> axil_core::Result<()> {
+    pub fn commit(&self) -> crate::Result<()> {
         let mut writer = self.writer()?;
         Self::commit_writer(&mut writer, &self.reader)
     }
@@ -587,7 +587,7 @@ impl FtsIndex {
     /// otherwise a file it lists can be deleted before it is copied, or the
     /// copied `meta.json` can name segments the copy lacks. Waiting consumes
     /// the writer, so a new one takes its place.
-    pub fn wait_for_merges(&self) -> axil_core::Result<()> {
+    pub fn wait_for_merges(&self) -> crate::Result<()> {
         let mut slot = self.writer.lock();
         let Some(writer) = slot.as_mut() else {
             return Err(AxilError::plugin(
@@ -607,7 +607,7 @@ impl FtsIndex {
             .map_err(|e| AxilError::plugin(format!("failed to reload FTS reader: {e}")))
     }
 
-    fn commit_writer(writer: &mut IndexWriter, reader: &IndexReader) -> axil_core::Result<()> {
+    fn commit_writer(writer: &mut IndexWriter, reader: &IndexReader) -> crate::Result<()> {
         writer
             .commit()
             .map_err(|e| AxilError::plugin(format!("failed to commit FTS index: {e}")))?;

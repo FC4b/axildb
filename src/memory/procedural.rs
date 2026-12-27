@@ -7,10 +7,10 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use axil_core::{Axil, Op, Record, RecordId, Result};
+use crate::{Axil, Op, Record, RecordId, Result};
 
-use crate::supersede::set_bitemporal;
-use crate::types::{validate_text, Outcome, EDGE_LEARNED_FROM, TABLE_PROCEDURES};
+use crate::memory::supersede::set_bitemporal;
+use crate::memory::types::{validate_text, Outcome, EDGE_LEARNED_FROM, TABLE_PROCEDURES};
 
 /// Default initial confidence for a new procedure.
 const INITIAL_CONFIDENCE: f64 = 0.5;
@@ -78,7 +78,7 @@ impl<'a> ProceduralMemory<'a> {
         });
 
         set_bitemporal(&mut data, None);
-        crate::stamp_agent(&mut data, self.agent.as_deref());
+        crate::memory::stamp_agent(&mut data, self.agent.as_deref());
 
         let record = self.db.insert(TABLE_PROCEDURES, data)?;
 
@@ -101,7 +101,7 @@ impl<'a> ProceduralMemory<'a> {
         let record = self
             .db
             .get(id)?
-            .ok_or_else(|| axil_core::AxilError::NotFound(format!("procedure {id}")))?;
+            .ok_or_else(|| crate::AxilError::NotFound(format!("procedure {id}")))?;
 
         let mut data = record.data.clone();
         data["description"] = json!(new_description);
@@ -134,12 +134,12 @@ impl<'a> ProceduralMemory<'a> {
     /// returned), and another agent's private procedure is `NotFound`. An
     /// unscoped handle updates the record it is given.
     pub fn record_outcome(&self, id: &RecordId, outcome: Outcome) -> Result<Record> {
-        let not_found = || axil_core::AxilError::NotFound(format!("procedure {id}"));
+        let not_found = || crate::AxilError::NotFound(format!("procedure {id}"));
         let record = self.db.get(id)?.ok_or_else(not_found)?;
         let record = match self.agent.as_deref() {
             None => record,
-            Some(agent) if crate::agent_owns(Some(agent), &record.data) => record,
-            Some(_) if crate::agent_owns(None, &record.data) => {
+            Some(agent) if crate::memory::agent_owns(Some(agent), &record.data) => record,
+            Some(_) if crate::memory::agent_owns(None, &record.data) => {
                 let name = record
                     .data
                     .get("pattern_name")
@@ -196,10 +196,10 @@ impl<'a> ProceduralMemory<'a> {
     pub fn find_by_name(&self, name: &str) -> Result<Option<Record>> {
         let mut fallback = None;
         for record in self.rows_for_name(name)? {
-            if crate::agent_owns(self.agent.as_deref(), &record.data) {
+            if crate::memory::agent_owns(self.agent.as_deref(), &record.data) {
                 return Ok(Some(record));
             }
-            if fallback.is_none() && crate::agent_visible(self.agent.as_deref(), &record.data) {
+            if fallback.is_none() && crate::memory::agent_visible(self.agent.as_deref(), &record.data) {
                 fallback = Some(record);
             }
         }
@@ -220,7 +220,7 @@ impl<'a> ProceduralMemory<'a> {
         Ok(self
             .rows_for_name(name)?
             .into_iter()
-            .find(|r| crate::agent_owns(scope, &r.data)))
+            .find(|r| crate::memory::agent_owns(scope, &r.data)))
     }
 
     /// Give this agent-scoped handle its own copy of a global procedure,
@@ -229,7 +229,7 @@ impl<'a> ProceduralMemory<'a> {
     fn fork(&self, global: &Record) -> Result<Record> {
         let mut data = global.data.clone();
         set_bitemporal(&mut data, None);
-        crate::stamp_agent(&mut data, self.agent.as_deref());
+        crate::memory::stamp_agent(&mut data, self.agent.as_deref());
         let record = self.db.insert(TABLE_PROCEDURES, data)?;
 
         if self.db.has_vector_index() {
@@ -265,13 +265,13 @@ impl<'a> ProceduralMemory<'a> {
         let filtered: Vec<(Record, f32)> = results
             .into_iter()
             .filter(|(r, _)| r.table == TABLE_PROCEDURES)
-            .filter(|(r, _)| !crate::ttl::is_record_expired(r))
-            .filter(|(r, _)| !crate::ttl::is_record_superseded(r))
-            .filter(|(r, _)| crate::agent_visible(self.agent.as_deref(), &r.data))
+            .filter(|(r, _)| !crate::memory::ttl::is_record_expired(r))
+            .filter(|(r, _)| !crate::memory::ttl::is_record_superseded(r))
+            .filter(|(r, _)| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
             .collect();
         let own_names = self.own_names()?;
         let mut filtered =
-            crate::drop_shadowed(self.agent.as_deref(), filtered, &own_names, |(r, _)| {
+            crate::memory::drop_shadowed(self.agent.as_deref(), filtered, &own_names, |(r, _)| {
                 (&r.data, pattern_name(r))
             });
 
@@ -305,14 +305,14 @@ impl<'a> ProceduralMemory<'a> {
             .db
             .list(TABLE_PROCEDURES)?
             .into_iter()
-            .filter(|r| crate::agent_visible(self.agent.as_deref(), &r.data))
+            .filter(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
             .collect();
         let own_names: HashSet<String> = records
             .iter()
-            .filter(|r| crate::agent_owns(self.agent.as_deref(), &r.data))
+            .filter(|r| crate::memory::agent_owns(self.agent.as_deref(), &r.data))
             .filter_map(|r| pattern_name(r).map(String::from))
             .collect();
-        let mut records = crate::drop_shadowed(self.agent.as_deref(), records, &own_names, |r| {
+        let mut records = crate::memory::drop_shadowed(self.agent.as_deref(), records, &own_names, |r| {
             (&r.data, pattern_name(r))
         });
         records.sort_by(|a, b| {
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn extract_from_episode() {
-        use crate::types::TABLE_EPISODES;
+        use crate::memory::types::TABLE_EPISODES;
 
         let (db, _dir) = temp_db();
         let proc = ProceduralMemory::new(&db);

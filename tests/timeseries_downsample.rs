@@ -1,5 +1,7 @@
-use axil_core::Axil;
-use axil_timeseries::AxilBuilderTimeSeriesExt;
+#![cfg(feature = "timeseries")]
+
+use axildb::Axil;
+use axildb::timeseries::AxilBuilderTimeSeriesExt;
 use serde_json::json;
 
 fn temp_ts_db() -> (Axil, tempfile::TempDir) {
@@ -306,7 +308,7 @@ fn heal_runs_both_tiers() {
     db.insert("sessions", json!({"data": "A"})).unwrap();
     db.insert("sessions", json!({"data": "B"})).unwrap();
 
-    let config = axil_core::TimeseriesConfig {
+    let config = axildb::TimeseriesConfig {
         full_retention_days: 0,
         daily_summary_days: 0,
         auto_downsample: true,
@@ -330,7 +332,7 @@ fn heal_runs_both_tiers() {
 
 #[test]
 fn config_defaults() {
-    let config = axil_core::AxilConfig::default();
+    let config = axildb::AxilConfig::default();
     assert_eq!(config.timeseries.full_retention_days, 90);
     assert_eq!(config.timeseries.daily_summary_days, 365);
     assert!(config.timeseries.auto_downsample);
@@ -340,7 +342,7 @@ fn config_defaults() {
 fn config_parses_from_toml() {
     let toml_str =
         "[timeseries]\nfull_retention_days = 7\ndaily_summary_days = 30\nauto_downsample = false\n";
-    let config: axil_core::AxilConfig = toml::from_str(toml_str).unwrap();
+    let config: axildb::AxilConfig = toml::from_str(toml_str).unwrap();
     assert_eq!(config.timeseries.full_retention_days, 7);
     assert_eq!(config.timeseries.daily_summary_days, 30);
     assert!(!config.timeseries.auto_downsample);

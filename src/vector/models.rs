@@ -42,7 +42,7 @@ pub enum EmbeddingModel {
     ///
     /// ModernBERT backbone (47M parameters), Apache-2.0, [CLS] pooling, no
     /// query or document prompt. Same width as bge-small, so only the model a
-    /// store records ([`crate::identity`]) tells their stores apart:
+    /// store records ([`crate::vector::identity`]) tells their stores apart:
     /// switching between them needs a re-embed all the same.
     ///
     /// Experimental; bge-small remains the default. The supersede (0.92) and
@@ -110,7 +110,7 @@ impl EmbeddingModel {
     }
 
     /// The name a vector store records for the model whose vectors it holds
-    /// (see [`crate::identity`]). Two models share it only when they are the
+    /// (see [`crate::vector::identity`]). Two models share it only when they are the
     /// same model: each built-in model has its own, bge-small-en-v1.5's int8
     /// export included, and a custom model is named by its ONNX file's path.
     pub fn store_identity(&self) -> String {
@@ -149,7 +149,7 @@ impl EmbeddingModel {
     /// Approximate download size, for display: every file the model needs
     /// (ONNX graph, external weights, tokenizer), rounded, with MB = 2^20
     /// bytes as the download progress lines print it. The exact sizes are
-    /// the pinned ones in [`crate::download::pinned_model`].
+    /// the pinned ones in [`crate::vector::download::pinned_model`].
     pub fn approx_size(&self) -> &'static str {
         match self {
             Self::BgeSmall => "~128 MB",
@@ -414,7 +414,7 @@ mod tests {
             EmbeddingModel::GteModernbertBase,
             EmbeddingModel::GraniteSmallR2,
         ] {
-            let total = crate::download::pinned_model(&model).unwrap().total_size() as f64;
+            let total = crate::vector::download::pinned_model(&model).unwrap().total_size() as f64;
             let label = model.approx_size();
             let (number, unit) = label.trim_start_matches('~').split_once(' ').unwrap();
             let scale = match unit {

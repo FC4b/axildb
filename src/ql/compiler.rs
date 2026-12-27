@@ -3,9 +3,9 @@
 //! The compiler maps each AST node to the corresponding QueryBuilder method,
 //! producing a `CompiledQuery` that can be executed against an `Axil` database.
 
-use axil_core::{Axil, Op, Record, RecordId, SortDirection};
+use crate::{Axil, Op, Record, RecordId, SortDirection};
 
-use crate::ast::*;
+use crate::ql::ast::*;
 
 /// Result of compiling and executing an AxilQL query.
 #[derive(Debug, serde::Serialize)]
@@ -13,9 +13,9 @@ pub struct QueryResult {
     pub results: Vec<serde_json::Value>,
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile: Option<axil_core::QueryProfile>,
+    pub profile: Option<crate::QueryProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub plan: Option<axil_core::QueryPlan>,
+    pub plan: Option<crate::QueryPlan>,
     pub elapsed_ms: f64,
 }
 
@@ -31,8 +31,8 @@ impl std::fmt::Display for CompileError {
     }
 }
 
-impl From<axil_core::AxilError> for CompileError {
-    fn from(e: axil_core::AxilError) -> Self {
+impl From<crate::AxilError> for CompileError {
+    fn from(e: crate::AxilError) -> Self {
         CompileError {
             message: e.to_string(),
         }
@@ -71,10 +71,10 @@ fn sort_direction(dir: &SortDir) -> SortDirection {
 }
 
 /// Convert AST WHERE conditions to core [`WhereClause`]s.
-fn conditions_to_where(conds: &[Condition]) -> Vec<axil_core::query::WhereClause> {
+fn conditions_to_where(conds: &[Condition]) -> Vec<crate::query::WhereClause> {
     conds
         .iter()
-        .map(|c| axil_core::query::WhereClause {
+        .map(|c| crate::query::WhereClause {
             field: c.field.clone(),
             op: compare_op_to_core(&c.op),
             value: condition_to_json(&c.value),
@@ -86,14 +86,14 @@ fn conditions_to_where(conds: &[Condition]) -> Vec<axil_core::query::WhereClause
 fn filtered_count(
     db: &Axil,
     table: &str,
-    wheres: &[axil_core::query::WhereClause],
+    wheres: &[crate::query::WhereClause],
 ) -> Result<usize, CompileError> {
-    Ok(crate::aggregate::matching_records(db, table, wheres)?.len())
+    Ok(crate::ql::aggregate::matching_records(db, table, wheres)?.len())
 }
 
 /// Convert an AST [`AggSpec`] to the executor's [`aggregate::AggMetric`].
-fn agg_spec_to_metric(s: &AggSpec) -> crate::aggregate::AggMetric {
-    use crate::aggregate::AggMetric;
+fn agg_spec_to_metric(s: &AggSpec) -> crate::ql::aggregate::AggMetric {
+    use crate::ql::aggregate::AggMetric;
     match s {
         AggSpec::Count => AggMetric::Count,
         AggSpec::Avg(f) => AggMetric::Avg(f.clone()),
@@ -122,9 +122,9 @@ fn record_to_json(r: &Record) -> serde_json::Value {
 
 /// Apply AST clauses to a QueryBuilder. Returns `(builder, want_profile)`.
 fn apply_clauses<'a>(
-    mut qb: axil_core::QueryBuilder<'a>,
+    mut qb: crate::QueryBuilder<'a>,
     clauses: &[Clause],
-) -> (axil_core::QueryBuilder<'a>, bool) {
+) -> (crate::QueryBuilder<'a>, bool) {
     let mut want_profile = false;
     for clause in clauses {
         match clause {
@@ -217,16 +217,16 @@ pub fn execute(db: &Axil, query: &Query) -> Result<QueryResult, CompileError> {
             group_by,
         } => {
             let wheres = conditions_to_where(where_conditions);
-            let agg_metrics: Vec<crate::aggregate::AggMetric> =
+            let agg_metrics: Vec<crate::ql::aggregate::AggMetric> =
                 metrics.iter().map(agg_spec_to_metric).collect();
-            let req = crate::aggregate::AggRequest {
+            let req = crate::ql::aggregate::AggRequest {
                 table,
                 metrics: &agg_metrics,
                 group_by: group_by.as_deref(),
                 where_clauses: &wheres,
                 include_archived: false,
             };
-            let value = crate::aggregate::aggregate(db, &req).map_err(|e| CompileError {
+            let value = crate::ql::aggregate::aggregate(db, &req).map_err(|e| CompileError {
                 message: e.to_string(),
             })?;
             Ok(QueryResult {
@@ -279,12 +279,12 @@ pub fn execute(db: &Axil, query: &Query) -> Result<QueryResult, CompileError> {
                         Clause::Where(conditions) => {
                             records.retain(|r| {
                                 conditions.iter().all(|cond| {
-                                    let wc = axil_core::query::WhereClause {
+                                    let wc = crate::query::WhereClause {
                                         field: cond.field.clone(),
                                         op: compare_op_to_core(&cond.op),
                                         value: condition_to_json(&cond.value),
                                     };
-                                    axil_core::query::matches_where(r, &wc)
+                                    crate::query::matches_where(r, &wc)
                                 })
                             });
                         }
@@ -295,7 +295,7 @@ pub fn execute(db: &Axil, query: &Query) -> Result<QueryResult, CompileError> {
                             records.sort_by(|a, b| {
                                 let va = a.data.get(field.as_str());
                                 let vb = b.data.get(field.as_str());
-                                let ord = axil_core::query::compare_json_values(va, vb);
+                                let ord = crate::query::compare_json_values(va, vb);
                                 if desc {
                                     ord.reverse()
                                 } else {
@@ -411,12 +411,12 @@ fn execute_traverse(
             Clause::Where(conditions) => {
                 records.retain(|r| {
                     conditions.iter().all(|cond| {
-                        let wc = axil_core::query::WhereClause {
+                        let wc = crate::query::WhereClause {
                             field: cond.field.clone(),
                             op: compare_op_to_core(&cond.op),
                             value: condition_to_json(&cond.value),
                         };
-                        axil_core::query::matches_where(r, &wc)
+                        crate::query::matches_where(r, &wc)
                     })
                 });
             }
@@ -427,7 +427,7 @@ fn execute_traverse(
                 records.sort_by(|a, b| {
                     let va = a.data.get(field.as_str());
                     let vb = b.data.get(field.as_str());
-                    let ord = axil_core::query::compare_json_values(va, vb);
+                    let ord = crate::query::compare_json_values(va, vb);
                     if desc {
                         ord.reverse()
                     } else {
@@ -482,7 +482,7 @@ fn traverse_table_known_at(
     start: std::time::Instant,
 ) -> Result<QueryResult, CompileError> {
     if !db.has_graph_index() {
-        return Err(axil_core::AxilError::plugin("no graph index configured for traversal").into());
+        return Err(crate::AxilError::plugin("no graph index configured for traversal").into());
     }
 
     let mut seed_query = db.query().table(table);
@@ -522,7 +522,7 @@ fn traverse_table_known_at(
 
     if let Some((field, dir)) = order_by {
         records.sort_by(|a, b| {
-            let ord = axil_core::query::compare_json_values(a.data.get(field), b.data.get(field));
+            let ord = crate::query::compare_json_values(a.data.get(field), b.data.get(field));
             let ord = match dir {
                 SortDir::Asc => ord,
                 SortDir::Desc => ord.reverse(),
@@ -554,7 +554,7 @@ fn execute_search<'a, F>(
     init: F,
 ) -> Result<QueryResult, CompileError>
 where
-    F: FnOnce(axil_core::QueryBuilder<'a>) -> axil_core::QueryBuilder<'a>,
+    F: FnOnce(crate::QueryBuilder<'a>) -> crate::QueryBuilder<'a>,
 {
     let (qb, want_profile) = apply_clauses(init(db.query()), clauses);
 
@@ -595,23 +595,23 @@ fn traverse_plan(
     seed: &str,
     clauses: &[Clause],
     known_at: Option<&str>,
-) -> axil_core::QueryPlan {
+) -> crate::QueryPlan {
     let mut plan = if RecordId::from_string(seed).is_ok() {
         // Record-seeded traversal — show a direct plan
-        axil_core::QueryPlan {
+        crate::QueryPlan {
             plan: vec![
-                axil_core::PlanStep {
+                crate::PlanStep {
                     step: 1,
                     step_type: "record_lookup".to_string(),
                     params: serde_json::json!({"id": seed}),
                 },
-                axil_core::PlanStep {
+                crate::PlanStep {
                     step: 2,
                     step_type: "graph_traverse".to_string(),
                     params: serde_json::json!({"path": path}),
                 },
             ],
-            estimated_cost: axil_core::EstimatedCost::Medium,
+            estimated_cost: crate::EstimatedCost::Medium,
         }
     } else {
         let (qb, _) = apply_clauses(db.query().table(seed).traverse(path), clauses);
@@ -636,31 +636,31 @@ fn execute_explain(db: &Axil, query: &Query) -> Result<QueryResult, CompileError
     let start = std::time::Instant::now();
 
     let plan = match query {
-        Query::Get { .. } => axil_core::QueryPlan {
-            plan: vec![axil_core::PlanStep {
+        Query::Get { .. } => crate::QueryPlan {
+            plan: vec![crate::PlanStep {
                 step: 1,
                 step_type: "get_by_id".to_string(),
                 params: serde_json::json!({"type": "direct_lookup"}),
             }],
-            estimated_cost: axil_core::EstimatedCost::Low,
+            estimated_cost: crate::EstimatedCost::Low,
         },
-        Query::Count { table, .. } => axil_core::QueryPlan {
-            plan: vec![axil_core::PlanStep {
+        Query::Count { table, .. } => crate::QueryPlan {
+            plan: vec![crate::PlanStep {
                 step: 1,
                 step_type: "count".to_string(),
                 params: serde_json::json!({"table": table}),
             }],
-            estimated_cost: axil_core::EstimatedCost::Low,
+            estimated_cost: crate::EstimatedCost::Low,
         },
         Query::Agg {
             table, group_by, ..
-        } => axil_core::QueryPlan {
-            plan: vec![axil_core::PlanStep {
+        } => crate::QueryPlan {
+            plan: vec![crate::PlanStep {
                 step: 1,
                 step_type: "aggregate".to_string(),
                 params: serde_json::json!({"table": table, "group_by": group_by}),
             }],
-            estimated_cost: axil_core::EstimatedCost::Medium,
+            estimated_cost: crate::EstimatedCost::Medium,
         },
         Query::Recall {
             text,
@@ -721,7 +721,7 @@ fn execute_explain(db: &Axil, query: &Query) -> Result<QueryResult, CompileError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser;
+    use crate::ql::parser;
 
     fn setup_db() -> (tempfile::TempDir, Axil) {
         let dir = tempfile::tempdir().unwrap();
@@ -760,7 +760,7 @@ mod tests {
     #[test]
     fn compile_and_execute_get_not_found() {
         let (_dir, db) = setup_db();
-        let fake_id = axil_core::RecordId::new();
+        let fake_id = crate::RecordId::new();
         let query = parser::parse(&format!(r#"GET "{fake_id}""#)).unwrap();
         let result = execute(&db, &query).unwrap();
         assert_eq!(result.count, 0);

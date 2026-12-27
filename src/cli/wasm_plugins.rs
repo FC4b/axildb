@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use axil_core::{Axil, AxilConfig, Extension};
-use axil_runtime::{Capabilities, PluginState, WasmExtension, WasmHost};
+use axildb::{Axil, AxilConfig, Extension};
+use axildb::runtime::{Capabilities, PluginState, WasmExtension, WasmHost};
 
 /// The capability-grant + cache key for a plugin file: the full filename with
 /// only the trailing `.wasm` stripped, mapped into the `[A-Za-z0-9_-]` charset

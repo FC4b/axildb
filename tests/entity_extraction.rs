@@ -1,6 +1,6 @@
 //! Integration tests for entity extraction.
 
-use axil_core::entity::{extract_entities, EntityType};
+use axildb::entity::{extract_entities, EntityType};
 
 // ── Basic extraction ─────────────────────────────────────────────────────
 

@@ -82,7 +82,7 @@ pub fn binary_two_phase_search(
 }
 
 fn cosine_sim_f32(a: &[f32], b: &[f32]) -> f32 {
-    axil_core::util::cosine_similarity(a, b)
+    crate::util::cosine_similarity(a, b)
 }
 
 #[cfg(test)]

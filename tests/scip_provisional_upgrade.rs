@@ -2,10 +2,12 @@
 //! extractor must be rewritten to SCIP-grounded canonical ids when ingest
 //! provides an unambiguous match.
 
-use axil_core::entity::provisional_canonical_id;
-use axil_core::{extract_entities, Axil};
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::{
+#![cfg(feature = "scip")]
+
+use axildb::entity::provisional_canonical_id;
+use axildb::{extract_entities, Axil};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::{
     ingest_scip,
     proto::{self, symbol_role},
 };
@@ -30,7 +32,7 @@ fn provisional_is_rewritten_by_scip() {
         .find(|e| e.name == "login")
         .expect("python `login` must be extracted");
     let lang_hint = match &login.entity_type {
-        axil_core::EntityType::CodeSymbol { lang_hint } => lang_hint.as_deref(),
+        axildb::EntityType::CodeSymbol { lang_hint } => lang_hint.as_deref(),
         _ => None,
     };
     let provisional_id = provisional_canonical_id(&login.name, lang_hint, Some("app/auth.py"));

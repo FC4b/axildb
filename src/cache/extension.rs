@@ -1,4 +1,4 @@
-//! `axil-cache` as a Tier-2 [`Extension`].
+//! `cache` as a Tier-2 [`Extension`].
 //!
 //! Surfaces:
 //! - `axil cache put <json|->` — store a question/answer pair.
@@ -10,26 +10,26 @@
 //! - MCP tools: `cache_get` and `cache_put`.
 //!
 //! The CLI surface routes through the generic Path-C external-subcommand
-//! dispatch in `axil-cli` (no per-command wiring in `main.rs`): the
+//! dispatch in the CLI (no per-command wiring in `main.rs`): the
 //! Extension declares its [`CliSurface`] and owns `handle_cli`.
 
 use std::path::PathBuf;
 
-use axil_core::error::Result as CoreResult;
-use axil_core::{
+use crate::error::Result as CoreResult;
+use crate::{
     Axil, AxilError, CliArg, CliInvocation, CliOutput, CliSubcommand, CliSurface, Dispatch,
     Extension, McpCall, McpSurface, McpTool,
 };
 use serde_json::{json, Value};
 
-use crate::{
+use crate::cache::{
     clear, get, put, stats, CacheError, ClearScope, GetOutcome, PutRequest, DEFAULT_THRESHOLD,
 };
 
-/// `axil-cache` as an Axil Extension.
+/// `cache` as an Axil Extension.
 ///
 /// Construct with [`CacheExtension::default`] and register through
-/// [`axil_core::AxilBuilder::with_extension`].
+/// [`crate::AxilBuilder::with_extension`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CacheExtension;
 
@@ -250,7 +250,7 @@ fn outcome_to_json(outcome: &GetOutcome) -> Value {
     }
 }
 
-fn hit_to_json(hit: &crate::CacheHit) -> Value {
+fn hit_to_json(hit: &crate::cache::CacheHit) -> Value {
     json!({
         "id": hit.id,
         "question": hit.question,
@@ -358,7 +358,7 @@ fn cache_err_to_axil(e: CacheError) -> AxilError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TABLE_CACHE_ENTRIES;
+    use crate::cache::TABLE_CACHE_ENTRIES;
 
     fn temp_db() -> (Axil, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn hit_to_json_includes_code_refs() {
-        let hit = crate::CacheHit {
+        let hit = crate::cache::CacheHit {
             id: "1".into(),
             question: "q".into(),
             answer: "a".into(),

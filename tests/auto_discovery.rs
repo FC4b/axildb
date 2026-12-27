@@ -3,9 +3,11 @@
 //! When two entities are mentioned in the same fact, `know()` auto-creates
 //! `related_to` graph edges between them.
 
-use axil_core::Axil;
-use axil_graph::AxilBuilderGraphExt;
-use axil_memory::AgentMemory;
+#![cfg(all(feature = "graph", feature = "memory"))]
+
+use axildb::Axil;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::memory::AgentMemory;
 use tempfile::TempDir;
 
 fn temp_db_with_graph() -> (Axil, TempDir) {

@@ -1007,19 +1007,19 @@ mod tests {
     /// list or a function, and the reason says whose they are.
     const INDIRECT: &[(&str, &str)] = &[
         (
-            "crates/adapters/axil-cli/src/daemon/exec.rs",
+            "src/cli/daemon/exec.rs",
             "the exec::CLI_ENV values, carried by each request, and the host's DEPS_ENV values",
         ),
         (
-            "crates/adapters/axil-cli/src/daemon/drain.rs",
+            "src/cli/daemon/drain.rs",
             "the DEPS_ENV values a queued step's request carries",
         ),
         (
-            "crates/adapters/axil-cli/src/hook_brain.rs",
+            "src/cli/hook_brain.rs",
             "a hook's project directory, and the DEPS_ENV values a queued job records; hooks are never served",
         ),
         (
-            "crates/adapters/axil-cli/src/daemon/proto.rs",
+            "src/cli/daemon/proto.rs",
             "the FP_ENV, CLI_ENV and DEPS_ENV values themselves",
         ),
     ];
@@ -1033,18 +1033,9 @@ mod tests {
     fn every_variable_the_code_reads_is_fingerprinted_or_exempt() {
         use crate::cli_io::tests::{code_only, without_test_modules};
 
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mut dirs = vec![
-            root.join("crates/axil-core/src"),
-            root.join("crates/axil-bundle/src"),
-            root.join("crates/adapters/axil-cli/src"),
-            root.join("crates/adapters/axil-runtime/src"),
-        ];
-        for group in ["crates/engines", "crates/extensions"] {
-            for entry in std::fs::read_dir(root.join(group)).unwrap() {
-                dirs.push(entry.unwrap().path().join("src"));
-            }
-        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let not_a_library = ["src/mcp", "src/ql"].map(|d| root.join(d));
+        let mut dirs = vec![root.join("src")];
         let mut sources = Vec::new();
         while let Some(dir) = dirs.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1053,7 +1044,9 @@ mod tests {
             for entry in entries {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    dirs.push(path);
+                    if !not_a_library.contains(&path) {
+                        dirs.push(path);
+                    }
                 } else if path.extension().is_some_and(|e| e == "rs") {
                     let file = path
                         .strip_prefix(&root)

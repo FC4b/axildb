@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{Member, MemberId, WorkspaceManifest, MANIFEST_FILENAME};
-use crate::Result;
+use crate::workspace::manifest::{Member, MemberId, WorkspaceManifest, MANIFEST_FILENAME};
+use crate::workspace::Result;
 
 /// Outcome of asking "which member owns this path?".
 #[derive(Debug, Clone, Serialize, Deserialize)]

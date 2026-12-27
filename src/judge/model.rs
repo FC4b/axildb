@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use crate::{DecideError, Result};
+use crate::judge::{DecideError, Result};
 
 /// Hugging Face base URL for model files.
 const HF_BASE: &str = "https://huggingface.co";
@@ -31,7 +31,7 @@ pub struct ModelFile {
 /// [`PairModel::download`] fetches the files from that revision and installs
 /// them only if their size and sha256 match. [`PairModel::is_available`] is
 /// the cheap check (presence and size); [`PairModel::verify`] re-hashes, and
-/// every [`crate::PairClassifier`] load runs it.
+/// every [`crate::judge::PairClassifier`] load runs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PairModel {
     /// Local name, also the model directory's name.
@@ -50,7 +50,7 @@ pub struct PairModel {
     pub max_len: usize,
     /// Whether a pair's logits are the same, up to float rounding, alone and
     /// in a padded batch. Batching also needs a calibration fitted on batched
-    /// scores ([`crate::Calibration::one_pair_per_call`]).
+    /// scores ([`crate::judge::Calibration::one_pair_per_call`]).
     ///
     /// False for dynamically quantized graphs: they quantize activations with
     /// one scale for the whole input tensor, so other pairs and padding in a
@@ -66,7 +66,7 @@ pub struct PairModel {
 /// The `model_qint8_arm64.onnx` file is byte-identical to the repo's
 /// `avx512` and `avx512_vnni` variants (same sha256): one file for every CPU,
 /// but not the same scores on every one (see
-/// [`crate::Calibration::architecture`]).
+/// [`crate::judge::Calibration::architecture`]).
 pub const NLI_DEBERTA_V3_XSMALL_QINT8: PairModel = PairModel {
     name: "nli-deberta-v3-xsmall-qint8",
     repo: "cross-encoder/nli-deberta-v3-xsmall",

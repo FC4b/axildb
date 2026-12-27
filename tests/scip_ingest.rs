@@ -4,9 +4,11 @@
 //! writes it to a temp file, calls `ingest_scip`, and asserts the
 //! expected entities/edges landed in the database.
 
-use axil_core::{Axil, Direction};
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::{
+#![cfg(feature = "scip")]
+
+use axildb::{Axil, Direction};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::{
     ingest_scip,
     proto::{self, symbol_role},
     EDGE_CALLS, EDGE_DEFINED_IN, EDGE_IMPLEMENTS, EDGE_REFERENCES, EDGE_TYPE_OF,
@@ -183,10 +185,10 @@ fn dry_run_does_not_write() {
     let path = dir.path().join("index.scip");
     std::fs::write(&path, &buf).unwrap();
 
-    let report = axil_scip::ingest_scip_opts(
+    let report = axildb::scip::ingest_scip_opts(
         &db,
         &path,
-        axil_scip::IngestOptions {
+        axildb::scip::IngestOptions {
             dry_run: true,
             ..Default::default()
         },
@@ -242,7 +244,7 @@ fn bulk_path_publishes_canonical_ids_to_atlas() {
     struct RecordingPublisher {
         seen: Mutex<Vec<String>>,
     }
-    impl axil_core::CanonicalPublisher for RecordingPublisher {
+    impl axildb::CanonicalPublisher for RecordingPublisher {
         fn publish(&self, canonical_id: &str) {
             self.seen.lock().unwrap().push(canonical_id.to_string());
         }
@@ -254,7 +256,7 @@ fn bulk_path_publishes_canonical_ids_to_atlas() {
     let db = Axil::open(&path)
         .with_graph_engine()
         .unwrap()
-        .with_canonical_publisher(publisher.clone() as Arc<dyn axil_core::CanonicalPublisher>)
+        .with_canonical_publisher(publisher.clone() as Arc<dyn axildb::CanonicalPublisher>)
         .build()
         .unwrap();
     // audit_enabled defaults to false; the test wants to verify the
@@ -312,10 +314,10 @@ fn dry_run_into_graphless_db_is_allowed() {
     let scip_path = dir.path().join("index.scip");
     std::fs::write(&scip_path, &buf).unwrap();
 
-    let report = axil_scip::ingest_scip_opts(
+    let report = axildb::scip::ingest_scip_opts(
         &db,
         &scip_path,
-        axil_scip::IngestOptions {
+        axildb::scip::IngestOptions {
             dry_run: true,
             ..Default::default()
         },

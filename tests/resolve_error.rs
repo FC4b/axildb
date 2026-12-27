@@ -2,13 +2,15 @@
 //! step with the resolution, and the derived "Resume Here" block, whose
 //! open-error list filters on the `resolved` field `resolve_error` writes.
 
-use axil_checkpoint::derive_checkpoint_from_session;
-use axil_core::{
+#![cfg(all(feature = "checkpoint", feature = "graph", feature = "memory"))]
+
+use axildb::checkpoint::derive_checkpoint_from_session;
+use axildb::{
     Axil, DecisionInput, Direction, ErrorInput, RecordId, ResolveInput, ResolveResult,
     WriteSource,
 };
-use axil_graph::AxilBuilderGraphExt;
-use axil_memory::WorkingMemory;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::memory::WorkingMemory;
 use serde_json::json;
 use tempfile::TempDir;
 

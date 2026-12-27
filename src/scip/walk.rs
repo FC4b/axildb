@@ -2,10 +2,10 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use axil_core::code_symbols::{defined_in, DefinedIn};
-use axil_core::{Axil, Direction, RecordId, Result};
+use crate::code_symbols::{defined_in, DefinedIn};
+use crate::{Axil, Direction, RecordId, Result};
 
-use crate::{EDGE_DEFINED_IN, EDGE_IMPORTS};
+use crate::scip::{EDGE_DEFINED_IN, EDGE_IMPORTS};
 
 /// A node of the code graph that a walk came to.
 #[derive(Debug, Clone, PartialEq, Eq)]

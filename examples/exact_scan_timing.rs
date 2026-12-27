@@ -2,7 +2,7 @@
 //! `EXACT_SCAN_MAX`:
 //!
 //! ```text
-//! cargo run --release -p axil-vector --example exact_scan_timing
+//! cargo run --release --example exact_scan_timing
 //! ```
 //!
 //! Vectors are random unit vectors, the hardest case for the graph; real
@@ -11,8 +11,8 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use axil_core::RecordId;
-use axil_vector::hnsw::HnswIndex;
+use axildb::RecordId;
+use axildb::vector::hnsw::HnswIndex;
 
 /// Recall asks the index for 80 neighbours at its default top-k.
 const K: usize = 80;

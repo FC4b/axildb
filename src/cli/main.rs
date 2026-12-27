@@ -8,7 +8,7 @@ use clap::builder::{EnumValueParser, TypedValueParser};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 
-use axil_core::{Axil, Direction, Op, RecordId, SortDirection};
+use axildb::{Axil, Direction, Op, RecordId, SortDirection};
 
 // Declared first: its print macros are in textual scope only for the code
 // that follows the declaration.
@@ -36,16 +36,16 @@ mod workspace;
 use detach::{spawn_detached, Log};
 
 #[cfg(feature = "vector")]
-use axil_vector::AxilBuilderVectorExt;
+use axildb::vector::AxilBuilderVectorExt;
 
 #[cfg(feature = "graph")]
-use axil_graph::AxilBuilderGraphExt;
+use axildb::graph::AxilBuilderGraphExt;
 
 #[cfg(feature = "fts")]
-use axil_fts::AxilBuilderFtsExt;
+use axildb::fts::AxilBuilderFtsExt;
 
 #[cfg(feature = "timeseries")]
-use axil_timeseries::AxilBuilderTimeSeriesExt;
+use axildb::timeseries::AxilBuilderTimeSeriesExt;
 
 #[cfg(feature = "wasm-host")]
 mod wasm_plugins;
@@ -82,7 +82,7 @@ impl IndicatifIndexProgress {
 }
 
 #[cfg(feature = "indexer")]
-impl axil_indexer::IndexProgress for IndicatifIndexProgress {
+impl axildb::indexer::IndexProgress for IndicatifIndexProgress {
     fn start(&self, total_files: usize) {
         self.bar.set_length(total_files as u64);
         self.bar.set_style(
@@ -112,9 +112,9 @@ impl axil_indexer::IndexProgress for IndicatifIndexProgress {
 /// passed `--quiet`. Falls back to `NoopProgress` otherwise so JSON
 /// output stays clean in CI / pipelines.
 #[cfg(feature = "indexer")]
-fn make_index_progress(quiet: bool) -> Box<dyn axil_indexer::IndexProgress> {
+fn make_index_progress(quiet: bool) -> Box<dyn axildb::indexer::IndexProgress> {
     if quiet || !cli_io::stderr_is_terminal() {
-        Box::new(axil_indexer::NoopProgress)
+        Box::new(axildb::indexer::NoopProgress)
     } else {
         Box::new(IndicatifIndexProgress::new())
     }
@@ -839,7 +839,7 @@ enum Command {
     /// Catch-all for a command no built-in subcommand claims: routed to
     /// whichever registered Extension owns it via generic Path-C dispatch
     /// (`dispatch_cli`). This is what lets a CLI-facing Extension need zero
-    /// code in `axil-cli` — it declares a `CliSurface` + `handle_cli`,
+    /// code in the CLI — it declares a `CliSurface` + `handle_cli`,
     /// registers in the bundle, and its command works here automatically.
     #[command(external_subcommand)]
     External(Vec<String>),
@@ -2463,7 +2463,7 @@ enum Command {
         #[arg(long)]
         error: Option<String>,
         /// Emit the structured boot schema, JSON matching
-        /// `axil_core::BootContext` (the MCP `boot` payload): fixed section
+        /// `axildb::BootContext` (the MCP `boot` payload): fixed section
         /// order, the same budget. `v2` is the current schema, one string per
         /// row. `v1` (a whole record per row) is no longer produced, and
         /// asking for it is an error rather than a silently different shape.
@@ -3083,10 +3083,10 @@ enum RuleCommand {
         #[arg(long, default_value = "CLAUDE.md")]
         file: PathBuf,
         /// Minimum occurrences before a failure earns a directive.
-        #[arg(long, default_value_t = axil_indexer::distill::DEFAULT_MIN_EVIDENCE)]
+        #[arg(long, default_value_t = axildb::indexer::distill::DEFAULT_MIN_EVIDENCE)]
         min_evidence: usize,
         /// Cap on how many directives are emitted.
-        #[arg(long, default_value_t = axil_indexer::distill::DEFAULT_MAX_DIRECTIVES)]
+        #[arg(long, default_value_t = axildb::indexer::distill::DEFAULT_MAX_DIRECTIVES)]
         max: usize,
         /// Preview directives without writing CLAUDE.md or pinning rules.
         #[arg(long)]
@@ -3963,13 +3963,13 @@ fn suggest_scip_installers(langs: &[&'static str]) -> String {
 /// inside the trace hops when `trace_graph=true`.
 #[cfg(feature = "scip")]
 fn follow_bridges_for_entity(
-    db: &axil_core::Axil,
+    db: &axildb::Axil,
     db_path: &std::path::Path,
     canonical_id: &str,
     top_k: usize,
     trace_graph: bool,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
-    let manifest = match axil_workspace::discover_manifest(db_path) {
+    let manifest = match axildb::workspace::discover_manifest(db_path) {
         Ok(Some(m)) => m,
         Ok(None) => return Ok((Vec::new(), Vec::new())),
         Err(e) => anyhow::bail!("manifest load failed: {e}"),
@@ -4088,7 +4088,7 @@ fn follow_bridges_for_entity(
             continue;
         };
 
-        let caller_ctx = axil_workspace::consent::MatchContext {
+        let caller_ctx = axildb::workspace::consent::MatchContext {
             source_workspace: &manifest.workspace.id,
             source_member: &member.id,
             caller_workspace: &manifest.workspace.id,
@@ -4102,7 +4102,7 @@ fn follow_bridges_for_entity(
             if hits.len() >= top_k {
                 break;
             }
-            let read_consent: axil_workspace::consent::ReadConsent =
+            let read_consent: axildb::workspace::consent::ReadConsent =
                 serde_json::from_value(record.read_consent_raw()).unwrap_or_default();
             if !read_consent.allows(&caller_ctx) {
                 continue;
@@ -4115,7 +4115,7 @@ fn follow_bridges_for_entity(
                     .or_else(|| record.data.get("fact"))
                     .cloned()
                     .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                "importance": axil_core::importance::get_importance(&record.data),
+                "importance": axildb::importance::get_importance(&record.data),
                 "source": "bridge",
                 "source_member": member_label,
                 "source_member_id": member.id,
@@ -4144,7 +4144,7 @@ fn follow_bridges_for_entity(
 struct ResolvedEntity {
     canonical_id: String,
     /// Other symbols that could just as well be meant.
-    candidates: Vec<axil_scip::Match>,
+    candidates: Vec<axildb::scip::Match>,
 }
 
 /// The scopes to look a name up in, `global` being the last resort.
@@ -4162,8 +4162,8 @@ fn scopes_to_walk(scopes: &[String]) -> Vec<&str> {
 /// that is known in one of them, and otherwise the first that has it.
 #[cfg(feature = "scip")]
 fn resolve_entity(
-    db: &axil_core::Axil,
-    entities: &[axil_core::Record],
+    db: &axildb::Axil,
+    entities: &[axildb::Record],
     name: &str,
     scopes: &[String],
 ) -> Result<ResolvedEntity> {
@@ -4178,7 +4178,7 @@ fn resolve_entity(
         });
     }
     if scopes.is_empty() {
-        let found = axil_scip::SymbolNames::new(entities).matching(db, name);
+        let found = axildb::scip::SymbolNames::new(entities).matching(db, name);
         let mut found = found.into_iter().filter(|m| m.is_as_likely);
         if let Some(best) = found.next() {
             return Ok(ResolvedEntity {
@@ -4190,7 +4190,7 @@ fn resolve_entity(
     // Also knows the symbols of libraries.
     let resolved = db.resolve_entity_alias(name, &scopes_to_walk(scopes))?;
     Ok(ResolvedEntity {
-        canonical_id: resolved.unwrap_or_else(|| axil_core::entity::natural_canonical_id(name)),
+        canonical_id: resolved.unwrap_or_else(|| axildb::entity::natural_canonical_id(name)),
         candidates: Vec::new(),
     })
 }
@@ -4204,17 +4204,17 @@ fn resolve_entity(
 /// nothing. They quote the search, and know nothing about the code.
 #[cfg(feature = "scip")]
 fn memories_about(
-    db: &axil_core::Axil,
-    entity: &axil_core::RecordId,
-) -> axil_core::Result<Vec<(axil_core::EdgeInfo, axil_core::Record)>> {
-    use axil_core::Direction;
+    db: &axildb::Axil,
+    entity: &axildb::RecordId,
+) -> axildb::Result<Vec<(axildb::EdgeInfo, axildb::Record)>> {
+    use axildb::Direction;
 
     let Some(gi) = db.graph_index_ref() else {
         return Ok(Vec::new());
     };
-    let mentions = axil_core::util::edge_types::MENTIONS;
+    let mentions = axildb::util::edge_types::MENTIONS;
     let mut edges = gi.edges(entity.clone(), Some(mentions), Direction::In)?;
-    for name in gi.neighbors(entity.clone(), Some(axil_scip::EDGE_NAMES), Direction::In)? {
+    for name in gi.neighbors(entity.clone(), Some(axildb::scip::EDGE_NAMES), Direction::In)? {
         edges.extend(gi.edges(name, Some(mentions), Direction::In)?);
     }
     edges.sort_by(|a, b| a.id.cmp(&b.id));
@@ -4231,8 +4231,8 @@ fn memories_about(
         let origin = record.data.get("_origin").and_then(Value::as_str);
         let is_left_out = record.table.starts_with('_')
             || origin == Some("fallback_capture")
-            || axil_core::is_superseded_record(&record)
-            || axil_core::is_expired_record(&record, &now);
+            || axildb::is_superseded_record(&record)
+            || axildb::is_expired_record(&record, &now);
         if !is_left_out {
             memories.push((edge, record));
         }
@@ -4242,7 +4242,7 @@ fn memories_about(
 }
 
 /// A memory as a result of `recall-for-file`, found this way.
-fn file_hit(record: &axil_core::Record, how: &str) -> Value {
+fn file_hit(record: &axildb::Record, how: &str) -> Value {
     json!({
         "table": record.table,
         "id": record.id.to_string(),
@@ -4252,7 +4252,7 @@ fn file_hit(record: &axil_core::Record, how: &str) -> Value {
             .cloned()
             .unwrap_or_else(|| truncate_value(&record.data, 150)),
         "line": context_line(&record.table, Some(&record.data)),
-        "importance": axil_core::importance::get_importance(&record.data),
+        "importance": axildb::importance::get_importance(&record.data),
         "match": how,
     })
 }
@@ -4270,12 +4270,12 @@ fn file_hit(record: &axil_core::Record, how: &str) -> Value {
 /// A hook waits for this, so it only reads the rows of this file.
 #[cfg(feature = "scip")]
 fn symbol_pass(
-    db: &axil_core::Axil,
-    file_rows: &[&axil_core::Record],
+    db: &axildb::Axil,
+    file_rows: &[&axildb::Record],
     symbols: &[String],
     limit: usize,
-) -> axil_core::Result<Vec<Value>> {
-    use axil_core::code_symbols::{defined_in, DefinedIn};
+) -> axildb::Result<Vec<Value>> {
+    use axildb::code_symbols::{defined_in, DefinedIn};
 
     /// In characters.
     const EARLY: usize = 200;
@@ -4285,12 +4285,12 @@ fn symbol_pass(
     };
     let mut defined = Vec::new();
     for file in file_rows {
-        let edge_type = Some(axil_scip::EDGE_DEFINED_IN);
-        for id in gi.neighbors(file.id.clone(), edge_type, axil_core::Direction::In)? {
+        let edge_type = Some(axildb::scip::EDGE_DEFINED_IN);
+        for id in gi.neighbors(file.id.clone(), edge_type, axildb::Direction::In)? {
             defined.extend(db.get(&id)?);
         }
     }
-    let names = axil_scip::SymbolNames::new(&defined);
+    let names = axildb::scip::SymbolNames::new(&defined);
     let mut found = Vec::new();
     for symbol in symbols {
         let mut meant = names.matching(db, symbol);
@@ -4305,7 +4305,7 @@ fn symbol_pass(
         let name = symbol.rsplit("::").next().unwrap_or(symbol);
         for (_, record) in memories_about(db, &only.id)? {
             // What the names of a memory are taken from.
-            let text = axil_core::util::record_text(&record);
+            let text = axildb::util::record_text(&record);
             let start: String = text.chars().take(EARLY).collect();
             let is_about_it = record.table != "commits" && has_word(&start, name);
             if is_about_it && found.iter().all(|(known, _)| *known != record.id) {
@@ -4324,13 +4324,13 @@ fn symbol_pass(
 /// Why the graph can't be asked although there is one: another process has its
 /// file open. A command that only reads goes on without it.
 #[cfg(feature = "scip")]
-fn graph_out_of_reach(db: &axil_core::Axil, path: &Path) -> Option<String> {
-    if db.has_graph_index() || !axil_core::companion_path(path, ".graph").exists() {
+fn graph_out_of_reach(db: &axildb::Axil, path: &Path) -> Option<String> {
+    if db.has_graph_index() || !axildb::companion_path(path, ".graph").exists() {
         return None;
     }
     let config = path
         .parent()
-        .and_then(|dir| axil_core::load_config_from(dir).ok());
+        .and_then(|dir| axildb::load_config_from(dir).ok());
     let is_off = config.is_some_and(|config| config.is_engine_disabled("graph"));
     (!is_off).then(|| "the graph is in use by another process".to_string())
 }
@@ -4358,12 +4358,12 @@ fn has_word(text: &str, word: &str) -> bool {
 /// no more than `MOST_NEIGHBORS`.
 #[cfg(feature = "scip")]
 fn scip_entity_pass(
-    db: &axil_core::Axil,
-    file_rows: &[&axil_core::Record],
+    db: &axildb::Axil,
+    file_rows: &[&axildb::Record],
     seen_ids: &mut std::collections::HashSet<String>,
     limit: usize,
 ) -> Vec<Value> {
-    use axil_core::Direction;
+    use axildb::Direction;
 
     // The most any file of Axil itself has is 2,948, which take about 0.1 s.
     const MOST_NEIGHBORS: usize = 10_000;
@@ -4374,31 +4374,31 @@ fn scip_entity_pass(
     };
     // Ids alone, which the graph has at hand without reading any edge. One
     // that can't be looked up only costs its own matches.
-    let linked = |id: &axil_core::RecordId, edge_type, direction| {
+    let linked = |id: &axildb::RecordId, edge_type, direction| {
         let ids = gi.neighbors(id.clone(), Some(edge_type), direction);
         let mut ids = ids.unwrap_or_default();
         ids.sort();
         ids
     };
     // Also one that can't be looked up.
-    let may_be_several = |id: &axil_core::RecordId| {
-        use axil_core::code_symbols::{defined_in, DefinedIn};
+    let may_be_several = |id: &axildb::RecordId| {
+        use axildb::code_symbols::{defined_in, DefinedIn};
         !matches!(
             defined_in(db, id),
             Ok(DefinedIn::OneFile | DefinedIn::Nowhere)
         )
     };
-    let defined: Vec<axil_core::RecordId> = file_rows
+    let defined: Vec<axildb::RecordId> = file_rows
         .iter()
-        .flat_map(|row| linked(&row.id, axil_scip::EDGE_DEFINED_IN, Direction::In))
+        .flat_map(|row| linked(&row.id, axildb::scip::EDGE_DEFINED_IN, Direction::In))
         .collect();
     let one_thing = defined.iter().filter(|id| !may_be_several(id));
     let around = one_thing.flat_map(|id| {
         let edge_types = [
-            axil_scip::EDGE_CALLS,
-            axil_scip::EDGE_REFERENCES,
-            axil_scip::EDGE_IMPLEMENTS,
-            axil_scip::EDGE_TYPE_OF,
+            axildb::scip::EDGE_CALLS,
+            axildb::scip::EDGE_REFERENCES,
+            axildb::scip::EDGE_IMPLEMENTS,
+            axildb::scip::EDGE_TYPE_OF,
         ];
         let linked = &linked;
         edge_types
@@ -4594,14 +4594,14 @@ fn run_brain_eval_scratch() -> Result<Value> {
         .build()
         .context("failed to create eval database")?;
 
-    let report = axil_core::run_brain_eval(&db).context("brain eval failed")?;
+    let report = axildb::run_brain_eval(&db).context("brain eval failed")?;
     let mut out = serde_json::to_value(&report).unwrap_or(json!(null));
 
     // Append the synthetic needle-retention retrieval eval. Guards the recall
     // path (recall@k == 100% on planted needles); requires the FTS backend.
     #[cfg(feature = "fts")]
     if let Some(obj) = out.as_object_mut() {
-        let needle = axil_core::run_needle_eval(&db).context("needle eval failed")?;
+        let needle = axildb::run_needle_eval(&db).context("needle eval failed")?;
         obj.insert(
             "retrieval".into(),
             serde_json::to_value(&needle).unwrap_or(json!(null)),
@@ -4870,8 +4870,8 @@ fn hook_binary_checks(
     projects: &[&Path],
     home: Option<&Path>,
     this_exe: Option<&Path>,
-) -> Vec<axil_core::diagnostics::CheckResult> {
-    use axil_core::diagnostics::{CheckResult, Severity};
+) -> Vec<axildb::diagnostics::CheckResult> {
+    use axildb::diagnostics::{CheckResult, Severity};
     let mut found: Vec<(HookExe, Option<&Path>, PathBuf)> = Vec::new();
     let roots = projects
         .iter()
@@ -4957,8 +4957,7 @@ fn hook_binary_checks(
                 .all(|f| formats.lines().any(|line| line.trim() == *f))
         });
         let fix = Some(
-            "upgrade that axil to this build (from a checkout: `cargo install --path \
-             crates/adapters/axil-cli`)"
+            "upgrade that axil to this build (from a checkout: `cargo install --path .`)"
                 .to_string(),
         );
         checks.push(if reads_all {
@@ -4998,7 +4997,7 @@ fn hook_binary_checks(
 /// [`hook_binary_checks`] for the database at `db`: the hook configs of its
 /// project (the directory holding `.axil/`), of the working directory, and
 /// the user's own.
-fn hook_binary_checks_for(db: &Path) -> Vec<axil_core::diagnostics::CheckResult> {
+fn hook_binary_checks_for(db: &Path) -> Vec<axildb::diagnostics::CheckResult> {
     let cwd = std::env::current_dir().ok();
     let project = db.parent().and_then(Path::parent).map(Path::to_path_buf);
     let mut projects: Vec<&Path> = Vec::new();
@@ -5007,14 +5006,14 @@ fn hook_binary_checks_for(db: &Path) -> Vec<axil_core::diagnostics::CheckResult>
             projects.push(dir);
         }
     }
-    let home = axil_core::home_dir();
+    let home = axildb::home_dir();
     let home = home.as_deref().filter(|h| !projects.contains(h));
     let this_exe = std::env::current_exe().ok();
     hook_binary_checks(&projects, home, this_exe.as_deref())
 }
 
 /// Runs after this process converted a database's table index (see
-/// [`axil_core::storage::set_table_index_conversion_observer`]): from now on
+/// [`axildb::storage::set_table_index_conversion_observer`]): from now on
 /// an agent hook whose axil is older fails without a word, so say so where
 /// the command that converted it is seen. Hooks never convert one, so this
 /// is a command run by hand, a drainer (into its log) or a daemon, which
@@ -5022,7 +5021,7 @@ fn hook_binary_checks_for(db: &Path) -> Vec<axil_core::diagnostics::CheckResult>
 /// the database.
 fn warn_after_table_index_conversion(db: &Path) {
     for check in hook_binary_checks_for(db) {
-        if check.status == axil_core::diagnostics::Severity::Warning {
+        if check.status == axildb::diagnostics::Severity::Warning {
             let warning = format!(
                 "axil: warning: converted the table index of {} to the keyed layout, and {}. {}",
                 db.display(),
@@ -5320,7 +5319,7 @@ fn install_antigravity_plugin(cwd: &Path) -> Result<(PathBuf, bool)> {
         .iter()
         .map(|s| s.to_string())
         .chain(
-            axil_core::home_dir()
+            axildb::home_dir()
                 .map(|h| {
                     h.join("AppData")
                         .join("Local")
@@ -6055,7 +6054,7 @@ fn uninstall_agent_integrations(cwd: &Path, dry_run: bool, removed: &mut Vec<Str
     // Copilot: the hooks file is entirely ours; MCP is a per-user global.
     note(cwd.join(".github/hooks/axil.json"), del(cwd.join(".github/hooks/axil.json")));
     #[cfg(feature = "mcp")]
-    if let Some(home) = axil_core::home_dir() {
+    if let Some(home) = axildb::home_dir() {
         let cfg = home.join(".copilot").join("mcp-config.json");
         note(cfg.clone(), remove_json_entry(&cfg, "mcpServers", "axil", dry_run));
     }
@@ -6550,7 +6549,7 @@ fn read_json_input(data: &str) -> Result<Value> {
 /// top-level fields are supported — OR, parentheses, and nested dot-paths are
 /// non-goals.
 ///
-/// `axil-mcp`'s `parse_where_expr` is a line-for-line twin; keep the two (and
+/// `mcp`'s `parse_where_expr` is a line-for-line twin; keep the two (and
 /// their shared `where_clause_cases` test table) in sync.
 fn parse_where_clause(clause: &str) -> Result<Vec<(String, Op, Value)>> {
     let bytes = clause.as_bytes();
@@ -6759,7 +6758,7 @@ fn format_dt(dt: &DateTime<Utc>) -> String {
 // ─── Database opening helpers ───────────────────────────────────────────────
 
 #[cfg(feature = "vector")]
-fn parse_model(s: &str) -> Result<axil_vector::models::EmbeddingModel> {
+fn parse_model(s: &str) -> Result<axildb::vector::models::EmbeddingModel> {
     s.parse().map_err(|e| anyhow::anyhow!("{e}"))
 }
 
@@ -6772,7 +6771,7 @@ fn ql_apply_flags(input: &str, explain: bool, profile: bool) -> String {
         input.to_string()
     };
     if profile {
-        match axil_ql::parse(&effective) {
+        match axildb::ql::parse(&effective) {
             Ok(q) if !q.has_profile() => format!("{effective} PROFILE"),
             _ => effective,
         }
@@ -6784,16 +6783,16 @@ fn ql_apply_flags(input: &str, explain: bool, profile: bool) -> String {
 /// Resolve embedding model from config or default to BgeSmall. A model
 /// registered with `axil model-add` is found by its registered name.
 #[cfg(feature = "embed")]
-fn resolve_embedding_model(db_path: &Path) -> axil_vector::models::EmbeddingModel {
+fn resolve_embedding_model(db_path: &Path) -> axildb::vector::models::EmbeddingModel {
     if let Ok(config) = load_config(db_path) {
         if let Some(name) = &config.database.embedding_model {
-            if let Some(model) = axil_vector::models::EmbeddingModel::from_config_name(name) {
+            if let Some(model) = axildb::vector::models::EmbeddingModel::from_config_name(name) {
                 return model;
             }
             errln!("warning: unknown embedding model '{name}' in axil.toml, using bge-small");
         }
     }
-    axil_vector::models::EmbeddingModel::BgeSmall
+    axildb::vector::models::EmbeddingModel::BgeSmall
 }
 
 /// Tell the user that probing the default vector store repaired it: the
@@ -6802,7 +6801,7 @@ fn resolve_embedding_model(db_path: &Path) -> axil_vector::models::EmbeddingMode
 fn note_vector_store_repaired(db_path: &Path) {
     errln!(
         "axil: vector store {} was not closed cleanly; repaired it",
-        axil_vector::vector_db_path(db_path).display()
+        axildb::vector::vector_db_path(db_path).display()
     );
 }
 
@@ -6821,23 +6820,23 @@ fn note_vector_store_repaired(db_path: &Path) {
 #[cfg(feature = "embed")]
 fn heal_vector_store_check(
     db_path: &Path,
-    config: &axil_core::AxilConfig,
+    config: &axildb::AxilConfig,
     writes_vectors: bool,
 ) -> Result<Option<String>> {
     if config.is_engine_disabled("vec") {
         return Ok(None);
     }
-    let Ok(probe) = axil_vector::probe_vector_store(db_path) else {
+    let Ok(probe) = axildb::vector::probe_vector_store(db_path) else {
         return Ok(None);
     };
     // This probe repairs a store a killed writer left dirty, so the later
     // attach probe finds it clean: the notice has to come from here.
-    if let axil_vector::VectorStoreProbe::Ready { repaired: true, .. } = probe {
+    if let axildb::vector::VectorStoreProbe::Ready { repaired: true, .. } = probe {
         note_vector_store_repaired(db_path);
     }
     let model = resolve_embedding_model(db_path);
-    let vec_path = axil_vector::vector_db_path(db_path);
-    if probe == axil_vector::VectorStoreProbe::Missing {
+    let vec_path = axildb::vector::vector_db_path(db_path);
+    if probe == axildb::vector::VectorStoreProbe::Missing {
         return Ok(Some(format!(
             "no vector store at {}, so heal cannot restore embeddings. Run `axil init {}` \
              to create one sized for {} ({} dimensions), then `axil heal --reindex` again",
@@ -6850,7 +6849,7 @@ fn heal_vector_store_check(
     if !writes_vectors {
         return Ok(None);
     }
-    if let Ok(Some(mismatch)) = axil_vector::store_model_mismatch(db_path, &model) {
+    if let Ok(Some(mismatch)) = axildb::vector::store_model_mismatch(db_path, &model) {
         anyhow::bail!(
             "{}; heal can neither embed into it nor rebuild it. Fix: {}",
             mismatch.reason(db_path),
@@ -6883,7 +6882,7 @@ fn ensure_default_space_dims(db_path: &Path, len: usize) -> Result<()> {
     }
     // A store whose model can't be read is not written to: the vector could
     // land beside another model's.
-    match axil_vector::store_model_mismatch(db_path, &model) {
+    match axildb::vector::store_model_mismatch(db_path, &model) {
         Ok(None) => Ok(()),
         Ok(Some(mismatch)) => anyhow::bail!(
             "{}. Fix: {}",
@@ -6906,14 +6905,14 @@ fn ensure_default_space_dims(db_path: &Path, len: usize) -> Result<()> {
 #[cfg(feature = "embed")]
 fn check_named_model(
     db_path: &Path,
-    named: &axil_vector::models::EmbeddingModel,
-    configured: &axil_vector::models::EmbeddingModel,
+    named: &axildb::vector::models::EmbeddingModel,
+    configured: &axildb::vector::models::EmbeddingModel,
 ) -> Result<()> {
-    use axil_vector::identity::{check_store_model_for, ModelCheck};
+    use axildb::vector::identity::{check_store_model_for, ModelCheck};
     if named.store_identity() == configured.store_identity() {
         return Ok(());
     }
-    let stored = axil_vector::read_stored_model(db_path)
+    let stored = axildb::vector::read_stored_model(db_path)
         .context("failed to read which embedding model the vector store holds")?;
     let holds_vectors = stored.as_ref().is_some_and(|stored| stored.vectors > 0);
     match stored.map(|stored| check_store_model_for(&stored, named, configured)) {
@@ -6956,14 +6955,14 @@ fn vector_refusal(db: &Axil) -> Option<anyhow::Error> {
 /// exists is checked against the model the way every model open checks it.
 #[cfg(feature = "vector")]
 fn with_default_store(
-    builder: axil_core::AxilBuilder,
+    builder: axildb::AxilBuilder,
     dims: usize,
-) -> Result<axil_core::AxilBuilder> {
+) -> Result<axildb::AxilBuilder> {
     #[cfg(feature = "embed")]
     {
         let model = resolve_embedding_model(builder.path());
         if model.dimensions() == dims {
-            return axil_vector::with_model_store(builder, &model)
+            return axildb::vector::with_model_store(builder, &model)
                 .context("failed to open vector store");
         }
     }
@@ -6981,7 +6980,7 @@ const REEMBED_PROGRESS_EVERY: usize = 500;
 /// `<db>.vec.<name>` file would be read as a named vector space.)
 #[cfg(feature = "embed")]
 fn rebuild_store_path(db_path: &Path) -> PathBuf {
-    axil_core::companion_path(db_path, ".vec-rebuild")
+    axildb::companion_path(db_path, ".vec-rebuild")
 }
 
 /// Held for the whole of one `axil reembed`, so that a second one of the
@@ -7016,7 +7015,7 @@ impl ReembedLock {
         db_path: &Path,
         try_lock: impl Fn(&std::fs::File) -> std::result::Result<(), std::fs::TryLockError>,
     ) -> Result<Self> {
-        let path = axil_core::companion_path(db_path, ".reembed-lock");
+        let path = axildb::companion_path(db_path, ".reembed-lock");
         let busy = || {
             anyhow::anyhow!(
                 "another `axil reembed` of {} is running (it holds {}); wait for it to \
@@ -7140,14 +7139,14 @@ impl Drop for ReembedLock {
 #[cfg(feature = "embed")]
 fn rebuild_vector_store<T>(
     lock: &ReembedLock,
-    model: &axil_vector::models::EmbeddingModel,
-    build: impl FnOnce(axil_vector::VectorEngine) -> Result<(Axil, T)>,
+    model: &axildb::vector::models::EmbeddingModel,
+    build: impl FnOnce(axildb::vector::VectorEngine) -> Result<(Axil, T)>,
 ) -> Result<T> {
     clear_interrupted_rebuild(lock)?;
     let db_path = lock.db_path();
-    let vec_path = axil_vector::vector_db_path(db_path);
+    let vec_path = axildb::vector::vector_db_path(db_path);
     let new_path = rebuild_store_path(db_path);
-    let store = axil_vector::create_store_for_model_at(&new_path, model)
+    let store = axildb::vector::create_store_for_model_at(&new_path, model)
         .context("failed to create the replacement vector store")?;
     let (db, value) = match build(store) {
         Ok(built) => built,
@@ -7184,7 +7183,7 @@ fn rebuild_vector_store<T>(
 #[cfg(feature = "embed")]
 fn clear_interrupted_rebuild(lock: &ReembedLock) -> Result<()> {
     let db_path = lock.db_path();
-    let vec_path = axil_vector::vector_db_path(db_path);
+    let vec_path = axildb::vector::vector_db_path(db_path);
     let old_backup = vec_path.with_extension("reembed-bak");
     if old_backup.exists() {
         anyhow::bail!(
@@ -7246,8 +7245,8 @@ fn sync_parent_dir(path: &Path) {
 #[cfg(feature = "embed")]
 fn open_rebuild(
     db_path: &Path,
-    store: axil_vector::VectorEngine,
-    model: &axil_vector::models::EmbeddingModel,
+    store: axildb::vector::VectorEngine,
+    model: &axildb::vector::models::EmbeddingModel,
 ) -> Result<Axil> {
     let store = store
         .with_model(model.clone())
@@ -7277,8 +7276,8 @@ const LIVE_STORE_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs
 #[cfg(feature = "embed")]
 fn retry_while_busy<T>(
     wait: std::time::Duration,
-    mut read: impl FnMut() -> axil_core::Result<T>,
-) -> axil_core::Result<T> {
+    mut read: impl FnMut() -> axildb::Result<T>,
+) -> axildb::Result<T> {
     let deadline = std::time::Instant::now() + wait;
     loop {
         match read() {
@@ -7334,8 +7333,8 @@ fn live_vector_owners(
     db_path: &Path,
 ) -> Result<(Option<String>, std::collections::HashSet<RecordId>)> {
     let read = retry_while_busy(LIVE_STORE_BUSY_WAIT, || {
-        axil_vector::read_stored_model(db_path)
-            .and_then(|stored| axil_vector::stored_vector_ids(db_path).map(|ids| (stored, ids)))
+        axildb::vector::read_stored_model(db_path)
+            .and_then(|stored| axildb::vector::stored_vector_ids(db_path).map(|ids| (stored, ids)))
     });
     match read {
         Ok((stored, ids)) => Ok((stored.and_then(|s| s.model), ids.into_iter().collect())),
@@ -7360,7 +7359,7 @@ fn live_vector_owners(
 fn reembed_every_owner(
     out: &Output,
     lock: &ReembedLock,
-    model: &axil_vector::models::EmbeddingModel,
+    model: &axildb::vector::models::EmbeddingModel,
 ) -> Result<i32> {
     let db_path = lock.db_path();
     out.status(&format!(
@@ -7409,15 +7408,15 @@ fn reembed_every_owner(
     Ok(EXIT_OK)
 }
 
-// NOTE: `axil_mcp::attach_detected_engines` is the parallel implementation for
+// NOTE: `axildb::mcp::attach_detected_engines` is the parallel implementation for
 // the MCP server — keep the engine set + gating in sync (the vector/embed setup
-// differs because the two crates resolve the embedder differently, but the
+// differs because the two resolve the embedder differently, but the
 // graph/fts/timeseries/extension blocks are identical). A divergence here is the
 // "MCP and CLI expose different engines for the same DB" bug.
 /// Install the process-wide encryption cipher from the environment, once, before
 /// any database is opened.
 ///
-/// Key sources, in priority order (see [`axil_core::crypto`]):
+/// Key sources, in priority order (see [`axildb::crypto`]):
 /// 1. `AXIL_ENC_KEY` — 32 raw key bytes as hex (64 chars) or standard base64.
 /// 2. `AXIL_ENC_KEY_FILE` — path to a key file (parsed hex/base64, else raw).
 ///
@@ -7429,11 +7428,11 @@ fn reembed_every_owner(
 /// Installing it as a process default (rather than attaching at each open site)
 /// is what lets opens this code can't reach — core-internal `branch_merge`, the
 /// workspace federation fan-out, the in-process MCP server — seal/unseal with the
-/// same key. [`AxilBuilder::build`](axil_core::AxilBuilder::build) consults the
+/// same key. [`AxilBuilder::build`](axildb::AxilBuilder::build) consults the
 /// default when no explicit cipher is set. No-op without the `encryption` feature.
 #[cfg(feature = "encryption")]
 fn init_default_cipher() -> Result<()> {
-    use axil_core::crypto::{Cipher, CryptoError};
+    use axildb::crypto::{Cipher, CryptoError};
     // Treat an empty AXIL_ENC_KEY_FILE as unset (mirrors Cipher::from_env's
     // empty-string guard for AXIL_ENC_KEY) — otherwise an empty value would
     // resolve to `from_key_file("")` and fail every command on a bogus read.
@@ -7442,7 +7441,7 @@ fn init_default_cipher() -> Result<()> {
         .map(std::path::PathBuf::from);
     match Cipher::resolve(key_file.as_deref()) {
         Ok(cipher) => {
-            axil_core::crypto::set_default_cipher(cipher);
+            axildb::crypto::set_default_cipher(cipher);
             Ok(())
         }
         Err(CryptoError::MissingKey) => Ok(()),
@@ -7451,7 +7450,7 @@ fn init_default_cipher() -> Result<()> {
     }
 }
 
-fn attach_detected_engines(builder: axil_core::AxilBuilder) -> Result<axil_core::AxilBuilder> {
+fn attach_detected_engines(builder: axildb::AxilBuilder) -> Result<axildb::AxilBuilder> {
     attach_engines(builder, true)
 }
 
@@ -7459,9 +7458,9 @@ fn attach_detected_engines(builder: axil_core::AxilBuilder) -> Result<axil_core:
 /// vector store is attached but nothing can be embedded into it, for a command
 /// that has no text to embed: the model may have to be downloaded.
 fn attach_engines(
-    mut builder: axil_core::AxilBuilder,
+    mut builder: axildb::AxilBuilder,
     load_model: bool,
-) -> Result<axil_core::AxilBuilder> {
+) -> Result<axildb::AxilBuilder> {
     #[cfg(not(feature = "embed"))]
     let _ = load_model;
     let path = builder.path().to_path_buf();
@@ -7478,14 +7477,14 @@ fn attach_engines(
         // default vector store is absent or the engine is disabled): named
         // spaces are independent companion files, and the factory is a cheap
         // unit that leaves every existing vector path byte-identical.
-        builder = axil_vector::with_vector_spaces(builder);
+        builder = axildb::vector::with_vector_spaces(builder);
         if !config.is_engine_disabled("vec") {
             // The probe repairs a store left dirty by a killed writer. Any
             // other failure must stay visible: skipping the engine quietly
             // turns recall keyword-only with nothing in the output to say so.
-            match axil_vector::probe_vector_store(&path) {
-                Ok(axil_vector::VectorStoreProbe::Missing) => {}
-                Ok(axil_vector::VectorStoreProbe::Ready {
+            match axildb::vector::probe_vector_store(&path) {
+                Ok(axildb::vector::VectorStoreProbe::Missing) => {}
+                Ok(axildb::vector::VectorStoreProbe::Ready {
                     repaired,
                     dimensions,
                 }) => {
@@ -7512,7 +7511,7 @@ fn attach_engines(
                     return Err(anyhow::Error::new(e).context("vector store is busy"));
                 }
                 Err(e) => {
-                    let degraded = axil_vector::vector_store_unavailable(&path, &e);
+                    let degraded = axildb::vector::vector_store_unavailable(&path, &e);
                     errln!(
                         "axil: warning: {}. Fix: {}",
                         degraded.summary(),
@@ -7526,7 +7525,7 @@ fn attach_engines(
 
     #[cfg(feature = "graph")]
     {
-        if !config.is_engine_disabled("graph") && axil_graph::has_graph_store(&path) {
+        if !config.is_engine_disabled("graph") && axildb::graph::has_graph_store(&path) {
             builder = builder
                 .with_graph_engine()
                 .context("failed to open graph store")?;
@@ -7535,7 +7534,7 @@ fn attach_engines(
 
     #[cfg(feature = "timeseries")]
     {
-        if !config.is_engine_disabled("ts") && axil_timeseries::has_timeseries_store(&path) {
+        if !config.is_engine_disabled("ts") && axildb::timeseries::has_timeseries_store(&path) {
             builder = builder
                 .with_timeseries_engine()
                 .context("failed to open timeseries store")?;
@@ -7544,7 +7543,7 @@ fn attach_engines(
 
     #[cfg(feature = "fts")]
     {
-        if !config.is_engine_disabled("fts") && axil_fts::has_fts_store(&path) {
+        if !config.is_engine_disabled("fts") && axildb::fts::has_fts_store(&path) {
             builder = builder
                 .with_fts_engine()
                 .context("failed to open FTS store")?;
@@ -7556,13 +7555,13 @@ fn attach_engines(
     // `[extensions] disabled` filter is applied inside the bundle, so a
     // disabled Extension never reaches `db.extensions()` and its CLI/MCP
     // surface + boot_block vanish without a rebuild.
-    builder = axil_bundle::register_builtin_extensions(builder, &config);
+    builder = axildb::bundle::register_builtin_extensions(builder, &config);
 
     Ok(builder)
 }
 
 /// Give the free pages in the database's `.graph` file back to the
-/// filesystem, for `axil compact`; see [`axil_graph::compact_graph_store`]
+/// filesystem, for `axil compact`; see [`axildb::graph::compact_graph_store`]
 /// for when it does. The database must be closed. `None` when there is no
 /// graph file to compact: none on disk, the graph Engine disabled in
 /// `axil.toml`, or a build without it.
@@ -7574,12 +7573,12 @@ fn compact_graph_file(path: &Path) -> Option<serde_json::Value> {
     {
         let config = path
             .parent()
-            .and_then(|dir| axil_core::load_config_from(dir).ok())
+            .and_then(|dir| axildb::load_config_from(dir).ok())
             .unwrap_or_default();
         if config.is_engine_disabled("graph") {
             return None;
         }
-        match axil_graph::compact_graph_store(path) {
+        match axildb::graph::compact_graph_store(path) {
             Ok(report) => report.map(|r| serde_json::to_value(r).unwrap()),
             Err(e) if e.is_busy() => Some(json!({
                 "compacted": false,
@@ -7620,7 +7619,7 @@ mod pack_graph_file_tests {
         let path = dir.path().join("memory.axil");
         // Nothing there is nothing to do.
         assert!(pack_graph_file(&path).unwrap());
-        let other = axil_graph::GraphEngine::open(&path).unwrap();
+        let other = axildb::graph::GraphEngine::open(&path).unwrap();
         // It opens the file when it is first asked something.
         assert_eq!(other.edge_count(), 0);
         assert!(!pack_graph_file(&path).unwrap());
@@ -7737,7 +7736,7 @@ const BUSY_RETRY_ATTEMPTS: u32 = 3;
 const BUSY_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// True if an `anyhow` error chain bottoms out in
-/// [`axil_core::AxilError::Busy`] — another handle holds one of the database's
+/// [`axildb::AxilError::Busy`] — another handle holds one of the database's
 /// stores (core, or an Engine's such as the full-text writer), so waiting may
 /// clear it.
 ///
@@ -7746,7 +7745,7 @@ const BUSY_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(50
 /// to find it.
 fn is_busy_chain(err: &anyhow::Error) -> bool {
     err.chain()
-        .any(|c| matches!(c.downcast_ref::<axil_core::AxilError>(), Some(e) if e.is_busy()))
+        .any(|c| matches!(c.downcast_ref::<axildb::AxilError>(), Some(e) if e.is_busy()))
 }
 
 /// How long a test waits for a lock a child of another test may hold. The
@@ -7780,7 +7779,7 @@ fn retry_while_contended<T, E: Into<anyhow::Error>>(
 ///
 /// Runs `open` up to [`BUSY_RETRY_ATTEMPTS`] times, sleeping a short linear
 /// backoff between attempts but only when the failure chain bottoms out in
-/// [`axil_core::AxilError::Busy`] (another process holds the writable handle).
+/// [`axildb::AxilError::Busy`] (another process holds the writable handle).
 /// Any other error returns immediately. A still-contended result returns the
 /// last `Busy` error so the caller can fall back to a read-only open.
 fn retry_busy_open(mut open: impl FnMut() -> Result<Axil>) -> Result<Axil> {
@@ -7797,7 +7796,7 @@ fn retry_busy_open(mut open: impl FnMut() -> Result<Axil>) -> Result<Axil> {
             Err(e) => return Err(e),
         }
     }
-    Err(last.unwrap_or_else(|| anyhow::Error::from(axil_core::AxilError::Busy)))
+    Err(last.unwrap_or_else(|| anyhow::Error::from(axildb::AxilError::Busy)))
 }
 
 /// How long a write command waits for another process to release the writer
@@ -7806,7 +7805,7 @@ fn retry_busy_open(mut open: impl FnMut() -> Result<Axil>) -> Result<Axil> {
 const WRITE_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Embed the text of memories that recall would otherwise embed while someone
-/// waits for its answer (see [`axil_core::piece_vectors`]): the newest ones,
+/// waits for its answer (see [`axildb::piece_vectors`]): the newest ones,
 /// until time runs out. Older ones than that are embedded when a recall first
 /// ranks them high. Returns whether every one of them had its turn: one that
 /// can't be embedded is counted on stderr and tried again when the task is
@@ -7838,7 +7837,7 @@ fn embed_ahead_for_recall(
             all = false;
             break;
         }
-        let vectors = axil_core::piece_vectors::embed_pieces(embedder.as_ref(), batch);
+        let vectors = axildb::piece_vectors::embed_pieces(embedder.as_ref(), batch);
         let embedded: Vec<_> = batch
             .iter()
             .zip(&vectors)
@@ -7890,16 +7889,16 @@ fn open_waiting_for_writer(mut open: impl FnMut() -> Result<Axil>) -> Result<Axi
 }
 
 /// The `axil.toml` in the database's directory, or the defaults.
-fn config_beside(path: &Path) -> axil_core::AxilConfig {
+fn config_beside(path: &Path) -> axildb::AxilConfig {
     path.parent()
-        .and_then(|dir| axil_core::load_config_from(dir).ok())
+        .and_then(|dir| axildb::load_config_from(dir).ok())
         .unwrap_or_default()
 }
 
 /// Open for a hot read command, tolerating a concurrent writer.
 ///
 /// Axil is single-writer: while another process holds the writable handle, a
-/// normal open fails with [`axil_core::AxilError::Busy`]. This helper first
+/// normal open fails with [`axildb::AxilError::Busy`]. This helper first
 /// retries the full writable open (with detected engines) a few times with a
 /// short linear backoff — most writers commit in well under that window. Only
 /// if the writer is *still* active after the retry budget does it fall back to
@@ -7926,14 +7925,14 @@ fn open_read_command(path: &Path) -> Result<Axil> {
             let builder =
                 Axil::open(path)
                     .read_only(true)
-                    .with_degraded_engine(axil_core::DegradedEngine {
+                    .with_degraded_engine(axildb::DegradedEngine {
                         engine: "all".into(),
                         reason: "another axil process holds the writer lock, so this read-only \
                              open attached no engines (no vector, graph or full-text search)"
                             .into(),
                         fix: "retry once the other axil process has finished".into(),
                     });
-            axil_bundle::register_builtin_extensions(builder, &config_beside(path))
+            axildb::bundle::register_builtin_extensions(builder, &config_beside(path))
                 .build()
                 .context("failed to open database read-only")
         }
@@ -7962,21 +7961,21 @@ fn open_read_command_fts(path: &Path) -> Result<Axil> {
 /// Like `open_with_all_detected`, but force-attaches the graph plugin
 /// (creating `.axil.graph` if missing). SCIP ingest writes thousands
 /// of `calls` / `references` / `implements` / `type_of` edges, and
-/// `axil_scip::relate_once` silently no-ops them when
+/// `axildb::scip::relate_once` silently no-ops them when
 /// `graph_index_ref()` is `None` — so a graph-less DB ends up with an
 /// `IngestReport` that claims thousands of edges while zero are
 /// persisted. This helper guarantees the graph store exists before
 /// the ingest runs and prints a one-line stderr notice on creation.
 ///
 /// Cfg is just `feature = "scip"` because the `scip` feature already
-/// requires `graph` (see `axil-cli/Cargo.toml`: `scip = ["dep:axil-scip", "graph"]`).
+/// requires `graph` (see `scip` in `Cargo.toml`).
 /// Adding `all(feature = "scip", feature = "graph")` here would be
 /// redundant — and worse, would visually suggest the two are
 /// independent, leaving a reader to wonder what happens in the
 /// scip-without-graph build. There is no such build.
 #[cfg(feature = "scip")]
 fn open_for_scip_ingest(path: &Path) -> Result<Axil> {
-    let creating_graph = !axil_graph::has_graph_store(path);
+    let creating_graph = !axildb::graph::has_graph_store(path);
     let mut builder = attach_detected_engines(Axil::open(path))?;
     if creating_graph {
         builder = builder
@@ -7984,7 +7983,7 @@ fn open_for_scip_ingest(path: &Path) -> Result<Axil> {
             .context("failed to create graph store for SCIP ingest")?;
         errln!(
             "axil ingest-scip: created graph store at {}",
-            axil_core::companion_path(path, ".graph").display()
+            axildb::companion_path(path, ".graph").display()
         );
     }
     builder.build().context("failed to open database")
@@ -7999,10 +7998,10 @@ fn open_for_scip_ingest(path: &Path) -> Result<Axil> {
 #[cfg(feature = "vector")]
 fn open_with_vector(path: &Path, dimensions: Option<usize>) -> Result<Axil> {
     const AUTO_DETECT: &str = "failed to auto-detect vector dimensions — use --dimensions";
-    let builder = axil_vector::with_vector_spaces(Axil::open(path));
+    let builder = axildb::vector::with_vector_spaces(Axil::open(path));
     let dims = match dimensions {
         Some(dims) => dims,
-        None => axil_vector::read_stored_dimensions(path)
+        None => axildb::vector::read_stored_dimensions(path)
             .context(AUTO_DETECT)?
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -8027,20 +8026,20 @@ fn open_with_vector(path: &Path, dimensions: Option<usize>) -> Result<Axil> {
 /// Honors `[engines] disabled` like [`open_with_embedder_creating`].
 #[cfg(feature = "vector")]
 fn open_with_vector_creating(path: &Path, dims: usize) -> Result<Axil> {
-    let store_missing = axil_vector::read_stored_dimensions(path)
+    let store_missing = axildb::vector::read_stored_dimensions(path)
         .context("failed to probe vector store")?
         .is_none();
     let mut builder = attach_detected_engines(Axil::open(path))?;
     if store_missing {
         let config = path
             .parent()
-            .and_then(|dir| axil_core::load_config_from(dir).ok())
+            .and_then(|dir| axildb::load_config_from(dir).ok())
             .unwrap_or_default();
         if !config.is_engine_disabled("vec") {
             builder = with_default_store(builder, dims).context("failed to create vector store")?;
             errln!(
                 "axil: created vector store at {}",
-                axil_vector::vector_db_path(path).display()
+                axildb::vector::vector_db_path(path).display()
             );
         }
     }
@@ -8076,7 +8075,7 @@ fn open_for_store(path: &Path, raw_vector: Option<&[f32]>, named_space: bool) ->
 /// one-subprocess-per-call clients.
 #[cfg(feature = "vector")]
 fn open_for_space_ops(path: &Path) -> Result<Axil> {
-    axil_vector::with_vector_spaces(Axil::open(path))
+    axildb::vector::with_vector_spaces(Axil::open(path))
         .build()
         .context("failed to open database")
 }
@@ -8159,7 +8158,7 @@ fn open_with_embedder(path: &Path) -> Result<Axil> {
     // probe placed after it collides with its own process's lock and reads a
     // healthy store as missing. Probe errors (lock held by another process,
     // corrupt metadata) propagate as-is instead of collapsing into "not found".
-    if axil_vector::read_stored_dimensions(path)
+    if axildb::vector::read_stored_dimensions(path)
         .context("failed to probe vector store")?
         .is_none()
     {
@@ -8193,12 +8192,12 @@ const VECTOR_ENGINE_DISABLED: &str = "the vector engine is disabled in axil.toml
 /// nothing, so a daemon can ask it of the database it holds.
 #[cfg(all(feature = "embed", feature = "graph"))]
 fn embedder_unavailable(path: &Path) -> Option<anyhow::Error> {
-    if !axil_vector::vector_db_path(path).exists() {
+    if !axildb::vector::vector_db_path(path).exists() {
         return Some(anyhow::anyhow!(NO_VECTOR_STORE));
     }
     let disabled = path
         .parent()
-        .and_then(|dir| axil_core::load_config_from(dir).ok())
+        .and_then(|dir| axildb::load_config_from(dir).ok())
         .is_some_and(|config| config.is_engine_disabled("vec"));
     disabled.then(|| anyhow::anyhow!(VECTOR_ENGINE_DISABLED))
 }
@@ -8209,7 +8208,7 @@ fn embedder_unavailable(path: &Path) -> Option<anyhow::Error> {
 /// they must never create storage as a side effect.
 #[cfg(feature = "embed")]
 fn open_with_embedder_creating(path: &Path) -> Result<Axil> {
-    let store_missing = axil_vector::read_stored_dimensions(path)
+    let store_missing = axildb::vector::read_stored_dimensions(path)
         .context("failed to probe vector store")?
         .is_none();
     let mut builder = attach_detected_engines(Axil::open(path))?;
@@ -8219,7 +8218,7 @@ fn open_with_embedder_creating(path: &Path) -> Result<Axil> {
         // check below turns that case into a clear error instead.
         let config = path
             .parent()
-            .and_then(|dir| axil_core::load_config_from(dir).ok())
+            .and_then(|dir| axildb::load_config_from(dir).ok())
             .unwrap_or_default();
         if !config.is_engine_disabled("vec") {
             // attach_detected_engines only attaches when the store exists;
@@ -8229,7 +8228,7 @@ fn open_with_embedder_creating(path: &Path) -> Result<Axil> {
                 .context("failed to create vector store")?;
             errln!(
                 "axil: created vector store at {}",
-                axil_vector::vector_db_path(path).display()
+                axildb::vector::vector_db_path(path).display()
             );
         }
     }
@@ -8248,7 +8247,7 @@ fn open_with_embedder_creating(path: &Path) -> Result<Axil> {
 fn open_with_best_effort(path: &Path) -> Result<Axil> {
     #[cfg(feature = "embed")]
     {
-        if axil_vector::read_stored_dimensions(path)
+        if axildb::vector::read_stored_dimensions(path)
             .ok()
             .flatten()
             .is_some()
@@ -8264,7 +8263,7 @@ fn open_with_best_effort(path: &Path) -> Result<Axil> {
 /// Open with timeseries, auto-creating and backfilling if needed.
 #[cfg(feature = "timeseries")]
 fn open_with_timeseries(path: &Path) -> Result<Axil> {
-    let is_new_ts = !axil_timeseries::has_timeseries_store(path);
+    let is_new_ts = !axildb::timeseries::has_timeseries_store(path);
 
     let mut builder = attach_detected_engines(Axil::open(path))?;
 
@@ -8293,7 +8292,7 @@ fn open_with_timeseries(path: &Path) -> Result<Axil> {
 fn open_with_fts(path: &Path) -> Result<Axil> {
     let mut builder = attach_detected_engines(Axil::open(path))?;
 
-    if !axil_fts::has_fts_store(path) {
+    if !axildb::fts::has_fts_store(path) {
         builder = builder
             .with_fts_engine()
             .context("failed to create FTS store")?;
@@ -8336,7 +8335,7 @@ fn init_vector_dims(db_path: &Path, explicit: Option<usize>) -> usize {
     #[cfg(not(feature = "embed"))]
     {
         let _ = db_path;
-        explicit.unwrap_or_else(|| axil_vector::models::EmbeddingModel::BgeSmall.dimensions())
+        explicit.unwrap_or_else(|| axildb::vector::models::EmbeddingModel::BgeSmall.dimensions())
     }
 }
 
@@ -8355,7 +8354,7 @@ fn open_with_all_features(path: &Path) -> Result<Axil> {
     open_with_all_features_inner(builder)
 }
 
-fn open_with_all_features_inner(mut builder: axil_core::AxilBuilder) -> Result<Axil> {
+fn open_with_all_features_inner(mut builder: axildb::AxilBuilder) -> Result<Axil> {
     #[cfg(feature = "graph")]
     {
         builder = builder
@@ -8381,16 +8380,16 @@ fn open_with_all_features_inner(mut builder: axil_core::AxilBuilder) -> Result<A
 }
 
 /// Load config from `axil.toml` in the same directory as the database file.
-fn load_config(db_path: &Path) -> Result<axil_core::AxilConfig> {
+fn load_config(db_path: &Path) -> Result<axildb::AxilConfig> {
     let dir = db_path.parent().unwrap_or(Path::new("."));
-    axil_core::load_config_from(dir).map_err(|e| anyhow::anyhow!("{e}"))
+    axildb::load_config_from(dir).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// Resolve a dotted key against the raw `axil.toml` document. Covers sections
 /// that are not `AxilConfig` fields (e.g. `lifecycle.tables.<t>.supersede`),
 /// which `get_config_value` cannot see.
 fn raw_config_value(start_dir: &Path, key: &str) -> Option<String> {
-    let path = axil_core::find_config_file(start_dir)?;
+    let path = axildb::find_config_file(start_dir)?;
     let contents = std::fs::read_to_string(&path).ok()?;
     let doc: toml::Value = toml::from_str(&contents).ok()?;
     let mut current = &doc;
@@ -8423,7 +8422,7 @@ fn wire_llm(db: Axil, db_path: &Path) -> Result<Axil> {
 
     #[cfg(feature = "llm-http")]
     {
-        if let Some(http_llm) = axil_core::HttpLlm::from_config(&config.llm) {
+        if let Some(http_llm) = axildb::HttpLlm::from_config(&config.llm) {
             // `attach_detected_engines` already attaches the vector index +
             // embedder (with the configured model) when the store exists, so
             // --embed keeps working alongside --llm. Attaching a second
@@ -8469,22 +8468,22 @@ fn real_main() -> i32 {
     // legacy table index, or repairing a file not closed cleanly, can take
     // longer, so it is left to another process.
     if hook_brain::defers_table_index_conversion() {
-        axil_core::storage::defer_table_index_conversion();
+        axildb::storage::defer_table_index_conversion();
     }
-    axil_core::storage::set_table_index_conversion_observer(warn_after_table_index_conversion);
+    axildb::storage::set_table_index_conversion_observer(warn_after_table_index_conversion);
     // The CLI is Axil's Tier-3 argv Adapter; drive it through that type. `main`
     // uses the inherent `dispatch` (which returns the process exit code) rather
     // than `Adapter::run` so exit-code fidelity is preserved.
     CliAdapter::new().dispatch()
 }
 
-/// Tier-3 [`Adapter`](axil_core::Adapter) for the command-line interface.
+/// Tier-3 [`Adapter`](axildb::Adapter) for the command-line interface.
 ///
 /// The CLI resolves its database per-subcommand (from `--db` / auto-detect; some
 /// commands — `init`, `--help` — open none), so unlike a server Adapter it does
 /// not run against a single pre-bound `Axil`. `bind` is accepted for contract
 /// conformance but intentionally unused; the argv flow opens what each command
-/// needs. This makes `axil-cli` a first-class Adapter alongside `axil-mcp` /
+/// needs. This makes the CLI a first-class Adapter alongside `mcp` /
 /// the AxilQL frontend / the HTTP example.
 struct CliAdapter;
 
@@ -8533,28 +8532,28 @@ fn format_cli_error(e: &anyhow::Error) -> String {
     serde_json::to_string(&err_json).unwrap()
 }
 
-impl axil_core::Adapter for CliAdapter {
+impl axildb::Adapter for CliAdapter {
     fn id(&self) -> &str {
         "cli"
     }
 
-    fn protocol(&self) -> axil_core::Protocol {
-        axil_core::Protocol::Cli
+    fn protocol(&self) -> axildb::Protocol {
+        axildb::Protocol::Cli
     }
 
-    fn bind(&mut self, _db: std::sync::Arc<axil_core::Axil>) -> axil_core::Result<()> {
+    fn bind(&mut self, _db: std::sync::Arc<axildb::Axil>) -> axildb::Result<()> {
         // See the type docs: the CLI self-resolves its database per subcommand,
         // so a pre-bound handle is accepted but unused.
         Ok(())
     }
 
-    fn run(self) -> axil_core::Result<()> {
+    fn run(self) -> axildb::Result<()> {
         // Trait-conformant entry: dispatch, mapping a non-zero exit code to an
         // error so a programmatic embedder sees failure. `main` prefers
         // `dispatch` to keep the exact exit code.
         match self.dispatch() {
             EXIT_OK => Ok(()),
-            code => Err(axil_core::AxilError::plugin(format!(
+            code => Err(axildb::AxilError::plugin(format!(
                 "CLI exited with code {code}"
             ))),
         }
@@ -8571,7 +8570,7 @@ impl axil_core::Adapter for CliAdapter {
 /// scan on each search instead of building the graph once. `worker run` is
 /// the exception: served, it scans up to the one-shot ceiling where its own
 /// process, long-lived, builds the graph above
-/// `axil_vector::hnsw::EXACT_SCAN_MAX`, so `worker run --brain` can cluster
+/// `axildb::vector::hnsw::EXACT_SCAN_MAX`, so `worker run --brain` can cluster
 /// differently on a store between the two.
 #[cfg(feature = "vector")]
 fn is_long_lived(command: &Command) -> bool {
@@ -8680,7 +8679,7 @@ fn process_setup(cli: &Cli) -> Result<()> {
     // the vector graph, so it scans exactly up to a much larger store.
     #[cfg(feature = "vector")]
     if !is_long_lived(&cli.command) {
-        axil_vector::hnsw::set_process_exact_scan_max(axil_vector::hnsw::ONE_SHOT_EXACT_SCAN_MAX);
+        axildb::vector::hnsw::set_process_exact_scan_max(axildb::vector::hnsw::ONE_SHOT_EXACT_SCAN_MAX);
     }
 
     // Install the process-wide encryption cipher before any command opens a
@@ -9244,13 +9243,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 #[cfg(feature = "indexer")]
                 {
                     out.status("Bootstrap: indexing project (structural proxies)...");
-                    let index_config = axil_core::load_config_from(&cwd)
+                    let index_config = axildb::load_config_from(&cwd)
                         .map(|c| c.index)
                         .unwrap_or_default();
                     let index_result = (|| -> anyhow::Result<Value> {
                         let db = open_with_all_detected(&db_path)?;
                         let max_file_size_kb = index_config.max_file_size_kb;
-                        let indexer = axil_indexer::ProjectIndexer::new(&db, index_config)
+                        let indexer = axildb::indexer::ProjectIndexer::new(&db, index_config)
                             .with_progress(make_index_progress(out.quiet));
                         let report = indexer
                             .index_full(&cwd)
@@ -9590,7 +9589,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Detect => {
             let db_path = require_db(&db_opt)?;
             let db = open_for_inspection(&db_path)?;
-            let results = axil_core::run_all_detectors(&db);
+            let results = axildb::run_all_detectors(&db);
             let triggered: Vec<_> = results.iter().filter(|r| r.triggered).collect();
             out.print(&json!({
                 "detectors": serde_json::to_value(&results).unwrap_or(json!([])),
@@ -9601,8 +9600,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
         // ── Doctor ───────────────────────────────────────────────────
         Command::Doctor => {
-            use axil_core::diagnostics::{CheckResult, DoctorReport, Severity};
-            use axil_core::TableIndexState;
+            use axildb::diagnostics::{CheckResult, DoctorReport, Severity};
+            use axildb::TableIndexState;
             let db_path = require_db(&db_opt)?;
             // Asked before opening: the open below converts a legacy table
             // index (and repairs a file not closed cleanly, which may be
@@ -9611,7 +9610,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // hook uses.
             let hook_checks = hook_binary_checks_for(&db_path);
             let hooks_too_old = hook_checks.iter().any(|c| c.status != Severity::Ok);
-            let state = axil_core::Storage::table_index_state(&db_path);
+            let state = axildb::Storage::table_index_state(&db_path);
             if hooks_too_old
                 && matches!(
                     state,
@@ -9653,8 +9652,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // model-download <model>` re-hashes against the pins and repairs.
             #[cfg(feature = "vector")]
             if db.has_vector_index() {
-                use axil_core::diagnostics::{CheckResult, Severity};
-                use axil_vector::models::EmbeddingModel;
+                use axildb::diagnostics::{CheckResult, Severity};
+                use axildb::vector::models::EmbeddingModel;
                 let models_to_check = [
                     EmbeddingModel::BgeSmall,
                     EmbeddingModel::BgeSmallInt8,
@@ -9670,7 +9669,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         continue;
                     }
                     let check_name = format!("model_integrity_{}", model.name());
-                    match axil_vector::download::check_sizes(model) {
+                    match axildb::vector::download::check_sizes(model) {
                         Ok(results) => {
                             let bad: Vec<_> = results
                                 .iter()
@@ -9710,11 +9709,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Windows: verify the ONNX Runtime DLL setup up front — a wrong
             // setup otherwise panics deep inside ort on the first embed call
             // (System32 ships an ancient 1.10 DLL that shadows a missing
-            // app-dir copy). Mirrors the runtime preflight in axil-vector.
+            // app-dir copy). Mirrors the runtime preflight in `vector`.
             #[cfg(all(feature = "embed", target_os = "windows"))]
             {
-                use axil_core::diagnostics::{CheckResult, Severity};
-                match axil_vector::embed::preflight_ort_dll() {
+                use axildb::diagnostics::{CheckResult, Severity};
+                match axildb::vector::embed::preflight_ort_dll() {
                     Ok(()) => report.add_check(CheckResult {
                         name: "onnxruntime_dll".to_string(),
                         status: Severity::Ok,
@@ -9737,7 +9736,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // B: SCIP detection block.
             #[cfg(feature = "scip")]
             {
-                use axil_core::diagnostics::{CheckResult, Severity};
+                use axildb::diagnostics::{CheckResult, Severity};
                 // Look at the repo root (parent of .axil/) plus the .axil/ dir itself.
                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
                 let axil_dir = db_path
@@ -9746,7 +9745,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .unwrap_or(cwd.clone());
                 let repo_root = axil_dir.parent().unwrap_or(&axil_dir);
                 let roots: Vec<&std::path::Path> = vec![repo_root, axil_dir.as_path()];
-                let found = axil_scip::discover_scip_files(&roots);
+                let found = axildb::scip::discover_scip_files(&roots);
                 if found.is_empty() {
                     // Soft signal — only warn when the repo clearly contains code
                     // a SCIP indexer could handle. Otherwise stay Ok.
@@ -9771,7 +9770,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 } else {
                     for f in &found {
                         let age_days = f.modified_secs_ago / 86_400;
-                        let detail = match axil_scip::inspect_scip(&f.path) {
+                        let detail = match axildb::scip::inspect_scip(&f.path) {
                             Ok(r) => format!(
                                 "{} ({} symbols, {} docs, indexer: {} {}, {}d old)",
                                 f.path.display(),
@@ -9824,7 +9823,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let now = chrono::Utc::now();
-            let tier_config = axil_core::tiering::TierConfig::default();
+            let tier_config = axildb::tiering::TierConfig::default();
 
             // Load config so per-table decay half-lives (e.g. faster decay for
             // `errors`, slower for `preferences`) apply to tiering. Resolved
@@ -9846,7 +9845,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let info = db.info().context("failed to get DB info")?;
 
             // Single pass: classify tiers and collect archive candidates
-            let mut stats = axil_core::tiering::TierStats {
+            let mut stats = axildb::tiering::TierStats {
                 hot: 0,
                 warm: 0,
                 cold: 0,
@@ -9855,11 +9854,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             };
             let mut archive_candidates = Vec::new();
             for r in &all_records {
-                match axil_core::tiering::classify_tier(r, &tier_config, &now, decay_cfg.as_ref()) {
-                    axil_core::tiering::MemoryTier::Hot => stats.hot += 1,
-                    axil_core::tiering::MemoryTier::Warm => stats.warm += 1,
-                    axil_core::tiering::MemoryTier::Cold => stats.cold += 1,
-                    axil_core::tiering::MemoryTier::Archived => {
+                match axildb::tiering::classify_tier(r, &tier_config, &now, decay_cfg.as_ref()) {
+                    axildb::tiering::MemoryTier::Hot => stats.hot += 1,
+                    axildb::tiering::MemoryTier::Warm => stats.warm += 1,
+                    axildb::tiering::MemoryTier::Cold => stats.cold += 1,
+                    axildb::tiering::MemoryTier::Archived => {
                         stats.archived += 1;
                         archive_candidates.push(r);
                     }
@@ -9875,7 +9874,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     "total": stats.total,
                 },
                 "db_size_bytes": info.total_size,
-                "db_size_human": axil_core::diagnostics::human_bytes(info.total_size),
+                "db_size_human": axildb::diagnostics::human_bytes(info.total_size),
                 "archive_candidates": archive_candidates.len(),
                 "pressure": if stats.total > 10000 || info.total_size > 100 * 1024 * 1024 {
                     "high"
@@ -9910,8 +9909,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let now = chrono::Utc::now();
-            let default_half_life = axil_core::importance::DEFAULT_HALF_LIFE_DAYS;
-            let threshold = axil_core::importance::ARCHIVE_THRESHOLD;
+            let default_half_life = axildb::importance::DEFAULT_HALF_LIFE_DAYS;
+            let threshold = axildb::importance::ARCHIVE_THRESHOLD;
 
             // Per-table half-life overrides from axil.toml `[decay.tables]`,
             // resolved from the DB's own directory upward so a database-local
@@ -9931,12 +9930,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .map(|d| d.half_life_for(table))
                     .unwrap_or(default_half_life);
                 for record in db.list(table).unwrap_or_default() {
-                    if axil_core::importance::is_pinned(&record.data) {
+                    if axildb::importance::is_pinned(&record.data) {
                         continue;
                     }
-                    let base = axil_core::importance::get_importance(&record.data);
+                    let base = axildb::importance::get_importance(&record.data);
                     let age_days = (now - record.created_at).num_seconds() as f64 / 86400.0;
-                    let effective = axil_core::importance::effective_importance(
+                    let effective = axildb::importance::effective_importance(
                         &record.data,
                         age_days,
                         half_life,
@@ -9961,7 +9960,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     }
                     if !dry_run && changed && record.data.get("_importance").is_some() {
                         let mut data = record.data.clone();
-                        axil_core::importance::apply_decay(&mut data, age_days, half_life);
+                        axildb::importance::apply_decay(&mut data, age_days, half_life);
                         if db.update(&record.id, data).is_ok() {
                             updated += 1;
                         }
@@ -9996,7 +9995,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 if let Some(obj) = data.as_object_mut() {
                     obj.insert(
                         "_importance".to_string(),
-                        json!(axil_core::importance::PINNED_IMPORTANCE),
+                        json!(axildb::importance::PINNED_IMPORTANCE),
                     );
                     obj.insert("_importance_pinned".to_string(), json!(true));
                 }
@@ -10004,7 +10003,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 out.print(&json!({"id": id, "importance": 1.0, "pinned": true}));
             } else if unpin {
                 let mut data = record.data.clone();
-                let score = axil_core::importance::compute_importance(&data);
+                let score = axildb::importance::compute_importance(&data);
                 if let Some(obj) = data.as_object_mut() {
                     obj.insert("_importance".to_string(), json!(score));
                     obj.remove("_importance_pinned");
@@ -10013,9 +10012,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .context("failed to unpin importance")?;
                 out.print(&json!({"id": id, "importance": score, "pinned": false}));
             } else {
-                let breakdown = axil_core::importance::compute_importance_breakdown(&record.data);
-                let current = axil_core::importance::get_importance(&record.data);
-                let pinned = axil_core::importance::is_pinned(&record.data);
+                let breakdown = axildb::importance::compute_importance_breakdown(&record.data);
+                let current = axildb::importance::get_importance(&record.data);
+                let pinned = axildb::importance::is_pinned(&record.data);
                 out.print(&json!({
                     "id": id,
                     "importance": current,
@@ -10036,7 +10035,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_for_inspection(&db_path)?;
 
             if activation {
-                let config = axil_core::ActivationConfig::default();
+                let config = axildb::ActivationConfig::default();
                 let act_stats = db
                     .activation_stats(table.as_deref(), &config)
                     .context("activation stats failed")?;
@@ -10077,7 +10076,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 let previous = db
                     .query()
                     .table("_bench_results")
-                    .order_by("created_at", axil_core::SortDirection::Desc)
+                    .order_by("created_at", axildb::SortDirection::Desc)
                     .limit(1)
                     .exec()
                     .ok()
@@ -10210,7 +10209,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 // made once a daemon that has the database open has let go.
                 #[cfg(unix)]
                 daemon::lease::hold(&db_path);
-                let report = axil_core::drop_engine_companion(&db_path, &engine)
+                let report = axildb::drop_engine_companion(&db_path, &engine)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 out.print(&serde_json::to_value(&report).unwrap());
                 Ok(EXIT_OK)
@@ -10417,8 +10416,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .max()
             };
             let due = |task: &str, every: &str, default: u64| -> bool {
-                let secs = axil_core::config::parse_duration_secs(every).unwrap_or(default);
-                !if_stale || axil_core::config::is_due(last_run(task), now_secs, secs)
+                let secs = axildb::config::parse_duration_secs(every).unwrap_or(default);
+                !if_stale || axildb::config::is_due(last_run(task), now_secs, secs)
             };
             // Record a completed task (resets its cadence). Staleness reads the
             // row's intrinsic `created_at`, so no timestamp field is stored.
@@ -10497,7 +10496,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     if dry_run {
                         ran.push("name_links");
                     } else {
-                        match axil_scip::link_names(&db) {
+                        match axildb::scip::link_names(&db) {
                             Ok(_) => {
                                 mark(&db, "name_links");
                                 ran.push("name_links");
@@ -10906,7 +10905,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_read_command(&db_path)?;
 
-            let filter_archived = |records: Vec<axil_core::Record>| -> Vec<axil_core::Record> {
+            let filter_archived = |records: Vec<axildb::Record>| -> Vec<axildb::Record> {
                 if include_archived {
                     records
                 } else {
@@ -10968,7 +10967,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 ),
                 None => None,
             };
-            let opts = axil_core::ExportOptions {
+            let opts = axildb::ExportOptions {
                 tables: if tables.is_empty() {
                     None
                 } else {
@@ -10982,13 +10981,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 let file = std::fs::File::create(path)
                     .with_context(|| format!("failed to create '{}'", path.display()))?;
                 let mut w = io::BufWriter::new(file);
-                let stats = axil_core::export_to_writer(&db, &opts, &mut w)
+                let stats = axildb::export_to_writer(&db, &opts, &mut w)
                     .context("export failed")?;
                 w.flush().ok();
                 stats
             } else {
                 let mut w = io::BufWriter::new(cli_io::stdout());
-                let stats = axil_core::export_to_writer(&db, &opts, &mut w)
+                let stats = axildb::export_to_writer(&db, &opts, &mut w)
                     .context("export failed")?;
                 w.flush().ok();
                 stats
@@ -11017,14 +11016,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
 
-            let opts = axil_core::ImportOptions { dedup, dry_run };
+            let opts = axildb::ImportOptions { dedup, dry_run };
 
             let result = if file == "-" {
-                axil_core::import_from_reader(&db, &opts, cli_io::stdin_reader())
+                axildb::import_from_reader(&db, &opts, cli_io::stdin_reader())
             } else {
                 let f = std::fs::File::open(&file)
                     .with_context(|| format!("failed to open '{file}'"))?;
-                axil_core::import_from_reader(&db, &opts, io::BufReader::new(f))
+                axildb::import_from_reader(&db, &opts, io::BufReader::new(f))
             };
 
             // A mid-stream failure still committed everything before it (import
@@ -11032,7 +11031,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // the accounting isn't lost with the error, then fail below.
             let (report, interrupted) = match result {
                 Ok(report) => (report, None),
-                Err(axil_core::AxilError::ImportInterrupted { report, source }) => {
+                Err(axildb::AxilError::ImportInterrupted { report, source }) => {
                     (*report, Some(source.to_string()))
                 }
                 Err(e) => return Err(e).context("import failed"),
@@ -11078,7 +11077,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // say so now with the fix, instead of letting it surface later as
             // mysteriously weaker recall.
             match &report.embeddings {
-                Some(axil_core::EmbeddingVerification::Verified { missing, .. })
+                Some(axildb::EmbeddingVerification::Verified { missing, .. })
                     if *missing > 0 =>
                 {
                     errln!(
@@ -11086,7 +11085,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                          semantic recall won't see them until `axil heal --reindex`"
                     );
                 }
-                Some(axil_core::EmbeddingVerification::EngineUnavailable { affected })
+                Some(axildb::EmbeddingVerification::EngineUnavailable { affected })
                     if *affected > 0 =>
                 {
                     errln!(
@@ -11158,7 +11157,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 let root = freshness_root(&db, &db_path);
                 let cfg = root
                     .as_ref()
-                    .and_then(|r| axil_core::load_config_from(r).ok());
+                    .and_then(|r| axildb::load_config_from(r).ok());
                 (root, cfg)
             };
 
@@ -11169,7 +11168,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // instead of reading every file of the project.
             #[cfg(feature = "indexer")]
             let stale_files = |only: Option<&std::collections::HashSet<String>>| {
-                use axil_indexer::freshness::{stale_among, stale_file_paths};
+                use axildb::indexer::freshness::{stale_among, stale_file_paths};
                 let (root, cfg) = (resolved_root.as_ref()?, resolved_config.as_ref()?);
                 Some(match only {
                     None => stale_file_paths(&db, root, &cfg.index),
@@ -11209,7 +11208,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     if token.is_empty() {
                         continue;
                     }
-                    let parsed = axil_core::MemoryScope::parse(token).ok_or_else(|| {
+                    let parsed = axildb::MemoryScope::parse(token).ok_or_else(|| {
                         anyhow::anyhow!(
                             "invalid scope: {token}. Valid: session, agent, project, user, global"
                         )
@@ -11220,14 +11219,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             } else {
                 Vec::new()
             };
-            let cfg = axil_core::RecallConfig {
+            let cfg = axildb::RecallConfig {
                 deadline: timeout_ms.map(|ms| {
                     let given = std::time::Duration::from_millis(ms);
                     recall_start + (given - given / RECALL_DEADLINE_MARGIN)
                 }),
                 // Kept further down, once the answer is out.
                 keep_vectors: false,
-                weights: axil_core::ScoreWeights::with_vector_recency_split(alpha),
+                weights: axildb::ScoreWeights::with_vector_recency_split(alpha),
                 scope_filter,
                 min_confidence,
                 min_importance,
@@ -11236,11 +11235,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 // hit-rate from ~92% to ~97% (LongMemEval-S) without adding
                 // query-time embedder calls when chunks were precomputed at
                 // insert.
-                qtc: Some(axil_core::scoring::QtcConfig::default()),
+                qtc: Some(axildb::scoring::QtcConfig::default()),
                 // Collapse near-duplicate hits before truncation so top-k slots
                 // aren't spent on restated memories. `--no-dedup`
                 // restores the old behavior (used for before/after baselines).
-                dedup: axil_core::scoring::DedupConfig {
+                dedup: axildb::scoring::DedupConfig {
                     enabled: !no_dedup,
                     // Widen k when the kept top-k compresses far better than the
                     // candidate pool — a diverse cluster was cut. `--no-widen`
@@ -11375,7 +11374,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     }
                 }
                 if let Some(min_imp) = min_importance {
-                    let imp = axil_core::importance::get_importance(&rr.record.data);
+                    let imp = axildb::importance::get_importance(&rr.record.data);
                     if imp < min_imp {
                         return false;
                     }
@@ -11405,7 +11404,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 // --after / --before / --agent / --fresh-only / --min-importance
                 // intent. Defined as a local helper to avoid duplicating the
                 // 30-line predicate three times.
-                let apply_filters = |rs: &mut Vec<axil_core::scoring::RecallResult>| {
+                let apply_filters = |rs: &mut Vec<axildb::scoring::RecallResult>| {
                     rs.retain(|rr| {
                         if let Some(ref tf) = table_filter {
                             if rr.record.table != *tf {
@@ -11456,7 +11455,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             }
                         }
                         if let Some(min_imp) = min_importance {
-                            let imp = axil_core::importance::get_importance(&rr.record.data);
+                            let imp = axildb::importance::get_importance(&rr.record.data);
                             if imp < min_imp {
                                 return false;
                             }
@@ -11517,12 +11516,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 if cascade_rung.is_none() && !deadline_exceeded() {
                     let fts_k = top_k.saturating_mul(2).max(rerank_pool);
                     if let Ok(fts_hits) = db.search_text(&query, fts_k) {
-                        let mut r3: Vec<axil_core::scoring::RecallResult> = fts_hits
+                        let mut r3: Vec<axildb::scoring::RecallResult> = fts_hits
                             .into_iter()
-                            .map(|(rec, score)| axil_core::scoring::RecallResult {
+                            .map(|(rec, score)| axildb::scoring::RecallResult {
                                 record: rec,
                                 score,
-                                explanation: axil_core::scoring::ScoreExplanation::new(
+                                explanation: axildb::scoring::ScoreExplanation::new(
                                     vec![("fts".to_string(), score)],
                                     "FTS fallback (vector recall returned empty)".to_string(),
                                 ),
@@ -11557,7 +11556,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // no tilt note. Classifying here (rather than reading it off a
             // result) means the profile prints even on an empty result set.
             if profile {
-                let qc = axil_core::classify_query(&query);
+                let qc = axildb::classify_query(&query);
                 if qc.is_identifier() {
                     let applied = recall_results.iter().any(|rr| {
                         rr.explanation
@@ -11646,7 +11645,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         #[cfg(feature = "rerank")]
                         {
                             let mut vals = values;
-                            let rerank_config = axil_indexer::rerank::RerankConfig {
+                            let rerank_config = axildb::indexer::rerank::RerankConfig {
                                 enabled: true,
                                 // The pool was sized for the reranker: score all of it.
                                 top_k_rerank: vals.len(),
@@ -11654,7 +11653,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 ..Default::default()
                             };
                             if let Err(e) =
-                                axil_indexer::rerank::rerank(&query, &mut vals, &rerank_config)
+                                axildb::indexer::rerank::rerank(&query, &mut vals, &rerank_config)
                             {
                                 errln!("[rerank] cross-encoder failed: {e} — returning RRF order");
                             }
@@ -11766,7 +11765,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     if let (Some(root), Some(cfg)) = (&resolved_root, &resolved_config) {
                         if cfg.runtime.auto_refresh {
                             out.status("Stale results detected — refreshing index...");
-                            let indexer = axil_indexer::ProjectIndexer::new(&db, cfg.index.clone())
+                            let indexer = axildb::indexer::ProjectIndexer::new(&db, cfg.index.clone())
                                 .with_progress(make_index_progress(out.quiet));
                             let _ = indexer.index_incremental(root);
                         }
@@ -11789,10 +11788,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Fetch a larger pool so non-proxy hits (project/file index)
             // don't crowd proxies out before we filter.
             let pool = top_k.saturating_mul(5).max(15);
-            let mut proxies: Vec<axil_indexer::recall::RecallResult> = if trace_graph {
-                let rwr = axil_indexer::recall::recall_with_related(&db, &query, pool, top_k)
+            let mut proxies: Vec<axildb::indexer::recall::RecallResult> = if trace_graph {
+                let rwr = axildb::indexer::recall::recall_with_related(&db, &query, pool, top_k)
                     .context("code-search failed")?;
-                let mut all: Vec<axil_indexer::recall::RecallResult> = rwr
+                let mut all: Vec<axildb::indexer::recall::RecallResult> = rwr
                     .primary
                     .into_iter()
                     .filter(|r| r.source == "proxy")
@@ -11800,7 +11799,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 all.extend(rwr.graph_neighbors);
                 all
             } else {
-                axil_indexer::recall::recall(&db, &query, pool)
+                axildb::indexer::recall::recall(&db, &query, pool)
                     .context("code-search failed")?
                     .into_iter()
                     .filter(|r| r.source == "proxy")
@@ -11841,18 +11840,18 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             // Honor an explicit --budget; otherwise auto-size by indexed repo size.
-            let budget = budget.unwrap_or_else(|| axil_indexer::recall::auto_context_budget(&db));
-            let opts = axil_indexer::recall::ContextOptions {
+            let budget = budget.unwrap_or_else(|| axildb::indexer::recall::auto_context_budget(&db));
+            let opts = axildb::indexer::recall::ContextOptions {
                 max_tokens: budget,
                 task: Some(task.clone()),
                 ..Default::default()
             };
-            let value = axil_indexer::recall::context(&db, &opts).context("code-context failed")?;
+            let value = axildb::indexer::recall::context(&db, &opts).context("code-context failed")?;
             match context_format.as_str() {
                 "json" => out.print(&value),
                 // `compact` (default): lean pointer lines, much smaller than
                 // the JSON bundle — the right shape for locating code.
-                _ => outp!("{}", axil_indexer::recall::render_context_compact(&value)),
+                _ => outp!("{}", axildb::indexer::recall::render_context_compact(&value)),
             }
             Ok(EXIT_OK)
         }
@@ -11862,7 +11861,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             // Try direct record id, then proxy_id lookup.
-            let parsed_id = axil_core::RecordId::from_string(&id).ok();
+            let parsed_id = axildb::RecordId::from_string(&id).ok();
             let record = match parsed_id
                 .as_ref()
                 .and_then(|rid| db.get(rid).ok().flatten())
@@ -11870,7 +11869,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 Some(r) => r,
                 None => {
                     let all = db
-                        .list(axil_indexer::TABLE_CODE_PROXIES)
+                        .list(axildb::indexer::TABLE_CODE_PROXIES)
                         .context("list proxies")?;
                     match all.into_iter().find(|r| {
                         r.data.get("proxy_id").and_then(|v| v.as_str()) == Some(id.as_str())
@@ -11890,12 +11889,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 let mut matches: Vec<&'static str> = Vec::new();
                 if let Ok(vec_hits) = db.similar_to(&q, 50) {
                     if vec_hits.iter().any(|(r, _)| r.id == record.id) {
-                        matches.push(axil_indexer::recall::WHY_VECTOR);
+                        matches.push(axildb::indexer::recall::WHY_VECTOR);
                     }
                 }
                 if let Ok(fts_hits) = db.search_text(&q, 50) {
                     if fts_hits.iter().any(|(r, _)| r.id == record.id) {
-                        matches.push(axil_indexer::recall::WHY_FTS);
+                        matches.push(axildb::indexer::recall::WHY_FTS);
                     }
                 }
                 let q_lower = q.to_lowercase();
@@ -11918,7 +11917,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     || symbol.to_lowercase().contains(&q_lower)
                     || breadcrumb.to_lowercase().contains(&q_lower)
                 {
-                    matches.push(axil_indexer::recall::WHY_PATH_BOOST);
+                    matches.push(axildb::indexer::recall::WHY_PATH_BOOST);
                 }
                 explanation["matches"] = json!(matches);
             }
@@ -11936,18 +11935,18 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let cases_vec: Vec<axil_indexer::code_recall_eval::EvalCase> = match cases {
+            let cases_vec: Vec<axildb::indexer::code_recall_eval::EvalCase> = match cases {
                 Some(p) => {
                     let raw = std::fs::read_to_string(&p)
                         .with_context(|| format!("read cases file {p}"))?;
                     serde_json::from_str(&raw).context("parse cases JSON")?
                 }
-                None => axil_indexer::code_recall_eval::axil_dogfood_cases(),
+                None => axildb::indexer::code_recall_eval::axil_dogfood_cases(),
             };
-            let report = axil_indexer::code_recall_eval::run_bench(&db, &cases_vec, top_k);
+            let report = axildb::indexer::code_recall_eval::run_bench(&db, &cases_vec, top_k);
 
             if let Some(path) = save.as_deref() {
-                let json = axil_indexer::code_recall_eval::report_to_json(&report);
+                let json = axildb::indexer::code_recall_eval::report_to_json(&report);
                 let pretty =
                     serde_json::to_string_pretty(&json).context("serialize bench report")?;
                 std::fs::write(path, pretty)
@@ -11958,16 +11957,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 "markdown" | "md" => {
                     outp!(
                         "{}",
-                        axil_indexer::code_recall_eval::render_markdown_table(&report)
+                        axildb::indexer::code_recall_eval::render_markdown_table(&report)
                     );
                 }
                 "json" => {
-                    out.print(&axil_indexer::code_recall_eval::report_to_json(&report));
+                    out.print(&axildb::indexer::code_recall_eval::report_to_json(&report));
                 }
                 _ => {
                     outp!(
                         "{}",
-                        axil_indexer::code_recall_eval::render_plain_table(&report)
+                        axildb::indexer::code_recall_eval::render_plain_table(&report)
                     );
                 }
             }
@@ -11975,10 +11974,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             if let Some(baseline_path) = regression_gate.as_deref() {
                 let raw = std::fs::read_to_string(baseline_path)
                     .with_context(|| format!("read baseline {baseline_path}"))?;
-                let baseline: axil_indexer::code_recall_eval::BenchReport =
+                let baseline: axildb::indexer::code_recall_eval::BenchReport =
                     serde_json::from_str(&raw).context("parse baseline JSON")?;
                 let regressions =
-                    axil_indexer::code_recall_eval::compare_for_gate(&baseline, &report);
+                    axildb::indexer::code_recall_eval::compare_for_gate(&baseline, &report);
                 if !regressions.is_empty() {
                     errln!("regression gate FAILED:");
                     for msg in &regressions {
@@ -11998,7 +11997,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             format,
             save,
         } => {
-            use axil_indexer::context_savings as cs;
+            use axildb::indexer::context_savings as cs;
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let task_specs: Vec<cs::TaskSpec> = if let Some(path) = tasks.as_deref() {
@@ -12269,7 +12268,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             let _ = rl.add_history_entry(line);
 
                             let effective = ql_apply_flags(line, explain, profile);
-                            match axil_ql::run(&db, &effective) {
+                            match axildb::ql::run(&db, &effective) {
                                 Ok(result) => {
                                     if cli_io::slow_query_log_enabled() {
                                         db.record_slow_query(
@@ -12284,7 +12283,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                     errln!("{}", serde_json::to_string_pretty(&result).unwrap());
                                 }
                                 Err(e) => {
-                                    let err_resp = axil_ql::ErrorResponse::from(&e);
+                                    let err_resp = axildb::ql::ErrorResponse::from(&e);
                                     errln!(
                                         "error: {}",
                                         serde_json::to_string_pretty(&err_resp).unwrap()
@@ -12316,7 +12315,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             };
 
             let effective = ql_apply_flags(&input, explain, profile);
-            match axil_ql::run(&db, &effective) {
+            match axildb::ql::run(&db, &effective) {
                 Ok(result) => {
                     if cli_io::slow_query_log_enabled() {
                         db.record_slow_query(
@@ -12329,7 +12328,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     Ok(EXIT_OK)
                 }
                 Err(e) => {
-                    let err_resp = axil_ql::ErrorResponse::from(&e);
+                    let err_resp = axildb::ql::ErrorResponse::from(&e);
                     out.print(&serde_json::to_value(&err_resp).unwrap());
                     Ok(EXIT_ERROR)
                 }
@@ -12353,31 +12352,31 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_read_command(&db_path)?;
 
             // Metrics in a stable order: count, then avg/min/max/sum in flag order.
-            let mut metrics: Vec<axil_ql::AggMetric> = Vec::new();
+            let mut metrics: Vec<axildb::ql::AggMetric> = Vec::new();
             if count {
-                metrics.push(axil_ql::AggMetric::Count);
+                metrics.push(axildb::ql::AggMetric::Count);
             }
-            metrics.extend(avg.iter().map(|f| axil_ql::AggMetric::Avg(f.clone())));
-            metrics.extend(min.iter().map(|f| axil_ql::AggMetric::Min(f.clone())));
-            metrics.extend(max.iter().map(|f| axil_ql::AggMetric::Max(f.clone())));
-            metrics.extend(sum.iter().map(|f| axil_ql::AggMetric::Sum(f.clone())));
+            metrics.extend(avg.iter().map(|f| axildb::ql::AggMetric::Avg(f.clone())));
+            metrics.extend(min.iter().map(|f| axildb::ql::AggMetric::Min(f.clone())));
+            metrics.extend(max.iter().map(|f| axildb::ql::AggMetric::Max(f.clone())));
+            metrics.extend(sum.iter().map(|f| axildb::ql::AggMetric::Sum(f.clone())));
 
             // Parse --where into core WhereClauses via the Phase-1 parser.
-            let mut wheres: Vec<axil_core::query::WhereClause> = Vec::new();
+            let mut wheres: Vec<axildb::query::WhereClause> = Vec::new();
             for clause in &where_clauses {
                 for (field, op, value) in parse_where_clause(clause)? {
-                    wheres.push(axil_core::query::WhereClause { field, op, value });
+                    wheres.push(axildb::query::WhereClause { field, op, value });
                 }
             }
 
-            let req = axil_ql::AggRequest {
+            let req = axildb::ql::AggRequest {
                 table: &table,
                 metrics: &metrics,
                 group_by: group_by.as_deref(),
                 where_clauses: &wheres,
                 include_archived,
             };
-            let value = axil_ql::aggregate(&db, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let value = axildb::ql::aggregate(&db, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
             out.print(&value);
             Ok(EXIT_OK)
         }
@@ -12472,7 +12471,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             let buckets = db.count_by_bucket(
                 table.as_deref(),
-                axil_core::TimeBucket::Day,
+                axildb::TimeBucket::Day,
                 start_us,
                 now_us,
             )?;
@@ -12649,7 +12648,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             Ok(_) => {}
                             Err(e) => {
                                 let row = match db.storage().entity_key_index_status() {
-                                    Ok(axil_core::EntityKeyIndexStatus::Failed { row }) => {
+                                    Ok(axildb::EntityKeyIndexStatus::Failed { row }) => {
                                         format!(" on row {row}, which does not decode")
                                     }
                                     _ => String::new(),
@@ -13012,14 +13011,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let rid = RecordId::from_string(&id).context("invalid record ID")?;
-            let dir = axil_core::lineage::LineageDirection::parse(&direction)
+            let dir = axildb::lineage::LineageDirection::parse(&direction)
                 .map_err(|e| anyhow::anyhow!(e))?;
             let field_filter = if fields.is_empty() {
                 None
             } else {
                 Some(fields.as_slice())
             };
-            let value = axil_core::lineage::walk(
+            let value = axildb::lineage::walk(
                 &db, &rid, &edge_type, dir, max_depth, field_filter,
             )
             .context("lineage walk failed")?;
@@ -13108,7 +13107,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 embedding_model.approx_size(),
             ));
 
-            let dir = axil_vector::download::download_model(&embedding_model)
+            let dir = axildb::vector::download::download_model(&embedding_model)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
 
             out.print(&json!({
@@ -13121,7 +13120,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
         #[cfg(feature = "vector")]
         Command::ModelList => {
-            let models = axil_vector::download::list_models();
+            let models = axildb::vector::download::list_models();
             let values: Vec<Value> = models
                 .iter()
                 .map(|(model, path, size)| {
@@ -13140,7 +13139,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         #[cfg(feature = "vector")]
         Command::ModelRemove { model } => {
             let embedding_model = parse_model(&model)?;
-            axil_vector::download::remove_model(&embedding_model)
+            axildb::vector::download::remove_model(&embedding_model)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
 
             out.print(&json!({
@@ -13234,7 +13233,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             if table.is_some() {
                 // A full re-embed rebuilds everything, so it can ride over an
                 // unreadable store; a scoped one would silently discard it.
-                let stored = axil_vector::read_stored_model(&db_path).context(
+                let stored = axildb::vector::read_stored_model(&db_path).context(
                     "failed to read the existing vector store; a --table re-embed \
                      would discard every other table's vectors, so it was not started",
                 )?;
@@ -13242,8 +13241,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // Only vectors of the model the new store records carry
                     // over: the ones a store records for it, or, in a store
                     // from before model records, the configured model's.
-                    if let axil_vector::identity::ModelCheck::Refused(mismatch) =
-                        axil_vector::identity::check_store_model_for(
+                    if let axildb::vector::identity::ModelCheck::Refused(mismatch) =
+                        axildb::vector::identity::check_store_model_for(
                             &stored,
                             &embedding_model,
                             &configured,
@@ -13277,9 +13276,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 } = scoped_reembed_work(&db, table.as_deref(), &field)?;
                 let mut preserve: Vec<(RecordId, Vec<f32>)> = Vec::new();
                 if let Some(dimensions) = kept_dimensions {
-                    use axil_core::plugin::VectorIndex;
+                    use axildb::plugin::VectorIndex;
                     let old_store = retry_while_busy(LIVE_STORE_BUSY_WAIT, || {
-                        axil_vector::VectorEngine::open(&db_path, dimensions)
+                        axildb::vector::VectorEngine::open(&db_path, dimensions)
                     })
                     .context("failed to open the existing vector store")?;
                     for id in old_store
@@ -13368,7 +13367,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             pooling,
             max_seq_len,
         } => {
-            use axil_vector::models::{EmbeddingModel, PoolingStrategy};
+            use axildb::vector::models::{EmbeddingModel, PoolingStrategy};
 
             let pool = match pooling.as_str() {
                 "cls" => PoolingStrategy::Cls,
@@ -13387,10 +13386,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // Validate by loading the model
             let _embedder =
-                axil_vector::embed::Embedder::new(model).map_err(|e| anyhow::anyhow!("{e}"))?;
+                axildb::vector::embed::Embedder::new(model).map_err(|e| anyhow::anyhow!("{e}"))?;
 
             // Persist to ~/.axil/custom_models.json so later commands can find it by name.
-            axil_vector::models::save_custom_model(
+            axildb::vector::models::save_custom_model(
                 &name,
                 &model_path,
                 dimensions,
@@ -13412,7 +13411,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
         #[cfg(feature = "embed")]
         Command::ModelBench { models, count } => {
-            use axil_vector::models::EmbeddingModel;
+            use axildb::vector::models::EmbeddingModel;
             use std::time::Instant;
 
             let sample_texts = [
@@ -13438,7 +13437,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     "granite-small",
                 ] {
                     if let Ok(model) = name.parse::<EmbeddingModel>() {
-                        if axil_vector::download::is_model_available(&model) {
+                        if axildb::vector::download::is_model_available(&model) {
                             available.push(name.to_string());
                         }
                     }
@@ -13455,13 +13454,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .parse()
                     .map_err(|e: String| anyhow::anyhow!("{e}"))?;
 
-                if !axil_vector::download::is_model_available(&model) {
+                if !axildb::vector::download::is_model_available(&model) {
                     out.status(&format!("skipping {} (not downloaded)", model_name));
                     continue;
                 }
 
                 out.status(&format!("benchmarking {}...", model_name));
-                let embedder = axil_vector::embed::Embedder::new(model.clone())
+                let embedder = axildb::vector::embed::Embedder::new(model.clone())
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
 
                 let start = Instant::now();
@@ -13500,16 +13499,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
 
             // Load config from axil.toml near the project root (no DB needed)
-            let config = axil_core::load_config_from(&root)
+            let config = axildb::load_config_from(&root)
                 .map(|c| c.index)
                 .unwrap_or_default();
 
             if dry_run {
-                let project_type = axil_indexer::scanner::detect_project_type(&root);
+                let project_type = axildb::indexer::scanner::detect_project_type(&root);
                 // No database is needed for a dry run, but when there is one
                 // its files are left out exactly as the real run leaves them.
                 let db_path = require_db(&db_opt).ok();
-                let scan = axil_indexer::scanner::scan_files(&root, &config, db_path.as_deref());
+                let scan = axildb::indexer::scanner::scan_files(&root, &config, db_path.as_deref());
                 out.print(&json!({
                     "dry_run": true,
                     "project_type": project_type.as_str(),
@@ -13523,7 +13522,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let max_file_size_kb = config.max_file_size_kb;
-            let indexer = axil_indexer::ProjectIndexer::new(&db, config)
+            let indexer = axildb::indexer::ProjectIndexer::new(&db, config)
                 .with_progress(make_index_progress(out.quiet));
 
             let result = if full || !indexer.has_index() {
@@ -13550,7 +13549,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
 
-            let config = axil_core::load_config_from(&root)
+            let config = axildb::load_config_from(&root)
                 .map(|c| c.index)
                 .unwrap_or_default();
 
@@ -13559,7 +13558,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let proxies = {
                 let db = open_with_all_detected(&db_path)?;
                 let max_file_size_kb = config.max_file_size_kb;
-                let indexer = axil_indexer::ProjectIndexer::new(&db, config)
+                let indexer = axildb::indexer::ProjectIndexer::new(&db, config)
                     .with_progress(make_index_progress(out.quiet));
                 let result = if full || !indexer.has_index() {
                     indexer
@@ -13594,7 +13593,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::RecallIndex { query, top_k } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let results = axil_indexer::recall::recall(&db, &query, top_k)
+            let results = axildb::indexer::recall::recall(&db, &query, top_k)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let values: Vec<Value> = results
                 .iter()
@@ -13618,29 +13617,29 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let project_root = freshness_root(&db, &db_path);
             let index_config = project_root
                 .as_ref()
-                .and_then(|root| axil_core::load_config_from(root).ok())
+                .and_then(|root| axildb::load_config_from(root).ok())
                 .map(|c| c.index);
 
             // Auto-reindex if stale and auto_index is enabled
             if let (Some(ref root), Some(ref cfg)) = (&project_root, &index_config) {
                 if cfg.auto_index {
-                    let report = axil_indexer::check_freshness(&db, root, cfg);
-                    if report.status != axil_indexer::FreshnessStatus::Fresh {
+                    let report = axildb::indexer::check_freshness(&db, root, cfg);
+                    if report.status != axildb::indexer::FreshnessStatus::Fresh {
                         out.status(&format!(
                             "Index is {} — auto-reindexing...",
                             report.status.as_str()
                         ));
-                        let indexer = axil_indexer::ProjectIndexer::new(&db, cfg.clone())
+                        let indexer = axildb::indexer::ProjectIndexer::new(&db, cfg.clone())
                             .with_progress(make_index_progress(out.quiet));
                         let _ = indexer.index_incremental(root);
                     }
                 }
             }
 
-            let ctx_depth = axil_indexer::ContextDepth::parse(&depth);
+            let ctx_depth = axildb::indexer::ContextDepth::parse(&depth);
             let effective_max = max_tokens.unwrap_or_else(|| ctx_depth.default_max_tokens());
 
-            let opts = axil_indexer::ContextOptions {
+            let opts = axildb::indexer::ContextOptions {
                 max_tokens: effective_max,
                 focus: focus
                     .map(|f| f.split(',').map(|s| s.trim().to_string()).collect())
@@ -13652,7 +13651,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 index_config: index_config.clone(),
             };
             let result =
-                axil_indexer::recall::context(&db, &opts).map_err(|e| anyhow::anyhow!("{e}"))?;
+                axildb::indexer::recall::context(&db, &opts).map_err(|e| anyhow::anyhow!("{e}"))?;
             out.print(&result);
             Ok(EXIT_OK)
         }
@@ -13664,10 +13663,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let project_root = freshness_root(&db, &db_path);
             let index_config = project_root
                 .as_ref()
-                .and_then(|root| axil_core::load_config_from(root).ok())
+                .and_then(|root| axildb::load_config_from(root).ok())
                 .map(|c| c.index);
             let result =
-                axil_indexer::recall::stats(&db, project_root.as_deref(), index_config.as_ref())
+                axildb::indexer::recall::stats(&db, project_root.as_deref(), index_config.as_ref())
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
             out.print(&result);
             Ok(EXIT_OK)
@@ -13688,8 +13687,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = std::sync::Arc::new(db);
 
             let mut result = if plan {
-                let qp = axil_indexer::plan_query(&query);
-                axil_indexer::ask::execute_plan(&db, &qp, &query, top_k)
+                let qp = axildb::indexer::plan_query(&query);
+                axildb::indexer::ask::execute_plan(&db, &qp, &query, top_k)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             } else if parallel {
                 let allowed =
@@ -13705,7 +13704,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     }
                 };
                 handle
-                    .block_on(axil_indexer::ask::ask_parallel(
+                    .block_on(axildb::indexer::ask::ask_parallel(
                         std::sync::Arc::clone(&db),
                         &query,
                         top_k,
@@ -13713,23 +13712,23 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     ))
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             } else {
-                axil_indexer::ask::ask(&db, &query, top_k).map_err(|e| anyhow::anyhow!("{e}"))?
+                axildb::indexer::ask::ask(&db, &query, top_k).map_err(|e| anyhow::anyhow!("{e}"))?
             };
 
             // Apply cross-encoder reranking if requested.
             if rerank {
-                let rerank_config = axil_indexer::rerank::RerankConfig {
+                let rerank_config = axildb::indexer::rerank::RerankConfig {
                     enabled: true,
                     ..Default::default()
                 };
                 if let Err(e) =
-                    axil_indexer::rerank::rerank(&query, &mut result.results, &rerank_config)
+                    axildb::indexer::rerank::rerank(&query, &mut result.results, &rerank_config)
                 {
                     out.status(&format!("Reranking skipped: {e}"));
                 }
             }
 
-            let _ = axil_indexer::log_query(
+            let _ = axildb::indexer::log_query(
                 &db,
                 &result.intent.to_string(),
                 &query,
@@ -13746,12 +13745,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_with_all_detected(&db_path)?;
             match rule_cmd {
                 RuleCommand::Set { key, value } => {
-                    axil_indexer::set_rule(&db, &key, &value, "user")
+                    axildb::indexer::set_rule(&db, &key, &value, "user")
                         .map_err(|e| anyhow::anyhow!("{e}"))?;
                     out.print(&json!({"ok": true, "key": key}));
                 }
                 RuleCommand::Get { key } => {
-                    match axil_indexer::get_rule(&db, &key).map_err(|e| anyhow::anyhow!("{e}"))? {
+                    match axildb::indexer::get_rule(&db, &key).map_err(|e| anyhow::anyhow!("{e}"))? {
                         Some(rule) => out.print(&serde_json::to_value(&rule)?),
                         None => {
                             out.print(&json!({"error": format!("rule '{}' not found", key)}));
@@ -13761,7 +13760,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
                 RuleCommand::List => {
                     let rules =
-                        axil_indexer::list_rules(&db).map_err(|e| anyhow::anyhow!("{e}"))?;
+                        axildb::indexer::list_rules(&db).map_err(|e| anyhow::anyhow!("{e}"))?;
                     let values: Vec<Value> = rules
                         .iter()
                         .map(|r| serde_json::to_value(r).unwrap())
@@ -13770,12 +13769,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
                 RuleCommand::Delete { key } => {
                     let deleted =
-                        axil_indexer::delete_rule(&db, &key).map_err(|e| anyhow::anyhow!("{e}"))?;
+                        axildb::indexer::delete_rule(&db, &key).map_err(|e| anyhow::anyhow!("{e}"))?;
                     out.print(&json!({"deleted": deleted, "key": key}));
                 }
                 RuleCommand::Extract { path } => {
                     let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                    let extracted = axil_indexer::auto_extract_rules(&db, &root)
+                    let extracted = axildb::indexer::auto_extract_rules(&db, &root)
                         .map_err(|e| anyhow::anyhow!("{e}"))?;
                     out.print(&json!({"extracted": extracted.len(), "source": "detected"}));
                 }
@@ -13786,7 +13785,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     dry_run,
                 } => {
                     let directives =
-                        axil_indexer::distill::distill_directives(&db, min_evidence, max)
+                        axildb::indexer::distill::distill_directives(&db, min_evidence, max)
                             .map_err(|e| anyhow::anyhow!("{e}"))?;
                     let directive_vals: Vec<Value> = directives
                         .iter()
@@ -13805,15 +13804,15 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             "dry_run": true,
                             "directives": directive_vals,
                             "claude_md": file.display().to_string(),
-                            "block_preview": axil_indexer::distill::render_block(&directives),
+                            "block_preview": axildb::indexer::distill::render_block(&directives),
                         }));
                         return Ok(EXIT_OK);
                     }
 
                     let claude_md_changed =
-                        axil_indexer::distill::write_claude_md(&file, &directives)
+                        axildb::indexer::distill::write_claude_md(&file, &directives)
                             .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    let pinned = axil_indexer::distill::persist_rules(&db, &directives)
+                    let pinned = axildb::indexer::distill::persist_rules(&db, &directives)
                         .map_err(|e| anyhow::anyhow!("{e}"))?;
                     out.print(&json!({
                         "directives": directive_vals,
@@ -13831,13 +13830,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let report = if reverse {
-                axil_indexer::reverse_impact(&db, &path)
+                axildb::indexer::reverse_impact(&db, &path)
             } else {
-                axil_indexer::impact(&db, &path)
+                axildb::indexer::impact(&db, &path)
             }
             .map_err(|e| anyhow::anyhow!("{e}"))?;
             let count = report.direct_dependents.len() + report.transitive_dependents.len();
-            let _ = axil_indexer::log_query(&db, "graph", &path, count, 0);
+            let _ = axildb::indexer::log_query(&db, "graph", &path, count, 0);
             out.print(&serde_json::to_value(&report)?);
             Ok(EXIT_OK)
         }
@@ -13846,10 +13845,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Why { path_a, path_b } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let chain = axil_indexer::why_connected(&db, &path_a, &path_b)
+            let chain = axildb::indexer::why_connected(&db, &path_a, &path_b)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let query = format!("{} -> {}", path_a, path_b);
-            let _ = axil_indexer::log_query(&db, "graph", &query, chain.len(), 0);
+            let _ = axildb::indexer::log_query(&db, "graph", &query, chain.len(), 0);
             if chain.is_empty() {
                 out.print(&json!({"connected": false, "message": "no connection found"}));
             } else {
@@ -13863,7 +13862,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let result =
-                axil_indexer::get_analytics(&db, days).map_err(|e| anyhow::anyhow!("{e}"))?;
+                axildb::indexer::get_analytics(&db, days).map_err(|e| anyhow::anyhow!("{e}"))?;
             out.print(&result);
             Ok(EXIT_OK)
         }
@@ -13878,7 +13877,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let cache_key = file.as_deref().unwrap_or(&intent);
 
             // Try cache first (30 min TTL).
-            if let Some(cached) = axil_indexer::load_cached(&db_path, cache_key, 30) {
+            if let Some(cached) = axildb::indexer::load_cached(&db_path, cache_key, 30) {
                 out.print(&serde_json::to_value(&cached)?);
                 return Ok(EXIT_OK);
             }
@@ -13886,17 +13885,17 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_with_best_effort(&db_path)?;
 
             let result = if let Some(ref file_path) = file {
-                axil_indexer::prefetch_file(&db, file_path, max_tokens)
+                axildb::indexer::prefetch_file(&db, file_path, max_tokens)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             } else {
-                axil_indexer::prefetch(&db, &intent, max_tokens)
+                axildb::indexer::prefetch(&db, &intent, max_tokens)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             };
 
             // Save to cache for subsequent calls.
-            axil_indexer::save_cache(&db_path, cache_key, &result);
+            axildb::indexer::save_cache(&db_path, cache_key, &result);
 
-            let _ = axil_indexer::log_query(
+            let _ = axildb::indexer::log_query(
                 &db,
                 "prefetch",
                 cache_key,
@@ -13916,7 +13915,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let record = mem
                 .semantic()
@@ -13935,7 +13934,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::KnowAbout { entity } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let knowledge = mem
                 .semantic()
@@ -13949,7 +13948,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::KnowList { entity } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let facts = mem
                 .semantic()
@@ -13978,7 +13977,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let record = mem
                 .procedural()
@@ -14003,7 +14002,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::How { task, top_k } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let results = mem
                 .procedural()
@@ -14030,11 +14029,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Episodes { outcome, limit } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let outcome_filter = outcome
                 .as_deref()
-                .map(|s| s.parse::<axil_memory::Outcome>())
+                .map(|s| s.parse::<axildb::memory::Outcome>())
                 .transpose()
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
 
@@ -14060,7 +14059,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::EpisodesSimilar { query, top_k } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let results = mem
                 .episodic()
@@ -14091,9 +14090,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
-            let opts = axil_memory::RecallOptions {
+            let opts = axildb::memory::RecallOptions {
                 top_k,
                 max_tokens,
                 ..Default::default()
@@ -14130,7 +14129,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::History { entity } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let records = mem
                 .semantic()
@@ -14162,7 +14161,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::TtlSet { id, duration } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let rid = RecordId::from_string(&id).context("invalid record ID")?;
             let secs = parse_duration(&duration)?;
@@ -14180,7 +14179,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::TtlClear { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             let rid = RecordId::from_string(&id).context("invalid record ID")?;
             mem.ttl().clear_ttl(&rid).context("failed to clear TTL")?;
@@ -14233,8 +14232,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let values: Vec<Value> = conflicts
                 .iter()
                 .map(|c| match c {
-                    axil_core::ConflictResult::Novel => json!({"type": "novel"}),
-                    axil_core::ConflictResult::Supersedes {
+                    axildb::ConflictResult::Novel => json!({"type": "novel"}),
+                    axildb::ConflictResult::Supersedes {
                         old_record_id,
                         similarity,
                     } => json!({
@@ -14242,7 +14241,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         "old_record_id": old_record_id.as_str(),
                         "similarity": similarity,
                     }),
-                    axil_core::ConflictResult::Contradicts {
+                    axildb::ConflictResult::Contradicts {
                         existing_record_id,
                         similarity,
                     } => json!({
@@ -14297,7 +14296,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::EntityAlias { entity, alias } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             mem.semantic()
                 .add_alias(&entity, &alias)
@@ -14321,12 +14320,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
 
             if fuzzy {
-                let strat: axil_memory::DisambiguationStrategy =
+                let strat: axildb::memory::DisambiguationStrategy =
                     strategy.parse().unwrap_or_default();
-                let opts = axil_memory::DisambiguationOptions {
+                let opts = axildb::memory::DisambiguationOptions {
                     strategy: strat,
                     context_terms: context
                         .map(|c| c.split(',').map(|s| s.trim().to_string()).collect())
@@ -14335,7 +14334,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 };
                 let matches = mem.semantic().resolve_with_strategy(&name, &opts)?;
                 let match_json: Vec<Value> = matches.iter().map(|m| m.to_json()).collect();
-                let needs_review: Vec<&axil_memory::EntityMatch> =
+                let needs_review: Vec<&axildb::memory::EntityMatch> =
                     matches.iter().filter(|m| m.needs_review()).collect();
                 out.print(&json!({
                     "name": name,
@@ -14372,7 +14371,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::EntityMerge { target, source } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
             let moved = mem
                 .semantic()
                 .merge(&target, &source)
@@ -14438,7 +14437,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
                 LlmCommand::Config => {
                     let dir = db_path.parent().unwrap_or(Path::new("."));
-                    let config = axil_core::load_config_from(dir).unwrap_or_default();
+                    let config = axildb::load_config_from(dir).unwrap_or_default();
                     let llm_config = &config.llm;
                     out.print(&json!({
                         "endpoint": llm_config.endpoint,
@@ -14478,7 +14477,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             partial,
             watch,
         } => {
-            let options = axil_scip::IngestOptions { dry_run, partial };
+            let options = axildb::scip::IngestOptions { dry_run, partial };
             let db_path = require_db(&db_opt)?;
             let path_was_inferred = path.is_none();
             let paths: Vec<PathBuf> = match path {
@@ -14530,7 +14529,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         } else if legacy.exists() {
                             vec![legacy]
                         } else {
-                            let mut found = axil_scip::discover_scip_files(&[axil_dir, repo_root]);
+                            let mut found = axildb::scip::discover_scip_files(&[axil_dir, repo_root]);
                             found.sort_by_key(|f| f.modified_secs_ago);
                             match found.into_iter().next() {
                                 Some(f) => vec![f.path],
@@ -14576,14 +14575,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         Ok(md) => {
                             let mtime = md.modified().ok();
                             if mtime != last_ingested_mtime {
-                                if !axil_scip::wait_for_stable(&path, stabilize_timeout)? {
+                                if !axildb::scip::wait_for_stable(&path, stabilize_timeout)? {
                                     errln!(
                                         "axil ingest-scip --watch: index still being written after {}s; skipping cycle",
                                         stabilize_timeout.as_secs()
                                     );
                                 } else {
                                     let db = open_for_scip_ingest(&db_path)?;
-                                    let report = axil_scip::ingest_scip_opts(
+                                    let report = axildb::scip::ingest_scip_opts(
                                         &db,
                                         &path,
                                         options.clone(),
@@ -14622,12 +14621,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 let mut ok_count = 0usize;
                 for p in &paths {
                     if refresh_lock_live {
-                        let _ = axil_scip::wait_for_stable(p, std::time::Duration::from_secs(30));
+                        let _ = axildb::scip::wait_for_stable(p, std::time::Duration::from_secs(30));
                     }
                     // Per-file capture: one unreadable file (e.g. a write
                     // race) must not abort the rest after earlier files
                     // already mutated the DB, nor eat the whole report.
-                    match axil_scip::ingest_scip_opts(&db, p, options.clone()) {
+                    match axildb::scip::ingest_scip_opts(&db, p, options.clone()) {
                         Ok(report) => {
                             ok_count += 1;
                             let mut v = serde_json::to_value(&report).unwrap_or(json!({"ok":true}));
@@ -14670,7 +14669,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 // surfaces counts so downstream tooling can act on
                 // `proxy_backfill.upgraded > 0`.
                 if !dry_run {
-                    if let Ok(bf) = axil_indexer::proxy::backfill_canonical_ids_from_scip(&db) {
+                    if let Ok(bf) = axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db) {
                         if let Some(obj) = out_value.as_object_mut() {
                             obj.insert(
                                 "proxy_backfill".to_string(),
@@ -14707,7 +14706,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let hits =
-                axil_docs::query_dep_docs(&db, &query, top_k, dep.as_deref(), include_superseded)
+                axildb::docs::query_dep_docs(&db, &query, top_k, dep.as_deref(), include_superseded)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
             out.print(&serde_json::to_value(&hits)?);
             Ok(EXIT_OK)
@@ -14762,9 +14761,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         }));
                     }
                     let found =
-                        axil_scip::discover_scip_files(&[axil_dir.as_path(), repo_root.as_path()]);
+                        axildb::scip::discover_scip_files(&[axil_dir.as_path(), repo_root.as_path()]);
                     let files: Vec<Value> = found.iter().map(|f| {
-                        let summary = axil_scip::inspect_scip(&f.path).ok();
+                        let summary = axildb::scip::inspect_scip(&f.path).ok();
                         json!({
                             "path": f.path.display().to_string(),
                             "age_seconds": f.modified_secs_ago,
@@ -15323,10 +15322,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     if !skip_ingest && !(produced.is_empty() && leftovers.is_empty()) {
                         let db = open_for_scip_ingest(&db_path)?;
                         for (entry_idx, scip_path) in &produced {
-                            match axil_scip::ingest_scip_opts(
+                            match axildb::scip::ingest_scip_opts(
                                 &db,
                                 scip_path,
-                                axil_scip::IngestOptions {
+                                axildb::scip::IngestOptions {
                                     dry_run,
                                     ..Default::default()
                                 },
@@ -15381,10 +15380,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         let removed = if root_override.is_some() {
                             // The projects are somewhere else, so it can't be
                             // told which are gone.
-                            Ok(axil_scip::RemovedSources::default())
+                            Ok(axildb::scip::RemovedSources::default())
                         } else {
-                            axil_scip::missing_projects(&db).and_then(|missing| {
-                                use axil_scip::EdgeSource;
+                            axildb::scip::missing_projects(&db).and_then(|missing| {
+                                use axildb::scip::EdgeSource;
                                 let gone = |source: EdgeSource| match source {
                                     EdgeSource::Project(name) => missing.contains(name),
                                     EdgeSource::Unrecorded(None) => {
@@ -15392,7 +15391,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                     }
                                     EdgeSource::Unrecorded(language) => all_ingested(language),
                                 };
-                                axil_scip::remove_sources(&db, &gone, dry_run)
+                                axildb::scip::remove_sources(&db, &gone, dry_run)
                             })
                         };
                         match removed {
@@ -15418,7 +15417,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         // identical DB state.
                         if !dry_run {
                             if let Ok(bf) =
-                                axil_indexer::proxy::backfill_canonical_ids_from_scip(&db)
+                                axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db)
                             {
                                 proxy_backfill =
                                     Some(serde_json::to_value(&bf).unwrap_or(json!({})));
@@ -15554,7 +15553,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             } else {
                 text
             };
-            let entities = axil_core::extract_entities(&input);
+            let entities = axildb::extract_entities(&input);
             let values: Vec<Value> = entities
                 .iter()
                 .map(|e| {
@@ -15602,7 +15601,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 );
             }
             if schema.is_some() {
-                let opts = axil_core::BootOptions {
+                let opts = axildb::BootOptions {
                     token_budget: budget,
                     topic: topic.clone(),
                     scope: None,
@@ -15614,19 +15613,19 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             let budget_tokens = budget
                 .filter(|&b| b > 0)
-                .unwrap_or(axil_core::DEFAULT_TOKEN_BUDGET);
+                .unwrap_or(axildb::DEFAULT_TOKEN_BUDGET);
             let mut sections = serde_json::Map::new();
             // Every record-backed section below is one row per item,
             // `id · age · status · summary`; `axil get <id>` expands a row.
             let now = chrono::Utc::now();
-            let row = |r: &axil_core::Record| json!(axil_core::boot::record_row(r, now));
+            let row = |r: &axildb::Record| json!(axildb::boot::record_row(r, now));
 
             // Pinned rules + high-importance constraints. They fill right
             // after the resume block, before any other context.
             let mut rules = db.list("rules").unwrap_or_default();
             rules.retain(|r| {
-                axil_core::importance::is_pinned(&r.data)
-                    || axil_core::importance::get_importance(&r.data) >= 0.9
+                axildb::importance::is_pinned(&r.data)
+                    || axildb::importance::get_importance(&r.data) >= 0.9
             });
             if !rules.is_empty() {
                 let rule_vals: Vec<Value> = rules.iter().map(row).collect();
@@ -15652,7 +15651,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // once-important record does not outrank this week's work.
             let decay = load_config(&db_path).map(|c| c.decay).unwrap_or_default();
             let mut decisions = db.list("decisions").unwrap_or_default();
-            axil_core::boot::sort_by_effective_importance(
+            axildb::boot::sort_by_effective_importance(
                 &mut decisions,
                 decay.half_life_for("decisions"),
                 now,
@@ -15667,18 +15666,18 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // are things to act on and fill early; the top 3 resolved ones are
             // lessons (the error with its fix) and fill with the rest.
             let mut errors = db.list("errors").unwrap_or_default();
-            axil_core::boot::sort_by_effective_importance(
+            axildb::boot::sort_by_effective_importance(
                 &mut errors,
                 decay.half_life_for("errors"),
                 now,
             );
             let (open_errors, resolved_errors): (Vec<_>, Vec<_>) = errors
                 .iter()
-                .partition(|r| axil_core::boot::is_open_error(&r.data));
+                .partition(|r| axildb::boot::is_open_error(&r.data));
             if !open_errors.is_empty() {
                 let err_vals: Vec<Value> = open_errors
                     .into_iter()
-                    .take(axil_core::boot::MAX_OPEN_ERRORS)
+                    .take(axildb::boot::MAX_OPEN_ERRORS)
                     .map(row)
                     .collect();
                 sections.insert("errors".into(), json!(err_vals));
@@ -15693,19 +15692,19 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             // Current beliefs (top 5, non-doubted)
-            let bs = axil_core::beliefs::BeliefSystem::new(&db);
+            let bs = axildb::beliefs::BeliefSystem::new(&db);
             if let Ok(beliefs) = bs.list(None, false) {
                 if !beliefs.is_empty() {
                     let belief_vals: Vec<Value> = beliefs
                         .iter()
                         .take(5)
                         .map(|b| {
-                            json!(axil_core::boot::boot_row(
+                            json!(axildb::boot::boot_row(
                                 &b.id,
                                 &boot_age_of(&b.created_at, now),
                                 &format!("conf {:.2}", b.confidence),
                                 &b.statement,
-                                axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+                                axildb::boot::BOOT_ROW_SUMMARY_CHARS,
                             ))
                         })
                         .collect();
@@ -15716,7 +15715,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Procedural memory: high-confidence learned patterns
             #[cfg(feature = "memory")]
             {
-                let mem = axil_memory::AgentMemory::new(&db);
+                let mem = axildb::memory::AgentMemory::new(&db);
                 const BOOT_PROCEDURE_MIN_CONFIDENCE: f64 = 0.6;
                 let procedures = mem.procedural().list().unwrap_or_default();
                 let high_conf: Vec<Value> = procedures
@@ -15731,12 +15730,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .take(5)
                     .map(|r| {
                         let confidence = r.data.get("confidence").and_then(Value::as_f64);
-                        json!(axil_core::boot::boot_row(
+                        json!(axildb::boot::boot_row(
                             &r.id.to_string(),
-                            &axil_core::boot::boot_age(r.created_at, now),
+                            &axildb::boot::boot_age(r.created_at, now),
                             &format!("conf {:.2}", confidence.unwrap_or(0.0)),
-                            &axil_core::boot::record_headline(r),
-                            axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+                            &axildb::boot::record_headline(r),
+                            axildb::boot::BOOT_ROW_SUMMARY_CHARS,
                         ))
                     })
                     .collect();
@@ -15767,11 +15766,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 .unwrap_or_else(|| format!("{count} facts"));
                             Some(json!(format!(
                                 "{name}{sep}{count} facts{sep}{}",
-                                axil_core::boot::clip_one_line(
+                                axildb::boot::clip_one_line(
                                     &summary,
-                                    axil_core::boot::BOOT_ROW_SUMMARY_CHARS
+                                    axildb::boot::BOOT_ROW_SUMMARY_CHARS
                                 ),
-                                sep = axil_core::boot::BOOT_ROW_SEP,
+                                sep = axildb::boot::BOOT_ROW_SEP,
                             )))
                         })
                         .collect();
@@ -15786,7 +15785,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     let pref_vals: Vec<Value> = prefs
                         .iter()
                         .take(5)
-                        .map(|r| json!(axil_core::boot::preference_row(r, now)))
+                        .map(|r| json!(axildb::boot::preference_row(r, now)))
                         .collect();
                     sections.insert("preferences".into(), json!(pref_vals));
                 }
@@ -15812,8 +15811,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 {
                     // `db` already has the vector engine attached; a second
                     // open from this process would find its own lock and fail.
-                    let mut cfg = axil_core::RecallConfig::default();
-                    cfg.qtc = Some(axil_core::scoring::QtcConfig::default());
+                    let mut cfg = axildb::RecallConfig::default();
+                    cfg.qtc = Some(axildb::scoring::QtcConfig::default());
                     cfg.keep_vectors = cli_io::reads_may_write();
                     if let Ok(results) = db.recall(topic_query, 5, Some(cfg)) {
                         // Mixed tables, so the status slot names the table;
@@ -15838,7 +15837,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Active patterns (non-dismissed)
             #[cfg(feature = "memory")]
             {
-                let engine = axil_memory::patterns::PatternEngine::new(&db);
+                let engine = axildb::memory::patterns::PatternEngine::new(&db);
                 if let Ok(patterns) = engine.list(None) {
                     if !patterns.is_empty() {
                         let pat_vals: Vec<Value> = patterns
@@ -15850,11 +15849,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                     p.name,
                                     p.pattern_type.as_str(),
                                     p.frequency,
-                                    axil_core::boot::clip_one_line(
+                                    axildb::boot::clip_one_line(
                                         &p.description,
-                                        axil_core::boot::BOOT_ROW_SUMMARY_CHARS
+                                        axildb::boot::BOOT_ROW_SUMMARY_CHARS
                                     ),
-                                    sep = axil_core::boot::BOOT_ROW_SEP,
+                                    sep = axildb::boot::BOOT_ROW_SEP,
                                 ))
                             })
                             .collect();
@@ -15868,16 +15867,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             #[cfg(feature = "deps")]
             {
                 let synced = db
-                    .list(axil_docs::TABLE_DEP_MANIFESTS)
+                    .list(axildb::docs::TABLE_DEP_MANIFESTS)
                     .map(|rows| !rows.is_empty())
                     .unwrap_or(false);
                 if synced {
                     if let Some(root) = detect_project_root(&db_path) {
-                        let stale = axil_docs::detect_manifests(&root)
+                        let stale = axildb::docs::detect_manifests(&root)
                             .iter()
                             .filter(|m| {
                                 matches!(
-                                    axil_docs::manifest_drift(&db, m),
+                                    axildb::docs::manifest_drift(&db, m),
                                     Ok(d) if d.needs_sync()
                                 )
                             })
@@ -15887,7 +15886,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 "dep_docs_freshness".into(),
                                 json!(format!(
                                     "{stale} stale manifests{}run `axil deps refresh --if-stale`",
-                                    axil_core::boot::BOOT_ROW_SEP
+                                    axildb::boot::BOOT_ROW_SEP
                                 )),
                             );
                         }
@@ -15903,8 +15902,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 if let Some(ref root) = project_root {
                     let idx_config = load_config(&db_path).map(|c| c.index).unwrap_or_default();
                     let freshness =
-                        axil_indexer::freshness::check_freshness(&db, root, &idx_config);
-                    if freshness.status != axil_indexer::freshness::FreshnessStatus::Fresh {
+                        axildb::indexer::freshness::check_freshness(&db, root, &idx_config);
+                    if freshness.status != axildb::indexer::freshness::FreshnessStatus::Fresh {
                         sections.insert(
                             "index_freshness".into(),
                             json!(format!(
@@ -15913,7 +15912,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 freshness.changed_files,
                                 freshness.new_files,
                                 freshness.recommendation,
-                                sep = axil_core::boot::BOOT_ROW_SEP,
+                                sep = axildb::boot::BOOT_ROW_SEP,
                             )),
                         );
                     }
@@ -15935,7 +15934,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             field("project_type"),
                             field("file_count"),
                             field("module_count"),
-                            sep = axil_core::boot::BOOT_ROW_SEP,
+                            sep = axildb::boot::BOOT_ROW_SEP,
                         )),
                     );
 
@@ -15943,7 +15942,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // whose summary is only parser fallback ("N lines of
                     // Rust code", a first comment) says nothing worth a
                     // boot line, so it is skipped.
-                    let file_count = |m: &axil_core::Record| {
+                    let file_count = |m: &axildb::Record| {
                         m.data
                             .get("files")
                             .and_then(Value::as_array)
@@ -15954,16 +15953,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     let mod_vals: Vec<Value> = modules
                         .iter()
                         .filter_map(|m| {
-                            let summary = axil_indexer::parser::confident_summary(&m.data)?;
+                            let summary = axildb::indexer::parser::confident_summary(&m.data)?;
                             let path = m.data.get("path").and_then(Value::as_str).unwrap_or("?");
                             let files = file_count(m);
                             Some(json!(format!(
                                 "{path}{sep}{files} files{sep}{}",
-                                axil_core::boot::clip_one_line(
+                                axildb::boot::clip_one_line(
                                     &summary,
-                                    axil_core::boot::BOOT_ROW_SUMMARY_CHARS
+                                    axildb::boot::BOOT_ROW_SUMMARY_CHARS
                                 ),
-                                sep = axil_core::boot::BOOT_ROW_SEP,
+                                sep = axildb::boot::BOOT_ROW_SEP,
                             )))
                         })
                         .take(5)
@@ -15987,7 +15986,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // Pass 1: exact text matches
                     for table in &["decisions", "errors", "context"] {
                         for record in db.list(table).unwrap_or_default() {
-                            let text = axil_core::util::value_text(&record.data).to_lowercase();
+                            let text = axildb::util::value_text(&record.data).to_lowercase();
                             for file_name in &file_names {
                                 let needle = file_name.to_lowercase();
                                 let short = std::path::Path::new(file_name)
@@ -16042,18 +16041,18 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         entity_list.split(',').map(|s| s.trim()).collect();
                     #[cfg(feature = "memory")]
                     {
-                        let mem = axil_memory::AgentMemory::new(&db);
+                        let mem = axildb::memory::AgentMemory::new(&db);
                         for entity in &entity_names {
                             if let Ok(knowledge) = mem.semantic().about(entity) {
                                 for fact in knowledge.facts.iter().take(3) {
                                     let text =
                                         fact.data.get("fact").and_then(Value::as_str).unwrap_or("");
-                                    context_hits.push(json!(axil_core::boot::boot_row(
+                                    context_hits.push(json!(axildb::boot::boot_row(
                                         &fact.id.to_string(),
-                                        &axil_core::boot::boot_age(fact.created_at, now),
+                                        &axildb::boot::boot_age(fact.created_at, now),
                                         "fact",
                                         &format!("{entity}: {text}"),
-                                        axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+                                        axildb::boot::BOOT_ROW_SUMMARY_CHARS,
                                     )));
                                 }
                             }
@@ -16109,7 +16108,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                     e.kind,
                                     e.op,
                                     e.table,
-                                    sep = axil_core::boot::BOOT_ROW_SEP,
+                                    sep = axildb::boot::BOOT_ROW_SEP,
                                 ))
                             })
                             .collect();
@@ -16123,7 +16122,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Shape is `Array<{id, text}>` — a Map would silently sort
             // alphabetically (BTreeMap-backed) and break the registration-
             // order contract on `collect_extension_blocks`.
-            let ext_blocks = axil_core::collect_extension_blocks(&db);
+            let ext_blocks = axildb::collect_extension_blocks(&db);
             if !ext_blocks.is_empty() {
                 let blocks_arr: Vec<Value> = ext_blocks
                     .into_iter()
@@ -16162,7 +16161,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Capture(sub) => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let source = axil_core::WriteSource::Cli;
+            let source = axildb::WriteSource::Cli;
 
             let result = match sub {
                 CaptureCmd::Decision {
@@ -16175,7 +16174,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 } => {
                     let file_vec = parse_comma_list(&files);
                     let file_refs: Vec<&str> = file_vec.iter().map(String::as_str).collect();
-                    db.remember_decision(axil_core::DecisionInput {
+                    db.remember_decision(axildb::DecisionInput {
                         summary: &summary,
                         reason: reason.as_deref(),
                         files: if file_refs.is_empty() {
@@ -16201,7 +16200,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 } => {
                     let file_vec = parse_comma_list(&files);
                     let file_refs: Vec<&str> = file_vec.iter().map(String::as_str).collect();
-                    db.remember_error(axil_core::ErrorInput {
+                    db.remember_error(axildb::ErrorInput {
                         error: &error,
                         root_cause: root_cause.as_deref(),
                         fix: fix.as_deref(),
@@ -16268,7 +16267,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let db = cli_io::hot_db(&db_path, &needs, || open_with_all_detected(&db_path))?;
-            let bs = axil_core::beliefs::BeliefSystem::new(&db);
+            let bs = axildb::beliefs::BeliefSystem::new(&db);
 
             if generate {
                 let new = bs.auto_generate().context("failed to generate beliefs")?;
@@ -16305,7 +16304,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Believe { statement } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let bs = axil_core::beliefs::BeliefSystem::new(&db);
+            let bs = axildb::beliefs::BeliefSystem::new(&db);
             let record = bs.believe(&statement).context("failed to store belief")?;
             out.print(&json!({
                 "id": record.id.to_string(),
@@ -16318,7 +16317,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Doubt { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let bs = axil_core::beliefs::BeliefSystem::new(&db);
+            let bs = axildb::beliefs::BeliefSystem::new(&db);
             let rid = RecordId::from_string(&id).context("invalid record ID")?;
             bs.doubt(&rid).context("failed to doubt belief")?;
             out.print(&json!({"id": id, "doubted": true}));
@@ -16340,7 +16339,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 .transpose()
                 .context("invalid --by record ID")?;
             let result = db
-                .resolve_error(axil_core::ResolveInput {
+                .resolve_error(axildb::ResolveInput {
                     error_id: &error_id,
                     by: by_id.as_ref(),
                     note: note.as_deref(),
@@ -16369,7 +16368,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 text
             };
 
-            let captures = axil_core::auto_capture::analyze(&input, &source);
+            let captures = axildb::auto_capture::analyze(&input, &source);
             let actionable: Vec<_> = captures
                 .iter()
                 .filter(|c| c.confidence >= min_confidence)
@@ -16397,7 +16396,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 let db = cli_io::hot_db(&db_path, &needs, || open_with_all_detected(&db_path))?;
                 let mut stored = Vec::new();
                 for cap in &actionable {
-                    let (table, data) = axil_core::auto_capture::capture_to_record(cap);
+                    let (table, data) = axildb::auto_capture::capture_to_record(cap);
                     match db.insert(&table, data) {
                         Ok(record) => stored.push(json!({
                             "id": record.id.to_string(),
@@ -16488,20 +16487,20 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Its `_entities` row, and those of memories that write the name
             // just as it was asked for. Where several symbols have it, they
             // are linked to none of them.
-            let text = |row: &axil_core::Record, field: &str| {
+            let text = |row: &axildb::Record, field: &str| {
                 let value = row.data.get(field).and_then(Value::as_str);
                 value.map(str::to_string)
             };
             let entity_row = entities
                 .iter()
                 .find(|row| text(row, "canonical_id").as_ref() == Some(&canonical_id));
-            let is_asked_for = |row: &&axil_core::Record| {
+            let is_asked_for = |row: &&axildb::Record| {
                 text(row, "source_text").as_ref() == Some(&entity)
                     || (text(row, "name").as_ref() == Some(&entity)
                         && text(row, "source_text").as_deref() != Some("scip"))
             };
             let names = entities.iter().filter(is_asked_for);
-            let starts: Vec<axil_core::RecordId> = entity_row
+            let starts: Vec<axildb::RecordId> = entity_row
                 .into_iter()
                 .chain(names)
                 .map(|row| row.id.clone())
@@ -16521,10 +16520,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let traversal_types: Vec<&str> = match edge_types.as_deref() {
                 Some(csv) => csv.split(',').map(str::trim).collect(),
                 None => vec![
-                    axil_scip::EDGE_CALLS,
-                    axil_scip::EDGE_REFERENCES,
-                    axil_scip::EDGE_IMPLEMENTS,
-                    axil_scip::EDGE_TYPE_OF,
+                    axildb::scip::EDGE_CALLS,
+                    axildb::scip::EDGE_REFERENCES,
+                    axildb::scip::EDGE_IMPLEMENTS,
+                    axildb::scip::EDGE_TYPE_OF,
                 ],
             };
 
@@ -16537,7 +16536,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             // The nearest first, so that `top_k` cuts off the farthest.
-            let collected = axil_scip::neighborhood(&db, &starts, &traversal_types, depth)?;
+            let collected = axildb::scip::neighborhood(&db, &starts, &traversal_types, depth)?;
             let mut trace: Vec<Value> = Vec::new();
             for node in collected.iter().filter(|_| trace_graph) {
                 trace.push(json!({
@@ -16566,7 +16565,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             .or_else(|| record.data.get("fact"))
                             .cloned()
                             .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                        "importance": axil_core::importance::get_importance(&record.data),
+                        "importance": axildb::importance::get_importance(&record.data),
                         "source": "entity_graph",
                     }));
                 }
@@ -16700,7 +16699,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Pass 1: exact text matches (fast, precise)
             for table in &["decisions", "errors", "context"] {
                 for record in db.list(table).unwrap_or_default() {
-                    let text = axil_core::util::value_text(&record.data).to_lowercase();
+                    let text = axildb::util::value_text(&record.data).to_lowercase();
                     if (text.contains(&file_lower) || text.contains(&short_name))
                         && seen_ids.insert(record.id.to_string())
                     {
@@ -16761,12 +16760,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // Graph neighbors: files that import or are imported by
                     // this one, whichever of its rows they are linked to.
                     if db.has_graph_index() {
-                        let mut seen: std::collections::HashSet<axil_core::RecordId> =
+                        let mut seen: std::collections::HashSet<axildb::RecordId> =
                             file_rows.iter().map(|row| row.id.clone()).collect();
                         let related: Vec<Value> = file_rows
                             .iter()
                             .filter_map(|row| {
-                                db.neighbors(&row.id, None, axil_core::Direction::Both).ok()
+                                db.neighbors(&row.id, None, axildb::Direction::Both).ok()
                             })
                             .flatten()
                             .filter(|n| n.table == "_idx_files" && seen.insert(n.id.clone()))
@@ -16806,7 +16805,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
                 // Impact analysis: what breaks if this file changes
                 let path = file_rows.first().and_then(|row| row.data["path"].as_str());
-                let impact = path.map(|path| axil_indexer::impact::impact(&db, path));
+                let impact = path.map(|path| axildb::indexer::impact::impact(&db, path));
                 if let Some(Ok(report)) = impact {
                     if !report.direct_dependents.is_empty() {
                         hits.push(json!({
@@ -16839,7 +16838,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     let imports = imports_in_file(&root.join(&file));
                     if !imports.is_empty() {
                         let synced: std::collections::HashSet<String> = db
-                            .list(axil_docs::TABLE_DEPS)
+                            .list(axildb::docs::TABLE_DEPS)
                             .unwrap_or_default()
                             .iter()
                             .filter_map(|r| {
@@ -16855,7 +16854,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 continue;
                             }
                             if let Ok(chunks) =
-                                axil_docs::query_dep_docs(&db, &import, 1, Some(&import), false)
+                                axildb::docs::query_dep_docs(&db, &import, 1, Some(&import), false)
                             {
                                 if let Some(top) = chunks.into_iter().next() {
                                     hits.push(json!({
@@ -16914,16 +16913,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 anyhow::bail!("provide text, --stdin, or --file");
             };
 
-            let mem_source = axil_core::MemorySource::parse(&source);
+            let mem_source = axildb::MemorySource::parse(&source);
 
             // Build observation.
-            let mut obs = axil_core::Observation::from_text(obs_text).with_source(mem_source);
+            let mut obs = axildb::Observation::from_text(obs_text).with_source(mem_source);
 
             if let Some(ref sr) = source_ref {
                 obs = obs.with_source_ref(sr.as_str());
             }
             if let Some(ref s) = scope {
-                if let Some(parsed) = axil_core::MemoryScope::parse(s) {
+                if let Some(parsed) = axildb::MemoryScope::parse(s) {
                     obs = obs.with_scope(parsed);
                 } else {
                     anyhow::bail!(
@@ -16947,26 +16946,26 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             // Run the decision pipeline.
-            let outcome = axil_core::remember(&db, obs).context("decision pipeline failed")?;
+            let outcome = axildb::remember(&db, obs).context("decision pipeline failed")?;
 
             match format.as_str() {
                 "quiet" => {
                     // Just print the action and record ID.
                     match &outcome.action {
-                        axil_core::PipelineAction::Stored => {
+                        axildb::PipelineAction::Stored => {
                             if let Some(ref r) = outcome.record {
                                 outln!("{}", r.id);
                             }
                         }
-                        axil_core::PipelineAction::Updated { existing_id } => {
+                        axildb::PipelineAction::Updated { existing_id } => {
                             outln!("updated:{existing_id}");
                         }
-                        axil_core::PipelineAction::Superseded { old_id } => {
+                        axildb::PipelineAction::Superseded { old_id } => {
                             if let Some(ref r) = outcome.record {
                                 outln!("superseded:{old_id}->{}", r.id);
                             }
                         }
-                        axil_core::PipelineAction::Ignored => {
+                        axildb::PipelineAction::Ignored => {
                             errln!("ignored: {}", outcome.reason);
                         }
                     }
@@ -17006,7 +17005,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::InspectMemory { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
             let record = db
                 .get(&record_id)?
                 .ok_or_else(|| anyhow::anyhow!("record not found: {id}"))?;
@@ -17034,7 +17033,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 .get("_confidence")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.5);
-            let importance = axil_core::importance::get_importance(&record.data);
+            let importance = axildb::importance::get_importance(&record.data);
             let memory_type = record
                 .data
                 .get("_memory_type")
@@ -17049,7 +17048,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let contradicts = record.data.get("_contradicts").cloned();
             let entities = record.data.get("_entities").cloned();
 
-            let trust_tier = axil_core::classify_trust(&record.data).to_string();
+            let trust_tier = axildb::classify_trust(&record.data).to_string();
 
             out.print(&json!({
                 "id": id,
@@ -17080,7 +17079,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::TraceMemory { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
             let record = db
                 .get(&record_id)?
                 .ok_or_else(|| anyhow::anyhow!("record not found: {id}"))?;
@@ -17092,11 +17091,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             const MAX_HOPS: usize = 10;
             let mut chain = Vec::new();
             let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut frontier: Vec<axil_core::Record> = vec![record];
+            let mut frontier: Vec<axildb::Record> = vec![record];
             let mut depth = 0;
 
             while !frontier.is_empty() && depth <= MAX_HOPS {
-                let mut next_frontier: Vec<axil_core::Record> = Vec::new();
+                let mut next_frontier: Vec<axildb::Record> = Vec::new();
                 for current in frontier.drain(..) {
                     let id_str = current.id.to_string();
                     if !visited.insert(id_str.clone()) {
@@ -17126,7 +17125,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             if visited.contains(prev_id) {
                                 continue;
                             }
-                            let Ok(rid) = axil_core::RecordId::from_string(prev_id) else {
+                            let Ok(rid) = axildb::RecordId::from_string(prev_id) else {
                                 continue;
                             };
                             if let Ok(Some(prev)) = db.get(&rid) {
@@ -17152,13 +17151,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             match cmd {
                 BrainCommand::Enable => {
-                    let config_path = axil_core::find_config_file(&db_path).unwrap_or_else(|| {
+                    let config_path = axildb::find_config_file(&db_path).unwrap_or_else(|| {
                         db_path
                             .parent()
                             .unwrap_or(std::path::Path::new("."))
                             .join("axil.toml")
                     });
-                    axil_core::set_config_value(&config_path, "brain.enabled", "true")
+                    axildb::set_config_value(&config_path, "brain.enabled", "true")
                         .map_err(|e| anyhow::anyhow!(e))?;
                     out.print(
                         &json!({"brain_mode": "enabled", "config": config_path.to_string_lossy()}),
@@ -17166,13 +17165,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     Ok(EXIT_OK)
                 }
                 BrainCommand::Disable => {
-                    let config_path = axil_core::find_config_file(&db_path).unwrap_or_else(|| {
+                    let config_path = axildb::find_config_file(&db_path).unwrap_or_else(|| {
                         db_path
                             .parent()
                             .unwrap_or(std::path::Path::new("."))
                             .join("axil.toml")
                     });
-                    axil_core::set_config_value(&config_path, "brain.enabled", "false")
+                    axildb::set_config_value(&config_path, "brain.enabled", "false")
                         .map_err(|e| anyhow::anyhow!(e))?;
                     out.print(&json!({"brain_mode": "disabled"}));
                     Ok(EXIT_OK)
@@ -17210,7 +17209,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         .len();
 
                     let policy =
-                        axil_core::brain::memory_policy_show(&db).context("read memory policy")?;
+                        axildb::brain::memory_policy_show(&db).context("read memory policy")?;
 
                     out.print(&json!({
                         "brain_mode": config.brain.enabled,
@@ -17237,7 +17236,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
                 BrainCommand::Reflect => {
                     let db = open_with_all_detected(&db_path)?;
-                    let worker = axil_core::AxilWorker::new(&db).with_brain();
+                    let worker = axildb::AxilWorker::new(&db).with_brain();
                     let report = worker.run().context("brain reflection failed")?;
                     out.print(&json!({
                         "reflected": true,
@@ -17253,17 +17252,17 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 BrainCommand::Debug { id } => {
                     let db = open_with_all_detected(&db_path)?;
                     let record_id =
-                        axil_core::RecordId::from_string(&id).context("invalid record ID")?;
+                        axildb::RecordId::from_string(&id).context("invalid record ID")?;
 
                     // Combine why-remembered + why-revised + provenance.
-                    let remembered = axil_core::why_remembered(&db, &record_id)
+                    let remembered = axildb::why_remembered(&db, &record_id)
                         .context("failed to explain memory")?;
-                    let revised = axil_core::why_revised(&db, &record_id)
+                    let revised = axildb::why_revised(&db, &record_id)
                         .context("failed to explain revision")?;
                     let record = db
                         .get(&record_id)?
                         .ok_or_else(|| anyhow::anyhow!("record not found"))?;
-                    let provenance = axil_core::extract_provenance(&record.data);
+                    let provenance = axildb::extract_provenance(&record.data);
 
                     out.print(&json!({
                         "id": id,
@@ -17292,8 +17291,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Redact { id, field } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
-            let _ = axil_core::brain::redact_field(&db, &record_id, &field)
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
+            let _ = axildb::brain::redact_field(&db, &record_id, &field)
                 .context("failed to redact field")?;
             out.print(&json!({"id": id, "field": field, "redacted": true}));
             Ok(EXIT_OK)
@@ -17305,12 +17304,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_with_all_detected(&db_path)?;
             match command {
                 RetentionCommand::Set { scope, days } => {
-                    let _ = axil_core::brain::set_retention(&db, &scope, days)
+                    let _ = axildb::brain::set_retention(&db, &scope, days)
                         .context("failed to set retention")?;
                     out.print(&json!({"scope": scope, "days": days, "set": true}));
                 }
                 RetentionCommand::Show => {
-                    let policies = axil_core::brain::get_retention_policies(&db)
+                    let policies = axildb::brain::get_retention_policies(&db)
                         .context("failed to get retention policies")?;
                     out.print(&policies);
                 }
@@ -17322,9 +17321,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Pin { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
             let _ =
-                axil_core::brain::pin_record(&db, &record_id).context("failed to pin record")?;
+                axildb::brain::pin_record(&db, &record_id).context("failed to pin record")?;
             out.print(&json!({"id": id, "pinned": true}));
             Ok(EXIT_OK)
         }
@@ -17332,8 +17331,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Unpin { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
-            let _ = axil_core::brain::unpin_record(&db, &record_id)
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
+            let _ = axildb::brain::unpin_record(&db, &record_id)
                 .context("failed to unpin record")?;
             out.print(&json!({"id": id, "pinned": false}));
             Ok(EXIT_OK)
@@ -17343,7 +17342,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::MemoryPolicy => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let policy = axil_core::brain::memory_policy_show(&db)
+            let policy = axildb::brain::memory_policy_show(&db)
                 .context("failed to show memory policy")?;
             out.print(&policy);
             Ok(EXIT_OK)
@@ -17355,13 +17354,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_with_all_detected(&db_path)?;
             match cmd {
                 SelfCommand::Note { text, category } => {
-                    let record = axil_core::self_note(&db, &text, Some(&category))
+                    let record = axildb::self_note(&db, &text, Some(&category))
                         .context("failed to store self note")?;
                     out.print(&json!({"id": record.id.to_string(), "stored": true}));
                 }
                 SelfCommand::Profile => {
                     let profile =
-                        axil_core::self_profile(&db).context("failed to get self profile")?;
+                        axildb::self_profile(&db).context("failed to get self profile")?;
                     out.print(&profile);
                 }
             }
@@ -17374,17 +17373,17 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_with_all_detected(&db_path)?;
             match cmd {
                 ProjectModelCommand::Set { key, value } => {
-                    let record = axil_core::project_model_set(&db, &key, &value)
+                    let record = axildb::project_model_set(&db, &key, &value)
                         .context("failed to set project model entry")?;
                     out.print(&json!({"id": record.id.to_string(), "key": key, "stored": true}));
                 }
                 ProjectModelCommand::Show => {
-                    let model = axil_core::project_model_show(&db)
+                    let model = axildb::project_model_show(&db)
                         .context("failed to show project model")?;
                     out.print(&model);
                 }
                 ProjectModelCommand::Generate => {
-                    let generated = axil_core::project_model_generate(&db)
+                    let generated = axildb::project_model_generate(&db)
                         .context("failed to generate project model")?;
                     out.print(&json!({"generated": generated.len()}));
                 }
@@ -17398,12 +17397,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_with_all_detected(&db_path)?;
             match cmd {
                 UserContractCommand::Add { rule } => {
-                    let record = axil_core::user_contract_set(&db, &rule)
+                    let record = axildb::user_contract_set(&db, &rule)
                         .context("failed to add user contract rule")?;
                     out.print(&json!({"id": record.id.to_string(), "stored": true}));
                 }
                 UserContractCommand::List => {
-                    let rules = axil_core::user_contract_list(&db)
+                    let rules = axildb::user_contract_list(&db)
                         .context("failed to list user contract")?;
                     out.print(&json!({"count": rules.len(), "rules": rules}));
                 }
@@ -17415,9 +17414,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::WhyRemembered { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
             let explanation =
-                axil_core::why_remembered(&db, &record_id).context("failed to explain memory")?;
+                axildb::why_remembered(&db, &record_id).context("failed to explain memory")?;
             out.print(&serde_json::to_value(&explanation).unwrap_or(json!(null)));
             Ok(EXIT_OK)
         }
@@ -17426,8 +17425,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::WhyRecalled { id, query } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
-            let explanation = axil_core::why_recalled(&db, &query, &record_id)
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
+            let explanation = axildb::why_recalled(&db, &query, &record_id)
                 .context("failed to explain recall")?;
             out.print(&serde_json::to_value(&explanation).unwrap_or(json!(null)));
             Ok(EXIT_OK)
@@ -17437,9 +17436,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::WhyRevised { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
             let explanation =
-                axil_core::why_revised(&db, &record_id).context("failed to explain revision")?;
+                axildb::why_revised(&db, &record_id).context("failed to explain revision")?;
             out.print(&serde_json::to_value(&explanation).unwrap_or(json!(null)));
             Ok(EXIT_OK)
         }
@@ -17448,7 +17447,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::ReviseBeliefs { text } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let result = axil_core::revise_beliefs(&db, &text).context("belief revision failed")?;
+            let result = axildb::revise_beliefs(&db, &text).context("belief revision failed")?;
             out.print(&json!({
                 "actions": result.actions,
                 "updated_count": result.updated_beliefs.len(),
@@ -17462,7 +17461,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let beliefs =
-                axil_core::belief_history(&db, &topic).context("belief history lookup failed")?;
+                axildb::belief_history(&db, &topic).context("belief history lookup failed")?;
             let values: Vec<Value> = beliefs
                 .iter()
                 .map(|b| {
@@ -17488,13 +17487,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Verify { id } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let record_id = axil_core::RecordId::from_string(&id).context("invalid record ID")?;
+            let record_id = axildb::RecordId::from_string(&id).context("invalid record ID")?;
             let updated =
-                axil_core::verify_record(&db, &record_id).context("failed to verify record")?;
+                axildb::verify_record(&db, &record_id).context("failed to verify record")?;
             out.print(&json!({
                 "id": id,
                 "verified": true,
-                "trust_tier": axil_core::classify_trust(&updated.data).to_string(),
+                "trust_tier": axildb::classify_trust(&updated.data).to_string(),
             }));
             Ok(EXIT_OK)
         }
@@ -17504,7 +17503,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let count =
-                axil_core::migrate_provenance_all(&db).context("provenance migration failed")?;
+                axildb::migrate_provenance_all(&db).context("provenance migration failed")?;
             out.print(&json!({
                 "migrated": count,
                 "status": if count > 0 { "updated" } else { "already_current" },
@@ -17548,14 +17547,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let _otel_guard = if let Some(ref endpoint) = otel_endpoint {
                 out.status(&format!("OpenTelemetry export → {endpoint}"));
                 Some(
-                    axil_core::otel::init_otel(endpoint)
+                    axildb::otel::init_otel(endpoint)
                         .map_err(|e| anyhow::anyhow!("OTel init failed: {e}"))?,
                 )
             } else {
                 None
             };
 
-            let profile: axil_mcp::ToolProfile =
+            let profile: axildb::mcp::ToolProfile =
                 tools.parse().map_err(|e: String| anyhow::anyhow!(e))?;
             let db_path = require_db(&db_opt)?;
             // The server keeps the database open for its whole life, so it
@@ -17575,8 +17574,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Drive the MCP server through its Tier-3 Adapter contract: bind a
             // shared Axil, then run the blocking serve loop (it owns the tokio
             // runtime internally).
-            use axil_core::Adapter as _;
-            let mut adapter = axil_mcp::McpAdapter::new().with_tool_profile(profile);
+            use axildb::Adapter as _;
+            let mut adapter = axildb::mcp::McpAdapter::new().with_tool_profile(profile);
             adapter
                 .bind(db)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -17594,9 +17593,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             match command {
                 WorkerCommand::Run { brain } => {
                     let worker = if brain {
-                        axil_core::AxilWorker::new(&db).with_brain()
+                        axildb::AxilWorker::new(&db).with_brain()
                     } else {
-                        axil_core::AxilWorker::new(&db)
+                        axildb::AxilWorker::new(&db)
                     };
                     let report = worker.run().context("worker run failed")?;
                     #[allow(unused_mut)]
@@ -17611,7 +17610,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     Ok(EXIT_OK)
                 }
                 WorkerCommand::Status => {
-                    let worker = axil_core::AxilWorker::new(&db);
+                    let worker = axildb::AxilWorker::new(&db);
                     match worker.last_run().context("failed to read worker status")? {
                         Some(report) => {
                             out.print(&serde_json::to_value(&report).unwrap());
@@ -17629,11 +17628,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
                     if duration == 0 {
                         // Single run via maintenance thread (run once then stop).
-                        let w = axil_core::AxilWorker::new(&db_arc);
+                        let w = axildb::AxilWorker::new(&db_arc);
                         let report = w.run().context("worker run failed")?;
                         out.print(&serde_json::to_value(&report).unwrap());
                     } else {
-                        let mt = axil_core::MaintenanceThread::start(db_arc, iv);
+                        let mt = axildb::MaintenanceThread::start(db_arc, iv);
                         errln!(
                             "Maintenance daemon started (interval={}s, duration={}s)",
                             interval,
@@ -17673,24 +17672,24 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
                 BranchCommand::List => {
                     let branches =
-                        axil_core::branch_list(&db_path).context("failed to list branches")?;
+                        axildb::branch_list(&db_path).context("failed to list branches")?;
                     let values: Vec<Value> = branches.iter().map(|b| json!({"name": b})).collect();
                     out.print_array(&values);
                     Ok(EXIT_OK)
                 }
                 BranchCommand::Delete { name } => {
-                    axil_core::branch_delete(&db_path, &name).context("failed to delete branch")?;
+                    axildb::branch_delete(&db_path, &name).context("failed to delete branch")?;
                     out.print(&json!({"deleted": name}));
                     Ok(EXIT_OK)
                 }
                 BranchCommand::Diff { name } => {
                     let diff =
-                        axil_core::branch_diff(&db_path, &name).context("failed to diff branch")?;
+                        axildb::branch_diff(&db_path, &name).context("failed to diff branch")?;
                     out.print(&serde_json::to_value(&diff).unwrap());
                     Ok(EXIT_OK)
                 }
                 BranchCommand::Switch { name } => {
-                    let bp = axil_core::branch_switch(&db_path, &name)
+                    let bp = axildb::branch_switch(&db_path, &name)
                         .context("failed to switch branch")?;
                     let bp_str = bp.display().to_string();
                     out.print(&json!({
@@ -17705,9 +17704,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     strategy,
                     delete,
                 } => {
-                    let merge_strategy: axil_core::MergeStrategy =
+                    let merge_strategy: axildb::MergeStrategy =
                         strategy.parse().unwrap_or_default();
-                    let report = axil_core::branch_merge(&db_path, &name, merge_strategy)
+                    let report = axildb::branch_merge(&db_path, &name, merge_strategy)
                         .context("failed to merge branch")?;
                     if report.indexes_need_rebuild {
                         errln!("Note: merged records are not yet indexed. Run `axil heal` to rebuild vector/graph/FTS indexes.");
@@ -17715,7 +17714,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     out.print(&serde_json::to_value(&report).unwrap());
 
                     if delete {
-                        axil_core::branch_delete(&db_path, &name)
+                        axildb::branch_delete(&db_path, &name)
                             .context("failed to delete branch after merge")?;
                     }
                     Ok(EXIT_OK)
@@ -17751,10 +17750,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let db = if llm { wire_llm(db, &db_path)? } else { db };
-            let parsed_scope: axil_memory::ReflectScope = scope
+            let parsed_scope: axildb::memory::ReflectScope = scope
                 .parse()
-                .map_err(|e: axil_core::AxilError| anyhow::anyhow!(e))?;
-            let engine = axil_memory::ReflectEngine::new(&db);
+                .map_err(|e: axildb::AxilError| anyhow::anyhow!(e))?;
+            let engine = axildb::memory::ReflectEngine::new(&db);
             let mut report = engine
                 .reflect(topic.as_deref(), parsed_scope)
                 .context("reflect failed")?;
@@ -17828,7 +17827,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Connections { entity } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
             let knowledge = mem
                 .semantic()
                 .about(&entity)
@@ -17865,7 +17864,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Profile { entity } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let mem = axil_memory::AgentMemory::new(&db);
+            let mem = axildb::memory::AgentMemory::new(&db);
             let knowledge = mem
                 .semantic()
                 .about(&entity)
@@ -17883,7 +17882,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let engine = axil_memory::PatternEngine::new(&db);
+            let engine = axildb::memory::PatternEngine::new(&db);
 
             if let Some(name) = dismiss {
                 let dismissed = engine.dismiss(&name).context("dismiss failed")?;
@@ -17905,9 +17904,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             let pt = pattern_type
                 .as_deref()
-                .map(|s| s.parse::<axil_memory::PatternType>())
+                .map(|s| s.parse::<axildb::memory::PatternType>())
                 .transpose()
-                .map_err(|e: axil_core::AxilError| anyhow::anyhow!(e))?;
+                .map_err(|e: axildb::AxilError| anyhow::anyhow!(e))?;
             let patterns = engine.list(pt).context("list patterns failed")?;
             let values: Vec<Value> = patterns.iter().map(|p| p.to_json()).collect();
             out.print_array(&values);
@@ -17919,7 +17918,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Infer { entity } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let engine = axil_core::InferenceEngine::new(&db);
+            let engine = axildb::InferenceEngine::new(&db);
 
             let entity_id = if let Some(ref name) = entity {
                 let records = db.list("_entities")?;
@@ -17951,7 +17950,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let record_id = RecordId::from_string(&id).context("invalid record ID")?;
-            let engine = axil_core::InferenceEngine::new(&db);
+            let engine = axildb::InferenceEngine::new(&db);
             match engine.why(&record_id).context("why-fact failed")? {
                 Some(chain) => out.print(&json!({
                     "id": id,
@@ -17972,7 +17971,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let record_id = RecordId::from_string(&id).context("invalid record ID")?;
-            let engine = axil_core::InferenceEngine::new(&db);
+            let engine = axildb::InferenceEngine::new(&db);
             let confirmed = engine.confirm(&record_id).context("confirm failed")?;
             out.print(&json!({
                 "id": id,
@@ -17986,7 +17985,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let record_id = RecordId::from_string(&id).context("invalid record ID")?;
-            let engine = axil_core::InferenceEngine::new(&db);
+            let engine = axildb::InferenceEngine::new(&db);
             let rejected = engine.reject(&record_id).context("reject failed")?;
             out.print(&json!({
                 "id": id,
@@ -18028,8 +18027,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 }
 
 /// Run the background worker and report results if any work was done.
-fn run_worker_and_report(db: &axil_core::Axil, out: &Output) {
-    let worker = axil_core::AxilWorker::new(db);
+fn run_worker_and_report(db: &axildb::Axil, out: &Output) {
+    let worker = axildb::AxilWorker::new(db);
     match worker.run() {
         Ok(wr) => {
             if wr.consolidated_entities > 0 || wr.new_connections > 0 || wr.inferred_facts > 0 {
@@ -18056,7 +18055,7 @@ fn run_worker_and_report(db: &axil_core::Axil, out: &Output) {
 /// Not feature-gated: pure `std::path` walking with no indexer dependency,
 /// called from ungated handlers (`memory-pressure`, `decay`).
 fn detect_project_root(db_path: &Path) -> Option<PathBuf> {
-    detect_project_root_under(db_path, axil_core::home_dir().as_deref())
+    detect_project_root_under(db_path, axildb::home_dir().as_deref())
 }
 
 /// [`detect_project_root`] with the home directory passed in.
@@ -18064,7 +18063,7 @@ fn detect_project_root_under(db_path: &Path, home: Option<&Path>) -> Option<Path
     // Walk the absolute path, so a relative `--db .axil/memory.axil` (or
     // `../shared/.axil/memory.axil`) finds the root its absolute form finds
     // and names it the same way.
-    let db_path = axil_core::absolute_path(db_path);
+    let db_path = axildb::absolute_path(db_path);
     let mut dir = db_path.parent()?.to_path_buf();
     let markers = [
         "Cargo.toml",
@@ -18109,7 +18108,7 @@ fn is_home_or_filesystem_root(dir: &Path, home: Option<&Path>) -> bool {
 /// on every call.
 #[cfg(feature = "indexer")]
 fn freshness_root(db: &Axil, db_path: &Path) -> Option<PathBuf> {
-    detect_project_root(db_path).or_else(|| axil_indexer::freshness::indexed_root(db))
+    detect_project_root(db_path).or_else(|| axildb::indexer::freshness::indexed_root(db))
 }
 
 /// Warn, on stderr, about the source files an index run left out for size:
@@ -18119,9 +18118,9 @@ fn freshness_root(db: &Axil, db_path: &Path) -> Option<PathBuf> {
 /// hooks on every stale read, and the index records the files for
 /// `axil index-stats` instead.
 #[cfg(feature = "indexer")]
-fn warn_skipped_large(result: &axil_indexer::IndexResult, max_file_size_kb: u64) {
+fn warn_skipped_large(result: &axildb::indexer::IndexResult, max_file_size_kb: u64) {
     if let Some(warning) =
-        axil_indexer::scanner::skipped_large_warning(&result.skipped_large, max_file_size_kb)
+        axildb::indexer::scanner::skipped_large_warning(&result.skipped_large, max_file_size_kb)
     {
         errln!("{warning}");
     }
@@ -18219,43 +18218,43 @@ fn js_first_quoted(line: &str) -> Option<&str> {
 /// excluded: dep-docs target external registry libraries only.
 #[cfg(feature = "deps")]
 /// P3 follow-up — wrapper around the relocated
-/// `axil_docs::collect_unique_deps`. Adapts the `DocsError` return
-/// to `anyhow::Result` so the rest of `axil-cli` stays unchanged.
+/// `axildb::docs::collect_unique_deps`. Adapts the `DocsError` return
+/// to `anyhow::Result` so the rest of the CLI stays unchanged.
 fn deps_collect_unique(
-    manifests: &[axil_docs::DetectedManifest],
+    manifests: &[axildb::docs::DetectedManifest],
     include_dev: bool,
-) -> Result<Vec<axil_docs::Dependency>> {
-    axil_docs::collect_unique_deps(manifests, include_dev).map_err(|e| anyhow::anyhow!("{e}"))
+) -> Result<Vec<axildb::docs::Dependency>> {
+    axildb::docs::collect_unique_deps(manifests, include_dev).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// P3 follow-up — wrapper around the relocated
-/// `axil_docs::ingest_manifests`. Adapts `DocsError` to `anyhow`.
+/// `axildb::docs::ingest_manifests`. Adapts `DocsError` to `anyhow`.
 #[cfg(feature = "deps")]
 fn deps_ingest_manifests(
     db: &Axil,
-    manifests: &[axil_docs::DetectedManifest],
+    manifests: &[axildb::docs::DetectedManifest],
     project_root: &Path,
     transitive: bool,
 ) -> Result<Value> {
-    axil_docs::ingest_manifests(db, manifests, project_root, transitive)
+    axildb::docs::ingest_manifests(db, manifests, project_root, transitive)
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// Wrapper around `axil_docs::sweep_removed_for_manifests` that
+/// Wrapper around `axildb::docs::sweep_removed_for_manifests` that
 /// adapts the `DocsError` return into `anyhow::Result`.
 #[cfg(feature = "deps")]
 fn deps_sweep_removed(
     db: &Axil,
-    all_manifests: &[axil_docs::DetectedManifest],
+    all_manifests: &[axildb::docs::DetectedManifest],
 ) -> Result<Vec<String>> {
-    axil_docs::sweep_removed_for_manifests(db, all_manifests).map_err(|e| anyhow::anyhow!("{e}"))
+    axildb::docs::sweep_removed_for_manifests(db, all_manifests).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// `axil deps` — dependency documentation memory.
 ///
 /// Route a `axil deps …` invocation through the registered
 /// `DocsExtension` (or any other Extension that claims the `deps`
-/// top-level command) via [`axil_core::dispatch_cli`].
+/// top-level command) via [`axildb::dispatch_cli`].
 ///
 /// Returns `Ok(Some(exit_code))` if an Extension handled the call —
 /// the helper has already written stdout/stderr through `out`, so the
@@ -18280,7 +18279,7 @@ fn try_deps_extension_dispatch(
     // include variants whose Extension migration has landed; other
     // variants return None to skip the DB open entirely.
     let invocation = match action {
-        DepsCommand::Status { path } => axil_core::CliInvocation {
+        DepsCommand::Status { path } => axildb::CliInvocation {
             command_path: vec!["deps".into(), "status".into()],
             args: vec!["--path".into(), path.display().to_string()],
             stdin: None,
@@ -18290,7 +18289,7 @@ fn try_deps_extension_dispatch(
             if *dev {
                 args.push("--dev".into());
             }
-            axil_core::CliInvocation {
+            axildb::CliInvocation {
                 command_path: vec!["deps".into(), "list".into()],
                 args,
                 stdin: None,
@@ -18333,7 +18332,7 @@ fn try_deps_extension_dispatch(
             } else {
                 None
             };
-            axil_core::CliInvocation {
+            axildb::CliInvocation {
                 command_path: vec!["deps".into(), "ingest".into()],
                 args,
                 stdin,
@@ -18351,7 +18350,7 @@ fn try_deps_extension_dispatch(
             if *transitive {
                 args.push("--transitive".into());
             }
-            axil_core::CliInvocation {
+            axildb::CliInvocation {
                 command_path: vec!["deps".into(), "sync".into()],
                 args,
                 stdin: None,
@@ -18369,7 +18368,7 @@ fn try_deps_extension_dispatch(
             if *transitive {
                 args.push("--transitive".into());
             }
-            axil_core::CliInvocation {
+            axildb::CliInvocation {
                 command_path: vec!["deps".into(), "refresh".into()],
                 args,
                 stdin: None,
@@ -18387,8 +18386,8 @@ fn try_deps_extension_dispatch(
     };
     let db = cli_io::hot_db(&db_path, &[], || open_with_all_detected(&db_path))?;
     let consumed_stdin = invocation.stdin.is_some();
-    match axil_core::dispatch_cli(&db, &db.extensions(), &invocation)? {
-        axil_core::Dispatch::Handled(output) => {
+    match axildb::dispatch_cli(&db, &db.extensions(), &invocation)? {
+        axildb::Dispatch::Handled(output) => {
             // Re-parse the stdout payload as JSON so Output's
             // format-aware printer (Json / Pretty / Table) still
             // applies. If the Extension returns non-JSON, fall back
@@ -18411,7 +18410,7 @@ fn try_deps_extension_dispatch(
         // NotHandled, so this branch is a safety net for future
         // Extensions that surface the `deps` command without claiming
         // every variant.
-        axil_core::Dispatch::NotHandled if consumed_stdin => Err(anyhow::anyhow!(
+        axildb::Dispatch::NotHandled if consumed_stdin => Err(anyhow::anyhow!(
             "Extension declined `axil deps {}` after stdin was consumed — \
              refusing to fall back to the hardcoded handler with empty input",
             invocation
@@ -18420,7 +18419,7 @@ fn try_deps_extension_dispatch(
                 .map(|s| s.as_str())
                 .unwrap_or(""),
         )),
-        axil_core::Dispatch::NotHandled => Ok(None),
+        axildb::Dispatch::NotHandled => Ok(None),
     }
 }
 
@@ -18484,7 +18483,7 @@ fn run_checkpoint_extension(
         None
     };
 
-    let invocation = axil_core::CliInvocation {
+    let invocation = axildb::CliInvocation {
         command_path,
         args,
         stdin,
@@ -18494,8 +18493,8 @@ fn run_checkpoint_extension(
     let db = cli_io::hot_db(&db_path, &[], || {
         open_waiting_for_writer(|| open_with_all_detected(&db_path))
     })?;
-    match axil_core::dispatch_cli(&db, &db.extensions(), &invocation)? {
-        axil_core::Dispatch::Handled(output) => {
+    match axildb::dispatch_cli(&db, &db.extensions(), &invocation)? {
+        axildb::Dispatch::Handled(output) => {
             if !output.stdout.is_empty() {
                 match serde_json::from_str::<Value>(&output.stdout) {
                     Ok(v) => out.print(&v),
@@ -18507,7 +18506,7 @@ fn run_checkpoint_extension(
             }
             Ok(output.exit_code)
         }
-        axil_core::Dispatch::NotHandled => Err(anyhow::anyhow!(
+        axildb::Dispatch::NotHandled => Err(anyhow::anyhow!(
             "axil checkpoint: CheckpointExtension declined the call — \
              is the `checkpoint` feature compiled in?",
         )),
@@ -18561,7 +18560,7 @@ fn run_cache_extension(cmd: CacheCommand, db_opt: &Option<PathBuf>, out: &Output
         }
     };
 
-    let invocation = axil_core::CliInvocation {
+    let invocation = axildb::CliInvocation {
         command_path: vec!["cache".into(), sub.into()],
         args,
         stdin,
@@ -18569,8 +18568,8 @@ fn run_cache_extension(cmd: CacheCommand, db_opt: &Option<PathBuf>, out: &Output
 
     let db_path = require_db(db_opt)?;
     let db = open_with_all_detected(&db_path)?;
-    match axil_core::dispatch_cli(&db, &db.extensions(), &invocation)? {
-        axil_core::Dispatch::Handled(output) => {
+    match axildb::dispatch_cli(&db, &db.extensions(), &invocation)? {
+        axildb::Dispatch::Handled(output) => {
             if !output.stdout.is_empty() {
                 match serde_json::from_str::<Value>(&output.stdout) {
                     Ok(v) => out.print(&v),
@@ -18582,7 +18581,7 @@ fn run_cache_extension(cmd: CacheCommand, db_opt: &Option<PathBuf>, out: &Output
             }
             Ok(output.exit_code)
         }
-        axil_core::Dispatch::NotHandled => Err(anyhow::anyhow!(
+        axildb::Dispatch::NotHandled => Err(anyhow::anyhow!(
             "axil cache: CacheExtension declined the call — \
              is the `cache` feature compiled in?",
         )),
@@ -18593,7 +18592,7 @@ fn run_cache_extension(cmd: CacheCommand, db_opt: &Option<PathBuf>, out: &Output
 fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<i32> {
     match cmd {
         DepsCommand::List { path, dev } => {
-            let manifests = axil_docs::detect_manifests(&path);
+            let manifests = axildb::docs::detect_manifests(&path);
             let list: Vec<Value> = deps_collect_unique(&manifests, dev)?
                 .iter()
                 .map(|d| {
@@ -18622,7 +18621,7 @@ fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<
             let _ = offline; // local-only is currently the only mode
             let db_path = require_db(db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let manifests = axil_docs::detect_manifests(&path);
+            let manifests = axildb::docs::detect_manifests(&path);
             let mut summary = deps_ingest_manifests(&db, &manifests, &path, transitive)?;
             summary["removed"] = json!(deps_sweep_removed(&db, &manifests)?);
             summary["manifests"] = json!(manifests.len());
@@ -18636,13 +18635,13 @@ fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<
         } => {
             let db_path = require_db(db_opt)?;
             let db = cli_io::hot_db(&db_path, &[], || open_with_all_detected(&db_path))?;
-            let all = axil_docs::detect_manifests(&path);
+            let all = axildb::docs::detect_manifests(&path);
 
             let mut drift_report: Vec<Value> = Vec::new();
-            let mut stale: Vec<axil_docs::DetectedManifest> = Vec::new();
+            let mut stale: Vec<axildb::docs::DetectedManifest> = Vec::new();
             for manifest in &all {
                 let drift =
-                    axil_docs::manifest_drift(&db, manifest).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    axildb::docs::manifest_drift(&db, manifest).map_err(|e| anyhow::anyhow!("{e}"))?;
                 drift_report.push(json!({
                     "path": manifest.path.display().to_string(),
                     "drift": drift.as_str(),
@@ -18682,19 +18681,19 @@ fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<
             let (name, version) = dep
                 .rsplit_once('@')
                 .ok_or_else(|| anyhow::anyhow!("--dep must be name@version"))?;
-            let eco = axil_docs::Ecosystem::from_str(&ecosystem)
+            let eco = axildb::docs::Ecosystem::from_str(&ecosystem)
                 .ok_or_else(|| anyhow::anyhow!("unknown ecosystem: {ecosystem}"))?;
-            let dependency = axil_docs::Dependency {
+            let dependency = axildb::docs::Dependency {
                 name: name.to_string(),
                 ecosystem: eco,
-                kind: axil_docs::DepKind::Direct,
+                kind: axildb::docs::DepKind::Direct,
                 declared_range: "agent".to_string(),
                 version: Some(version.to_string()),
             };
             let (text, source): (String, &str) = if from_web {
                 #[cfg(feature = "web-docs")]
                 {
-                    let fetched = axil_docs::fetch_web_doc(&dependency)
+                    let fetched = axildb::docs::fetch_web_doc(&dependency)
                         .ok_or_else(|| anyhow::anyhow!("web fetch returned no docs for {dep}"))?;
                     (fetched, "web")
                 }
@@ -18723,12 +18722,12 @@ fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<
                 };
                 (t, "agent")
             };
-            let n = axil_docs::ingest_dep_docs(
+            let n = axildb::docs::ingest_dep_docs(
                 &db,
                 &dependency,
                 &text,
                 source,
-                axil_docs::DEFAULT_MAX_CHUNKS_PER_DEP,
+                axildb::docs::DEFAULT_MAX_CHUNKS_PER_DEP,
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
             out.print(&json!({
@@ -18744,7 +18743,7 @@ fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<
             let db_path = require_db(db_opt)?;
             let db = open_with_all_detected(&db_path)?;
             let mut deps: Vec<Value> = db
-                .list(axil_docs::TABLE_DEPS)
+                .list(axildb::docs::TABLE_DEPS)
                 .map_err(|e| anyhow::anyhow!("{e}"))?
                 .iter()
                 .map(|r| r.data.clone())
@@ -18755,9 +18754,9 @@ fn run_deps(cmd: DepsCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<
                 an.cmp(bn)
             });
             let mut manifests: Vec<Value> = Vec::new();
-            for manifest in &axil_docs::detect_manifests(&path) {
+            for manifest in &axildb::docs::detect_manifests(&path) {
                 let drift =
-                    axil_docs::manifest_drift(&db, manifest).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    axildb::docs::manifest_drift(&db, manifest).map_err(|e| anyhow::anyhow!("{e}"))?;
                 manifests.push(json!({
                     "path": manifest.path.display().to_string(),
                     "ecosystem": manifest.ecosystem.as_str(),
@@ -19017,9 +19016,9 @@ fn run_session(cmd: SessionCommand, db_path: &Path, out: &Output) -> Result<i32>
 /// per-Extension marshaler did, but generically from the declared surface.
 fn build_extension_invocation(
     tokens: &[String],
-    surface: Option<&axil_core::CliSurface>,
+    surface: Option<&axildb::CliSurface>,
     stdin: Option<String>,
-) -> axil_core::CliInvocation {
+) -> axildb::CliInvocation {
     let mut command_path: Vec<String> = Vec::new();
     let mut idx = 0;
     if let Some(cmd) = tokens.first() {
@@ -19032,7 +19031,7 @@ fn build_extension_invocation(
             }
         }
     }
-    axil_core::CliInvocation::new(command_path, tokens[idx..].to_vec(), stdin)
+    axildb::CliInvocation::new(command_path, tokens[idx..].to_vec(), stdin)
 }
 
 /// Read piped stdin if present (non-TTY), so Extensions supporting the `-`
@@ -19052,10 +19051,10 @@ fn read_piped_stdin() -> Option<String> {
 /// plugin's capability grants (and `[extensions] disabled`) are read from the
 /// same place as everything else even when `axil --db /abs/path` is run from an
 /// unrelated cwd.
-fn plugin_config_for_db(db_path: &Path) -> axil_core::AxilConfig {
+fn plugin_config_for_db(db_path: &Path) -> axildb::AxilConfig {
     db_path
         .parent()
-        .and_then(|dir| axil_core::load_config_from(dir).ok())
+        .and_then(|dir| axildb::load_config_from(dir).ok())
         .unwrap_or_default()
 }
 
@@ -19094,7 +19093,7 @@ fn run_extension_dispatch(
     // Read config (disabled extensions + plugin grants) from the db's own dir,
     // consistent with where engines/extensions read it.
     let config = plugin_config_for_db(&db_path);
-    let builtin = axil_bundle::builtin_extension_surfaces(&config)
+    let builtin = axildb::bundle::builtin_extension_surfaces(&config)
         .into_iter()
         .find(|s| s.command == command);
 
@@ -19139,10 +19138,10 @@ fn run_extension_dispatch(
     let stdin = read_piped_stdin();
     let invocation = build_extension_invocation(&tokens, Some(&surface), stdin);
 
-    match axil_core::dispatch_cli(&db, &db.extensions(), &invocation)
+    match axildb::dispatch_cli(&db, &db.extensions(), &invocation)
         .map_err(|e| anyhow::anyhow!("{e}"))?
     {
-        axil_core::Dispatch::Handled(output) => {
+        axildb::Dispatch::Handled(output) => {
             if !output.stdout.is_empty() {
                 outp!("{}", output.stdout);
                 if !output.stdout.ends_with('\n') {
@@ -19157,7 +19156,7 @@ fn run_extension_dispatch(
             }
             Ok(output.exit_code)
         }
-        axil_core::Dispatch::NotHandled => anyhow::bail!(
+        axildb::Dispatch::NotHandled => anyhow::bail!(
             "command `{command}` is declared by an Extension but it declined to handle \
              this invocation"
         ),
@@ -19298,7 +19297,7 @@ fn run_ext(cmd: ExtCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<i3
         }
         ExtCommand::Remove { id } => {
             let db = Arc::new(open_with_all_detected(&db_path)?);
-            let host = axil_runtime::WasmHost::new().context("WASM runtime init failed")?;
+            let host = axildb::runtime::WasmHost::new().context("WASM runtime init failed")?;
             let mut removed: Option<PathBuf> = None;
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 for entry in entries.flatten() {
@@ -19328,7 +19327,7 @@ fn run_ext(cmd: ExtCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<i3
         }
         ExtCommand::Upgrade { id, path } => {
             let db = Arc::new(open_with_all_detected(&db_path)?);
-            let host = axil_runtime::WasmHost::new().context("WASM runtime init failed")?;
+            let host = axildb::runtime::WasmHost::new().context("WASM runtime init failed")?;
 
             // Resolve the existing plugin by id (inspect-only; don't register).
             let mut old_path: Option<PathBuf> = None;
@@ -19453,13 +19452,13 @@ fn run_ext(cmd: ExtCommand, db_opt: &Option<PathBuf>, out: &Output) -> Result<i3
 /// The canonical `axil:plugin` WIT contract, bundled into the binary so a
 /// scaffolded plugin carries its own copy and builds detached from this repo.
 #[cfg(feature = "wasm-host")]
-const PLUGIN_WIT: &str = include_str!("../../../../wit/axil-plugin.wit");
+const PLUGIN_WIT: &str = include_str!("../../wit/axil-plugin.wit");
 
 /// The single canonical `sdk::Plugin` + `export_plugin!` source. The reference
 /// guest, the conformance guest, and every `ext new` scaffold all consume this
 /// one physical file — there is no second copy of the trait or the macro.
 #[cfg(feature = "wasm-host")]
-const PLUGIN_SDK_RS: &str = include_str!("../../axil-runtime/test-guest/src/sdk.rs");
+const PLUGIN_SDK_RS: &str = include_str!("../runtime/plugin_sdk.rs");
 
 /// Scaffold a buildable, detached WASM-plugin crate at `dest` (default
 /// `./<name>`). Emits `Cargo.toml` (own `[workspace]`, cdylib, component target
@@ -19693,10 +19692,10 @@ fn set_plugin_cap(
     db_path: &Path,
     out: &Output,
 ) -> Result<i32> {
-    if !axil_runtime::Capabilities::ALL_NAMES.contains(&capability) {
+    if !axildb::runtime::Capabilities::ALL_NAMES.contains(&capability) {
         anyhow::bail!(
             "unknown capability `{capability}` — valid: {}",
-            axil_runtime::Capabilities::ALL_NAMES.join(", ")
+            axildb::runtime::Capabilities::ALL_NAMES.join(", ")
         );
     }
     // Grants live next to the database (the same axil.toml the loader reads from
@@ -19706,7 +19705,7 @@ fn set_plugin_cap(
         .parent()
         .map(|d| d.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    let config = axil_core::load_config_from(&dir).unwrap_or_default();
+    let config = axildb::load_config_from(&dir).unwrap_or_default();
     let mut caps = config.plugin_capabilities(key);
     let changed = if grant {
         if caps.iter().any(|c| c == capability) {
@@ -19721,8 +19720,8 @@ fn set_plugin_cap(
         before != caps.len()
     };
 
-    let config_path = axil_core::find_config_file(&dir).unwrap_or_else(|| dir.join("axil.toml"));
-    axil_core::set_config_string_array(&config_path, &format!("plugins.{key}.capabilities"), &caps)
+    let config_path = axildb::find_config_file(&dir).unwrap_or_else(|| dir.join("axil.toml"));
+    axildb::set_config_string_array(&config_path, &format!("plugins.{key}.capabilities"), &caps)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     out.print(&json!({
         "key": key,
@@ -19747,8 +19746,8 @@ fn run_extensions(cmd: ExtensionsCommand, out: &Output) -> Result<i32> {
 
     match cmd {
         ExtensionsCommand::List => {
-            let config = axil_core::load_config_from(&cwd).unwrap_or_default();
-            let items: Vec<Value> = axil_bundle::builtin_extensions_all()
+            let config = axildb::load_config_from(&cwd).unwrap_or_default();
+            let items: Vec<Value> = axildb::bundle::builtin_extensions_all()
                 .iter()
                 .map(|ext| {
                     let disabled = config.is_extension_disabled(ext.id());
@@ -19774,7 +19773,7 @@ fn run_extensions(cmd: ExtensionsCommand, out: &Output) -> Result<i32> {
 /// disable nothing. `changed` is `false` when the toggle was already in the
 /// requested state (idempotent).
 fn set_extension_disabled(cwd: &Path, id: &str, disabled: bool, out: &Output) -> Result<i32> {
-    let known: Vec<String> = axil_bundle::builtin_extensions_all()
+    let known: Vec<String> = axildb::bundle::builtin_extensions_all()
         .iter()
         .map(|e| e.id().to_string())
         .collect();
@@ -19789,7 +19788,7 @@ fn set_extension_disabled(cwd: &Path, id: &str, disabled: bool, out: &Output) ->
         );
     }
 
-    let config = axil_core::load_config_from(cwd).unwrap_or_default();
+    let config = axildb::load_config_from(cwd).unwrap_or_default();
     let mut list = config.extensions.disabled.clone();
     let changed = if disabled {
         if list.iter().any(|d| d == id) {
@@ -19804,8 +19803,8 @@ fn set_extension_disabled(cwd: &Path, id: &str, disabled: bool, out: &Output) ->
         before != list.len()
     };
 
-    let config_path = axil_core::find_config_file(cwd).unwrap_or_else(|| cwd.join("axil.toml"));
-    axil_core::set_config_string_array(&config_path, "extensions.disabled", &list)
+    let config_path = axildb::find_config_file(cwd).unwrap_or_else(|| cwd.join("axil.toml"));
+    axildb::set_config_string_array(&config_path, "extensions.disabled", &list)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     out.print(&json!({
@@ -19835,7 +19834,7 @@ fn run_config(cmd: ConfigCommand, out: &Output) -> Result<i32> {
             if config_path.exists() {
                 anyhow::bail!("axil.toml already exists in {}", cwd.display());
             }
-            std::fs::write(&config_path, axil_core::default_config_toml())
+            std::fs::write(&config_path, axildb::default_config_toml())
                 .context("failed to write axil.toml")?;
             out.print(&json!({
                 "created": true,
@@ -19845,17 +19844,17 @@ fn run_config(cmd: ConfigCommand, out: &Output) -> Result<i32> {
         }
 
         ConfigCommand::Show => {
-            let config = axil_core::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let config = axildb::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut config_json = serde_json::to_value(&config).unwrap_or(json!(null));
             // `[lifecycle]` is parsed separately from AxilConfig (it is not a
             // field there); merge it into the display so `show` is complete.
             // A malformed entry is shown with the protective policy it fell
             // back to, so the warnings say why it differs from the file.
-            let axil_core::LifecycleLoad {
+            let axildb::LifecycleLoad {
                 config: lifecycle,
                 warnings: lifecycle_warnings,
                 ..
-            } = axil_core::load_lifecycle_checked_from(&cwd);
+            } = axildb::load_lifecycle_checked_from(&cwd);
             if !lifecycle.tables.is_empty() {
                 if let Some(obj) = config_json.as_object_mut() {
                     obj.insert(
@@ -19888,8 +19887,8 @@ fn run_config(cmd: ConfigCommand, out: &Output) -> Result<i32> {
         }
 
         ConfigCommand::Get { key } => {
-            let config = axil_core::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let value = axil_core::get_config_value(&config, &key)
+            let config = axildb::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let value = axildb::get_config_value(&config, &key)
                 .or_else(|| raw_config_value(&cwd, &key));
             match value {
                 Some(value) => {
@@ -19906,8 +19905,8 @@ fn run_config(cmd: ConfigCommand, out: &Output) -> Result<i32> {
         ConfigCommand::Set { key, value } => {
             // Write to the resolved config file, or create in cwd if none exists
             let config_path =
-                axil_core::find_config_file(&cwd).unwrap_or_else(|| cwd.join("axil.toml"));
-            axil_core::set_config_value(&config_path, &key, &value)
+                axildb::find_config_file(&cwd).unwrap_or_else(|| cwd.join("axil.toml"));
+            axildb::set_config_value(&config_path, &key, &value)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             out.print(&json!({"set": true, "key": key, "value": value, "file": config_path.display().to_string()}));
             Ok(EXIT_OK)
@@ -19922,7 +19921,7 @@ fn run_report(cmd: ReportCommand, db_opt: &Option<PathBuf>, out: &Output) -> Res
 
     match cmd {
         ReportCommand::Generate => {
-            let config = axil_core::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let config = axildb::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
 
             let reports_dir = cwd.join(&config.dev.reports_dir);
             std::fs::create_dir_all(&reports_dir).context("failed to create reports directory")?;
@@ -20002,7 +20001,7 @@ fn run_report(cmd: ReportCommand, db_opt: &Option<PathBuf>, out: &Output) -> Res
         }
 
         ReportCommand::List => {
-            let config = axil_core::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let config = axildb::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
             let reports_dir = cwd.join(&config.dev.reports_dir);
 
             if !reports_dir.exists() {
@@ -20032,7 +20031,7 @@ fn run_report(cmd: ReportCommand, db_opt: &Option<PathBuf>, out: &Output) -> Res
         }
 
         ReportCommand::Import { path, from } => {
-            let config = axil_core::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let config = axildb::load_config_from(&cwd).map_err(|e| anyhow::anyhow!("{e}"))?;
             let incoming_dir = cwd.join(&config.diagnose.incoming_dir);
             std::fs::create_dir_all(&incoming_dir)
                 .context("failed to create incoming directory")?;
@@ -20041,7 +20040,7 @@ fn run_report(cmd: ReportCommand, db_opt: &Option<PathBuf>, out: &Output) -> Res
                 p
             } else if let Some(project_dir) = from {
                 // Find the latest report in the project's reports dir
-                let project_config = axil_core::load_config_from(&project_dir)
+                let project_config = axildb::load_config_from(&project_dir)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 let project_reports = project_dir.join(&project_config.dev.reports_dir);
                 if !project_reports.exists() {
@@ -20315,8 +20314,8 @@ fn fair_cut(parts: &[&str], budget: usize) -> Vec<String> {
 /// 4. Append the novel terms to the original query, deduped.
 ///
 /// Note: this only walks one hop — the `neighbors` budget caps fan-out, not depth.
-fn expand_query(db: &axil_core::Axil, query: &str, neighbors: usize) -> String {
-    let entities = axil_core::entity::extract_entities(query);
+fn expand_query(db: &axildb::Axil, query: &str, neighbors: usize) -> String {
+    let entities = axildb::entity::extract_entities(query);
     if entities.is_empty() {
         return query.to_string();
     }
@@ -20325,7 +20324,7 @@ fn expand_query(db: &axil_core::Axil, query: &str, neighbors: usize) -> String {
 
     #[cfg(feature = "memory")]
     {
-        let mem = axil_memory::AgentMemory::new(db);
+        let mem = axildb::memory::AgentMemory::new(db);
         let semantic = mem.semantic();
         for entity in &entities {
             // (1) alias set — resolve canonical, then list aliases for it.
@@ -20353,11 +20352,11 @@ fn expand_query(db: &axil_core::Axil, query: &str, neighbors: usize) -> String {
     // keyed by a `name` field, so the match on line `data.name` never hit.
     #[cfg(all(feature = "graph", feature = "memory"))]
     {
-        use axil_core::Direction;
+        use axildb::Direction;
         use std::collections::HashMap;
-        let mem = axil_memory::AgentMemory::new(db);
+        let mem = axildb::memory::AgentMemory::new(db);
         let semantic = mem.semantic();
-        let by_name: HashMap<String, axil_core::Record> = db
+        let by_name: HashMap<String, axildb::Record> = db
             .list("_entities")
             .unwrap_or_default()
             .into_iter()
@@ -20417,7 +20416,7 @@ fn expand_query(db: &axil_core::Axil, query: &str, neighbors: usize) -> String {
 /// indices ordered by relevance. Cost-tracked and rate-limited by the DB's
 /// `llm_call_guarded` path. On any failure (no LLM, bad JSON, limit hit)
 /// returns `Err` — caller falls back to RRF order.
-fn rerank_via_llm(db: &axil_core::Axil, query: &str, results: &mut Vec<Value>) -> Result<()> {
+fn rerank_via_llm(db: &axildb::Axil, query: &str, results: &mut Vec<Value>) -> Result<()> {
     if results.len() < 2 {
         return Ok(());
     }
@@ -20508,14 +20507,14 @@ fn resolve_window_start(
 
 /// Build a structured brief/retro report from records since `since`.
 fn generate_brief(
-    db: &axil_core::Axil,
+    db: &axildb::Axil,
     since: chrono::DateTime<chrono::Utc>,
     window_label: &str,
     budget: Option<usize>,
 ) -> Result<Value> {
     // Push the time filter into storage via `db.since` (avoids full-table scans).
     let duration_secs = (chrono::Utc::now() - since).num_seconds().max(0) as u64;
-    let fetch = |table: &str, limit: usize| -> Vec<axil_core::Record> {
+    let fetch = |table: &str, limit: usize| -> Vec<axildb::Record> {
         db.since(Some(table), duration_secs)
             .unwrap_or_default()
             .into_iter()
@@ -20529,7 +20528,7 @@ fn generate_brief(
     let context_records = fetch("context", 30);
 
     // Open threads: errors in the window that have no corresponding fix note; supersedes check is overkill here.
-    let open_errors: Vec<&axil_core::Record> = errors
+    let open_errors: Vec<&axildb::Record> = errors
         .iter()
         .filter(|r| {
             r.data
@@ -20542,10 +20541,10 @@ fn generate_brief(
         .collect();
 
     // Top-of-mind: highest-importance records touched in the window.
-    let mut important: Vec<(axil_core::Record, f32)> = decisions
+    let mut important: Vec<(axildb::Record, f32)> = decisions
         .iter()
         .chain(context_records.iter())
-        .map(|r| (r.clone(), axil_core::importance::get_importance(&r.data)))
+        .map(|r| (r.clone(), axildb::importance::get_importance(&r.data)))
         .collect();
     important.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
@@ -20574,7 +20573,7 @@ fn generate_brief(
         })
         .collect();
 
-    let summarize = |r: &axil_core::Record| -> Value {
+    let summarize = |r: &axildb::Record| -> Value {
         let summary = pick_summary(Some(&r.data))
             .map(|s| truncate_str(s, 200))
             .unwrap_or_default();
@@ -20743,7 +20742,7 @@ fn resolve_scheduler(requested: &str) -> &'static str {
 /// Axil-owned directory for per-user scheduler artifacts.
 fn axil_schedule_dir() -> Result<PathBuf> {
     let home =
-        axil_core::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))?;
+        axildb::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))?;
     Ok(home.join(".axil").join("schedule"))
 }
 
@@ -20853,7 +20852,7 @@ fn install_scheduled_task(task: &ScheduledTask) -> Result<()> {
     // For launchd we mirror to LaunchAgents so the OS picks it up; remain a template-only for systemd/cron
     // since those require sudo or user-bus activation the user should handle.
     if task.scheduler == "launchd" {
-        if let Some(home) = axil_core::home_dir() {
+        if let Some(home) = axildb::home_dir() {
             let la_dir = home.join("Library").join("LaunchAgents");
             if la_dir.exists() {
                 let dest = la_dir.join(
@@ -20911,7 +20910,7 @@ fn uninstall_scheduled_task(name: &str, dry_run: bool) -> Result<Vec<String>> {
             }
         }
     }
-    if let Some(home) = axil_core::home_dir() {
+    if let Some(home) = axildb::home_dir() {
         let la = home
             .join("Library")
             .join("LaunchAgents")
@@ -20988,7 +20987,7 @@ fn render_launchd_plist(
 /// `/tmp/axil-logs-<uid>` (still user-scoped, not the previous
 /// shared `/tmp/axil-<name>.*` pattern).
 fn launchd_log_dir_for_name(_name: &str) -> std::path::PathBuf {
-    let home = axil_core::home_dir();
+    let home = axildb::home_dir();
     let preferred = home
         .as_ref()
         .map(|h| h.join("Library").join("Logs").join("axil").join("schedule"));
@@ -21076,7 +21075,7 @@ fn format_context_block(values: &[Value], budget: Option<usize>, warnings: &[Str
         // Code-proxy hits only exist when the indexer feature populated
         // `_idx_code_proxies`; the branch is dead weight without it.
         #[cfg(feature = "indexer")]
-        if table == axil_indexer::TABLE_CODE_PROXIES {
+        if table == axildb::indexer::TABLE_CODE_PROXIES {
             code_lines.push(format_code_proxy_line(v));
             continue;
         }
@@ -21169,9 +21168,9 @@ fn format_context_block(values: &[Value], budget: Option<usize>, warnings: &[Str
 /// Returns `Ok(None)` when nothing matched. Errors are reserved for
 /// list-table failures.
 #[cfg(feature = "indexer")]
-fn resolve_code_ref(db: &axil_core::Axil, spec: &str) -> anyhow::Result<Option<Value>> {
+fn resolve_code_ref(db: &axildb::Axil, spec: &str) -> anyhow::Result<Option<Value>> {
     let proxies = db
-        .list(axil_indexer::TABLE_CODE_PROXIES)
+        .list(axildb::indexer::TABLE_CODE_PROXIES)
         .context("list proxies")?;
     if proxies.is_empty() {
         return Ok(None);
@@ -21195,7 +21194,7 @@ fn resolve_code_ref(db: &axil_core::Axil, spec: &str) -> anyhow::Result<Option<V
         None => (spec, None),
     };
 
-    let mut path_matches: Vec<&axil_core::Record> = proxies
+    let mut path_matches: Vec<&axildb::Record> = proxies
         .iter()
         .filter(|r| {
             r.data
@@ -21226,7 +21225,7 @@ fn resolve_code_ref(db: &axil_core::Axil, spec: &str) -> anyhow::Result<Option<V
 
     // No line specified — prefer the file proxy.
     let file_proxy = path_matches.iter().find(|r| {
-        r.data.get("kind").and_then(|v| v.as_str()) == Some(axil_indexer::ProxyKind::File.as_str())
+        r.data.get("kind").and_then(|v| v.as_str()) == Some(axildb::indexer::ProxyKind::File.as_str())
     });
     Ok(file_proxy
         .map(|r| proxy_to_code_ref(r))
@@ -21235,7 +21234,7 @@ fn resolve_code_ref(db: &axil_core::Axil, spec: &str) -> anyhow::Result<Option<V
 
 /// Build a normalized `code_refs` entry from a proxy record.
 #[cfg(feature = "indexer")]
-fn proxy_to_code_ref(record: &axil_core::Record) -> Value {
+fn proxy_to_code_ref(record: &axildb::Record) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("source_record".to_string(), json!(record.id.to_string()));
     for key in [
@@ -21280,7 +21279,7 @@ fn format_code_proxy_line(v: &Value) -> String {
     let why = data
         .and_then(|d| d.get("why"))
         .and_then(|s| s.as_str())
-        .unwrap_or(if kind == axil_indexer::ProxyKind::Section.as_str() {
+        .unwrap_or(if kind == axildb::indexer::ProxyKind::Section.as_str() {
             "matched markdown section"
         } else {
             "matched code proxy"
@@ -21471,12 +21470,12 @@ fn truncate_value(v: &Value, max_len: usize) -> Value {
     }
 }
 
-/// [`axil_core::boot::boot_age`] of an RFC 3339 timestamp stored as text,
+/// [`axildb::boot::boot_age`] of an RFC 3339 timestamp stored as text,
 /// or `?` when it does not parse.
 fn boot_age_of(timestamp: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     chrono::DateTime::parse_from_rfc3339(timestamp).map_or_else(
         |_| "?".to_string(),
-        |t| axil_core::boot::boot_age(t.with_timezone(&chrono::Utc), now),
+        |t| axildb::boot::boot_age(t.with_timezone(&chrono::Utc), now),
     )
 }
 
@@ -21488,7 +21487,7 @@ const BOOT_SESSION_STALE_DAYS: i64 = 7;
 /// Boot's one-line view of a `_sessions` record — `id · age · recent|stale ·
 /// summary`, aged from when it ended — or `None` when it is too old to be
 /// worth showing.
-fn boot_session_line(r: &axil_core::Record, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+fn boot_session_line(r: &axildb::Record, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
     let ended = r
         .data
         .get("ended_at")
@@ -21532,18 +21531,18 @@ fn boot_session_line(r: &axil_core::Record, now: chrono::DateTime<chrono::Utc>) 
     } else {
         "recent"
     };
-    Some(axil_core::boot::boot_row(
+    Some(axildb::boot::boot_row(
         &r.id.to_string(),
-        &axil_core::boot::boot_age(ended, now),
+        &axildb::boot::boot_age(ended, now),
         status,
         &summary,
-        axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+        axildb::boot::BOOT_ROW_SUMMARY_CHARS,
     ))
 }
 
 /// An `errors` record as a boot row whose summary carries the fix too
 /// (`error → fix`): for a lesson or a pushed match, the fix is the point.
-fn boot_error_row(r: &axil_core::Record, now: chrono::DateTime<chrono::Utc>) -> String {
+fn boot_error_row(r: &axildb::Record, now: chrono::DateTime<chrono::Utc>) -> String {
     let field = |k: &str| {
         r.data
             .get(k)
@@ -21551,34 +21550,34 @@ fn boot_error_row(r: &axil_core::Record, now: chrono::DateTime<chrono::Utc>) -> 
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
-    let error = field("error").map_or_else(|| axil_core::boot::record_headline(r), String::from);
+    let error = field("error").map_or_else(|| axildb::boot::record_headline(r), String::from);
     let summary = match field("resolution").or_else(|| field("fix")) {
         Some(fix) => format!("{error} → {fix}"),
         None => error,
     };
-    axil_core::boot::boot_row(
+    axildb::boot::boot_row(
         &r.id.to_string(),
-        &axil_core::boot::boot_age(r.created_at, now),
-        &axil_core::boot::record_status(r),
+        &axildb::boot::boot_age(r.created_at, now),
+        &axildb::boot::record_status(r),
         &summary,
-        axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+        axildb::boot::BOOT_ROW_SUMMARY_CHARS,
     )
 }
 
 /// A boot row for a list that mixes tables (topic recall, pushed context):
 /// the status slot names the table, since "active" alone would not say
 /// whether the row is a decision, a note or a commit.
-fn boot_table_row(r: &axil_core::Record, now: chrono::DateTime<chrono::Utc>) -> String {
-    let status = match axil_core::boot::record_status(r).as_str() {
+fn boot_table_row(r: &axildb::Record, now: chrono::DateTime<chrono::Utc>) -> String {
+    let status = match axildb::boot::record_status(r).as_str() {
         "active" => r.table.clone(),
         lifecycle => format!("{} {lifecycle}", r.table),
     };
-    axil_core::boot::boot_row(
+    axildb::boot::boot_row(
         &r.id.to_string(),
-        &axil_core::boot::boot_age(r.created_at, now),
+        &axildb::boot::boot_age(r.created_at, now),
         &status,
-        &axil_core::boot::record_headline(r),
-        axil_core::boot::BOOT_ROW_SUMMARY_CHARS,
+        &axildb::boot::record_headline(r),
+        axildb::boot::BOOT_ROW_SUMMARY_CHARS,
     )
 }
 
@@ -21659,7 +21658,7 @@ fn dedupe_boot_rows(sections: &mut serde_json::Map<String, Value>) {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let id_of = |v: &Value| {
         v.as_str()
-            .and_then(|row| row.split(axil_core::boot::BOOT_ROW_SEP).next())
+            .and_then(|row| row.split(axildb::boot::BOOT_ROW_SEP).next())
             .map(String::from)
     };
     for key in BOOT_RECORD_SECTIONS {
@@ -21693,8 +21692,8 @@ enum BootSlotKind {
 /// back into the payload.
 fn boot_slots(
     obj: &serde_json::Map<String, Value>,
-) -> (Vec<BootSlotKind>, Vec<axil_core::boot::FillSlot>) {
-    use axil_core::boot::FillSlot;
+) -> (Vec<BootSlotKind>, Vec<axildb::boot::FillSlot>) {
+    use axildb::boot::FillSlot;
     let as_row = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
     let mut kinds = Vec::new();
     let mut slots = Vec::new();
@@ -21739,11 +21738,11 @@ fn boot_slots(
 
 /// Rows left out per section, summed by name (two blocks could share an id).
 fn boot_omitted(
-    slots: &[axil_core::boot::FillSlot],
+    slots: &[axildb::boot::FillSlot],
     sel: &[Option<Vec<String>>],
 ) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
-    for (name, n) in axil_core::boot::omitted_by_slot(slots, sel) {
+    for (name, n) in axildb::boot::omitted_by_slot(slots, sel) {
         match out.iter_mut().find(|(m, _)| *m == name) {
             Some((_, total)) => *total += n,
             None => out.push((name, n)),
@@ -21757,7 +21756,7 @@ fn boot_omitted(
 /// Engine is.
 fn render_boot_json(
     kinds: &[BootSlotKind],
-    slots: &[axil_core::boot::FillSlot],
+    slots: &[axildb::boot::FillSlot],
     sel: &[Option<Vec<String>>],
     degraded: &[String],
 ) -> Value {
@@ -21812,7 +21811,7 @@ fn render_boot_json(
 
 /// Fit boot JSON into `budget_tokens`, estimated as `ceil(bytes / 4)` of
 /// the compact serialization. Rows fill by
-/// [`axil_core::boot::fill_by_priority`] in strict [`BOOT_FILL_ORDER`]:
+/// [`axildb::boot::fill_by_priority`] in strict [`BOOT_FILL_ORDER`]:
 /// the first row that misses is clipped and ends the fill, so no row shows
 /// while a higher-priority one is cut. `degraded` warnings are always
 /// included and count against the budget. When anything was left out,
@@ -21824,7 +21823,7 @@ fn apply_token_budget(v: &Value, budget_tokens: usize, degraded: &[String]) -> V
     let (kinds, slots) = boot_slots(obj);
     let limit = budget_tokens.saturating_mul(4);
     let json_len = |v: &Value| serde_json::to_string(v).map_or(0, |s| s.len());
-    let sel = axil_core::boot::fill_by_priority(&slots, |sel| {
+    let sel = axildb::boot::fill_by_priority(&slots, |sel| {
         json_len(&render_boot_json(&kinds, &slots, sel, degraded)) <= limit
     });
     render_boot_json(&kinds, &slots, &sel, degraded)
@@ -21895,7 +21894,7 @@ fn boot_omitted_note(omitted: &[(String, usize)], budget_tokens: usize) -> Strin
 /// out.
 fn render_boot_narrative(
     kinds: &[BootSlotKind],
-    slots: &[axil_core::boot::FillSlot],
+    slots: &[axildb::boot::FillSlot],
     sel: &[Option<Vec<String>>],
     warnings: &[String],
     budget_tokens: usize,
@@ -21943,7 +21942,7 @@ fn render_boot_narrative(
 /// Render boot JSON as plain-text narrative within `budget_tokens`
 /// (estimated as `ceil(bytes / 4)`). The header and `warnings` always
 /// appear; rows of the [`BOOT_NARRATIVE_SECTIONS`] then fill by
-/// [`axil_core::boot::fill_by_priority`] in strict [`BOOT_FILL_ORDER`],
+/// [`axildb::boot::fill_by_priority`] in strict [`BOOT_FILL_ORDER`],
 /// and a closing note names the sections that lost rows.
 fn boot_to_narrative(data: &Value, warnings: &[String], budget_tokens: usize) -> String {
     let shown: serde_json::Map<String, Value> = data
@@ -21955,7 +21954,7 @@ fn boot_to_narrative(data: &Value, warnings: &[String], budget_tokens: usize) ->
         .collect();
     let (kinds, slots) = boot_slots(&shown);
     let limit = budget_tokens.saturating_mul(4);
-    let sel = axil_core::boot::fill_by_priority(&slots, |sel| {
+    let sel = axildb::boot::fill_by_priority(&slots, |sel| {
         render_boot_narrative(&kinds, &slots, sel, warnings, budget_tokens).len() <= limit
     });
     render_boot_narrative(&kinds, &slots, &sel, warnings, budget_tokens)
@@ -22211,7 +22210,7 @@ fn mcp_register(cwd: &Path, target: &str, dry_run: bool, tools: Option<&str>) ->
         );
     }
     let home = || -> Result<PathBuf> {
-        axil_core::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))
+        axildb::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))
     };
 
     let t = match target {
@@ -22478,7 +22477,7 @@ const ALL_SKILLS: &[SkillInfo] = &[
 ];
 
 fn skills_dir() -> Result<PathBuf> {
-    axil_core::home_dir()
+    axildb::home_dir()
         .ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))
         .map(|h| h.join(".claude").join("skills"))
 }
@@ -22594,7 +22593,7 @@ fn run_skill(cmd: SkillCommand, out: &Output) -> Result<i32> {
 
 /// Convert a scored search result to JSON.
 #[allow(dead_code)]
-fn scored_to_json(record: &axil_core::Record, score: f32) -> Value {
+fn scored_to_json(record: &axildb::Record, score: f32) -> Value {
     json!({
         "id": record.id.to_string(),
         "score": round4(score),
@@ -22605,7 +22604,7 @@ fn scored_to_json(record: &axil_core::Record, score: f32) -> Value {
 }
 
 /// Convert a Record to a JSON Value with consistent field names.
-fn record_to_json(record: &axil_core::Record) -> Value {
+fn record_to_json(record: &axildb::Record) -> Value {
     json!({
         "id": record.id.to_string(),
         "table": record.table,
@@ -22666,10 +22665,7 @@ mod agents_md_drift {
     // path aside) so the drift fails CI instead of silently shipping.
     #[test]
     fn committed_agents_md_matches_generator() {
-        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(3)
-            .expect("workspace root above crates/adapters/axil-cli");
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let committed = std::fs::read_to_string(repo_root.join("AGENTS.md"))
             .expect("read committed AGENTS.md");
 
@@ -23051,7 +23047,7 @@ mod boot_budget_fill {
     #[test]
     fn error_rows_carry_the_fix() {
         let now = chrono::Utc::now();
-        let mut record = axil_core::Record::new(
+        let mut record = axildb::Record::new(
             "errors",
             json!({"error": "boot panicked", "fix": "cut on a char boundary", "resolved": true}),
         );
@@ -23069,7 +23065,7 @@ mod boot_budget_fill {
 #[cfg(test)]
 mod extension_dispatch_tests {
     use super::*;
-    use axil_core::{CliSubcommand, CliSurface};
+    use axildb::{CliSubcommand, CliSurface};
 
     fn checkpoint_surface() -> CliSurface {
         CliSurface::new("checkpoint", "session checkpoint")
@@ -23123,13 +23119,13 @@ mod extension_dispatch_tests {
 #[cfg(test)]
 mod adapter_tests {
     use super::*;
-    use axil_core::Adapter;
+    use axildb::Adapter;
 
     #[test]
     fn cli_adapter_identity() {
         let a = CliAdapter::new();
         assert_eq!(a.id(), "cli");
-        assert_eq!(a.protocol(), axil_core::Protocol::Cli);
+        assert_eq!(a.protocol(), axildb::Protocol::Cli);
     }
 
     #[test]
@@ -23138,7 +23134,7 @@ mod adapter_tests {
         // it must still honor the contract — accept the handle, return Ok.
         let dir = tempfile::tempdir().unwrap();
         let db = std::sync::Arc::new(
-            axil_core::Axil::open(dir.path().join("c.axil"))
+            axildb::Axil::open(dir.path().join("c.axil"))
                 .build()
                 .unwrap(),
         );
@@ -23258,8 +23254,8 @@ mod skills_mirror_drift {
     #[test]
     fn root_skills_match_the_embedded_copies() {
         let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let embedded = crate_dir.join("src/skills");
-        let mirror = crate_dir.join("../../../skills");
+        let embedded = crate_dir.join("src/cli/skills");
+        let mirror = crate_dir.join("skills");
         let mut names: Vec<_> = std::fs::read_dir(&embedded)
             .unwrap()
             .flatten()
@@ -23271,7 +23267,7 @@ mod skills_mirror_drift {
             let copy = std::fs::read_to_string(mirror.join(&name)).unwrap_or_default();
             assert!(
                 source == copy,
-                "skills/{} differs from crates/adapters/axil-cli/src/skills/{0}; \
+                "skills/{} differs from src/cli/skills/{0}; \
                  copy the embedded file over it",
                 name.to_string_lossy()
             );
@@ -23423,7 +23419,7 @@ mod recall_summary_tests {
     #[test]
     fn a_budget_never_keeps_a_section_heading_without_its_first_hit() {
         let hits = vec![
-            json!({"id": "C", "table": axil_indexer::TABLE_CODE_PROXIES, "data": {
+            json!({"id": "C", "table": axildb::indexer::TABLE_CODE_PROXIES, "data": {
                 "path": "src/auth.rs", "line_start": 42, "symbol": "login"}}),
             json!({"id": "D", "table": "decisions", "data": {"summary": "use redb"}}),
         ];
@@ -23530,7 +23526,7 @@ mod installer_tests {
     #[cfg(unix)]
     #[test]
     fn doctor_reports_a_hook_binary_that_cannot_open_the_database() {
-        use axil_core::diagnostics::Severity;
+        use axildb::diagnostics::Severity;
         let project = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
         let older = stub_axil(
@@ -23578,7 +23574,7 @@ mod installer_tests {
     #[cfg(unix)]
     #[test]
     fn doctor_runs_no_hook_executable_a_repository_or_a_wrapper_names() {
-        use axil_core::diagnostics::Severity;
+        use axildb::diagnostics::Severity;
         let project = tempfile::tempdir().unwrap();
         let inside = stub_axil(
             project.path(),
@@ -23708,7 +23704,7 @@ mod installer_tests {
     #[cfg(unix)]
     #[test]
     fn doctor_warns_about_and_runs_no_unverifiable_hook_axil() {
-        use axil_core::diagnostics::Severity;
+        use axildb::diagnostics::Severity;
         use std::os::unix::fs::PermissionsExt;
         let project = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
@@ -24124,7 +24120,7 @@ mod where_clause_tests {
         assert!(parse_where_clause("family = 'meanrev'").is_ok());
     }
 
-    /// Where-clause cases shared verbatim with the `axil-mcp` twin's
+    /// Where-clause cases shared verbatim with the `mcp` twin's
     /// `where_clause_cases` so the two parsers can't drift apart. `Ok` lists
     /// each condition as `(field, op as Debug, value)`; `Err` holds a substring
     /// of the error.
@@ -24208,7 +24204,7 @@ mod where_clause_tests {
 #[cfg(test)]
 mod embed_ahead_tests {
     use super::*;
-    use axil_core::TextEmbedder;
+    use axildb::TextEmbedder;
 
     /// Takes no text with "bad" in it, and makes a vector of no use of one
     /// with "odd".
@@ -24216,9 +24212,9 @@ mod embed_ahead_tests {
     struct Picky;
 
     impl TextEmbedder for Picky {
-        fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+        fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
             if text.contains("bad") {
-                return Err(axil_core::AxilError::plugin("no"));
+                return Err(axildb::AxilError::plugin("no"));
             }
             let odd = text.contains("odd");
             Ok(vec![if odd { f32::NAN } else { 1.0 }, 1.0])
@@ -24379,7 +24375,7 @@ mod cli_tree_tests {
     }
 
     /// Entity extraction recognizes `axil <subcommand>` in notes from a list
-    /// in axil-core, which cannot see the command tree; every command here
+    /// in the core, which cannot see the command tree; every command here
     /// must be on it, and every command with subcommands of its own on the
     /// group list.
     #[test]
@@ -24403,12 +24399,12 @@ mod cli_tree_tests {
         let missing: Vec<&String> = commands
             .iter()
             .filter(|n| n.as_str() != "help")
-            .filter(|n| !axil_core::entity::AXIL_COMMANDS.contains(&n.as_str()))
+            .filter(|n| !axildb::entity::AXIL_COMMANDS.contains(&n.as_str()))
             .collect();
         assert!(missing.is_empty(), "missing from AXIL_COMMANDS: {missing:?}");
         let missing: Vec<&String> = groups
             .iter()
-            .filter(|n| !axil_core::entity::AXIL_COMMAND_GROUPS.contains(&n.as_str()))
+            .filter(|n| !axildb::entity::AXIL_COMMAND_GROUPS.contains(&n.as_str()))
             .collect();
         assert!(missing.is_empty(), "missing from AXIL_COMMAND_GROUPS: {missing:?}");
     }
@@ -24527,8 +24523,8 @@ mod rerank_pool_tests {
 #[cfg(all(test, feature = "embed"))]
 mod rebuild_vector_store_tests {
     use super::*;
-    use axil_core::plugin::VectorIndex;
-    use axil_vector::models::EmbeddingModel;
+    use axildb::plugin::VectorIndex;
+    use axildb::vector::models::EmbeddingModel;
 
     /// A read refused as busy is tried again until it goes through, and
     /// given up on, with the refusal, once the wait runs out; other errors are
@@ -24540,7 +24536,7 @@ mod rebuild_vector_store_tests {
         let read = super::retry_while_busy(Duration::from_secs(5), || {
             calls += 1;
             if calls < 3 {
-                Err(axil_core::AxilError::Busy)
+                Err(axildb::AxilError::Busy)
             } else {
                 Ok(calls)
             }
@@ -24548,17 +24544,17 @@ mod rebuild_vector_store_tests {
         assert_eq!(read.unwrap(), 3);
 
         let mut calls = 0;
-        let read: axil_core::Result<()> = super::retry_while_busy(Duration::ZERO, || {
+        let read: axildb::Result<()> = super::retry_while_busy(Duration::ZERO, || {
             calls += 1;
-            Err(axil_core::AxilError::Busy)
+            Err(axildb::AxilError::Busy)
         });
         assert!(read.unwrap_err().is_busy());
         assert_eq!(calls, 1);
 
         let mut calls = 0;
-        let read: axil_core::Result<()> = super::retry_while_busy(Duration::from_secs(5), || {
+        let read: axildb::Result<()> = super::retry_while_busy(Duration::from_secs(5), || {
             calls += 1;
-            Err(axil_core::AxilError::NotFound("x".into()))
+            Err(axildb::AxilError::NotFound("x".into()))
         });
         assert!(!read.unwrap_err().is_busy());
         assert_eq!(calls, 1);
@@ -24582,8 +24578,8 @@ mod rebuild_vector_store_tests {
             .insert("decisions", json!({"summary": "use redb"}))
             .unwrap()
             .id;
-        let axil_vector::ModelStore::Open(store) =
-            axil_vector::open_store_for_model(&db, &EmbeddingModel::BgeSmall).unwrap()
+        let axildb::vector::ModelStore::Open(store) =
+            axildb::vector::open_store_for_model(&db, &EmbeddingModel::BgeSmall).unwrap()
         else {
             panic!("a new store is never refused");
         };
@@ -24595,9 +24591,9 @@ mod rebuild_vector_store_tests {
     fn live_state(db: &Path, id: &RecordId) -> (Option<String>, Option<Vec<f32>>) {
         // Busy for a moment when another test's thread spawns a child just
         // as this read or the rebuild lets go of the store.
-        super::retry_while_contended(|| -> axil_core::Result<_> {
-            let model = axil_vector::read_stored_model(db)?.unwrap().model;
-            let vector = axil_vector::VectorEngine::open(db, 384)?.get_vector(id)?;
+        super::retry_while_contended(|| -> axildb::Result<_> {
+            let model = axildb::vector::read_stored_model(db)?.unwrap().model;
+            let vector = axildb::vector::VectorEngine::open(db, 384)?.get_vector(id)?;
             Ok((model, vector))
         })
         .unwrap()
@@ -24640,7 +24636,7 @@ mod rebuild_vector_store_tests {
         let (db, id) = live(dir.path());
 
         // An unfinished replacement is deleted, never used.
-        let stale = axil_vector::create_store_for_model_at(
+        let stale = axildb::vector::create_store_for_model_at(
             &rebuild_store_path(&db),
             &EmbeddingModel::GraniteSmallR2,
         )
@@ -24659,7 +24655,7 @@ mod rebuild_vector_store_tests {
 
         // A copy an earlier version set aside stops the rebuild before it
         // starts.
-        let vec_path = axil_vector::vector_db_path(&db);
+        let vec_path = axildb::vector::vector_db_path(&db);
         std::fs::copy(&vec_path, vec_path.with_extension("reembed-bak")).unwrap();
         let err = rebuild_vector_store(&lock, &EmbeddingModel::BgeSmall, |_| {
             panic!("must not start")
@@ -24675,7 +24671,7 @@ mod rebuild_vector_store_tests {
     fn one_reembed_at_a_time() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("memory.axil");
-        let lock_path = axil_core::companion_path(&db, ".reembed-lock");
+        let lock_path = axildb::companion_path(&db, ".reembed-lock");
 
         let first = ReembedLock::acquire(&db).unwrap();
         let err = ReembedLock::acquire(&db).map(|_| ()).unwrap_err();
@@ -24696,7 +24692,7 @@ mod rebuild_vector_store_tests {
     fn without_os_locks_the_file_is_the_lock() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("memory.axil");
-        let lock_path = axil_core::companion_path(&db, ".reembed-lock");
+        let lock_path = axildb::companion_path(&db, ".reembed-lock");
         let refuse = |_: &std::fs::File| {
             Err(std::fs::TryLockError::Error(std::io::Error::other(
                 "locks unsupported",

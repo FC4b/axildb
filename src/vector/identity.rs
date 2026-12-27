@@ -61,7 +61,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::models::EmbeddingModel;
+use crate::vector::models::EmbeddingModel;
 
 /// Metadata-table key naming the model whose vectors a store holds: its
 /// [`EmbeddingModel::store_identity`], as UTF-8.
@@ -183,7 +183,7 @@ pub(crate) fn check_store_model_at(
 /// bge-small, which both fall back to); `None` when it names none.
 fn configured_model(db_path: &Path) -> Option<EmbeddingModel> {
     let dir = db_path.parent().unwrap_or(Path::new("."));
-    let name = axil_core::load_config_from(dir)
+    let name = crate::load_config_from(dir)
         .ok()?
         .database
         .embedding_model?;
@@ -284,7 +284,7 @@ impl ModelMismatch {
 
     /// Why the store is not used, naming both models.
     pub fn reason(&self, db_path: &Path) -> String {
-        let vec_path = crate::vector_db_path(db_path);
+        let vec_path = crate::vector::vector_db_path(db_path);
         let holdings = self.holdings();
         let same_width = self.model_dimensions == self.stored_dimensions;
         if self.configured.is_some() {
@@ -348,10 +348,10 @@ impl ModelMismatch {
         }
     }
 
-    /// The [`axil_core::DegradedEngine`] an open that refuses the store
+    /// The [`crate::DegradedEngine`] an open that refuses the store
     /// records, for `doctor`, `boot` and recall's warning.
-    pub fn degraded(&self, db_path: &Path) -> axil_core::DegradedEngine {
-        axil_core::DegradedEngine {
+    pub fn degraded(&self, db_path: &Path) -> crate::DegradedEngine {
+        crate::DegradedEngine {
             engine: "vector".to_string(),
             reason: self.reason(db_path),
             fix: self.fix(db_path),
@@ -371,7 +371,7 @@ fn say_once(line: String) {
         static SAID: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     }
     if SAID.with(|said| said.borrow_mut().insert(line.clone())) {
-        axil_core::diagln!("{line}");
+        crate::diagln!("{line}");
     }
 }
 
@@ -404,14 +404,14 @@ pub fn adoption_notice(db_path: &Path, model: &EmbeddingModel) -> Option<String>
             "[axil vector] note: {} predates model records, so it is taken to hold {name} \
              vectors, the model it was opened with; the next vector written records that. \
              If another model built it, re-embed every record with {name} first",
-            crate::vector_db_path(db_path).display(),
+            crate::vector::vector_db_path(db_path).display(),
         ));
     }
     Some(format!(
         "[axil vector] note: {} predates model records, so it is taken to hold {name} \
          vectors, the configured model's; the next vector written records that. If \
          another model built it, run `axil --db {} reembed` to rebuild it with {name}",
-        crate::vector_db_path(db_path).display(),
+        crate::vector::vector_db_path(db_path).display(),
         db_path.display(),
     ))
 }
@@ -441,7 +441,7 @@ mod tests {
         EmbeddingModel::Custom {
             path: PathBuf::from("/models/mine/model.onnx"),
             dimensions,
-            pooling: crate::models::PoolingStrategy::Cls,
+            pooling: crate::vector::models::PoolingStrategy::Cls,
             max_seq_len: 512,
         }
     }

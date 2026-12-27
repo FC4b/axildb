@@ -10,12 +10,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use axil_core::Axil;
+use crate::Axil;
 use serde_json::json;
 
-use crate::ingest::TABLE_DEP_MANIFESTS;
-use crate::manifest::DetectedManifest;
-use crate::DocsError;
+use crate::docs::ingest::TABLE_DEP_MANIFESTS;
+use crate::docs::manifest::DetectedManifest;
+use crate::docs::DocsError;
 
 /// Drift status of a manifest relative to the last recorded sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +85,7 @@ fn manifest_hashes(manifest: &DetectedManifest) -> (String, String) {
 /// or boot's own search for the project root.
 pub fn manifest_key(path: &Path) -> String {
     std::fs::canonicalize(path)
-        .unwrap_or_else(|_| axil_core::absolute_path(path))
+        .unwrap_or_else(|_| crate::absolute_path(path))
         .display()
         .to_string()
 }
@@ -132,11 +132,11 @@ pub fn manifest_drift(db: &Axil, manifest: &DetectedManifest) -> Result<Drift, D
     let path_of =
         |d: &serde_json::Value| d.get("path").and_then(|v| v.as_str()).map(str::to_string);
     let bases = relative_bases(db);
-    let row = match crate::find_row(db, TABLE_DEP_MANIFESTS, |d| {
+    let row = match crate::docs::find_row(db, TABLE_DEP_MANIFESTS, |d| {
         path_of(d).as_deref() == Some(&key)
     })? {
         Some(row) => Some(row),
-        None => crate::find_row(db, TABLE_DEP_MANIFESTS, |d| {
+        None => crate::docs::find_row(db, TABLE_DEP_MANIFESTS, |d| {
             path_of(d).is_some_and(|stored| stored_as(&stored, &key, &bases))
         })?,
     };
@@ -174,7 +174,7 @@ pub fn record_manifest_state(db: &Axil, manifest: &DetectedManifest) -> Result<(
     let (manifest_hash, lockfile_hash) = manifest_hashes(manifest);
     let key = manifest_key(&manifest.path);
     let bases = relative_bases(db);
-    crate::delete_rows_where(db, TABLE_DEP_MANIFESTS, |d| {
+    crate::docs::delete_rows_where(db, TABLE_DEP_MANIFESTS, |d| {
         d.get("path")
             .and_then(|v| v.as_str())
             .is_some_and(|stored| stored_as(stored, &key, &bases))
@@ -194,7 +194,7 @@ pub fn record_manifest_state(db: &Axil, manifest: &DetectedManifest) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::Ecosystem;
+    use crate::docs::manifest::Ecosystem;
     use std::fs;
     use std::path::PathBuf;
 

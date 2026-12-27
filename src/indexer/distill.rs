@@ -11,15 +11,15 @@
 //! The synthesis is deliberately template-based (Path 0 — no LLM): a failure
 //! seen `N ≥ min_evidence` times with a recorded fix becomes the directive
 //! *"Last N times you hit X, the fix was Y."* Failures are grouped with the
-//! shared [`axil_core::simhash`] near-duplicate primitive so case / whitespace /
+//! shared [`crate::simhash`] near-duplicate primitive so case / whitespace /
 //! line-number variants of the same failure collapse into one group.
 //!
-//! [`auto_extract_rules`]: crate::rules::auto_extract_rules
+//! [`auto_extract_rules`]: crate::indexer::rules::auto_extract_rules
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use axil_core::{simhash, Axil, Result};
+use crate::{simhash, Axil, Result};
 
 /// Start marker for the managed CLAUDE.md correction block.
 pub const LEARNED_BLOCK_BEGIN: &str = "<!-- axil:learned:start -->";
@@ -31,7 +31,7 @@ pub const LEARNED_BLOCK_END: &str = "<!-- axil:learned:end -->";
 pub const LEARNED_RULE_SOURCE: &str = "learned";
 
 /// Table `axil boot`'s Constraints / pinned-rules block reads from. Distinct
-/// from [`crate::rules::TABLE_RULES`] (`_rules`, the key/value convention
+/// from [`crate::indexer::rules::TABLE_RULES`] (`_rules`, the key/value convention
 /// store): the boot path surfaces pinned records in the plain `rules` table.
 const TABLE_BOOT_RULES: &str = "rules";
 
@@ -334,12 +334,12 @@ pub fn write_claude_md(
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                axil_core::AxilError::plugin(format!("create {}: {e}", parent.display()))
+                crate::AxilError::plugin(format!("create {}: {e}", parent.display()))
             })?;
         }
     }
     std::fs::write(path, next)
-        .map_err(|e| axil_core::AxilError::plugin(format!("write {}: {e}", path.display())))?;
+        .map_err(|e| crate::AxilError::plugin(format!("write {}: {e}", path.display())))?;
     Ok(true)
 }
 
@@ -351,9 +351,9 @@ pub fn persist_rules(db: &Axil, directives: &[LearnedDirective]) -> Result<usize
     let existing = db.list(TABLE_BOOT_RULES).unwrap_or_default();
 
     // Index prior learned rules by signature.
-    let mut by_sig: std::collections::HashMap<String, axil_core::Record> =
+    let mut by_sig: std::collections::HashMap<String, crate::Record> =
         std::collections::HashMap::new();
-    let mut stale: Vec<axil_core::RecordId> = Vec::new();
+    let mut stale: Vec<crate::RecordId> = Vec::new();
     let wanted: std::collections::HashSet<&str> =
         directives.iter().map(|d| d.signature.as_str()).collect();
     for r in existing {

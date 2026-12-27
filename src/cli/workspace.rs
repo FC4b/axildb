@@ -3,17 +3,17 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
-use axil_core::RecordId;
-use axil_workspace::bridge::{BridgeEvidence, EntityBridge};
-use axil_workspace::consent::{parse_read_consent, parse_write_consent};
+use axildb::RecordId;
+use axildb::workspace::bridge::{BridgeEvidence, EntityBridge};
+use axildb::workspace::consent::{parse_read_consent, parse_write_consent};
 #[cfg(feature = "embed")]
-use axil_workspace::federation::{fan_out, FederationRequest, MemberRecallBatch, MemberRecallRow};
-use axil_workspace::manifest::{
+use axildb::workspace::federation::{fan_out, FederationRequest, MemberRecallBatch, MemberRecallRow};
+use axildb::workspace::manifest::{
     new_member_id, new_workspace_id, Federation, Member, Role, WorkspaceManifest, WorkspaceSection,
     MANIFEST_FILENAME,
 };
-use axil_workspace::registry::{global_registry_path, GlobalRegistry, RegistryEntry};
-use axil_workspace::resolve::{discover_manifest, unbound_status};
+use axildb::workspace::registry::{global_registry_path, GlobalRegistry, RegistryEntry};
+use axildb::workspace::resolve::{discover_manifest, unbound_status};
 use chrono::Utc;
 use serde_json::{json, Value};
 
@@ -92,7 +92,7 @@ pub fn handle_consent(op: crate::ConsentOp, db_opt: &Option<PathBuf>, out: &Outp
             let db_path = crate::require_db(db_opt)?;
             let db = crate::open_with_all_detected(&db_path)?;
             let rows = db.list("_consent_log").unwrap_or_default();
-            let filtered: Vec<&axil_core::Record> = rows
+            let filtered: Vec<&axildb::Record> = rows
                 .iter()
                 .filter(|r| {
                     let ts = r
@@ -209,7 +209,7 @@ pub fn handle_bridge(op: crate::BridgeOp, db_opt: &Option<PathBuf>, out: &Output
                 confidence: conf,
                 evidence: ev,
                 asserted_at: Utc::now(),
-                asserted_by: axil_workspace::bridge::AssertSource::Human,
+                asserted_by: axildb::workspace::bridge::AssertSource::Human,
                 dangling: false,
             };
             let stored = db.upsert_bridge(&serde_json::to_value(&bridge)?)?;
@@ -268,7 +268,7 @@ pub fn handle_bridge(op: crate::BridgeOp, db_opt: &Option<PathBuf>, out: &Output
                 anyhow::bail!("unknown member(s): {}", unknown.join(","));
             }
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let caller = axil_workspace::resolve::resolve_member(&manifest, &cwd);
+            let caller = axildb::workspace::resolve::resolve_member(&manifest, &cwd);
             let caller_id = caller
                 .as_ref()
                 .map(|r| r.member_id.clone())
@@ -295,7 +295,7 @@ pub fn handle_bridge(op: crate::BridgeOp, db_opt: &Option<PathBuf>, out: &Output
                 // older axil, such as the one that member's own hooks may
                 // run, can't open it. A member another process holds, or one
                 // not closed cleanly, is skipped like one that won't open.
-                let remote_db = match axil_core::Axil::open(manifest.member_db_abs(member))
+                let remote_db = match axildb::Axil::open(manifest.member_db_abs(member))
                     .read_only(true)
                     .build()
                 {
@@ -320,7 +320,7 @@ pub fn handle_bridge(op: crate::BridgeOp, db_opt: &Option<PathBuf>, out: &Output
                                 symbol: local_cid.clone(),
                             },
                             asserted_at: Utc::now(),
-                            asserted_by: axil_workspace::bridge::AssertSource::Scip,
+                            asserted_by: axildb::workspace::bridge::AssertSource::Scip,
                             dangling: false,
                         };
                         plan.push(json!({
@@ -359,7 +359,7 @@ pub fn handle_bridge(op: crate::BridgeOp, db_opt: &Option<PathBuf>, out: &Output
                         confidence: 0.9,
                         evidence: BridgeEvidence::SharedUri { uri: uri.clone() },
                         asserted_at: Utc::now(),
-                        asserted_by: axil_workspace::bridge::AssertSource::Heuristic,
+                        asserted_by: axildb::workspace::bridge::AssertSource::Heuristic,
                         dangling: false,
                     };
                     plan.push(json!({
@@ -474,7 +474,7 @@ pub fn handle_recall_across(
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let (caller_member, caller_roles) =
-        match axil_workspace::resolve::resolve_member(&manifest, &cwd) {
+        match axildb::workspace::resolve::resolve_member(&manifest, &cwd) {
             Some(res) => {
                 let roles = manifest
                     .members
@@ -558,11 +558,11 @@ pub fn handle_recall_across(
 /// `(BR=Nq)` form when there's no caller data and to no tag at all
 /// for unrecalled records.
 fn format_oneline(
-    r: &axil_workspace::federation::FederatedResult,
+    r: &axildb::workspace::federation::FederatedResult,
     blast_radius_map: &std::collections::HashMap<String, BlastRadiusStats>,
 ) -> String {
-    let summary = axil_core::util::value_text_legacy(&r.record).replace('\n', " ");
-    let truncated = axil_core::util::truncate_str(&summary, 120);
+    let summary = axildb::util::value_text_legacy(&r.record).replace('\n', " ");
+    let truncated = axildb::util::truncate_str(&summary, 120);
     let summary_display = if truncated.len() < summary.len() {
         format!("{truncated}…")
     } else {
@@ -588,7 +588,7 @@ fn format_oneline(
 }
 
 fn render_result_row(
-    r: &axil_workspace::federation::FederatedResult,
+    r: &axildb::workspace::federation::FederatedResult,
     trace: bool,
     blast_radius_map: &std::collections::HashMap<String, BlastRadiusStats>,
 ) -> Value {
@@ -622,12 +622,12 @@ fn render_result_row(
 /// single result batch. One full-table scan up front, then in-memory
 /// updates via `db.update` / `db.insert`.
 fn record_blast_radius(
-    db: &axil_core::Axil,
-    results: &[axil_workspace::federation::FederatedResult],
+    db: &axildb::Axil,
+    results: &[axildb::workspace::federation::FederatedResult],
     workspace_id: &str,
     caller_member: &str,
 ) -> Result<()> {
-    let remote_hits: Vec<&axil_workspace::federation::FederatedResult> = results
+    let remote_hits: Vec<&axildb::workspace::federation::FederatedResult> = results
         .iter()
         .filter(|r| !(r.source_workspace_id == workspace_id && r.source_member_id == caller_member))
         .collect();
@@ -635,7 +635,7 @@ fn record_blast_radius(
         return Ok(());
     }
 
-    let mut existing: std::collections::HashMap<String, (axil_core::RecordId, Value)> =
+    let mut existing: std::collections::HashMap<String, (axildb::RecordId, Value)> =
         std::collections::HashMap::new();
     for row in db.list("_recall_blast_radius").unwrap_or_default() {
         if let Some(k) = row.data.get("key").and_then(|v| v.as_str()) {
@@ -687,7 +687,7 @@ struct BlastRadiusStats {
 }
 
 fn load_blast_radius_map(
-    db: &axil_core::Axil,
+    db: &axildb::Axil,
 ) -> std::collections::HashMap<String, BlastRadiusStats> {
     let mut acc: std::collections::HashMap<String, (u64, std::collections::HashSet<String>, u64)> =
         std::collections::HashMap::new();
@@ -785,7 +785,7 @@ fn sibling_recall(
     let member_rows: Vec<MemberRecallRow> = rows
         .into_iter()
         .map(|r| {
-            let read_consent: axil_workspace::consent::ReadConsent =
+            let read_consent: axildb::workspace::consent::ReadConsent =
                 serde_json::from_value(r.record.read_consent_raw()).unwrap_or_default();
             let record_id = r.record.id.to_string();
             let record = serde_json::json!({
@@ -823,7 +823,7 @@ fn sibling_recall(
 /// `api_uri` field. Returns `uri → [record_id…]` so the auto-bridge
 /// scan can cross-match values between siblings without double-adding
 /// the same URI for records within a single DB.
-fn collect_record_uris(db: &axil_core::Axil) -> std::collections::HashMap<String, Vec<String>> {
+fn collect_record_uris(db: &axildb::Axil) -> std::collections::HashMap<String, Vec<String>> {
     const URI_FIELDS: &[&str] = &[
         "uri",
         "api_uri",
@@ -869,7 +869,7 @@ fn collect_record_uris(db: &axil_core::Axil) -> std::collections::HashMap<String
 /// unrelated files — bridging them at confidence 1.0 produces nonsense.
 /// See https://github.com/sourcegraph/scip/blob/main/scip.proto for the
 /// `local <id>` grammar.
-fn scip_canonical_id(record: &axil_core::Record) -> Option<String> {
+fn scip_canonical_id(record: &axildb::Record) -> Option<String> {
     let cid = record.data.get("canonical_id")?.as_str()?;
     if cid.starts_with("provisional:") || cid.starts_with("local ") {
         return None;
@@ -906,7 +906,7 @@ impl VectorProfile {
 fn read_vector_profile(_db_path: &Path) -> Option<VectorProfile> {
     #[cfg(feature = "vector")]
     {
-        return axil_vector::read_stored_model(_db_path)
+        return axildb::vector::read_stored_model(_db_path)
             .ok()
             .flatten()
             .map(|stored| VectorProfile {
@@ -1466,8 +1466,8 @@ mod tests {
         assert!(!profile(None).compatible_with(&wider));
     }
 
-    fn entity(canonical: &str) -> axil_core::Record {
-        axil_core::Record::new("_entities", json!({ "canonical_id": canonical }))
+    fn entity(canonical: &str) -> axildb::Record {
+        axildb::Record::new("_entities", json!({ "canonical_id": canonical }))
     }
 
     #[test]
@@ -1487,9 +1487,9 @@ mod tests {
         assert_eq!(scip_canonical_id(&entity("provisional:abc123def")), None,);
 
         // Records with no canonical_id, or non-string canonical_id, are skipped.
-        let no_canon = axil_core::Record::new("_entities", json!({ "name": "foo" }));
+        let no_canon = axildb::Record::new("_entities", json!({ "name": "foo" }));
         assert_eq!(scip_canonical_id(&no_canon), None);
-        let int_canon = axil_core::Record::new("_entities", json!({ "canonical_id": 7 }));
+        let int_canon = axildb::Record::new("_entities", json!({ "canonical_id": 7 }));
         assert_eq!(scip_canonical_id(&int_canon), None);
     }
 

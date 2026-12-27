@@ -4,10 +4,12 @@
 //! a consolidated summary via both the core consolidation engine and
 //! the semantic memory layer.
 
-use axil_core::consolidation::{check_conflict, consolidate_facts, ConflictResult};
-use axil_core::Axil;
-use axil_memory::types::TABLE_ENTITIES;
-use axil_memory::AgentMemory;
+#![cfg(feature = "memory")]
+
+use axildb::consolidation::{check_conflict, consolidate_facts, ConflictResult};
+use axildb::Axil;
+use axildb::memory::types::TABLE_ENTITIES;
+use axildb::memory::AgentMemory;
 use serde_json::json;
 use tempfile::TempDir;
 

@@ -1,5 +1,7 @@
-use axil_core::{Axil, HealingConfig, Severity};
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(all(feature = "fts", feature = "graph", feature = "indexer", feature = "vector"))]
+
+use axildb::{Axil, HealingConfig, Severity};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::json;
 
 fn temp_db() -> (Axil, tempfile::TempDir) {
@@ -32,7 +34,7 @@ fn compact_purges_expired_records_via_metadata() {
     let config = default_healing_config();
 
     // Insert a record with expired valid_until in metadata
-    let mut r = axil_core::Record::new("sessions", json!({"summary": "old session"}));
+    let mut r = axildb::Record::new("sessions", json!({"summary": "old session"}));
     r.metadata = Some(json!({"valid_until": "2020-01-01T00:00:00Z"}));
     // Use storage directly since insert() doesn't set metadata
     let id = db
@@ -41,7 +43,7 @@ fn compact_purges_expired_records_via_metadata() {
         .id;
 
     // Insert via storage with metadata for the expired one
-    let expired = axil_core::Record::new("sessions", json!({"summary": "expired"}));
+    let expired = axildb::Record::new("sessions", json!({"summary": "expired"}));
     let mut expired_with_meta = expired.clone();
     expired_with_meta.metadata = Some(json!({"valid_until": "2020-01-01T00:00:00Z"}));
     // We need to use the Axil insert then update metadata approach
@@ -230,8 +232,8 @@ fn an_edge_at_a_record_that_is_gone_is_found_and_removed() {
     let a = db.insert("t", json!({"n": 1})).unwrap().id;
     let b = db.insert("t", json!({"n": 2})).unwrap().id;
     let graph = db.graph_index_ref().unwrap();
-    let gone = axil_core::RecordId::new();
-    let link = |from: &axil_core::RecordId, to: &axil_core::RecordId| {
+    let gone = axildb::RecordId::new();
+    let link = |from: &axildb::RecordId, to: &axildb::RecordId| {
         graph
             .relate(from.clone(), "knows", to.clone(), json!({}))
             .unwrap()
@@ -568,7 +570,7 @@ vector_rebuild_threshold = 0.3
 snapshot_interval = "hourly"
 max_audit_log_entries = 5000
 "#;
-    let cfg: axil_core::AxilConfig = toml::from_str(toml_str).unwrap();
+    let cfg: axildb::AxilConfig = toml::from_str(toml_str).unwrap();
     assert!(!cfg.healing.auto_compact);
     assert!((cfg.healing.compact_live_ratio_threshold - 0.5).abs() < f64::EPSILON);
     assert_eq!(cfg.healing.compact_expired_threshold, 500);
@@ -582,14 +584,14 @@ fn healing_config_set_via_api() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("axil.toml");
 
-    axil_core::set_config_value(&path, "healing.auto_compact", "false").unwrap();
+    axildb::set_config_value(&path, "healing.auto_compact", "false").unwrap();
     let contents = std::fs::read_to_string(&path).unwrap();
-    let cfg: axil_core::AxilConfig = toml::from_str(&contents).unwrap();
+    let cfg: axildb::AxilConfig = toml::from_str(&contents).unwrap();
     assert!(!cfg.healing.auto_compact);
 
-    axil_core::set_config_value(&path, "healing.compact_live_ratio_threshold", "0.5").unwrap();
+    axildb::set_config_value(&path, "healing.compact_live_ratio_threshold", "0.5").unwrap();
     let contents = std::fs::read_to_string(&path).unwrap();
-    let cfg: axil_core::AxilConfig = toml::from_str(&contents).unwrap();
+    let cfg: axildb::AxilConfig = toml::from_str(&contents).unwrap();
     assert!((cfg.healing.compact_live_ratio_threshold - 0.5).abs() < f64::EPSILON);
 }
 
@@ -600,8 +602,8 @@ fn healing_config_set_via_api() {
 /// reconciliation can be exercised without downloading a model.
 struct FrontWindowEmbedder;
 
-impl axil_core::TextEmbedder for FrontWindowEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+impl axildb::TextEmbedder for FrontWindowEmbedder {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         let window = text.chars().take(100).collect::<String>().to_lowercase();
         Ok(vec![
             if window.contains("auth") { 1.0 } else { 0.0 },
@@ -615,7 +617,7 @@ impl axil_core::TextEmbedder for FrontWindowEmbedder {
 fn temp_db_with_mock_vector() -> (Axil, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
     let db = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(FrontWindowEmbedder))
@@ -627,8 +629,8 @@ fn temp_db_with_mock_vector() -> (Axil, tempfile::TempDir) {
 fn temp_db_with_mock_vector_and_fts() -> (Axil, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
-    use axil_fts::AxilBuilderFtsExt;
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
+    use axildb::fts::AxilBuilderFtsExt;
     let db = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(FrontWindowEmbedder))
@@ -708,8 +710,8 @@ fn compact_vector_index_respects_threshold() {
 /// bypasses the auto-embed / FTS fan-out the normal `insert` path runs), so the
 /// record exists but has no vector embedding and no FTS document — exactly the
 /// state a failed/interrupted fan-out leaves behind.
-fn torn_insert(db: &Axil, table: &str, data: serde_json::Value) -> axil_core::RecordId {
-    let record = axil_core::Record::new(table, data);
+fn torn_insert(db: &Axil, table: &str, data: serde_json::Value) -> axildb::RecordId {
+    let record = axildb::Record::new(table, data);
     let id = record.id.clone();
     db.storage().insert(&record).unwrap();
     id
@@ -892,7 +894,7 @@ fn no_embedder_means_no_missing_embedding_flag() {
     // flagged for missing embeddings — the index is theirs to populate.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
     let db = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .build()
@@ -913,7 +915,7 @@ fn no_embedder_means_no_missing_embedding_flag() {
 /// A code proxy as the indexer writes it, minus the embed the indexer runs
 /// afterwards: the state a proxy written while the vector store was
 /// unavailable is left in.
-fn unembedded_proxy(db: &Axil, text: &str) -> axil_core::RecordId {
+fn unembedded_proxy(db: &Axil, text: &str) -> axildb::RecordId {
     db.insert(
         "_idx_code_proxies",
         json!({"proxy_id": text, "kind": "symbol", "path": "src/lib.rs", "proxy_text": text}),
@@ -1007,7 +1009,7 @@ fn doctor_flags_code_proxies_without_a_vector_and_only_an_opt_in_restores_them()
 
 #[test]
 fn an_incremental_index_leaves_an_unchanged_proxy_without_a_vector() {
-    use axil_indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES};
+    use axildb::indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES};
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.axil");
@@ -1026,7 +1028,7 @@ fn an_incremental_index_leaves_an_unchanged_proxy_without_a_vector() {
         .index_full(&project)
         .unwrap();
 
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
     let db = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(FrontWindowEmbedder))
@@ -1069,10 +1071,10 @@ fn an_incremental_index_leaves_an_unchanged_proxy_without_a_vector() {
 /// `unembeddable`, in a batch or alone.
 struct RefusingEmbedder;
 
-impl axil_core::TextEmbedder for RefusingEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+impl axildb::TextEmbedder for RefusingEmbedder {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         if text.contains("unembeddable") {
-            return Err(axil_core::AxilError::plugin("refused"));
+            return Err(axildb::AxilError::plugin("refused"));
         }
         FrontWindowEmbedder.embed(text)
     }
@@ -1082,7 +1084,7 @@ impl axil_core::TextEmbedder for RefusingEmbedder {
 fn embed_internal_counts_the_rows_it_could_not_embed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.axil");
-    let vector = axil_vector::VectorEngine::open(&path, 4).unwrap();
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
     let db = Axil::open(&path)
         .with_vector_index(Box::new(vector))
         .with_embedder(Box::new(RefusingEmbedder))

@@ -4,9 +4,11 @@
 //! produce two distinct `_entities` rows with distinct canonical ids.
 //! Auto-merge would be a silent data-integrity regression.
 
-use axil_core::Axil;
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::{
+#![cfg(feature = "scip")]
+
+use axildb::Axil;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::{
     ingest_scip,
     proto::{self, symbol_role},
 };

@@ -14,8 +14,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 #[cfg(feature = "decide")]
-use axil_core::Axil;
-use axil_core::{RecordId, ReviewOptions};
+use axildb::Axil;
+use axildb::{RecordId, ReviewOptions};
 use clap::Subcommand;
 use serde_json::{json, Value};
 
@@ -94,7 +94,7 @@ pub(crate) fn handle(
             #[cfg(feature = "decide")]
             if let (true, Err(e)) = (
                 DecideConfig::load(&db_path, out).review,
-                axil_decide::Calibration::u1().check_processor(),
+                axildb::judge::Calibration::u1().check_processor(),
             ) {
                 out.status(&format!("warning: new records are not judged: {e}"));
             }
@@ -189,12 +189,12 @@ fn parse_id(id: &str) -> Result<RecordId> {
 
 /// One open flag as an agent reads it: both records' headlines, the score
 /// and where it came from.
-fn flag_json(flag: &axil_core::PossibleContradiction) -> Value {
-    let side = |r: &axil_core::Record| {
+fn flag_json(flag: &axildb::PossibleContradiction) -> Value {
+    let side = |r: &axildb::Record| {
         json!({
             "id": r.id,
             "table": r.table,
-            "text": axil_core::boot::clip_one_line(&axil_core::boot::record_headline(r), 200),
+            "text": axildb::boot::clip_one_line(&axildb::boot::record_headline(r), 200),
         })
     };
     json!({
@@ -234,7 +234,7 @@ impl DecideConfig {
     /// for each problem. Fails safe: a malformed section turns review off.
     pub fn load(db_path: &Path, out: &Output) -> Self {
         let dir = db_path.parent().unwrap_or_else(|| Path::new("."));
-        let Some(file) = axil_core::find_config_file(dir) else {
+        let Some(file) = axildb::find_config_file(dir) else {
             return Self::from_toml("").0;
         };
         let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -310,30 +310,30 @@ impl DecideConfig {
 /// Load the U1 judge from the pinned model directory. Never downloads: a
 /// background pass must not start a ~96 MB transfer on its own.
 #[cfg(feature = "decide")]
-fn load_judge() -> axil_core::Result<Box<dyn axil_core::PairJudge>> {
-    use axil_decide::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
+fn load_judge() -> axildb::Result<Box<dyn axildb::PairJudge>> {
+    use axildb::judge::{Calibration, PairClassifier, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
     // First of all, so that nobody downloads a model that can't run here.
     Calibration::u1()
         .check_processor()
-        .map_err(|e| axil_core::AxilError::plugin(e.to_string()))?;
+        .map_err(|e| axildb::AxilError::plugin(e.to_string()))?;
     let dir = U1
         .default_dir()
-        .ok_or_else(|| axil_core::AxilError::plugin("no home directory for the judge's model"))?;
+        .ok_or_else(|| axildb::AxilError::plugin("no home directory for the judge's model"))?;
     if !U1.is_available(&dir) {
-        return Err(axil_core::AxilError::plugin(format!(
+        return Err(axildb::AxilError::plugin(format!(
             "the judge's model is not in {}: run `axil contradictions model --download`",
             dir.display()
         )));
     }
     let judge = PairClassifier::load(&U1, &dir, Calibration::u1())
-        .map_err(|e| axil_core::AxilError::plugin(e.to_string()))?;
+        .map_err(|e| axildb::AxilError::plugin(e.to_string()))?;
     Ok(Box::new(judge))
 }
 
 /// `axil contradictions model [--download]`.
 #[cfg(feature = "decide")]
 fn model(download: bool, out: &Output) -> Result<i32> {
-    use axil_decide::{Calibration, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
+    use axildb::judge::{Calibration, NLI_DEBERTA_V3_XSMALL_QINT8 as U1};
     let dir = U1
         .default_dir()
         .context("no home directory for the judge's model")?;

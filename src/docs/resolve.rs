@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::manifest::{Dependency, DetectedManifest, Ecosystem};
-use crate::DocsError;
+use crate::docs::manifest::{Dependency, DetectedManifest, Ecosystem};
+use crate::docs::DocsError;
 
 /// Resolve every dependency in `deps` to its exact lockfile version.
 ///
@@ -302,7 +302,7 @@ fn load_pipfile_lock(path: &Path) -> Result<HashMap<String, String>, DocsError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::DepKind;
+    use crate::docs::manifest::DepKind;
     use std::fs;
     use std::path::PathBuf;
 

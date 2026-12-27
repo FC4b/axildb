@@ -1,5 +1,7 @@
-use axil_core::{Axil, Direction, RecordId};
-use axil_graph::AxilBuilderGraphExt;
+#![cfg(feature = "graph")]
+
+use axildb::{Axil, Direction, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
 use serde_json::json;
 
 fn temp_graph_db() -> (Axil, tempfile::TempDir) {
@@ -329,7 +331,7 @@ fn no_graph_index_returns_error() {
 
 // ─── lineage walk ────────────────────────────────────────────────────────────
 
-use axil_core::lineage::{self, LineageDirection};
+use axildb::lineage::{self, LineageDirection};
 
 #[test]
 fn lineage_ancestors_walks_derived_from_chain() {

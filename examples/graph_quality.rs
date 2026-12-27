@@ -9,14 +9,14 @@
 //!
 //! Usage:
 //!   # a fresh ingest into an empty database: what today's code produces
-//!   cargo run --release -p axil-scip --example graph_quality -- --fresh <index.scip>...
+//!   cargo run --release --example graph_quality -- --fresh <index.scip>...
 //!
 //!   # an existing database: what is in there now, old edges included
-//!   cargo run --release -p axil-scip --example graph_quality -- --db <memory.axil>
+//!   cargo run --release --example graph_quality -- --db <memory.axil>
 //!
 //!   # a made-up project of about that many edges, ingested twice: what a
 //!   # size no index at hand has costs, and what looking at it again costs
-//!   cargo run --release -p axil-scip --example graph_quality -- --generated 2000000
+//!   cargo run --release --example graph_quality -- --generated 2000000
 //!
 //! `--db` copies the database into a temporary directory and reads the copy,
 //! so the source is never opened. It stops if another process has the files
@@ -41,9 +41,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use axil_core::{companion_path, Axil, Direction, RecordId};
-use axil_graph::AxilBuilderGraphExt;
-use axil_scip::{
+use axildb::{companion_path, Axil, Direction, RecordId};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::scip::{
     ingest_scip, neighborhood, proto, EDGE_CALLS, EDGE_DEFINED_IN, EDGE_IMPLEMENTS,
     EDGE_REFERENCES, EDGE_TYPE_OF, TABLE_ENTITIES,
 };
@@ -186,7 +186,7 @@ fn graph(db: &Axil) -> Value {
         }
     }
     let local_aliases = db
-        .list(axil_core::SCIP_ALIAS_TABLE)
+        .list(axildb::SCIP_ALIAS_TABLE)
         .unwrap_or_default()
         .iter()
         .filter(|r| {

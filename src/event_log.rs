@@ -86,7 +86,7 @@ pub mod kind {
     pub const CHECKPOINT_WRITTEN: &str = "checkpoint-written";
 }
 
-/// Table that holds session checkpoint records (owned by `axil-checkpoint`).
+/// Table that holds session checkpoint records (owned by `checkpoint`).
 const CHECKPOINT_TABLE: &str = "_checkpoint_records";
 /// Table that holds belief records.
 const BELIEFS_TABLE: &str = "_beliefs";

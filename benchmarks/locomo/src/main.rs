@@ -25,10 +25,10 @@ use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use axil_core::Axil;
-use axil_fts::AxilBuilderFtsExt;
-use axil_vector::models::EmbeddingModel;
-use axil_vector::AxilBuilderVectorExt;
+use axildb::Axil;
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::vector::models::EmbeddingModel;
+use axildb::vector::AxilBuilderVectorExt;
 
 // ── CLI ────────────────────────────────────────────────────────────
 
@@ -179,7 +179,7 @@ fn main() {
         };
 
         // Ingest all turns as individual records
-        let mut turn_record_ids: Vec<Option<axil_core::RecordId>> = Vec::new();
+        let mut turn_record_ids: Vec<Option<axildb::RecordId>> = Vec::new();
 
         for (ti, turn) in conv.conversations.iter().enumerate() {
             let data = json!({
@@ -213,19 +213,19 @@ fn main() {
             let start = Instant::now();
 
             // Retrieve
-            let retrieved: Vec<(axil_core::Record, f32)> = match args.strategy.as_str() {
+            let retrieved: Vec<(axildb::Record, f32)> = match args.strategy.as_str() {
                 "fts" => db
                     .search_text(&q.question, args.top_k)
                     .unwrap_or_default(),
                 "ask" => {
-                    match axil_indexer::ask::ask(&db, &q.question, args.top_k) {
+                    match axildb::indexer::ask::ask(&db, &q.question, args.top_k) {
                         Ok(result) => result
                             .results
                             .iter()
                             .filter_map(|v| {
                                 v.get("id")
                                     .and_then(|id| id.as_str())
-                                    .and_then(|id| axil_core::RecordId::from_string(id).ok())
+                                    .and_then(|id| axildb::RecordId::from_string(id).ok())
                             })
                             .filter_map(|id| {
                                 db.get(&id).ok().flatten().map(|r| (r, 0.0))

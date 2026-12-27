@@ -7,8 +7,8 @@ Rank Fusion (RRF), multi-signal scoring, Query-Time Chunking (QTC),
 optional cross-encoder rerank, and the code-aware layer added in Phase 13b.
 
 The authoritative implementation lives in
-[`crates/axil-core/src/query.rs`](../../../crates/axil-core/src/query.rs) and
-[`crates/axil-core/src/scoring.rs`](../../../crates/axil-core/src/scoring.rs).
+[`src/query.rs`](../../../src/query.rs) and
+[`src/scoring.rs`](../../../src/scoring.rs).
 
 ## Why hybrid, not vector-only
 
@@ -258,7 +258,7 @@ replaces recall's), and prints the first `--top-k` of the new order.
   pool existed.
 
 The implementation is
-[`crates/extensions/axil-indexer/src/rerank.rs`](../../../crates/extensions/axil-indexer/src/rerank.rs),
+[`src/indexer/rerank.rs`](../../../src/indexer/rerank.rs),
 compiled in by the `rerank` Cargo feature (part of the CLI's `full`
 build, not `default`). It loads `models/cross-encoder.onnx`, with
 `tokenizer.json` beside it, relative to the working directory; the expected
@@ -269,7 +269,7 @@ it). `--rerank llm` reorders the same pool through the configured
 
 **The library reranker** belongs to the `QueryBuilder` path only. Embedded
 library users can bring their own: implement the `Rerank` trait in
-`axil-core` and attach it with `QueryBuilder::with_reranker(...)`. It does
+the core and attach it with `QueryBuilder::with_reranker(...)`. It does
 not run inside `Axil::recall` (`db.recall()`), and `QueryBuilder` has no
 query-time chunk stage: the diagram shows both paths' stages, and Steps 4b
 and 4c each apply to one of them. The top `rerank_top_k_in` candidates
@@ -411,7 +411,7 @@ Final pass applies any explicit `sort_by`, then `skip(offset)` and
 
 For code queries, an extra layer sits *on top of* the pipeline above:
 
-**Structure-aware proxies.** `axil-indexer` chunks source into proxy
+**Structure-aware proxies.** The indexer chunks source into proxy
 records stored in `_idx_code_proxies` (file / symbol / section, each
 with breadcrumb, signature, line range, and optional SCIP
 `canonical_id`). Markdown is split by headings; TOML/JSON/YAML by

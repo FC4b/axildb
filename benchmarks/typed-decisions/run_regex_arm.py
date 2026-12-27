@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Score the production pattern arms alone, for pattern development.
 
-Runs regex-arm/ (the axil-core pattern code without the model crates) on the
+Runs regex-arm/ (the pattern code of axildb without the model crates) on the
 U5 entity set and the U3 capture set and scores it with the bake-off scripts'
 own code (`run_u5_bakeoff`, `run_u3_bakeoff`), so a number here is the number
 the bake-off would report for the same build.

@@ -6,15 +6,16 @@
 //! that really re-embed need the bge-small model on disk and skip loudly when
 //! it is absent, so they never download one.
 
+#![cfg(feature = "cli")]
 #![cfg(feature = "embed")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use axil_core::plugin::VectorIndex;
-use axil_core::RecordId;
-use axil_vector::models::EmbeddingModel;
-use axil_vector::VectorEngine;
+use axildb::plugin::VectorIndex;
+use axildb::RecordId;
+use axildb::vector::models::EmbeddingModel;
+use axildb::vector::VectorEngine;
 use serde_json::Value;
 
 const DIMS: usize = 384;
@@ -50,7 +51,7 @@ fn store(db: &Path, table: &str, data: &str, extra: &[&str]) -> RecordId {
 }
 
 fn vec_path(db: &Path) -> PathBuf {
-    axil_vector::vector_db_path(db)
+    axildb::vector::vector_db_path(db)
 }
 
 /// Where earlier versions set the live store aside while they rebuilt it.
@@ -87,7 +88,7 @@ fn stored_vectors(db: &Path, ids: &[&RecordId]) -> Vec<Option<Vec<f32>>> {
 /// `AXIL_TEST_REQUIRE_MODELS` names the model (comma-separated, or `all`), it
 /// fails instead, so a CI job that provides the model can't pass by skipping.
 fn model_on_disk(model: &EmbeddingModel) -> bool {
-    if axil_vector::download::is_model_available(model) {
+    if axildb::vector::download::is_model_available(model) {
         return true;
     }
     let name = model.name();
@@ -319,7 +320,7 @@ fn reembed_deletes_the_replacement_an_interrupted_run_left() {
     live_store(&db, &[(a.clone(), unit(0))]);
     {
         let partial =
-            axil_vector::create_store_for_model_at(&rebuild_path(&db), &EmbeddingModel::BgeSmall)
+            axildb::vector::create_store_for_model_at(&rebuild_path(&db), &EmbeddingModel::BgeSmall)
                 .unwrap();
         partial.add(a.clone(), &unit(1)).unwrap();
     }
@@ -347,7 +348,7 @@ fn a_second_reembed_stops_while_one_runs() {
     live_store(&db, &[(a.clone(), unit(0))]);
     {
         let partial =
-            axil_vector::create_store_for_model_at(&rebuild_path(&db), &EmbeddingModel::BgeSmall)
+            axildb::vector::create_store_for_model_at(&rebuild_path(&db), &EmbeddingModel::BgeSmall)
                 .unwrap();
         partial.add(a.clone(), &unit(1)).unwrap();
     }
@@ -394,7 +395,7 @@ fn scoped_reembed_after_an_interrupted_run_keeps_the_live_vectors() {
     let original = stored_vectors(&db, &[&notes[0], &notes[1]]);
     {
         let partial =
-            axil_vector::create_store_for_model_at(&rebuild_path(&db), &EmbeddingModel::BgeSmall)
+            axildb::vector::create_store_for_model_at(&rebuild_path(&db), &EmbeddingModel::BgeSmall)
                 .unwrap();
         partial.add(notes[0].clone(), &unit(DIMS - 1)).unwrap();
     }

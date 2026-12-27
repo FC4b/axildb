@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{MemberId, RoleId, WorkspaceId};
+use crate::workspace::manifest::{MemberId, RoleId, WorkspaceId};
 
 /// Who is allowed to *read* a record across workspace boundaries.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

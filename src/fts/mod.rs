@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use axil_core::plugin::{Capability, Engine, SearchIndex};
-use axil_core::record::{Record, RecordId};
-use axil_core::{companion_path, AxilBuilder, Result};
+use crate::plugin::{Capability, Engine, SearchIndex};
+use crate::record::{Record, RecordId};
+use crate::{companion_path, AxilBuilder, Result};
 
-use crate::index::FtsIndex;
+use crate::fts::index::FtsIndex;
 
 /// Full-text search plugin backed by tantivy.
 ///

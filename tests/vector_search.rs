@@ -1,5 +1,7 @@
-use axil_core::{Axil, RecordId};
-use axil_vector::AxilBuilderVectorExt;
+#![cfg(feature = "vector")]
+
+use axildb::{Axil, RecordId};
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 
 fn temp_vector_db(dims: usize) -> (Axil, tempfile::TempDir) {
@@ -126,7 +128,7 @@ fn query_builder_without_vector_still_works() {
     let results = db
         .query()
         .table("items")
-        .where_field("score", axil_core::Op::Gt, json!(15))
+        .where_field("score", axildb::Op::Gt, json!(15))
         .exec()
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -307,7 +309,7 @@ fn read_stored_dimensions_works() {
     let path = dir.path().join("dims.axil");
 
     // No vec store yet.
-    assert_eq!(axil_vector::read_stored_dimensions(&path).unwrap(), None);
+    assert_eq!(axildb::vector::read_stored_dimensions(&path).unwrap(), None);
 
     // Create vector store and drop it so the file is released.
     {
@@ -315,7 +317,7 @@ fn read_stored_dimensions_works() {
     }
 
     assert_eq!(
-        axil_vector::read_stored_dimensions(&path).unwrap(),
+        axildb::vector::read_stored_dimensions(&path).unwrap(),
         Some(256)
     );
 }
@@ -342,7 +344,7 @@ fn named_space_isolation_and_persistence() {
         let db = Axil::open(&path)
             .with_vector(384)
             .unwrap();
-        let db = axil_vector::with_vector_spaces(db).build().unwrap();
+        let db = axildb::vector::with_vector_spaces(db).build().unwrap();
 
         let d = db.insert("docs", json!({"summary": "text embedding record"})).unwrap();
         let f = db.insert("strats", json!({"summary": "strategy fingerprint"})).unwrap();
@@ -372,7 +374,7 @@ fn named_space_isolation_and_persistence() {
         let db = Axil::open(&path)
             .with_vector_auto()
             .unwrap();
-        let db = axil_vector::with_vector_spaces(db).build().unwrap();
+        let db = axildb::vector::with_vector_spaces(db).build().unwrap();
 
         let mut dv = vec![0.0_f32; 384];
         dv[0] = 1.0;
@@ -405,7 +407,7 @@ fn named_space_dimension_mismatch_errors() {
     let db = Axil::open(&path)
         .with_vector(3)
         .unwrap();
-    let db = axil_vector::with_vector_spaces(db).build().unwrap();
+    let db = axildb::vector::with_vector_spaces(db).build().unwrap();
 
     let a = db.insert("s", json!({})).unwrap();
     let b = db.insert("s", json!({})).unwrap();
@@ -427,7 +429,7 @@ fn named_space_invalid_name_errors() {
     let db = Axil::open(&path)
         .with_vector(3)
         .unwrap();
-    let db = axil_vector::with_vector_spaces(db).build().unwrap();
+    let db = axildb::vector::with_vector_spaces(db).build().unwrap();
     let r = db.insert("s", json!({})).unwrap();
     assert!(db.add_vector_in("Bad Name", &r.id, &[1.0, 0.0, 0.0]).is_err());
     assert!(db.add_vector_in("", &r.id, &[1.0, 0.0, 0.0]).is_err());
@@ -446,7 +448,7 @@ fn named_space_near_duplicate_ranks_first() {
     let db = Axil::open(&path)
         .with_vector(8)
         .unwrap();
-    let db = axil_vector::with_vector_spaces(db).build().unwrap();
+    let db = axildb::vector::with_vector_spaces(db).build().unwrap();
 
     let a = db.insert("fp", json!({"name": "a"})).unwrap();
     let b = db.insert("fp", json!({"name": "b"})).unwrap();

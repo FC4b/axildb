@@ -1,11 +1,11 @@
 //! P3 (deferred slice) — multi-manifest ingestion pipeline.
 //!
-//! The functions here previously lived as `axil-cli`-private helpers
+//! The functions here previously lived as private helpers of the CLI
 //! (`deps_collect_unique`, `collect_gated_transitive`,
 //! `deps_ingest_manifests`, `deps_sweep_removed`). They are pure
 //! dep-doc domain logic — nothing about argv parsing or the
 //! `Output` printer is in here — so they relocate cleanly to
-//! `axil-docs`, which then lets `DocsExtension::handle_cli` cover
+//! `docs`, which then lets `DocsExtension::handle_cli` cover
 //! `deps sync` and `deps refresh` without depending on the CLI.
 //!
 //! Error mapping: every function returns `Result<_, DocsError>`. The
@@ -15,22 +15,22 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use axil_core::Axil;
+use crate::Axil;
 use serde_json::{json, Value};
 
-use crate::imports::scan_project_imports;
-use crate::ingest::{
+use crate::docs::imports::scan_project_imports;
+use crate::docs::ingest::{
     active_dep_version, diff_dep_docs, ingest_dep_docs, ingest_migration_note,
     sweep_removed_deps, DEFAULT_MAX_CHUNKS_PER_DEP,
 };
-use crate::local::{extract_changelog, extract_local_doc, NotFound};
-use crate::manifest::{
+use crate::docs::local::{extract_changelog, extract_local_doc, NotFound};
+use crate::docs::manifest::{
     detect_manifests as detect_manifests_fn, parse_manifest, DepKind, Dependency, DetectedManifest,
     Ecosystem,
 };
-use crate::refresh::record_manifest_state;
-use crate::resolve::{lockfile_packages, resolve_dependencies};
-use crate::DocsError;
+use crate::docs::refresh::record_manifest_state;
+use crate::docs::resolve::{lockfile_packages, resolve_dependencies};
+use crate::docs::DocsError;
 
 /// Collect the unique direct (and optionally dev) dependencies declared
 /// across a set of manifests, dedup'd by `(ecosystem, name, version)`.
@@ -263,10 +263,10 @@ pub fn sweep_removed_for_manifests(
 
 /// Convenience: re-export `detect_manifests` under the pipeline
 /// namespace so a caller can do the whole sync flow without reaching
-/// across multiple `axil_docs::` submodules.
-pub use crate::manifest::detect_manifests;
+/// across multiple `crate::docs::` submodules.
+pub use crate::docs::manifest::detect_manifests;
 // Suppress unused-import warning when only `detect_manifests` is
-// surfaced via re-export. The function itself is used inside the crate
+// surfaced via re-export. The function itself is used inside the module
 // via the explicit re-export above; the underscore alias here is a
 // no-op for type checking.
 #[allow(dead_code)]

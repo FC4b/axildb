@@ -1,11 +1,11 @@
 //! Diagnostic: embed a few strings with a given model and report whether
 //! the vectors are healthy (non-zero, non-collapsed, finite).
 //!
-//! Run: cargo run --release -p axil-vector --features embed \
+//! Run: cargo run --release --features embed \
 //!        --example embed_probe -- gte-modernbert-base
 
-use axil_vector::embed::Embedder;
-use axil_vector::models::EmbeddingModel;
+use axildb::vector::embed::Embedder;
+use axildb::vector::models::EmbeddingModel;
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();

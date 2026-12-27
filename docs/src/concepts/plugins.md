@@ -48,10 +48,10 @@ pub trait SearchIndex: Engine {
 ## Using Engines
 
 ```rust
-use axil_core::Axil;
-use axil_vector::{models::EmbeddingModel, AxilBuilderVectorExt};
-use axil_graph::AxilBuilderGraphExt;
-use axil_fts::AxilBuilderFtsExt;
+use axildb::Axil;
+use axildb::vector::{models::EmbeddingModel, AxilBuilderVectorExt};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::fts::AxilBuilderFtsExt;
 
 let db = Axil::open("./memory.axil")
     .with_embedder_model(EmbeddingModel::BgeSmall)?
@@ -60,16 +60,16 @@ let db = Axil::open("./memory.axil")
     .build()?;
 ```
 
-Each Engine is enabled by a Cargo feature on `axil-cli` (or by depending on the crate directly in an embedded build).
+Each Engine is enabled by a Cargo feature of `axildb`, in the program and in an embedded build alike.
 
 ## Engines shipped today
 
-| Engine | Crate | Feature flag | Companion file | Backed by |
+| Engine | Module | Feature flag | Companion file | Backed by |
 |--------|-------|-------------|----------------|-----------|
-| Vector | `axil-vector` | `vector` / `embed` | `*.axil.vec` | `hnsw_rs` (incremental HNSW) + `ort` (ONNX) |
-| Graph | `axil-graph` | `graph` | `*.axil.graph` | redb (built-in) |
-| FTS | `axil-fts` | `fts` | `*.axil.fts/` | `tantivy` |
-| Time-series | `axil-timeseries` | built-in | `*.axil.ts` | redb |
+| Vector | `axildb::vector` | `vector` / `embed` | `*.axil.vec` | `hnsw_rs` (incremental HNSW) + `ort` (ONNX) |
+| Graph | `axildb::graph` | `graph` | `*.axil.graph` | redb (built-in) |
+| FTS | `axildb::fts` | `fts` | `*.axil.fts/` | `tantivy` |
+| Time-series | `axildb::timeseries` | `timeseries` | `*.axil.ts` | redb |
 
 ## Authoring a new Engine
 

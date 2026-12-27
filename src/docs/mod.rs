@@ -8,7 +8,7 @@
 //! a later increment.
 //!
 //! This crate is wired behind the default-off `deps` Cargo feature of
-//! `axil-cli` — nothing here runs unless the feature is enabled and the
+//! the CLI — nothing here runs unless the feature is enabled and the
 //! agent explicitly invokes `axil deps …`.
 //!
 //! ## — manifest detection + dependency resolution
@@ -89,17 +89,17 @@ impl DocsError {
 
 /// Find the first row in `table` whose data satisfies `pred`.
 pub(crate) fn find_row(
-    db: &axil_core::Axil,
+    db: &crate::Axil,
     table: &str,
     pred: impl Fn(&serde_json::Value) -> bool,
-) -> Result<Option<axil_core::Record>, DocsError> {
+) -> Result<Option<crate::Record>, DocsError> {
     let rows = db.list(table).map_err(|e| DocsError::Db(e.to_string()))?;
     Ok(rows.into_iter().find(|row| pred(&row.data)))
 }
 
 /// Delete every row in `table` whose data satisfies `pred`; returns the count.
 pub(crate) fn delete_rows_where(
-    db: &axil_core::Axil,
+    db: &crate::Axil,
     table: &str,
     pred: impl Fn(&serde_json::Value) -> bool,
 ) -> Result<usize, DocsError> {

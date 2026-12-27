@@ -1,22 +1,24 @@
-//! Cross-crate contract test — `axil-checkpoint` and `axil-memory` must
+//! Contract test between modules — `checkpoint` and `memory` must
 //! agree on the `_sessions` table name, the `status="active"`
 //! sentinel, and the minimal row shape.
 //!
-//! `axil-checkpoint` deliberately stays a leaf crate (no dep on
-//! `axil-memory`) so it hard-codes those strings. This test catches
+//! `checkpoint` deliberately stays a leaf module (no dep on
+//! `memory`) so it hard-codes those strings. This test catches
 //! the silent-drift bug where memory renames either side and checkpoint
 //! quietly stops finding sessions.
 //!
-//! Strategy: write a session through `axil-memory`'s public API,
-//! then assert `axil-checkpoint` reuses it instead of inserting a new
+//! Strategy: write a session through `memory`'s public API,
+//! then assert `checkpoint` reuses it instead of inserting a new
 //! one. If the table name or status sentinel ever drift apart,
 //! `ensure_active_session` inserts a *second* row and the assertion
 //! fails — pointing the maintainer at the contract before users hit
 //! it.
 
-use axil_core::Axil;
-use axil_checkpoint::{snapshot, Checkpoint};
-use axil_memory::{types::TABLE_SESSIONS, WorkingMemory};
+#![cfg(all(feature = "checkpoint", feature = "memory"))]
+
+use axildb::Axil;
+use axildb::checkpoint::{snapshot, Checkpoint};
+use axildb::memory::{types::TABLE_SESSIONS, WorkingMemory};
 use serde_json::json;
 
 fn temp_db() -> (Axil, tempfile::TempDir) {
