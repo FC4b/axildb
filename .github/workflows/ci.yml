@@ -76,7 +76,7 @@ jobs:
       # Its model-backed parity tests are #[ignore]d (they download an 87 MB
       # model) and run by hand: see tests/judge_u1_parity.rs.
       - name: cargo test (judge, model-free)
-        run: cargo test --lib --features decide -- judge::
+        run: 'cargo test --lib --features decide -- judge::'
       # The CLI's default features pull in ONNX (embed), so its full test run
       # is local only. But its pure-logic tests — the agent hook dialect
       # parsers + golden fixtures, the install wizard,
