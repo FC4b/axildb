@@ -537,6 +537,16 @@ fn a_file_that_became_a_folder_is_gone() {
     let report = room.sync();
     assert_eq!(names(&report.gone), ["a.txt", "b.txt"]);
     assert_eq!(room.having("quay").len() + room.having("spring").len(), 0);
+
+    // The same if it was added itself.
+    room.write("box/in.txt", "The lamp is green.");
+    let library = Library::new(room.dir.path().join("two.axil"), Box::new(open));
+    library.add(&[room.path("box")]).unwrap();
+    assert_eq!(library.sync(&mut |_| {}).unwrap().added.len(), 1);
+    fs::remove_dir_all(room.path("box")).unwrap();
+    room.write("box", "no longer a folder");
+    let report = library.sync(&mut |_| {}).unwrap();
+    assert_eq!(names(&report.gone), ["in.txt"]);
 }
 
 #[cfg(unix)]

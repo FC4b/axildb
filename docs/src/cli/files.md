@@ -144,7 +144,8 @@ a PDF only says where letters stand on a page.
   the table has: `Date = 2025-05` is all of May.
 - Numbers in conditions can be written as in the table or as `1234.5`, and a
   share as it is shown: `Share >= 20` for 20 %. With a unit, as in
-  `Price >= €4`, only amounts in it count.
+  `Price >= €4`, only amounts in it count. In a table without any unit, all
+  numbers do, and `notes` says so.
 - Conditions can be joined with `AND`. A value with that word and a sign in it
   goes in quotes: `Name = "salt and pepper = 5"`.
 - Numbers are read as the table writes them: `1.234,50 €`, `1,234.50`, `(35)`
@@ -154,9 +155,12 @@ a PDF only says where letters stand on a page.
 - Hours such as `7:30` are added as a clock counts: `41:45`, with the unit
   `h:mm`. Conditions take them too: `Start >= 9:00`.
 - A row with the total or the average of others is left out, and named in
-  `notes`. So are rows with a single text, such as a remark.
+  `notes`. So are rows with a single text, such as a remark. Rows with the
+  highest, the lowest or the middle value of others are counted: leave them
+  out with a condition.
 - Cells that are empty or no number are not counted, and `notes` says which.
-  Among plain numbers, `5 pending` is none.
+  Among plain numbers, `5 pending` is none. But if as many have a word as have
+  none, the word is taken for a unit, and a note says so.
 - Amounts in different currencies are not added up. Take one of them with
   `--where "Price contains €"`.
 

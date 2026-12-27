@@ -400,11 +400,19 @@ fn different_units_are_not_added() {
     );
     assert_eq!(values(&found), json!([[1, 7]]));
     let bare = "What,Price\nNet,€7\nBuoy,10\n";
-    let found = run(
-        &[files.write("bare.csv", bare)],
-        "sum=Price; where=Price >= €4",
-    );
+    let bare = files.write("bare.csv", bare);
+    let found = run(std::slice::from_ref(&bare), "sum=Price; where=Price >= €4");
     assert_eq!(values(&found), json!([[2, 17]]));
+    assert_eq!(found.notes, [""; 0]);
+    // Nothing says what those of a table without any are.
+    let none = files.write("none.csv", "What,Price\nOar,1000\n");
+    let found = run(std::slice::from_ref(&none), "where=Price >= €4");
+    assert_eq!(found.rows, 1);
+    assert!(has(&found.notes, "were taken as €"), "{found:?}");
+    let found = run(&[bare, none], "sum=Price");
+    assert_eq!(values(&found), json!([[3, 1017]]));
+    let note = "\"Price\": numbers without a unit were taken as €, in none.csv";
+    assert!(has(&found.notes, note), "{found:?}");
 
     // A number with a word is none among numbers without.
     for odd in ["5 - pending", "5 pending", "ERR 500", "EST 50"] {
@@ -413,6 +421,11 @@ fn different_units_are_not_added() {
         assert_eq!(values(&found), json!([[3, 30]]), "{odd}");
         assert!(has(&found.notes, "no number: row 4"), "{odd}: {found:?}");
     }
+    // Where they are not fewer, the word can be a unit.
+    let boxes = "Item,Units\nA,10\nB,5 boxes\nC,3 boxes\n";
+    let found = run(&[files.write("boxes.csv", boxes)], "sum=Units");
+    assert_eq!(values(&found), json!([[3, 18]]));
+    assert!(has(&found.notes, "were taken as boxes"), "{found:?}");
 }
 
 #[test]
@@ -614,11 +627,48 @@ fn totals_are_not_counted_twice() {
          South total,,48\nSouth,Nice,48\nTotal,,78\n",
         "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\nAverage,,26\n\
          Total,,78\n",
+        // An average below totals that stand above their rows, and its like.
+        "Region,City,Units\nNorth total,,30\nNorth,Kiel,10\nNorth,Lund,20\n\
+         South total,,48\nSouth,Nice,48\nAverage,,26\nTotal,,78\n",
+        "Region,City,Units\nNorth total,,30\nNorth,Kiel,10\nNorth,Lund,20\n\
+         South total,,48\nSouth,Nice,48\nTotal,,78\nAverage,,26\n",
+        "Region,City,Units\nNorth total,,30\nNorth,Kiel,10\nNorth,Lund,20\n\
+         South total,,48\nSouth,Nice,48\nOverall average,,26\nGrand Total,,78\n",
+        "Region,City,Units\nAverage,,26\nTotal,,78\nNorth,Kiel,10\nNorth,Lund,20\n\
+         South,Nice,48\n",
     ] {
         let found = run(&[files.write("y.csv", table)], "sum=Units; by=Region");
         let right = json!([["South", 1, 48], ["North", 2, 30]]);
         assert_eq!(values(&found), right, "{table}: {found:?}");
         assert!(!has(&found.notes, "not the sum"), "{table}: {found:?}");
+    }
+    // An average for each group.
+    let groups = "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nAverage,,15\n\
+                  South,Nice,40\nSouth,Bari,60\nAverage,,50\n\
+                  West,Brest,2\nWest,Faro,4\nAverage,,3\nTotal,,136\n";
+    let found = run(&[files.write("groups.csv", groups)], "sum=Units");
+    assert_eq!(values(&found), json!([[6, 136]]), "{found:?}");
+    // But a mark that people give is no summary, even if it fits now and then.
+    for (marks, right) in [
+        (
+            "Name,Mark,Score\nAnn,Good,4\nBob,Average,3\nCid,Poor,2\nDan,Average,3\nEva,Good,4\n",
+            json!([[5, 16]]),
+        ),
+        (
+            "Mark,Score\nGood,4\nPoor,2\nAverage,3\nAverage,3\nGood,5\nAverage,3\nPoor,1\n",
+            json!([[7, 21]]),
+        ),
+        (
+            "Mark,Score\nPoor,3\nFair,10\nAverage,7\nGood,20\n",
+            json!([[4, 40]]),
+        ),
+        (
+            "Mark,Score\nAverage,3\nAverage,3\nAverage,3\nAverage,3\nGood,5\nPoor,1\n",
+            json!([[6, 18]]),
+        ),
+    ] {
+        let found = run(&[files.write("marks.csv", marks)], "sum=Score");
+        assert_eq!(values(&found), right, "{marks}: {found:?}");
     }
     // The price beside a total can be an average.
     let prices = "City,Units,Price\nKiel,10,2\nLund,20,4\nTotal,30,3\nNice,5,1\n";
@@ -672,6 +722,11 @@ fn a_header_is_found_where_it_is() {
     assert_eq!(table.header, Some(1));
     let found = run(&[years], "sum=2024; where=A = Sales");
     assert_eq!(values(&found), json!([[1, 20]]));
+
+    // But a year among years is one of them.
+    let years = "Kiel,2023\nLund,2024\nNice,2025\n";
+    let found = run(&[files.write("since.csv", years)], "max=B");
+    assert_eq!(values(&found), json!([[3, 2025]]));
 
     // A remark makes a row of values the widest, and not a row of names.
     for (name, text, count) in [
@@ -748,6 +803,15 @@ fn a_description_says_what_can_be_asked() {
     let table = one(&files.write("many.csv", &format!("Name,Kind\n{many}")));
     let name = column(&table, "Name");
     assert_eq!((name.texts.len(), name.different), (5, Some(20)));
+
+    // The units are those of its numbers, and no words of other cells.
+    let sizes = "Item,Weight,Worked\nRope,5 kg,7:30\nNet,7 kg,8:15\nBuoy,n/a,5 pending\n\
+                 Oar,6 kg,6 late\n";
+    let table = one(&files.write("sizes.csv", sizes));
+    assert_eq!(column(&table, "Weight").units, ["kg"]);
+    let worked = column(&table, "Worked");
+    assert_eq!(worked.units, ["h:mm"]);
+    assert_eq!(worked.range, Some((json!("7:30"), json!("8:15"))));
 }
 
 #[test]
@@ -809,6 +873,24 @@ fn hours_are_added_as_a_clock_counts() {
     }
     let days = run(&[fixture("hours.xlsx")], "max=Day");
     assert_eq!(values(&days), json!([[3, "2026-03-04 08:30:00"]]));
+    // The parts of a day and of one that a file has are a little off.
+    for (condition, rows) in [
+        ("Share <= 7", 1),
+        ("Share > 7", 1),
+        ("Share >= 29", 1),
+        ("Share < 29%", 1),
+        ("Start <= 8:20", 1),
+        ("Start > 8:20", 1),
+        ("Start < 8:20", 0),
+    ] {
+        let found = run(&[fixture("parts.xlsx")], &format!("where={condition}"));
+        assert_eq!(found.rows, rows, "{condition}");
+    }
+    // From one hour to another is none.
+    let shifts = "Worked\n7:30\n8:15\n9:00 AM - 5:00 PM\n";
+    let found = run(&[files.write("shifts.csv", shifts)], "sum=Worked");
+    assert_eq!(values(&found), json!([[3, "15:45"]]));
+    assert!(has(&found.notes, "no number: row 4"), "{found:?}");
     // `8` beside `7:30` can be hours or days.
     let mixed = [files.write("mixed.csv", "Worked\n7:30\n8\n")];
     let why = fails(&mixed, "sum=Worked");

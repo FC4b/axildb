@@ -179,8 +179,9 @@ fn hours(text: &str) -> Option<f64> {
     }
     let hour = match half_of_day(after) {
         _ if after.trim().is_empty() => hour.parse().ok()?,
-        Some(half) => in_day(hour.parse().ok()?, half)?,
-        None => return None,
+        // `9:00 AM - 5:00 PM` is no time, and `-9:00 AM` neither.
+        Some((half, "")) if rest.len() == text.len() => in_day(hour.parse().ok()?, half)?,
+        _ => return None,
     };
     let hours = f64::from(hour) + f64::from(minute) / 60.0 + second / 3600.0;
     Some(if rest.len() < text.len() {
@@ -202,14 +203,35 @@ pub(super) fn time(hours: f64) -> String {
     }
 }
 
-/// Whether `after` begins with `PM`, or with `AM`.
-fn half_of_day(after: &str) -> Option<bool> {
-    let word = after.split_whitespace().next()?;
+/// Whether `after` begins with `PM`, or with `AM`, and what is behind that.
+fn half_of_day(after: &str) -> Option<(bool, &str)> {
+    let after = after.trim();
+    let (word, rest) = after.split_once(' ').unwrap_or((after, ""));
     match word.replace('.', "").to_lowercase().as_str() {
-        "pm" => Some(true),
-        "am" => Some(false),
+        "pm" => Some((true, rest.trim_start())),
+        "am" => Some((false, rest.trim_start())),
         _ => None,
     }
+}
+
+/// Whether `after` a time there is nothing more than the name of a zone or its
+/// hours, as `+05:30`. `- 17:00` is the end of something.
+fn is_zone(after: &str) -> bool {
+    let after = after.split('[').next().unwrap_or(after);
+    let Some(first) = after.find(|c: char| c.is_ascii_digit()) else {
+        return true;
+    };
+    let (before, hours) = after.split_at(first);
+    let digits: String = hours.chars().filter(char::is_ascii_digit).collect();
+    before.ends_with(['+', '-'])
+        && hours
+            .trim_end()
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ':')
+        && matches!(digits.len(), 1 | 2 | 4)
+        && digits[..digits.len().min(2)]
+            .parse()
+            .is_ok_and(|hour: u32| hour <= 14)
 }
 
 /// The hour of the day that `hour` is in its first or second half.
@@ -344,6 +366,8 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
             if y.len() == 4
                 && matches!((&a[..], &b[..]), ("年", "月") | ("년", "월"))
                 && rest.len() == more.len()
+                && rest.len() < 2
+                && signs.iter().all(|sign| sign.is_empty())
                 && more.iter().all(|c| c == "日" || c == "일") =>
         {
             (n(y)?, n(m)?, rest.first().and_then(|d| n(d)))
@@ -423,10 +447,14 @@ fn clock(text: &str) -> Option<String> {
     };
     // `9:05:07.25 PM EST`
     let after = after.trim_start_matches(|c: char| c == '.' || c == ',' || c.is_ascii_digit());
-    let hour = match half_of_day(after) {
-        Some(half) if hour <= 12 => in_day(hour, half)?,
-        _ => hour,
+    let (hour, zone) = match half_of_day(after) {
+        Some((half, zone)) if hour <= 12 => (in_day(hour, half)?, zone),
+        Some((_, zone)) => (hour, zone),
+        None => (hour, after),
     };
+    if !is_zone(zone) {
+        return None;
+    }
     let second = parts.next().transpose().ok()?;
     let exists = hour < 24 && minute < 60 && second.is_none_or(|s| s < 61);
     exists.then(|| match second {
@@ -691,6 +719,12 @@ mod tests {
             ("3/4/2025 9:05 PM", Order::Month, "2025-03-04 21:05"),
             ("2025-03-04 9:05 PM EST", Order::Day, "2025-03-04 21:05"),
             (
+                "2025-03-04T09:05:07.25+05:30",
+                Order::Day,
+                "2025-03-04 09:05:07",
+            ),
+            ("2025-03-04 09:05 UTC-3", Order::Day, "2025-03-04 09:05"),
+            (
                 "2025-03-04 12:15:07.500 AM",
                 Order::Day,
                 "2025-03-04 00:15:07",
@@ -744,6 +778,10 @@ mod tests {
             "jui 2025",
             "10-20 May",
             "May 10-20",
+            "2025年3月1日〜31日",
+            "2025년 3월 1일-31일",
+            "2025-03-04 9:00 AM - 5:00 PM",
+            "2025-03-04 09:00 - 2025-03-06 17:00",
             "15.50 € (May)",
             "$10 / May 2025",
         ] {

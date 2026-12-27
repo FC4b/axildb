@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
-use super::table::{fold, is_amount, tables_of, Column, Table, Value, NAMED};
-use super::values::{date, number, shown, time, Decimals, Order, TIME};
+use super::table::{fold, tables_of, Column, Table, Value, NAMED};
+use super::values::{date, is_money, number, shown, time, Decimals, Order, TIME};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
 
@@ -334,10 +334,6 @@ fn describe_column(table: &Table, at: usize) -> ColumnInfo {
         let first = dates.iter().min().map(|date| Json::from(*date));
         first.zip(dates.iter().max().map(|date| Json::from(*date)))
     };
-    let units = column
-        .units
-        .iter()
-        .filter(|unit| is_amount(unit) || other == 0);
     ColumnInfo {
         name: column.name.clone(),
         holds: match numbers.len().max(dates.len()).max(other) {
@@ -346,7 +342,7 @@ fn describe_column(table: &Table, at: usize) -> ColumnInfo {
             most if most == dates.len() => "dates",
             _ => "text",
         },
-        units: units
+        units: (column.units.iter())
             .filter(|unit| !unit.is_empty())
             .take(UNITS)
             .cloned()
@@ -540,6 +536,16 @@ impl Condition {
         let read = as_own.or(as_other);
         let unit = read.as_ref().map_or(String::new(), |n| fold(&n.unit));
         let mut units = own.units.iter().filter(|unit| !unit.is_empty());
+        let is_bare = units.clone().next().is_none() && table.has(column, is_number);
+        let as_unit = read.as_ref().filter(|n| {
+            is_bare && op != Op::Contains && !["", "%", TIME].contains(&n.unit.as_str())
+        });
+        let note = note.or_else(|| {
+            let unit = &as_unit?.unit;
+            Some(format!(
+                "`{written}`: numbers without a unit were taken as {unit}"
+            ))
+        });
         Self {
             column,
             op,
@@ -576,6 +582,8 @@ impl Condition {
                     _ if is_other && !is_equality => return None,
                     _ if is_other => Less,
                     true if is_shown() => Equal,
+                    // 7 % is 7.000000000000001 in a file that has it as 0.07.
+                    _ if (n - wanted).abs() <= n.abs().max(wanted.abs()) * 1e-12 => Equal,
                     _ => n.partial_cmp(wanted)?,
                 }
             }
@@ -682,6 +690,8 @@ struct Plan {
     by: Vec<(usize, Option<usize>)>,
     /// In the order of [`names_in`].
     asked: Vec<usize>,
+    /// Which of these have amounts of money.
+    are_prices: Vec<bool>,
 }
 
 impl Plan {
@@ -691,6 +701,7 @@ impl Plan {
             filter: Vec::new(),
             by: Vec::new(),
             asked: Vec::new(),
+            are_prices: Vec::new(),
         };
         for written in &what.filter {
             match Condition::read_all(written, table)? {
@@ -711,7 +722,11 @@ impl Plan {
         }
         for name in names_in(what) {
             match table.find(name) {
-                Some(at) => plan.asked.push(at),
+                Some(at) => {
+                    let mut units = table.columns[at].units.iter();
+                    plan.are_prices.push(units.any(|unit| is_money(unit)));
+                    plan.asked.push(at);
+                }
                 None => return Ok(Err(name.clone())),
             }
         }
@@ -820,6 +835,9 @@ struct Run<'a> {
     groups: BTreeMap<Vec<String>, Group>,
     is_by_date: bool,
     units: BTreeMap<&'a str, Vec<String>>,
+    /// The tables that have numbers without a unit in a column, unless the
+    /// others there are prices: these share the sign.
+    bare: BTreeMap<&'a str, Vec<String>>,
     /// Which columns have dates, as the first table with one has it.
     are_dates: BTreeMap<&'a str, bool>,
     /// By the column, and whether dates were looked for in it.
@@ -843,6 +861,7 @@ impl<'a> Run<'a> {
             groups: BTreeMap::new(),
             is_by_date: false,
             units: BTreeMap::new(),
+            bare: BTreeMap::new(),
             are_dates: BTreeMap::new(),
             unused: BTreeMap::new(),
             uncompared: BTreeMap::new(),
@@ -979,6 +998,12 @@ impl<'a> Run<'a> {
                     if units.len() < UNITS && !units.contains(&own.units[*unit]) {
                         units.push(own.units[*unit].clone());
                     }
+                    if own.units[*unit].is_empty() && !plan.are_prices[i] {
+                        let bare = self.bare.entry(name).or_default();
+                        if bare.last() != Some(&table.source) {
+                            bare.push(table.source.clone());
+                        }
+                    }
                 }
                 Value::Date(date) if is_dates => gathered.add_date(date),
                 _ if !is_new => {}
@@ -1014,6 +1039,16 @@ impl<'a> Run<'a> {
                     ));
                 }
                 self.done.units.insert(name.to_string(), unit.clone());
+                if let Some(bare) = self.bare.get(name) {
+                    let more = match bare.len().saturating_sub(NAMED) {
+                        0 => String::new(),
+                        more => format!(" and {more} more"),
+                    };
+                    let bare = bare[..bare.len().min(NAMED)].join(", ");
+                    self.done.notes.push(format!(
+                        "{name:?}: numbers without a unit were taken as {unit}, in {bare}{more}"
+                    ));
+                }
             }
         }
 
