@@ -58,7 +58,7 @@ jobs:
       - name: HNSW-vs-brute-force recall at N=20000
         env:
           AXIL_ORACLE_N: "20000"
-        run: cargo test --release --lib --no-default-features --features vector -- vector::hnsw::
+        run: 'cargo test --release --lib --no-default-features --features vector -- vector::hnsw::'
 
   ql-fuzz:
     name: AxilQL parser fuzz (nightly, blocking)
