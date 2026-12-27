@@ -20,22 +20,28 @@ jobs:
           # Anti-coupling guard: the public workspace must build with NO
           # private atlas-server checkout present (it never is on a clone).
           # The only cross-boundary seam is the generic CanonicalPublisher
-          # trait in axil-core.
+          # trait in the core.
           - label: minimal (core)
             cmd: cargo check -p axildb --no-default-features --features core
           - label: default
-            cmd: cargo check --workspace --all-targets
+            cmd: cargo check --all-targets
           - label: full
             cmd: cargo check -p axildb --no-default-features --features full
           # `indexer` without `scip`: catches code that assumes the SCIP
           # half is compiled in whenever the indexer is.
           - label: indexer without scip
-            cmd: cargo check -p axildb --no-default-features --features vector,fts,timeseries,checkpoint,indexer
-          # axil-sync's HTTP transport is behind a default-off `http` feature
-          # (the `--workspace` check above only exercises its default, network-
-          # free build); this guards the feature-gated SyncClient.
-          - label: axil-sync http
-            cmd: cargo check -p axil-sync --features http
+            cmd: cargo check -p axildb --no-default-features --features core,vector,fts,timeseries,checkpoint,indexer
+          # What `cargo add axildb --no-default-features` gives: the storage
+          # engine as a library, without the program or any module.
+          - label: library alone
+            cmd: cargo check --lib --no-default-features
+          # The Atlas sync client and its HTTP transport are in neither
+          # default nor full; this guards the feature-gated SyncClient.
+          - label: sync client
+            cmd: cargo check --lib --no-default-features --features sync-http
+          # The WASM plugin host, which pulls in Wasmtime.
+          - label: wasm-host (opt-in)
+            cmd: cargo check -p axildb --features wasm-host
           # The opt-in possible-contradiction judge is in neither default nor
           # full, so no check above compiles the CLI's wiring of it.
           - label: decide (opt-in)
@@ -47,7 +53,7 @@ jobs:
       - run: ${{ matrix.cmd }}
 
   test:
-    name: test (model-free crates)
+    name: test (model-free)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,29 +61,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Embedding / rerank integration tests download ONNX models at runtime;
       # they run locally only, apart from the reembed tests, which the
-      # embed-smoke job runs. PR CI covers the model-free storage engines,
-      # extensions, and adapters for fast, deterministic signal.
-      # axil-vector default features pull in no ONNX/model deps (the HNSW
-      # correctness oracle is model-free and deterministic), so it runs here on
-      # the per-PR gate alongside the other model-free crates.
-      - name: cargo test (storage + graph + fts + timeseries + ql + scip + checkpoint + vector)
+      # embed-smoke job runs. PR CI covers the library without `embed`: the
+      # storage engine, every engine and extension, and the adapters, for fast,
+      # deterministic signal. `vector` alone pulls in no ONNX/model deps (the
+      # HNSW correctness oracle is model-free and deterministic). Each test file
+      # names the features it needs, so those of other builds are empty here.
+      - name: cargo test (the library without embeddings)
         run: >
-          cargo test
-          -p axil-core
-          -p axil-graph
-          -p axil-fts
-          -p axil-timeseries
-          -p axil-ql
-          -p axil-scip
-          -p axil-checkpoint
-          -p axil-vector
-      # axil-decide's pure logic (calibration math, batch planning, pinned-file
+          cargo test --no-default-features --features
+          vector,graph,fts,timeseries,memory,indexer,scip,deps,checkpoint,cache,ql,mcp
+      # The judge's pure logic (calibration math, batch planning, pinned-file
       # install and verification) needs no model; it links ONNX Runtime, which
       # ort downloads at build time like the cargo check job's default build.
       # Its model-backed parity tests are #[ignore]d (they download an 87 MB
-      # model) and run by hand: see crates/extensions/axil-decide/tests/u1_parity.rs.
-      - name: cargo test (axil-decide model-free)
-        run: cargo test -p axil-decide --lib
+      # model) and run by hand: see tests/judge_u1_parity.rs.
+      - name: cargo test (judge, model-free)
+        run: 'cargo test --lib --features decide -- judge::'
       # The CLI's default features pull in ONNX (embed), so its full test run
       # is local only. But its pure-logic tests — the agent hook dialect
       # parsers + golden fixtures, the install wizard,
@@ -91,13 +90,13 @@ jobs:
       # need the `embed` build (ONNX Runtime, which ort downloads at build
       # time, as for the default check above) but no model files. The tests
       # that do embed skip without bge-small, saying so in the log; the
-      # embed-smoke job runs them with it. Only axil-mcp's lib tests: its
-      # parity tests load bge-small.
+      # embed-smoke job runs them with it. Of the MCP server only the unit
+      # tests: its parity tests load bge-small.
       - name: cargo test (vector model identity — CLI + MCP, model-free)
         run: |
           cargo test -p axildb --test vector_model_identity --test vector_store_safety --test vector_store_sizing
           cargo test -p axildb --bin axil -- rebuild_vector_store_tests a_database_whose_store_holds_another_models_vectors_is_not_served
-          cargo test -p axil-mcp --features embed --lib
+          cargo test --lib -- mcp::
       # A held full-text writer lock is a busy database: writes wait, reads
       # fall back, the hook drainer queues its job again. Model-free.
       - name: cargo test (full-text writer lock — CLI)
@@ -108,14 +107,6 @@ jobs:
       # Model-free.
       - name: cargo test (code graph recall and refresh — CLI)
         run: cargo test -p axildb --test scip_recall --test scip_refresh
-      # Model-free exact-output cross-surface oracle (API vs AxilQL vs MCP
-      # parity). The rest of axil-tests stays out of the per-PR gate — some of
-      # those tests need ONNX models.
-      # Beside it, that deleting many records at once leaves every engine as
-      # deleting them one by one does, and that indexing a project again leaves
-      # the code graph's edges in place.
-      - name: cargo test (axil-tests behavior oracle, batch deletes, re-index)
-        run: cargo test -p axil-tests --test behavior_oracle --test delete_internal_batch --test index_keeps_file_rows
 
   recall-gate:
     name: recall-quality gate (needle retention)
@@ -125,7 +116,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The needle eval runs over FTS with no model and no dataset, so it needs
-      # the assembled binary (axil-core alone has no FTS index attached). Build
+      # the assembled binary (the core alone has no FTS index attached). Build
       # debug for faster CI and point the gate at it; the eval is deterministic
       # regardless of opt level. Fails (exit 3) if any planted needle stops
       # surfacing in top-k or a recalled needle is mangled — i.e. the recall
@@ -207,7 +198,7 @@ jobs:
       # can't catch a restore that only works on Unix.
       - name: cargo test (snapshot restore)
         shell: bash
-        run: cargo test -p axil-core --lib -- snapshot::tests
+        run: cargo test --lib --no-default-features -- snapshot::tests
       # The first embed auto-downloads bge-small from HuggingFace, and HF
       # 504s / rate-limits shared runner IPs often enough that an every-run
       # download is a standing flake source (observed live on PR #29: a
@@ -303,45 +294,42 @@ jobs:
 
   semver-checks:
     name: semver gate (public API vs crates.io)
-    # PR-only. On a PR we compare the branch's public API against the versions
-    # currently on crates.io, catching a breaking change that forgot to bump its
-    # crate's major. On push-to-main the just-merged (not-yet-released) code can
-    # legitimately differ from crates.io — release-plz bumps versions in a
+    # PR-only. On a PR we compare the branch's public API against the version
+    # currently on crates.io, catching a breaking change that forgot to bump the
+    # major. On push-to-main the just-merged (not-yet-released) code can
+    # legitimately differ from crates.io — release-plz bumps the version in a
     # separate release PR — so running there would false-alarm.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # Reuse the repo's cache pattern: the axildb crate's default features pull
-      # in ONNX (ort) at build time, and semver-checks builds rustdoc for every
-      # crate, so a warm target/registry cache is what keeps this job affordable.
+      # Reuse the repo's cache pattern: the default features pull in ONNX (ort)
+      # at build time, and semver-checks builds rustdoc, so a warm
+      # target/registry cache is what keeps this job affordable.
       - uses: Swatinem/rust-cache@v2
-      # Prebuilt binary install — the CLI is invoked directly (below) instead of
-      # obi1kenobi/cargo-semver-checks-action because the action omits
-      # `--workspace`: this repo's root manifest is a real package
-      # (axildb-umbrella), not a virtual workspace, so cargo's default selection
-      # is the root package alone — the action's run selected only the excluded
-      # umbrella and died with "no crates with library targets selected"
-      # (observed live on the first run of this gate).
+      # Prebuilt binary install.
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-semver-checks
-      # `--workspace` selects every member; `--exclude` then removes the crates
-      # that have no crates.io baseline — selecting a never-published crate is a
-      # HARD ERROR ("not found in registry", verified with 0.48), not a skip.
-      # Bin-only crates (axildb) ARE skipped gracefully ("no library target",
-      # also verified). When adding a new publishable crate, add an --exclude
-      # for it here until its first publish, then remove it.
-      # `--default-features` mirrors what `cargo add <crate>` gives a downstream
-      # (the published default surface).
+      # The library's API first ships in axildb 4.0.0; before that the package
+      # held only the program, so there is nothing on crates.io to compare with.
+      # The skip is loud, and ends by itself once 4.0.0 is published.
       #
-      # Escape hatch for an INTENTIONAL breaking change: bump that crate's major
-      # version in the SAME PR. cargo-semver-checks then sees the new major and
-      # accepts the break (a major bump is the sanctioned way to ship an
-      # incompatible API). With independent versioning only the broken crate needs it.
-      - name: cargo-semver-checks (all publishable crates vs crates.io)
+      # Escape hatch for an INTENTIONAL breaking change: bump the major version
+      # in the SAME PR. cargo-semver-checks then sees the new major and accepts
+      # the break (a major bump is the sanctioned way to ship an incompatible
+      # API).
+      - name: cargo-semver-checks (public API vs crates.io)
         run: |
-          cargo semver-checks check-release --workspace \
-            --exclude axildb-umbrella --exclude axil-tests --exclude axil-decide \
-            --default-features
+          set -euo pipefail
+          published=$(cargo info --color never --registry crates-io axildb 2>/dev/null | sed -n 's/^version: \([0-9.]*\).*/\1/p')
+          if [ -z "$published" ]; then
+            echo "::error::could not read axildb's version from crates.io"
+            exit 1
+          fi
+          if [ "${published%%.*}" -lt 4 ]; then
+            echo "::warning::axildb $published on crates.io has no library to compare with: semver gate skipped until 4.0.0 is published"
+            exit 0
+          fi
+          cargo semver-checks check-release --default-features

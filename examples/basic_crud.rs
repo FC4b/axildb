@@ -3,7 +3,7 @@
 //! Run: `cargo run --example basic_crud`
 
 use anyhow::Result;
-use axil_core::Axil;
+use axildb::Axil;
 use serde_json::json;
 
 fn main() -> Result<()> {

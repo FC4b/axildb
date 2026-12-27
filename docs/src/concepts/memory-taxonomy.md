@@ -54,7 +54,7 @@ accepted) values:
 | `reference` | a pointer or lookup |
 
 ```bash
-axil store context '{"type":"architecture","summary":"recall fuses vector+FTS+graph via RRF","files":["crates/axil-core/src/scoring.rs"]}'
+axil store context '{"type":"architecture","summary":"recall fuses vector+FTS+graph via RRF","files":["src/scoring.rs"]}'
 
 # Retrieve only architecture context:
 axil recall "how does recall rank results" --type architecture

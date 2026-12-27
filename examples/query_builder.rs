@@ -3,7 +3,7 @@
 //! Run: `cargo run --example query_builder`
 
 use anyhow::Result;
-use axil_core::{Axil, Op, SortDirection};
+use axildb::{Axil, Op, SortDirection};
 use serde_json::json;
 
 fn main() -> Result<()> {

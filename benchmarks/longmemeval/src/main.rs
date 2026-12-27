@@ -43,12 +43,12 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use axil_core::plugin::TextEmbedder;
-use axil_core::Axil;
-use axil_fts::AxilBuilderFtsExt;
-use axil_vector::embed::Embedder;
-use axil_vector::models::EmbeddingModel;
-use axil_vector::AxilBuilderVectorExt;
+use axildb::plugin::TextEmbedder;
+use axildb::Axil;
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::vector::embed::Embedder;
+use axildb::vector::models::EmbeddingModel;
+use axildb::vector::AxilBuilderVectorExt;
 
 // ── Shared embedder wrapper ─────────────────────────────────────────
 
@@ -64,22 +64,22 @@ struct SharedEmbedder(Arc<Embedder>);
 // Queries and stored sessions go through their own sides, as VectorEngine
 // routes them.
 impl TextEmbedder for SharedEmbedder {
-    fn embed(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
         self.0
             .embed_document(text)
-            .map_err(axil_core::error::AxilError::plugin)
+            .map_err(axildb::error::AxilError::plugin)
     }
 
-    fn embed_query(&self, text: &str) -> axil_core::Result<Vec<f32>> {
+    fn embed_query(&self, text: &str) -> axildb::Result<Vec<f32>> {
         self.0
             .embed_query(text)
-            .map_err(axil_core::error::AxilError::plugin)
+            .map_err(axildb::error::AxilError::plugin)
     }
 
-    fn embed_batch(&self, texts: &[&str]) -> axil_core::Result<Vec<Vec<f32>>> {
+    fn embed_batch(&self, texts: &[&str]) -> axildb::Result<Vec<Vec<f32>>> {
         self.0
             .embed_documents_batch(texts)
-            .map_err(axil_core::error::AxilError::plugin)
+            .map_err(axildb::error::AxilError::plugin)
     }
 }
 
@@ -182,21 +182,21 @@ struct Args {
     expand_neighbors: usize,
 }
 
-/// Replicated from axil-cli/src/main.rs::expand_query — same algorithm, but
+/// Replicated from src/cli/main.rs::expand_query — same algorithm, but
 /// kept here so the bench doesn't pull in the CLI crate. Returns the original
 /// query when no entities resolve or no expansion terms are found.
-fn expand_query(db: &axil_core::Axil, query: &str, neighbors: usize) -> String {
-    use axil_core::Direction;
+fn expand_query(db: &axildb::Axil, query: &str, neighbors: usize) -> String {
+    use axildb::Direction;
     use std::collections::{BTreeSet, HashMap};
 
-    let entities = axil_core::entity::extract_entities(query);
+    let entities = axildb::entity::extract_entities(query);
     if entities.is_empty() {
         return query.to_string();
     }
 
-    let mem = axil_memory::AgentMemory::new(db);
+    let mem = axildb::memory::AgentMemory::new(db);
     let semantic = mem.semantic();
-    let by_name: HashMap<String, axil_core::Record> = db
+    let by_name: HashMap<String, axildb::Record> = db
         .list("_entities")
         .unwrap_or_default()
         .into_iter()
@@ -798,7 +798,7 @@ fn evaluate_question(
     };
     let t_db = t0.elapsed();
 
-    let mut record_to_session: HashMap<axil_core::RecordId, String> = HashMap::new();
+    let mut record_to_session: HashMap<axildb::RecordId, String> = HashMap::new();
     let mut items: Vec<(Value, chrono::DateTime<chrono::Utc>)> = Vec::new();
     let mut session_ids: Vec<String> = Vec::new();
     let mut session_texts: Vec<String> = Vec::new();
@@ -863,7 +863,7 @@ fn evaluate_question(
     // It belongs to the record, not to an ordering, so every variant reads
     // the same pieces.
     let mut pieces: HashMap<String, String> = HashMap::new();
-    let mut keep_pieces = |results: &[axil_core::RecallResult]| {
+    let mut keep_pieces = |results: &[axildb::RecallResult]| {
         for r in results {
             if let (Some(piece), Some(sid)) =
                 (&r.explanation.best_chunk, record_to_session.get(&r.record.id))
@@ -877,12 +877,12 @@ fn evaluate_question(
     // strategies retrieve once and order the candidates once per variant;
     // the others have nothing to rerank, so every variant gets their hits.
     let recall_variants =
-        |results: Vec<axil_core::RecallResult>| order_variants(q_text, &results, args, variants);
+        |results: Vec<axildb::RecallResult>| order_variants(q_text, &results, args, variants);
     let same_for_all =
-        |hits: Vec<(axil_core::RecordId, f32)>| -> Vec<Vec<(axil_core::RecordId, f32)>> {
+        |hits: Vec<(axildb::RecordId, f32)>| -> Vec<Vec<(axildb::RecordId, f32)>> {
             vec![hits; variants.len()]
         };
-    let retrieved: Vec<Vec<(axil_core::RecordId, f32)>> = match args.strategy.as_str() {
+    let retrieved: Vec<Vec<(axildb::RecordId, f32)>> = match args.strategy.as_str() {
         "fts" => same_for_all(
             db.search_text(q_text, fetch_k)
                 .unwrap_or_default()
@@ -892,7 +892,7 @@ fn evaluate_question(
         ),
         "ask" => {
             let db_arc = Arc::new(db);
-            let result = ask_runtime().block_on(axil_indexer::ask::ask_parallel(
+            let result = ask_runtime().block_on(axildb::indexer::ask::ask_parallel(
                 Arc::clone(&db_arc), q_text, fetch_k, None,
             ));
             same_for_all(match result {
@@ -902,13 +902,13 @@ fn evaluate_question(
                         let score = v.get("score").and_then(|s| s.as_f64()).unwrap_or(0.0) as f32;
                         Some((id, score))
                     })
-                    .filter_map(|(id, score)| axil_core::RecordId::from_string(id).ok().map(|rid| (rid, score)))
+                    .filter_map(|(id, score)| axildb::RecordId::from_string(id).ok().map(|rid| (rid, score)))
                     .collect(),
                 Err(_) => Vec::new(),
             })
         }
         "recall" => {
-            let mut cfg = axil_core::RecallConfig::default();
+            let mut cfg = axildb::RecallConfig::default();
             apply_weights(&mut cfg, args);
             if let Some(now) = parse_question_now(q) {
                 cfg.now = now;
@@ -918,12 +918,12 @@ fn evaluate_question(
             recall_variants(results)
         }
         "recall-qtc" => {
-            let mut cfg = axil_core::RecallConfig::default();
+            let mut cfg = axildb::RecallConfig::default();
             apply_weights(&mut cfg, args);
             if let Some(now) = parse_question_now(q) {
                 cfg.now = now;
             }
-            cfg.qtc = Some(axil_core::scoring::QtcConfig::default());
+            cfg.qtc = Some(axildb::scoring::QtcConfig::default());
             let results = db.recall(q_text, fetch_k, Some(cfg)).unwrap_or_default();
             keep_pieces(&results);
             recall_variants(results)
@@ -994,8 +994,8 @@ fn evaluate_question(
 fn score_retrieval(
     q: &Question,
     args: &Args,
-    retrieved_hits: Vec<(axil_core::RecordId, f32)>,
-    record_to_session: &HashMap<axil_core::RecordId, String>,
+    retrieved_hits: Vec<(axildb::RecordId, f32)>,
+    record_to_session: &HashMap<axildb::RecordId, String>,
     session_texts: &[String],
     answer_session_tags: &[String],
     pieces: &HashMap<String, String>,
@@ -1074,7 +1074,7 @@ fn score_retrieval(
 }
 
 /// Apply `--weights name=value,...` on top of the default weights.
-fn apply_weights(cfg: &mut axil_core::RecallConfig, args: &Args) {
+fn apply_weights(cfg: &mut axildb::RecallConfig, args: &Args) {
     let Some(spec) = args.weights.as_deref() else {
         return;
     };
@@ -1280,11 +1280,11 @@ fn question_failure(q: &Question, retrieved_sessions: Vec<String>, answer_sessio
 /// if it fails, every variant keeps recall's order.
 fn order_variants(
     query: &str,
-    results: &[axil_core::RecallResult],
+    results: &[axildb::RecallResult],
     args: &Args,
     variants: &[Option<f32>],
-) -> Vec<Vec<(axil_core::RecordId, f32)>> {
-    let recall_order = || -> Vec<(axil_core::RecordId, f32)> {
+) -> Vec<Vec<(axildb::RecordId, f32)>> {
+    let recall_order = || -> Vec<(axildb::RecordId, f32)> {
         results
             .iter()
             .map(|r| (r.record.id.clone(), r.score))
@@ -1295,12 +1295,12 @@ fn order_variants(
         .map(|result| {
             json!({
                 "id": result.record.id.to_string(),
-                "summary": axil_core::util::searchable_text(&result.record.data),
+                "summary": axildb::util::searchable_text(&result.record.data),
                 "score": result.score,
             })
         })
         .collect();
-    let config = axil_indexer::rerank::RerankConfig {
+    let config = axildb::indexer::rerank::RerankConfig {
         enabled: true,
         model: args.rerank_model.clone(),
         top_k_rerank: args.rerank_top_k,
@@ -1317,7 +1317,7 @@ fn order_variants(
     } else {
         None
     };
-    let by_id: HashMap<String, &axil_core::RecallResult> = results
+    let by_id: HashMap<String, &axildb::RecallResult> = results
         .iter()
         .map(|result| (result.record.id.to_string(), result))
         .collect();
@@ -1329,11 +1329,11 @@ fn order_variants(
                 return recall_order();
             };
             let mut ordered = values.clone();
-            let config = axil_indexer::rerank::RerankConfig {
+            let config = axildb::indexer::rerank::RerankConfig {
                 blend_weight: *weight,
                 ..config.clone()
             };
-            axil_indexer::rerank::apply_scores(&mut ordered, scores, &config);
+            axildb::indexer::rerank::apply_scores(&mut ordered, scores, &config);
             // The reranked order is the ranking, and `collapse_to_sessions`
             // sorts by score. Cross-encoder logits for the window and fused
             // scores for the candidates below it are on different scales (a
@@ -1357,9 +1357,9 @@ fn order_variants(
 fn cross_encoder_scores(
     query: &str,
     values: &[Value],
-    config: &axil_indexer::rerank::RerankConfig,
-) -> Result<Vec<axil_indexer::rerank::RerankScore>, String> {
-    axil_indexer::rerank::cross_encoder_scores(query, values, config)
+    config: &axildb::indexer::rerank::RerankConfig,
+) -> Result<Vec<axildb::indexer::rerank::RerankScore>, String> {
+    axildb::indexer::rerank::cross_encoder_scores(query, values, config)
 }
 
 /// Without the `rerank` feature nothing is scored, and every candidate keeps
@@ -1368,8 +1368,8 @@ fn cross_encoder_scores(
 fn cross_encoder_scores(
     _query: &str,
     _values: &[Value],
-    _config: &axil_indexer::rerank::RerankConfig,
-) -> Result<Vec<axil_indexer::rerank::RerankScore>, String> {
+    _config: &axildb::indexer::rerank::RerankConfig,
+) -> Result<Vec<axildb::indexer::rerank::RerankScore>, String> {
     Ok(Vec::new())
 }
 
@@ -1398,8 +1398,8 @@ fn parse_question_now(q: &Question) -> Option<DateTime<Utc>> {
     })
 }
 
-// Query-Time Chunk reranking has moved to axil-core (see
-// `axil_core::scoring::QtcConfig` + `Axil::recall()` with `qtc: Some(...)`).
+// Query-Time Chunk reranking has moved to the core (see
+// `axildb::scoring::QtcConfig` + `Axil::recall()` with `qtc: Some(...)`).
 // The bench calls the library path for the `recall-qtc` strategy.
 
 fn session_text(session: &[Turn]) -> String {
@@ -1426,8 +1426,8 @@ fn oracle_answer_text(q: &Question) -> String {
 }
 
 fn collapse_to_sessions(
-    hits: Vec<(axil_core::RecordId, f32)>,
-    record_to_session: &HashMap<axil_core::RecordId, String>,
+    hits: Vec<(axildb::RecordId, f32)>,
+    record_to_session: &HashMap<axildb::RecordId, String>,
     top_k: usize,
 ) -> Vec<String> {
     let mut best_by_session: HashMap<String, (f32, usize)> = HashMap::new();

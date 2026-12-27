@@ -1,57 +1,62 @@
 [package]
-# Umbrella facade re-exporting axil-core (+ optional engines); hosts the
-# top-level examples. Renamed off "axildb" so the publishable CLI crate can
-# own that name (`cargo install axildb` → the `axil` binary). Never published.
-name = "axildb-umbrella"
-version = "1.1.0"
+name = "axildb"
+version = "3.0.0"
 edition = "2021"
-publish = false
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/FC4b/axildb"
+description = "Cognitive memory for AI agents: vectors, knowledge graph, full-text and time series in one library and one binary. No LLM required."
+readme = "README.md"
+keywords = ["memory", "agents", "vector-search", "knowledge-graph", "embedded"]
+categories = ["database-implementations", "command-line-utilities"]
+# What `cargo install axildb` and `cargo add axildb` need. Tests, benches and
+# examples stay in the repository.
+include = [
+    "/src",
+    "/build.rs",
+    "/wit",
+    "/docs/src/agents/mcp.md",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+    "/LICENSING.md",
+]
+
+# `cargo binstall axildb` resolves the prebuilt archive the release workflow
+# uploads (`.github/workflows/release.yml`) instead of compiling from source.
+# The pkg-url MUST match the archive naming that workflow produces
+# (`axildb-<target>.<ext>`) and the release tag (`axildb-v<version>`).
+# This block is hand-maintained in lockstep with the hand-authored release.yml —
+# do NOT run `dist init`/`dist generate` (it would add a competing release
+# workflow on the same tag; see release.yml + dist-workspace.toml headers).
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/axildb-v{ version }/axildb-{ target }.{ archive-suffix }"
+bin-dir = "axildb-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+# The library's docs, without the program and without ONNX Runtime.
+[package.metadata.docs.rs]
+no-default-features = true
+features = ["vector", "graph", "fts", "timeseries", "memory", "indexer", "scip", "deps", "checkpoint", "cache", "mcp", "ql", "sync", "event-log", "encryption"]
 
 [workspace]
-# Crates are grouped by extensibility tier.
-# See docs/src/extending/overview.md for the three-tier taxonomy.
-members = [
-    "crates/axil-core",
-    # Central built-in Extension registry (sits above extensions, below adapters)
-    "crates/axil-bundle",
-    # Tier 1 — Engines (storage substrates, implement the Plugin trait)
-    "crates/engines/axil-vector",
-    "crates/engines/axil-graph",
-    "crates/engines/axil-fts",
-    "crates/engines/axil-timeseries",
-    # Tier 2 — Extensions (capabilities built on Engines)
-    "crates/extensions/axil-memory",
-    "crates/extensions/axil-indexer",
-    "crates/extensions/axil-scip",
-    "crates/extensions/axil-docs",
-    "crates/extensions/axil-checkpoint",
-    "crates/extensions/axil-cache",
-    "crates/extensions/axil-workspace",
-    "crates/extensions/axil-sync",
-    "crates/extensions/axil-decide",
-    # Shared wire protocol (public contract for the closed Atlas server)
-    "crates/proto/axil-atlas-proto",
-    # Tier 3 — Adapters (interface to the outside world)
-    "crates/adapters/axil-runtime",
-    "crates/adapters/axil-mcp",
-    "crates/adapters/axil-ql",
-    "crates/adapters/axil-cli",
-    # Workspace-wide tests (not tier-classified)
-    "crates/axil-tests",
-]
-# Benchmark crates live under `benchmarks/`. Their SOURCES ARE TRACKED (see
-# .gitignore: only generated data/, target/, out/ are ignored). They are
-# `exclude`d from the default workspace — not gitignored — so `cargo check
-# --workspace` stays fast and a clean checkout builds without them; run one on
-# demand with `cargo run --release --manifest-path benchmarks/<name>/Cargo.toml`.
-# CI builds them via --manifest-path, never by adding them to the workspace: the
-# nightly `harness-build` job (.github/workflows/nightly-bench.yml) checks every
-# `benchmarks/` entry below, and scripts/sqlite-compare-gate.sh runs
+# Benchmark harnesses live under `benchmarks/`, with their sources tracked
+# (only generated data/, target/ and out/ are ignored). They are packages of
+# their own, so that a clean checkout builds without them; run one with
+# `cargo run --release --manifest-path benchmarks/<name>/Cargo.toml`.
+# The nightly `harness-build` job (.github/workflows/nightly-bench.yml) checks
+# every `benchmarks/` entry below, and scripts/sqlite-compare-gate.sh runs
 # sqlite-compare on every PR.
 exclude = [
-    # WASM guest component (built with cargo-component for wasm32-wasip2, not a
-    # native workspace member) — a test fixture for the axil-runtime host.
-    "crates/adapters/axil-runtime/test-guest",
+    # WASM guest components (built with cargo-component for wasm32), the test
+    # fixtures of the plugin host.
+    "tests/guests/test-guest",
+    "tests/guests/conformance-guest",
     "benchmarks/longmemeval",
     "benchmarks/locomo",
     "benchmarks/criterion-suite",
@@ -61,96 +66,239 @@ exclude = [
 ]
 resolver = "2"
 
-[dependencies]
-axil-core.workspace = true
-axil-vector = { workspace = true, optional = true }
-axil-graph = { workspace = true, optional = true }
-axil-memory = { workspace = true, optional = true }
-serde_json = { workspace = true }
-anyhow = { workspace = true }
-tempfile = { workspace = true }
-chrono = { workspace = true }
+[lib]
+name = "axildb"
 
+[[bin]]
+name = "axil"
+path = "src/cli/main.rs"
+required-features = ["cli"]
+
+# As a library: `default-features = false` and the parts you need, e.g.
+# `features = ["vector", "graph"]`. The storage engine itself needs none.
 [features]
-default = []
-vector = ["dep:axil-vector"]
-embed = ["vector", "axil-vector/embed"]
-graph = ["dep:axil-graph"]
-memory = ["dep:axil-memory"]
+default = ["core", "vector", "embed", "graph", "fts", "timeseries", "indexer", "scip", "deps", "checkpoint", "cache", "memory", "llm-http", "mcp", "ql", "http"]
+full = ["core", "vector", "embed", "graph", "fts", "timeseries", "indexer", "scip", "deps", "checkpoint", "cache", "rerank", "memory", "llm-http", "mcp", "ql", "http"]
 
-# Examples that exercise optional plugins must declare the feature they
-# need, so `cargo test --workspace` (default features = none) skips them
-# instead of aborting the whole build on an unresolved optional crate.
-# basic_crud and query_builder need only axil-core — left auto-discovered.
+# The `axil` program. `core` is its smallest build: `--no-default-features
+# --features core`.
+cli = ["dep:anyhow", "dep:clap", "dep:indicatif", "dep:libc", "dep:rustyline", "dep:tempfile", "dep:tokio", "dep:walkdir"]
+core = ["cli"]
+
+# ── Engines ──
+vector = ["dep:hnsw_rs", "dep:ureq"]
+# Turns text into vectors with a local ONNX model.
+embed = ["vector", "dep:ort", "dep:tokenizers"]
+# CUDA execution provider for ONNX Runtime. Uses `load-dynamic` so we
+# don't statically link ort_sys (avoids MSVC STL symbol mismatches with
+# the cuda-variant prebuilt binaries on older VS Build Tools).
+# Runtime needs CUDA Toolkit 12.x + cuDNN 9.x — ort 2.0-rc.10 bundles
+# ONNX Runtime 1.22, whose CUDA provider links `cudnn64_9.dll` (cuDNN 8
+# is NOT compatible). The EP is registered with `error_on_failure`, so a
+# missing cuDNN fails registration and the embedder falls through to
+# DirectML/CPU instead of silently degrading.
+cuda = ["embed", "ort/cuda", "ort/load-dynamic"]
+# DirectML execution provider — works on any DX12 GPU on Windows 10/11
+# (NVIDIA / AMD / Intel) without CUDA Toolkit or cuDNN. `DirectML.dll`
+# already ships with the OS.
+directml = ["embed", "ort/directml", "ort/load-dynamic"]
+graph = []
+fts = ["dep:tantivy"]
+timeseries = []
+
+# ── Extensions ──
+memory = []
+indexer = ["dep:ignore", "dep:tokio"]
+rerank = ["indexer", "dep:ort", "dep:tokenizers"]
+scip = ["graph", "dep:prost"]
+# Docs of the project's dependencies, read from disk.
+deps = []
+# Default-off built-in HTTP doc fetcher for dependencies with no docs on disk.
+# Off because offline-first is the default posture.
+web-docs = ["deps", "dep:ureq"]
+checkpoint = []
+# Semantic answer cache Extension — reuse a derived answer on a similar
+# question, with code-aware invalidation. The Extension declares its CLI
+# surface, and the external-subcommand path routes `axil cache …` to it.
+cache = []
+# "Possible contradiction" review: a small local NLI model (opt-in download,
+# ~96 MB) judges new decisions/context/rules against the older records they
+# may replace and flags pairs for review; it never supersedes anything.
+# Default-OFF and outside `full`, like the other opt-ins: the judge is a
+# suggestion source still being evaluated. Even when compiled in, the review
+# pass runs only with `[decide] review = true` in axil.toml.
+decide = ["embed", "graph"]
+# Client for the Atlas sync server, and its HTTP transport.
+sync = []
+sync-http = ["sync", "dep:ureq"]
+
+# ── Adapters ──
+mcp = ["deps", "indexer", "dep:anyhow", "dep:tokio"]
+ql = []
+# The program's local web server.
+http = ["cli", "ql", "dep:axum", "dep:tower-http"]
+# Runtime WASM plugins (`axil ext …`, `.axil/plugins`). Default-OFF: pulls
+# Wasmtime in, so it's opt-in to preserve the small-binary posture.
+wasm-host = ["dep:anyhow", "dep:wasmtime", "dep:wasmtime-wasi"]
+
+# ── Options of the storage engine ──
+llm-http = ["dep:ureq"]
+otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
+# Precise token counting with a HuggingFace tokenizer (no network, loads a
+# local tokenizer.json). Other builds keep the chars/4 heuristic.
+real-tokenizer = ["dep:tokenizers"]
+# Durable, opt-in change-data-capture tape (`_changelog`). Off by default — the
+# default build is byte-identical and incurs zero write-path overhead. The
+# keystone for Atlas sync and cheaper `branch_merge`.
+cdc = []
+# Durable, opt-in semantic event log (`_event_log`). Off by default — the
+# default build is byte-identical and incurs zero write-path overhead. Captures
+# a curated allowlist of agent-meaningful events (belief revised, decision
+# superseded, error fixed, checkpoint written) under a monotonic ULID cursor so
+# a second agent can pull "what changed since I last looked" via `recall_delta`.
+event-log = []
+# Opt-in encryption-at-rest for core record bodies (XChaCha20-Poly1305 AEAD,
+# per-record random nonce, AAD bound to the record ID). Off by default — the
+# default build is byte-identical and carries no crypto dependency. The program
+# resolves a key from AXIL_ENC_KEY (or AXIL_ENC_KEY_FILE) once at startup and
+# installs it as the process-wide default cipher; no key set means cleartext.
+# HONEST SCOPE: encrypts record bodies only; `.vec` embeddings and `.fts`
+# tokens stay cleartext, and table names + record IDs remain visible. Outside
+# `full` because it changes the on-disk body format. See `axildb::crypto`.
+encryption = ["dep:chacha20poly1305"]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+# Fingerprint of the `_entities` id list for the entity key index. Already in
+# the dependency graph through flate2, so it adds no crate to the build.
+crc32fast = "1"
+# Pure-Rust DEFLATE via the miniz_oxide backend (no system zlib / C dep). Used
+# by recall's completeness k-widening to compare compression ratios.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+parking_lot = "0.12"
+redb = "3"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+toml = "0.8"
+ulid = "1"
+
+anyhow = { version = "1", optional = true }
+axum = { version = "0.8", optional = true }
+# AEAD for encryption-at-rest. Pure-Rust XChaCha20-Poly1305 — no AES-NI
+# assumption. `getrandom` pulls the OS CSPRNG for per-write nonces.
+chacha20poly1305 = { version = "0.10", features = ["getrandom"], optional = true }
+clap = { version = "4", features = ["derive", "env"], optional = true }
+hnsw_rs = { version = "0.3", optional = true }
+ignore = { version = "0.4", optional = true }
+indicatif = { version = "0.17", optional = true }
+opentelemetry = { version = "0.28", optional = true }
+opentelemetry-otlp = { version = "0.28", features = ["grpc-tonic", "metrics"], optional = true }
+opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"], optional = true }
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["download-binaries", "std"], optional = true }
+prost = { version = "0.13", optional = true }
+rustyline = { version = "15", optional = true }
+tantivy = { version = "0.22", optional = true }
+tempfile = { version = "3", optional = true }
+tokenizers = { version = "0.21", default-features = false, features = ["onig"], optional = true }
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt", "rt-multi-thread", "sync"], optional = true }
+tower-http = { version = "0.6", features = ["cors"], optional = true }
+# Model downloads, LLM calls and other HTTP; blocking, no async runtime.
+ureq = { version = "3", optional = true }
+walkdir = { version = "2", optional = true }
+wasmtime = { version = "27", default-features = false, features = ["runtime", "cranelift", "component-model"], optional = true }
+# WASI is linked with a DENY-BY-DEFAULT context (no fs/net/env access) — present
+# only so std-using guests instantiate. Ambient access is off; capabilities are
+# the grant.
+wasmtime-wasi = { version = "27", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+anyhow = "1"
+criterion = { version = "0.5", features = ["html_reports"] }
+http-body-util = "0.1"
+proptest = "1"
+prost = "0.13"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
+wat = "1"
+
+# Tests name the features they need in the file (`#![cfg(feature = …)]`);
+# examples and benches, which need a `main`, name them here.
+
 [[example]]
-name = "vector_search"
+name = "agent_memory"
+required-features = ["memory"]
+
+[[example]]
+name = "embed_probe"
 required-features = ["embed"]
+
+[[example]]
+name = "exact_scan_timing"
+required-features = ["vector"]
+
+[[example]]
+name = "freshness_timing"
+required-features = ["indexer"]
+
+[[example]]
+name = "graph_quality"
+required-features = ["scip"]
 
 [[example]]
 name = "graph_queries"
 required-features = ["graph"]
 
 [[example]]
-name = "agent_memory"
-required-features = ["memory"]
+name = "hubness"
+required-features = ["embed"]
 
-# Crates are versioned INDEPENDENTLY, not in lockstep — each crate carries its
-# own `version` in its manifest. There is deliberately no `version` key here:
-# release-plz bumps only the crates a PR actually changed (patch/minor/major
-# from conventional commits) and cascades those bumps to their dependents. To
-# realign every crate onto one number for a big release, run
-# `scripts/align-version.sh <version>` and commit with a `feat:` message.
-[workspace.package]
-edition = "2021"
-license = "PolyForm-Noncommercial-1.0.0"
-repository = "https://github.com/FC4b/axildb"
+[[example]]
+name = "swap_model"
+required-features = ["embed"]
 
-[workspace.dependencies]
-# Internal crates — declared once here (path for local builds, version for
-# crates.io). Members reference them via `axil-x.workspace = true` for shared
-# fields, but each carries its own explicit `version` (independent versioning).
-# release-plz rewrites the version pins below as crates drift, so a released
-# crate's dependents pick up the new requirement automatically.
-axil-core = { path = "crates/axil-core", version = "3.0.0" }
-axil-bundle = { path = "crates/axil-bundle", version = "3.0.0" }
-axil-vector = { path = "crates/engines/axil-vector", version = "3.0.0" }
-axil-graph = { path = "crates/engines/axil-graph", version = "3.0.0" }
-axil-fts = { path = "crates/engines/axil-fts", version = "3.0.0" }
-axil-timeseries = { path = "crates/engines/axil-timeseries", version = "3.0.0" }
-axil-memory = { path = "crates/extensions/axil-memory", version = "3.0.0" }
-axil-indexer = { path = "crates/extensions/axil-indexer", version = "3.0.0" }
-axil-scip = { path = "crates/extensions/axil-scip", version = "3.0.0" }
-axil-docs = { path = "crates/extensions/axil-docs", version = "3.0.0" }
-axil-checkpoint = { path = "crates/extensions/axil-checkpoint", version = "3.0.0" }
-axil-decide = { path = "crates/extensions/axil-decide", version = "0.1.0" }
-axil-cache = { path = "crates/extensions/axil-cache", version = "3.0.0" }
-axil-workspace = { path = "crates/extensions/axil-workspace", version = "3.0.0" }
-axil-sync = { path = "crates/extensions/axil-sync", version = "3.0.0" }
-axil-atlas-proto = { path = "crates/proto/axil-atlas-proto", version = "2.1.1" }
-axil-runtime = { path = "crates/adapters/axil-runtime", version = "3.0.0" }
-axil-mcp = { path = "crates/adapters/axil-mcp", version = "3.0.0" }
-axil-ql = { path = "crates/adapters/axil-ql", version = "3.0.0" }
+[[example]]
+name = "u1_bench"
+required-features = ["decide"]
 
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-anyhow = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-chrono = { version = "0.4", features = ["serde"] }
-redb = "3"
-ulid = "1"
-# Pure-Rust DEFLATE via the miniz_oxide backend (no system zlib / C dep). Used
-# by recall's completeness k-widening to compare compression ratios.
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-tempfile = "3"
-parking_lot = "0.12"
-toml = "0.8"
-ort = { version = "=2.0.0-rc.10", default-features = false }
-tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
-rustyline = "15"
-sha2 = "0.10"
-ureq = "3"
-axum = "0.8"
-tower-http = { version = "0.6", features = ["cors"] }
-indicatif = "0.17"
-proptest = "1"
+[[example]]
+name = "u1_footprint"
+required-features = ["decide"]
+
+[[example]]
+name = "vector_search"
+required-features = ["embed"]
+
+[[bench]]
+name = "core_benchmarks"
+harness = false
+
+[[bench]]
+name = "ingest_benchmarks"
+harness = false
+
+[[bench]]
+name = "encryption_benchmarks"
+harness = false
+required-features = ["encryption"]
+
+[[bench]]
+name = "vector_benchmarks"
+harness = false
+required-features = ["vector"]
+
+[[bench]]
+name = "graph_benchmarks"
+harness = false
+required-features = ["graph"]
+
+[[bench]]
+name = "fts_benchmarks"
+harness = false
+required-features = ["fts"]

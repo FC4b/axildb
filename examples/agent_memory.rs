@@ -6,7 +6,7 @@
 //! store decisions, learn facts, detect patterns, and recall context.
 
 use anyhow::Result;
-use axil_core::Axil;
+use axildb::Axil;
 use serde_json::json;
 
 fn main() -> Result<()> {
@@ -14,7 +14,7 @@ fn main() -> Result<()> {
     let db_path = dir.path().join("agent.axil");
 
     let db = Axil::open(&db_path).build()?;
-    let mem = axil_memory::AgentMemory::new(&db);
+    let mem = axildb::memory::AgentMemory::new(&db);
     println!("Agent memory initialized at {}\n", db_path.display());
 
     // ── Session start: recall context ─────────────────────────────
@@ -92,7 +92,7 @@ fn main() -> Result<()> {
     println!("\n--- Recording episode ---");
     mem.episodic().create(
         "Investigated auth performance, fixed connection pool sizing",
-        axil_memory::Outcome::Success,
+        axildb::memory::Outcome::Success,
         Some(vec!["Use larger connection pool".into()]),
         Some(vec!["src/db/pool.rs".into()]),
     )?;
@@ -114,8 +114,8 @@ fn main() -> Result<()> {
 
     // ── Reflect on patterns ───────────────────────────────────────
     println!("\n--- Reflection ---");
-    let engine = axil_memory::ReflectEngine::new(&db);
-    let report = engine.reflect(None, axil_memory::ReflectScope::All)?;
+    let engine = axildb::memory::ReflectEngine::new(&db);
+    let report = engine.reflect(None, axildb::memory::ReflectScope::All)?;
     println!("  Memories analyzed: {}", report.memories_analyzed);
     for insight in &report.insights {
         println!("  Insight: {insight}");

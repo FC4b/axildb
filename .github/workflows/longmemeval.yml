@@ -24,15 +24,15 @@ name: longmemeval
 
 on:
   # PR trigger scoped to the recall core: a change to scoring/query/brain/db or
-  # the vector engine is exactly what can move recall numbers. Docs/other crates
-  # don't need to pay for this gate.
+  # the vector engine is exactly what can move recall numbers. Docs and other
+  # modules don't need to pay for this gate.
   pull_request:
     paths:
-      - crates/axil-core/src/query.rs
-      - crates/axil-core/src/scoring.rs
-      - crates/axil-core/src/brain.rs
-      - crates/axil-core/src/db.rs
-      - crates/engines/axil-vector/**
+      - src/query.rs
+      - src/scoring.rs
+      - src/brain.rs
+      - src/db.rs
+      - src/vector/**
       - scripts/longmemeval-gate.sh
       - .github/workflows/longmemeval.yml
   # Nightly full run (offset from nightly-bench.yml's 07:00 so the two don't

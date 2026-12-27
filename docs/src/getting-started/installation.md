@@ -59,8 +59,8 @@ cargo install axildb                                            # from crates.io
 # from a checkout:
 git clone https://github.com/FC4b/axildb.git
 cd axildb
-cargo install --path crates/adapters/axil-cli                   # default features
-cargo install --path crates/adapters/axil-cli --features full   # everything
+cargo install --path .                   # default features
+cargo install --path . --features full   # everything
 ```
 
 `cargo build --release -p axildb` works too; the binary lands at `target/release/axil`.
@@ -83,7 +83,7 @@ writing it. So whenever you start using a build from a checkout, install it on
 your `PATH` at the same time:
 
 ```bash
-cargo install --path crates/adapters/axil-cli   # from the same checkout
+cargo install --path .   # from the same checkout
 ```
 
 ### Builds from before the keyed table index
@@ -102,7 +102,7 @@ every command opens the database for writing, read commands such as `doctor`,
 open fails:
 
 ```
-storage error: table_index is of type Table<&str, axil_core::TableCounts (written by a newer axil; upgrade axil to open this database)>
+storage error: table_index is of type Table<&str, axildb::TableCounts (written by a newer axil; upgrade axil to open this database)>
 ```
 
 An older CLI opens a database read-only only while another process holds it,
@@ -208,7 +208,7 @@ packed file again when closing it, left them 16-97% longer.
 
 ## Picking components
 
-Axil is assembled from three extensibility tiers — [Engines, Extensions, and Adapters](../extending/overview.md) — each behind a compile-time Cargo feature on `axil-cli`:
+Axil is assembled from three extensibility tiers — [Engines, Extensions, and Adapters](../extending/overview.md) — each behind a compile-time Cargo feature:
 
 | Tier | Feature | Description | In `default` | In `full` |
 |------|---------|-------------|:---:|:---:|
@@ -231,7 +231,7 @@ Axil is assembled from three extensibility tiers — [Engines, Extensions, and A
 | Opt-in | `web-docs` | HTTP doc fetcher for `deps` | ❌ | ❌ |
 | Opt-in | `otel` | OpenTelemetry instrumentation | ❌ | ❌ |
 
-> `web-docs` and `otel` are excluded from `full` on purpose: Axil is offline-first, and observability should cost zero unless you ask for it. GPU execution providers (`cuda`, `directml`) live on `axil-vector` and are likewise explicit opt-ins.
+> `web-docs` and `otel` are excluded from `full` on purpose: Axil is offline-first, and observability should cost zero unless you ask for it. GPU execution providers (`cuda`, `directml`) are likewise explicit opt-ins.
 
 ### Select all
 
@@ -264,7 +264,7 @@ axil features            # what's compiled in? (use --format table for humans)
 axil features --wizard   # interactive picker → emits (and optionally runs) the cargo install command
 ```
 
-The wizard seeds its selection from the current binary, enforces feature dependencies in both directions (dropping `graph` also drops `scip`), offers `a` / `d` / `m` presets (all / default / minimal), and finishes with the exact `cargo install … --force` command — run it on the spot or copy it for later. When run inside a source checkout it uses `--path crates/adapters/axil-cli`; otherwise it targets the published `axildb` crate.
+The wizard seeds its selection from the current binary, enforces feature dependencies in both directions (dropping `graph` also drops `scip`), offers `a` / `d` / `m` presets (all / default / minimal), and finishes with the exact `cargo install … --force` command — run it on the spot or copy it for later. When run inside a source checkout it uses `--path .`; otherwise it targets the published `axildb` crate.
 
 ## Embedding models
 
@@ -517,11 +517,21 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-axil-core = "0.7"
-axil-vector = { version = "0.7", features = ["embed"] }
-axil-graph = "0.7"
-axil-fts = "0.7"
+axildb = { version = "4", default-features = false, features = ["embed", "graph", "fts"] }
 ```
+
+The default features build the `axil` program, so turn them off and name the
+parts you need; the storage engine itself needs none. Each part is a module:
+`axildb::vector`, `axildb::graph`, `axildb::fts` and so on, with the core
+(`axildb::Axil`, `axildb::Record`) at the top.
+
+**Coming from 3.x:** Axil was 19 packages up to 3.0.0. Replace them all with
+`axildb` and change the paths: `axil_core::` becomes `axildb::`, and
+`axil_vector::`, `axil_graph::` and the others become `axildb::vector::`,
+`axildb::graph::` and so on. Two have another name: `axil_decide` is
+`axildb::judge`, and `axil_docs` needs the feature `deps`. The database files
+are the same, so nothing has to be converted. The old packages stay on
+crates.io at 3.0.0 and get no new versions.
 
 Compile-time features control what *can* run; the builder controls what *does* run for a given database:
 

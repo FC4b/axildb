@@ -126,7 +126,7 @@ the full surface (`--tools full`); the core profile serves the subset named unde
 [Tool profiles](#tool-profiles). A trimmed build that disables an Extension drops
 that Extension's tools.
 
-A Rust drift test (`crates/adapters/axil-mcp/src/lib.rs`) asserts this document
+A Rust drift test (`src/mcp/mod.rs`) asserts this document
 stays in sync with the assembled runtime set — adding or removing a tool without
 updating this table fails the build.
 

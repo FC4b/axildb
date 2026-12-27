@@ -292,7 +292,7 @@ def run_production(args):
     test_lat = [lat[i] for i in lat if rows[i]["split"] == "test"]
     out = {
         "arm": "production",
-        "what": "axil_core::extract_entities over util::record_text of a record {summary: text}, "
+        "what": "axildb::extract_entities over util::record_text of a record {summary: text}, "
                 "truncated to 50: the no-LLM path Axil::auto_link runs on insert",
         "binary": str(HEURISTIC_BIN.relative_to(HERE)),
         "type_map": {**AXIL_TYPE_MAP, "reference": "file if it looks like a path, else concept"},
@@ -391,7 +391,7 @@ def run_model(name, args):
     load_after = loadavg()
     rss_after_load = current_rss_mb()
     for _ in range(3):
-        arm.predict("Warm up crates/axil-core/src/db.rs and Axil::open in redb.", PHRASINGS["short"], 0.5)
+        arm.predict("Warm up src/db.rs and Axil::open in redb.", PHRASINGS["short"], 0.5)
 
     control = json.loads((OUT / "production.json").read_text())
     ctrl_forms = {i: to_forms(m) for i, m in control["predictions"].items()}
@@ -702,7 +702,7 @@ def refinement_needs(errors):
         "[A-Z][A-Z0-9]*_[A-Z0-9_]+ (an underscore keeps acronyms out).",
         f"Precision: {wrong.get('code / part or superset of a gold name', 0)} wrong code mentions "
         "are parts of a qualified path emitted next to it (axil_vector beside "
-        "axil_vector::read_stored_dimensions) or a whole backticked command line kept as one "
+        "axildb::vector::read_stored_dimensions) or a whole backticked command line kept as one "
         "entity; quoted strings of three or more words gave "
         f"{sum(v for k, v in wrong.items() if k.startswith('reference /'))} wrong mentions and no "
         "correct one.",

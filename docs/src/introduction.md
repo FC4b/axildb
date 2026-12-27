@@ -4,7 +4,7 @@
 
 Axil is a lightweight, embeddable cognitive memory system built in Rust, purpose-built for AI agents. Your agent learns, remembers, synthesizes, and forgets — automatically.
 
-Under the hood: vector search, knowledge graph, full-text search, and time-series queries, all in a single binary with a tiered extensibility model — Engines (storage substrates), Extensions (capabilities), and Adapters (protocols). See [Extending Axil](../extending/overview.md) for the full taxonomy.
+Under the hood: vector search, knowledge graph, full-text search, and time-series queries, all in a single binary with a tiered extensibility model — Engines (storage substrates), Extensions (capabilities), and Adapters (protocols). See [Extending Axil](extending/overview.md) for the full taxonomy.
 
 ## Why Axil?
 
@@ -50,10 +50,10 @@ axil --db ./memory.axil doctor
 ```
 
 ```rust
-use axil_core::Axil;
-use axil_vector::{models::EmbeddingModel, AxilBuilderVectorExt};
-use axil_graph::AxilBuilderGraphExt;
-use axil_fts::AxilBuilderFtsExt;
+use axildb::Axil;
+use axildb::vector::{models::EmbeddingModel, AxilBuilderVectorExt};
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::fts::AxilBuilderFtsExt;
 
 let db = Axil::open("./memory.axil")
     .with_embedder_model(EmbeddingModel::BgeSmall)?

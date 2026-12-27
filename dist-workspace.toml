@@ -29,8 +29,7 @@ members = ["cargo:."]
 [dist]
 # Pin a stable cargo-dist. Bump deliberately; `dist init` rewrites release.yml.
 cargo-dist-version = "0.31.0"
-# Only ship the publishable CLI crate (binary `axil`); the umbrella facade and
-# library crates are not user-facing artifacts.
+# The package that has the `axil` program.
 packages = ["axildb"]
 # Generate GitHub Actions CI for releases.
 ci = "github"
@@ -40,7 +39,7 @@ ci = "github"
 # ship). Without this, `dist plan` errors with "axildb-release.yml out of date".
 allow-dirty = ["ci"]
 # No cargo-dist installers: the hand-authored workflow ships archives only, and
-# `cargo binstall` consumes them via [package.metadata.binstall] in axil-cli's
+# `cargo binstall` consumes them via [package.metadata.binstall] in
 # Cargo.toml. The shell/PowerShell installers (scripts/) also consume these
 # archives directly and need no cargo-dist adoption; `axil-update` remains
 # deferred.

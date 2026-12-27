@@ -2,49 +2,29 @@
 #
 # How releasing works with this setup:
 #   1. On every push to `main`, release-plz opens/updates ONE "release" PR that
-#      bumps crate versions and updates CHANGELOGs from your conventional commits.
-#   2. When you merge that PR, release-plz publishes the changed crates to
-#      crates.io (in dependency order, axil-core first … axildb last), then
-#      creates the git tags and GitHub releases.
+#      bumps axildb's version and updates CHANGELOG.md from your conventional
+#      commits.
+#   2. When you merge that PR, release-plz publishes axildb to crates.io, then
+#      creates the git tag and the GitHub release.
 #
 # So you don't tag by hand — merging the release PR is the "tag a new version"
-# action. Crates with `publish = false` (axildb-umbrella, axil-tests) are
-# skipped automatically.
+# action.
+#
+# Up to 3.0.0 Axil was 19 packages, each with its own changelog; those are kept
+# in docs/changelogs/. Only `axildb` gets new versions.
 
 [workspace]
-# GitHub Releases are the product's changelog page, not a per-crate ledger:
-# only the flagship `axildb` crate (below) gets a Releases entry per cycle.
-# Every crate still publishes to crates.io and still gets its git tag — this
-# only keeps the Releases page readable (one entry per release, not ~18).
-git_release_enable = false
-# Bump intra-workspace dependency requirements when a dependency is released.
-dependencies_update = true
+# The tag release.yml, `cargo binstall` and build.rs look for. For a repository
+# with one package release-plz would write `v<version>`.
+git_tag_name = "axildb-v{{ version }}"
+git_release_name = "axildb-v{{ version }}"
 # Publish only when the release PR is merged. By default every push to `main`
-# publishes each crate whose version isn't on crates.io yet, so a version bump
-# made by hand on `dev` would go out as soon as it is merged, without the rest.
+# publishes a version that isn't on crates.io yet, so a version bump made by
+# hand on `dev` would go out as soon as it is merged, without the rest.
 release_always = false
 
 [[package]]
 name = "axildb"
-# The product: the one Releases-page entry per cycle.
-git_release_enable = true
-
-[[package]]
-name = "axil-ql"
-# The QL AST/token enums (Query, TokenKind, AggSpec, AggMetric) are a
-# documented-unstable compilation surface — #[non_exhaustive], "feed strings
-# to run(), don't match the AST" — so grammar growth is deliberately NOT
-# treated as a breaking change. Without this override release-plz's own
-# cargo-semver-checks run classifies enum growth as major and stamps a 3.x;
-# with it, the bump follows conventional commits (feat → minor). This crate
-# is versioned by its *language* surface (query strings in, results out),
-# which only grows additively. Mirrors the axil-ql exclusion in ci.yml's
-# semver gate.
+# There is no library in axildb 3.0.0 to compare 4.0.0 with. Remove this once
+# 4.0.0 is published; ci.yml's semver gate then starts by itself.
 semver_check = false
-
-[[package]]
-name = "axil-runtime"
-# Check the default features only, as ci.yml's semver gate does. Otherwise
-# `wasm-host` is on too, which doesn't build from crates.io: the published crate
-# has no `wit/` folder. That stopped the release PR for every crate.
-semver_check_features = [["default"]]

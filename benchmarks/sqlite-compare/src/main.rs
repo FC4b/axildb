@@ -16,9 +16,9 @@ use sqlite_vec::sqlite3_vec_init;
 use tempfile::TempDir;
 use zerocopy::IntoBytes;
 
-use axil_core::plugin::VectorIndex;
-use axil_core::record::RecordId;
-use axil_vector::VectorEngine;
+use axildb::plugin::VectorIndex;
+use axildb::record::RecordId;
+use axildb::vector::VectorEngine;
 
 #[derive(Parser, Debug)]
 #[command(name = "sqlite-compare", about = "Axil vs SQLite+sqlite-vec benchmark")]
@@ -142,7 +142,7 @@ fn run_axil(args: &Args) -> EngineResult {
     // Measure the HNSW graph at every n: below the exact-scan threshold Axil
     // would scan instead, and this compares the graph a long-lived process
     // builds against sqlite-vec's scan.
-    axil_vector::hnsw::set_process_exact_scan_max(0);
+    axildb::vector::hnsw::set_process_exact_scan_max(0);
     let plugin = VectorEngine::open(&db_path, args.dims).expect("open plugin");
 
     let insert_start = Instant::now();

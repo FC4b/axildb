@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Where the U1 judge can run: load time, memory and time per pair.
 
-Drives the `u1_footprint` example of `axil-decide` in two modes and,
+Drives the `u1_footprint` example in two modes and,
 optionally, the real `axil worker run` review pass:
 
 * one-shot: a fresh process loads the model, scores one pair and exits, the
@@ -19,7 +19,7 @@ memory footprint, which counts compressed pages that resident size drops
 when other processes press on memory. The 1-minute load average is recorded
 before and after each step, because a busy machine moves every number here.
 
-    cargo build --release -p axil-decide --example u1_footprint
+    cargo build --release --features decide --example u1_footprint
     cargo build --release -p axildb --features decide      # for --axil
     python3 benchmarks/typed-decisions/measure_u1_footprint.py \\
         --probe target/release/examples/u1_footprint \\

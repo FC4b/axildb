@@ -5,8 +5,8 @@
 //! Requires: bge-small model (auto-downloaded on first run).
 
 use anyhow::Result;
-use axil_core::Axil;
-use axil_vector::AxilBuilderVectorExt;
+use axildb::Axil;
+use axildb::vector::AxilBuilderVectorExt;
 use serde_json::json;
 
 fn main() -> Result<()> {
@@ -15,7 +15,7 @@ fn main() -> Result<()> {
 
     // Open with vector search (384-dim BGE-small, auto-downloaded).
     let db = Axil::open(&db_path)
-        .with_embedder_model(axil_vector::models::EmbeddingModel::BgeSmall)?
+        .with_embedder_model(axildb::vector::models::EmbeddingModel::BgeSmall)?
         .build()?;
     println!(
         "Opened database with vector search at {}",

@@ -2,14 +2,14 @@
 
 An **Adapter** is the interface between Axil and the outside world. It translates an external protocol (CLI argv, MCP stdio JSON-RPC, HTTP, AxilQL, GraphQL, gRPC) to and from `Axil::query()` calls. Adapters don't store anything themselves — they live on the process boundary.
 
-This guide covers writing a new Adapter, using [`axil-cli`](../../../crates/adapters/axil-cli/) and [`axil-mcp`](../../../crates/adapters/axil-mcp/) as the reference implementations.
+This guide covers writing a new Adapter, using [`src/cli/`](../../../src/cli/) and [`src/mcp/`](../../../src/mcp/) as the reference implementations.
 
 ## When to write an Adapter
 
 You're in the right tier if you want to:
 
 - Expose Axil over a new protocol (HTTP REST, gRPC, GraphQL, WebSocket).
-- Add a new query language frontend (`axil-ql` is the existing one).
+- Add a new query language frontend (`ql` is the existing one).
 - Wrap Axil as a backend for an existing tool (Slack bot, IDE plugin, web dashboard).
 
 You're in the wrong tier if you want to:
@@ -22,7 +22,7 @@ You're in the wrong tier if you want to:
 Adapters have a small, focused contract:
 
 ```rust
-// crates/axil-core/src/adapter.rs
+// src/adapter.rs
 
 use crate::{Axil, Result};
 
@@ -37,8 +37,8 @@ pub trait Adapter {
     /// db.extensions() and prepares its dispatch table.
     fn bind(&mut self, db: Axil) -> Result<()>;
 
-    /// Run the adapter (blocking). For axil-cli this parses argv and
-    /// dispatches; for axil-mcp this runs the stdio JSON-RPC loop;
+    /// Run the adapter (blocking). For the CLI this parses argv and
+    /// dispatches; for MCP this runs the stdio JSON-RPC loop;
     /// for an HTTP adapter this binds a socket and serves requests.
     fn run(self) -> Result<()>;
 }
@@ -57,7 +57,7 @@ That's the whole trait. An Adapter is responsible for three things: discovering 
 
 ## Error mapping contract
 
-Each Adapter is responsible for translating `axil_core::AxilError` into its protocol's native error type. This is documented, not enforced:
+Each Adapter is responsible for translating `axildb::AxilError` into its protocol's native error type. This is documented, not enforced:
 
 | Protocol | Error mapping |
 |---|---|
@@ -71,9 +71,9 @@ The principle: surface the *kind* of error in a machine-readable field, and the 
 
 ## Surfacing Extensions
 
-The most important Adapter responsibility is **discovering and surfacing every registered Extension's commands/tools** through the Adapter's protocol. Adapters do NOT hard-code knowledge of specific Extensions like `axil-docs` or `axil-scip`.
+The most important Adapter responsibility is **discovering and surfacing every registered Extension's commands/tools** through the Adapter's protocol. Adapters do NOT hard-code knowledge of specific Extensions like `docs` or `axil-scip`.
 
-`axil-core` provides helpers for the common cases:
+The core provides helpers for the common cases:
 
 ```rust
 // Compose all registered Extensions' CLI subcommands into one clap::Command.
@@ -116,8 +116,8 @@ If you find yourself wanting persistent state in your Adapter, what you actually
 A minimal HTTP Adapter that surfaces `recall`:
 
 ```rust
-// crates/axil-http/src/lib.rs
-use axil_core::{Adapter, Axil, Protocol, Result};
+// axil-http/src/lib.rs, a crate of its own
+use axildb::{Adapter, Axil, Protocol, Result};
 use axum::{Router, routing::get, extract::State, Json};
 use std::sync::Arc;
 
@@ -163,7 +163,7 @@ Wire it from a host binary:
 fn main() -> Result<()> {
     let db = Axil::open("./memory.axil")
         .with_vector(384)?
-        .with_extension(axil_docs::DocsExtension::default())
+        .with_extension(axildb::docs::DocsExtension::default())
         .build()?;
 
     let mut adapter = HttpAdapter::new("127.0.0.1:8080");
@@ -174,25 +174,25 @@ fn main() -> Result<()> {
 
 ## Reference implementations
 
-| Adapter | Crate | Protocol |
+| Adapter | Where | Protocol |
 |---|---|---|
-| CLI | [`axil-cli`](../../../crates/adapters/axil-cli/) | argv → dispatch (clap) |
-| MCP | [`axil-mcp`](../../../crates/adapters/axil-mcp/) | stdio JSON-RPC |
-| AxilQL | [`axil-ql`](../../../crates/adapters/axil-ql/) | Query string → `QueryBuilder` |
+| CLI | [`src/cli/`](../../../src/cli/) | argv → dispatch (clap) |
+| MCP | [`src/mcp/`](../../../src/mcp/) | stdio JSON-RPC |
+| AxilQL | [`src/ql/`](../../../src/ql/) | Query string → `QueryBuilder` |
 
-Read `axil-mcp` first if you want the simplest end-to-end example (one transport, well-defined tool list). Read `axil-cli` for the more sprawling case (argument parsing, multiple subcommand groups, embedded Extension surfaces, brain-hook orchestration).
+Read `src/mcp/` first if you want the simplest end-to-end example (one transport, well-defined tool list). Read `src/cli/` for the more sprawling case (argument parsing, multiple subcommand groups, embedded Extension surfaces, brain-hook orchestration).
 
 ## What you don't have to do
 
 - **No storage.** You don't own any tables, files, or databases.
 - **No lifecycle hooks.** Adapters don't see record insert/update/delete events — those are for Engines.
 - **No drift detection.** Extensions handle their own refresh; Adapters just call `ext.refresh()` when the protocol asks for it.
-- **No hard-coded Extension knowledge.** Surface them via `compose_*` helpers or your own composition, but don't bake `axil-docs` knowledge into your dispatch.
+- **No hard-coded Extension knowledge.** Surface them via `compose_*` helpers or your own composition, but don't bake `docs` knowledge into your dispatch.
 
 ## Path to upstream
 
 Adapters are easier to maintain externally than Engines or Extensions because they sit at the process boundary and don't touch internal APIs. The phased path:
 
-1. Build your `axil-X` Adapter as its own crate, depending on `axil-core` (and optionally specific Extensions if your Adapter needs them as compile-time deps).
-2. Ship a host binary that wires together `axil-core` + your Adapter + whichever Extensions are relevant to your users.
-3. If the Adapter is broadly useful, submit it upstream for inclusion in the main workspace.
+1. Build your `axil-X` Adapter as its own crate, depending on `axildb` with `default-features = false` (and the features of specific Extensions if your Adapter needs them at compile time).
+2. Ship a host binary that wires together `axildb` + your Adapter, with the features your users need.
+3. If the Adapter is broadly useful, submit it upstream as a module here.

@@ -129,10 +129,10 @@ the main database:
 | File | Owner | What it holds | Safe to delete? |
 |------|-------|---------------|-----------------|
 | `memory.axil` | core (redb) | All records, prefixed internal tables, Extension tables | **No** — the database itself |
-| `memory.axil.vec` | `axil-vector` | HNSW graph + raw embeddings (mmap-friendly) | Yes — re-embed source records via `axil heal --reindex` |
-| `memory.axil.graph` | `axil-graph` | The edges themselves, plus per-node adjacency tables derived from them for neighbor lookup | **No** — edges are stored only here. The adjacency tables rebuild from the edges on their own (see [Mixing binary versions](../getting-started/installation.md#mixing-binary-versions-on-one-database)) |
-| `memory.axil.fts/` | `axil-fts` | Tantivy index directory | Yes — rebuilds from record text via `axil heal --reindex` |
-| `memory.axil.ts` | `axil-timeseries` | Time-series index (created_at b-tree) | Yes — rebuilds on demand |
+| `memory.axil.vec` | `axildb::vector` | HNSW graph + raw embeddings (mmap-friendly) | Yes — re-embed source records via `axil heal --reindex` |
+| `memory.axil.graph` | `axildb::graph` | The edges themselves, plus per-node adjacency tables derived from them for neighbor lookup | **No** — edges are stored only here. The adjacency tables rebuild from the edges on their own (see [Mixing binary versions](../getting-started/installation.md#mixing-binary-versions-on-one-database)) |
+| `memory.axil.fts/` | `axildb::fts` | Tantivy index directory | Yes — rebuilds from record text via `axil heal --reindex` |
+| `memory.axil.ts` | `axildb::timeseries` | Time-series index (created_at b-tree) | Yes — rebuilds on demand |
 
 ### Why the split
 

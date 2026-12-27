@@ -113,8 +113,8 @@ axil code-search "RRF fusion" --json
 Default text mode emits one line per hit:
 
 ```
-crates/axil-core/src/scoring.rs:43 ScoreWeights — matched via vector
-crates/axil-core/src/scoring.rs:255 fuse_signals — matched via full-text proxy
+src/scoring.rs:43 ScoreWeights — matched via vector
+src/scoring.rs:255 fuse_signals — matched via full-text proxy
 docs/src/api/query-builder.md:64 Scoring — matched via full-text proxy
 ```
 
@@ -185,7 +185,7 @@ file path. Designed for hooks that want to inject context when the
 agent opens or edits a file.
 
 ```bash
-axil recall-for-file crates/axil-core/src/scoring.rs --top-k 5
+axil recall-for-file src/scoring.rs --top-k 5
 axil recall-for-file src/auth.rs --symbol Session::renew --only-symbols
 ```
 
@@ -229,7 +229,7 @@ about its callers, callees, and impls.
 ```bash
 axil recall-for-entity login --top-k 10
 axil recall-for-entity WriteBuffer --trace-graph --depth 2
-axil recall-for-entity recall --scope cargo:axil-core --scope cargo:axildb
+axil recall-for-entity recall --scope cargo:axildb --scope npm:axil-ui
 axil recall-for-entity AxilBuilder::build
 ```
 
@@ -255,7 +255,7 @@ replaced or that have expired are left out.
 | `--top-k <N>` | `10` | Max records to return |
 | `--depth <N>` | `1` | Max hop depth for graph traversal |
 | `--edge-types <CSV>` | `calls,references,implements,type_of` | Which SCIP edge types to follow |
-| `--scope <STR>` | (repeatable) | Resolve the display name through these scopes — useful for cross-language disambiguation (`cargo:axil-core` vs `npm:axil-ui`) |
+| `--scope <STR>` | (repeatable) | Resolve the display name through these scopes — useful for cross-language disambiguation (`cargo:axildb` vs `npm:axil-ui`) |
 | `--trace-graph` | off | Annotate each hop with the layer (`_idx_files` or `_entities`) and confidence |
 
 The nearest symbols come first, so `--top-k` cuts off the farthest. The walk
