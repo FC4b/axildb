@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0](https://github.com/FC4b/axildb/compare/axildb-v3.0.0...axildb-v4.0.0) - 2026-12-27
+
+### Added
+
+- [**breaking**] one package, axildb, instead of 19
+
+### Fixed
+
+- what the review of the one-package move found
+- *(cli)* ingest stores every file once, and what it stores can be found
+
+### Other
+
+- move every part of Axil into one package's folders
+- *(bench)* LongMemEval on 3.0.0 — Recall-QTC 96.3%, fusion 92.7%
+
 ## [3.0.0](https://github.com/FC4b/axildb/compare/axildb-v2.3.1...axildb-v3.0.0) - 2026-12-26
 
 ### Added
