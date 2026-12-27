@@ -305,10 +305,11 @@ fn describe_table(table: &Table) -> Description {
 
 fn describe_column(table: &Table, at: usize) -> ColumnInfo {
     let column = &table.columns[at];
+    let values = || (0..table.len()).map(|row| table.value(row, at));
     let (mut empty, mut numbers, mut dates) = (0, Vec::new(), Vec::new());
     let mut seen: HashSet<&str> = HashSet::new();
     let mut texts = Vec::new();
-    for (row, value) in column.values.iter().enumerate() {
+    for (row, value) in values().enumerate() {
         match value {
             Value::Empty => empty += 1,
             Value::Number(n, _) => numbers.push(*n),
@@ -321,7 +322,7 @@ fn describe_column(table: &Table, at: usize) -> ColumnInfo {
             }
         }
     }
-    let other = column.values.len() - empty - numbers.len() - dates.len();
+    let other = table.len() - empty - numbers.len() - dates.len();
     let range = if !numbers.is_empty() && numbers.len() >= dates.len() {
         let least = numbers.iter().copied().reduce(f64::min);
         least
@@ -437,15 +438,15 @@ impl Condition {
             let bare = name.trim_matches(['"', '\'', '`']);
             if let Some(column) = table.find(name).or_else(|| table.find(bare)) {
                 let value = written[end..].trim();
-                let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
-                let inner = quote.and_then(|quote| value[1..].strip_suffix(quote));
-                if inner.is_none() {
+                let quoted = end_of_quoted(value);
+                let value = match quoted {
+                    Some(end) if end == value.len() => value[1..end - 1].trim(),
                     // `Lyon AND Unitz > 5`: this table has no such column.
-                    if let Some(name) = joined_to(value) {
-                        return Ok(Err(name.to_owned()));
-                    }
-                }
-                let value = inner.unwrap_or(value);
+                    end => match joined_to(&value[end.unwrap_or(0)..]) {
+                        Some(name) => return Ok(Err(name.to_owned())),
+                        None => value,
+                    },
+                };
                 return Ok(Ok(Self::new(table, column, op, written.trim(), value)));
             }
             first = first.or(Some(bare));
@@ -505,7 +506,7 @@ impl Condition {
         let is_number = |own: &Value| matches!(own, Value::Number(..));
         let note = both.and_then(|(read, other)| {
             let is_open =
-                read.value != other.value && op != Op::Contains && own.values.iter().any(is_number);
+                read.value != other.value && op != Op::Contains && table.has(column, is_number);
             is_open.then(|| format!("`{written}`: {value} was read as {}", plain(read.value)))
         });
         let is_year = value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit());
@@ -613,24 +614,22 @@ fn ands_in(written: &str) -> Vec<(usize, usize)> {
 /// The values in quotes in `written`: they begin after a sign, and end before
 /// `AND` or with it.
 fn quoted_in(written: &str) -> Vec<Range<usize>> {
-    let mut found: Vec<Range<usize>> = Vec::new();
-    let mut ends: Vec<usize> = ands_in(written).iter().map(|(at, _)| *at).collect();
-    ends.push(written.len());
-    for (_, end, _) in signs_in(written) {
+    let values = signs_in(written).filter_map(|(_, end, _)| {
         let begin = written.len() - written[end..].trim_start().len();
-        let quote = written[begin..].chars().next();
-        let Some(quote) = quote.filter(|c| matches!(c, '"' | '\'')) else {
-            continue;
-        };
-        let is_end = |end: &&usize| {
-            let inner = written.get(begin + 1..**end);
-            inner.is_some_and(|inner| inner.trim_end().ends_with(quote))
-        };
-        if let Some(end) = ends.iter().find(is_end) {
-            found.push(begin..*end);
-        }
-    }
-    found
+        Some(begin..begin + end_of_quoted(&written[begin..])?)
+    });
+    values.collect()
+}
+
+/// Where the quotes end that `value` begins with: at its own end, or before
+/// `AND`. There can be blanks after them.
+fn end_of_quoted(value: &str) -> Option<usize> {
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let ands = ands_in(value).into_iter().map(|(at, _)| at);
+    let ends = ands.chain([value.len()]).filter(|end| *end > 0);
+    let mut ends = ends.map(|end| value[1..end].trim_end());
+    let inner = ends.find(|inner| inner.ends_with(quote))?;
+    Some(1 + inner.len())
 }
 
 /// The name before the sign of a condition that `AND` joins to this value.
@@ -799,6 +798,8 @@ struct Run<'a> {
     undated: BTreeMap<String, Unused>,
     /// What to say if no row matches.
     hints: Vec<String>,
+    /// How many tables were looked through.
+    tables: usize,
     done: Calculated,
 }
 
@@ -815,21 +816,19 @@ impl<'a> Run<'a> {
             uncompared: BTreeMap::new(),
             undated: BTreeMap::new(),
             hints: Vec::new(),
+            tables: 0,
             done: Calculated::default(),
         }
     }
 
     fn take(&mut self, table: &Table, plan: &Plan) {
         for (name, column) in self.names.iter().zip(&plan.asked) {
-            let own = &table.columns[*column];
-            if own
-                .values
-                .iter()
-                .any(|v| !matches!(v, Value::Empty | Value::Text))
-            {
-                self.are_dates.entry(name).or_insert(own.is_dates);
+            if table.has(*column, |v| !matches!(v, Value::Empty | Value::Text)) {
+                let is_dates = table.columns[*column].is_dates;
+                self.are_dates.entry(name).or_insert(is_dates);
             }
         }
+        self.tables += 1;
         let mut numbers = Vec::new();
         // For how many rows each condition holds, whatever the others do.
         let mut alone = vec![0usize; plan.filter.len()];
@@ -838,7 +837,7 @@ impl<'a> Run<'a> {
             for (condition, alone) in plan.filter.iter().zip(&mut alone) {
                 let column = &table.columns[condition.column];
                 let shown = cell(table, at, condition.column);
-                let holds = condition.holds(column, &column.values[at], shown);
+                let holds = condition.holds(column, table.value(at, condition.column), shown);
                 if holds.is_none() {
                     let unused = self.uncompared.entry(column.name.clone()).or_default();
                     unused.add(table, at, shown);
@@ -899,7 +898,7 @@ impl<'a> Run<'a> {
         let (mut key, mut by) = (Vec::new(), Map::new());
         for ((column, step), name) in plan.by.iter().zip(&self.what.by) {
             let shown = cell(table, at, *column);
-            let (own, value) = match (&table.columns[*column].values[at], step) {
+            let (own, value) = match (table.value(at, *column), step) {
                 (Value::Date(date), step) => {
                     self.is_by_date = true;
                     let len = step.unwrap_or(date.len()).min(date.len());
@@ -939,7 +938,7 @@ impl<'a> Run<'a> {
             let is_new = !before.any(|(j, own)| own == name && are_dates(j, own) == is_dates);
             let gathered = &mut group.gathered[i];
             let own = &table.columns[*column];
-            match &own.values[at] {
+            match table.value(at, *column) {
                 Value::Number(n, unit) if !is_dates => {
                     gathered.add(*n);
                     let units = self.units.entry(name).or_default();
@@ -1038,7 +1037,8 @@ impl<'a> Run<'a> {
             }
         }
         for (name, unused) in &self.uncompared {
-            let rows = unused.rows(are_of_one);
+            // These can be of a table that has no row in the result.
+            let rows = unused.rows(self.tables < 2);
             done.notes
                 .push(format!("{name:?}: can't be compared, and left out: {rows}"));
         }

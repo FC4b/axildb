@@ -313,11 +313,45 @@ fn an_empty_row_can_be_anywhere() {
             "City,Units\nKiel,3\nLund,4\n\nTotal,7\n",
             json!([[2, 7]]),
         ),
+        // A title of two lines above it.
+        (
+            "titles.csv",
+            "Boats of 2025\nSource: harbour\n\nCity,Units\nKiel,3\nLund,4\n",
+            json!([[2, 7]]),
+        ),
+        // `2000` is no name, though it could be a year.
+        (
+            "groups.csv",
+            "City,Units\nKiel,3\nBonn,5\n\nLund,2000\nNice,15\n",
+            json!([[4, 2023]]),
+        ),
     ] {
         let found = run(&[files.write(name, text)], "sum=Units");
         assert_eq!(values(&found), units, "{name}: {found:?}");
         assert!(!has(&found.notes, "no number"), "{name}: {found:?}");
+        let is_doubtful = has(&found.notes, "could be the names of another table");
+        assert_eq!(is_doubtful, name == "groups.csv", "{found:?}");
     }
+    let years = "Financial Summary\n\nMetric,2023,2024\nSales,10,20\nCosts,5,6\n";
+    let years = files.write("years.csv", years);
+    assert_eq!(values(&run(&[years], "sum=2023")), json!([[2, 15]]));
+    let offices = "Office Locations\n\nCity,Country\nLyon,France\nOsaka,Japan\n";
+    let table = one(&files.write("offices.csv", offices));
+    assert_eq!((table.header, table.count), (Some(3), 2));
+    let list = one(&files.write("list.csv", "City\n\nKiel\nLund\n"));
+    assert_eq!((list.header, list.count), (Some(1), 2));
+}
+
+#[test]
+fn one_wide_row_costs_no_more_than_it_has() {
+    let files = Files::new();
+    let wide = ",".repeat(16_383);
+    let rows = "7\n".repeat(200_000);
+    let wide = files.write("wide.csv", &format!("Units{wide}Far\n{rows}"));
+    let begun = std::time::Instant::now();
+    let found = run(&[wide], "sum=Units");
+    assert_eq!(values(&found), json!([[200_000, 1_400_000]]));
+    assert!(begun.elapsed().as_secs() < 60, "{:?}", begun.elapsed());
 }
 
 #[test]
@@ -387,6 +421,8 @@ fn a_missing_column_is_never_a_part_of_a_value() {
     let sales = [sales];
     let why = fails(&sales, "where=City != Lyon AND Unitz > 5");
     assert!(why.contains("\"Unitz\""), "{why}");
+    let why = fails(&sales, "where=City != \"Lyon\" AND Unitz = \"5\"");
+    assert!(why.contains("\"Unitz\""), "{why}");
 
     // In quotes it is one, whatever it says.
     let names = "Rock and Roll,Units\nsalt and Units > 5,1\nsalt,2\n";
@@ -394,6 +430,7 @@ fn a_missing_column_is_never_a_part_of_a_value() {
     for (condition, rows) in [
         ("Rock and Roll = \"salt and Units > 5\"", "2"),
         ("Rock and Roll contains 'and Units > 5' AND Units < 2", "2"),
+        ("Rock and Roll = \"salt\" AND Units = \"2\"", "3"),
         ("Rock and Roll = salt AND Units > 1", "3"),
         ("Units > 1 and Rock and Roll = salt", "3"),
     ] {
@@ -406,6 +443,9 @@ fn a_missing_column_is_never_a_part_of_a_value() {
 fn dates_and_what_only_looks_like_one() {
     let files = Files::new();
     let lines = "Line,Amount\nMarket 2025,100\nMargin 2025,200\nMart 2025,1\n";
+    let codes = "Code\nMart 2025\nSet 2025\n1200\nShop A\nShop B\n";
+    let found = run(&[files.write("codes.csv", codes)], "sum=Code; min=Code");
+    assert_eq!(values(&found), json!([[5, 1200, 1200]]));
     let found = run(&[files.write("lines.csv", lines)], "sum=Amount; by=Line");
     assert_eq!(found.results.len(), 3, "{found:?}");
     assert_eq!(found.results[0].by["Line"], json!("Margin 2025"));
@@ -453,6 +493,11 @@ fn a_table_without_a_match_says_how_it_was_read() {
         has(&found.notes, "second.csv: Day: nothing tells"),
         "{found:?}"
     );
+    // A cell that can't be compared is named with its table.
+    let may = files.write("may.csv", "City,Units\nLyon,10\n");
+    let june = files.write("june.csv", "City,Units\nOsaka,n/a\n");
+    let found = run(&[may, june], "sum=Units; where=Units > 5");
+    assert!(has(&found.notes, "june.csv, row 2"), "{found:?}");
     let two = files.write("two.csv", "City,Units\nKiel,1\nLund,2\n");
     let found = run(&[two], "where=City = Kiel; where=Units = 2");
     assert!(has(&found.notes, "none has all"), "{found:?}");
@@ -528,13 +573,24 @@ fn totals_are_not_counted_twice() {
         "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nNorth,Subtotal,30\n\
          South,Nice,48\nSouth,Subtotal,48\n",
         "Region,City,Units\nTotal,,78\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\n",
+        "Region,City,Units\nTotal,,78\nNorth,Kiel,10\nNorth,Lund,20\nNorth,Subtotal,30\n\
+         South,Nice,48\n",
+        "Region,City,Units\nTotal,,78\nNorth total,,30\nNorth,Kiel,10\nNorth,Lund,20\n\
+         South total,,48\nSouth,Nice,48\n",
+        "Region,City,Units\nNorth total,,30\nNorth,Kiel,10\nNorth,Lund,20\n\
+         South total,,48\nSouth,Nice,48\nTotal,,78\n",
         "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\nAverage,,26\n\
          Total,,78\n",
     ] {
         let found = run(&[files.write("y.csv", table)], "sum=Units; by=Region");
         let right = json!([["South", 1, 48], ["North", 2, 30]]);
         assert_eq!(values(&found), right, "{table}: {found:?}");
+        assert!(!has(&found.notes, "not the sum"), "{table}: {found:?}");
     }
+    // The price beside a total can be an average.
+    let prices = "City,Units,Price\nKiel,10,2\nLund,20,4\nTotal,30,3\nNice,5,1\n";
+    let found = run(&[files.write("prices.csv", prices)], "sum=Units");
+    assert_eq!(values(&found), json!([[3, 35]]));
     // Shares add up as well, if there is nothing else.
     let shares = "Category,Share\nRent,40%\nFood,60%\nTotal,100%\n";
     let found = run(&[files.write("shares.csv", shares)], "sum=Share; max=Share");
@@ -552,9 +608,18 @@ fn totals_are_not_counted_twice() {
     let rows = "No,Units\n1,1\n2,2\n3,3\n6,6\n";
     let found = run(&[files.write("rows.csv", rows)], "sum=Units");
     assert_eq!(values(&found), json!([[4, 12]]));
-    let firms = "Firm,Litres\nShell,10\nTotal,70\nAral,20\n";
-    let found = run(&[files.write("firms.csv", firms)], "sum=Litres");
-    assert_eq!(values(&found), json!([[3, 100]]));
+    for firms in [
+        "Firm,Litres\nShell,10\nTotal,70\nAral,20\n",
+        "Firm,Year,Returned,Litres\nShell,2025,0,10\nTotal,2025,0,70\nAral,2025,0,20\n",
+        "No,Firm,Litres\n1,Shell,10\n2,BP,10\n3,Total Energies,70\n4,Aral,10\n",
+    ] {
+        let found = run(&[files.write("firms.csv", firms)], "sum=Litres");
+        assert_eq!(found.results[0].sum["Litres"], json!(100), "{found:?}");
+        assert!(
+            has(&found.notes, "counted, though called a total"),
+            "{found:?}"
+        );
+    }
 }
 
 #[test]

@@ -976,9 +976,14 @@ fn look_through(sources: &[String], report: &mut Report) -> BTreeMap<String, Fou
     };
     while let Some(path) = open.pop() {
         let is_source = sources.iter().any(|s| Path::new(s) == path);
+        if is_link(&path) {
+            // What was added was none: one in its place is another thing.
+            warn(report, &path, "a link, which was not followed".into());
+            continue;
+        }
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
-            // A link to nowhere, or gone since its folder was listed.
+            // Gone since its folder was listed.
             Err(_) if !is_source => continue,
             Err(e) => {
                 warn(report, &path, format!("it was added, but: {e}"));
@@ -1040,6 +1045,9 @@ fn is_gone(path: &str, sources: &[String]) -> bool {
     // is a file that became a folder, and what was in a folder that became a
     // file.
     use std::io::ErrorKind::{NotADirectory, NotFound};
+    if is_link(Path::new(source)) {
+        return true;
+    }
     let within = Path::new(path).ancestors();
     let mut within = within.take_while(|part| *part != Path::new(source));
     let is_gone = |part: &Path| match std::fs::symlink_metadata(part) {
@@ -1052,6 +1060,17 @@ fn is_gone(path: &str, sources: &[String]) -> bool {
         false => within.any(is_gone),
     };
     is_gone && folder.is_some_and(Path::is_dir)
+}
+
+/// Whether what is at `path` leads elsewhere. A drive that Windows shows as a
+/// folder looks like a link, but leads to itself.
+fn is_link(path: &Path) -> bool {
+    let is_one = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
+    is_one && {
+        let full = std::fs::canonicalize(path).ok();
+        let full = full.as_deref().and_then(without_prefix);
+        full.as_deref() != path.to_str()
+    }
 }
 
 /// Whether `path` is `source` or in it.

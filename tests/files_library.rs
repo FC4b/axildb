@@ -560,6 +560,25 @@ fn a_link_leads_nowhere() {
     std::os::unix::fs::symlink(&secret, room.path("a.txt")).unwrap();
     assert_eq!(room.sync().gone.len(), 1);
     assert_eq!(room.having("quay").len(), 0);
+    // Nor one in the place of a file or folder that was added by itself.
+    room.write("alone.txt", "The crane is blue.");
+    room.write("box/in.txt", "The lamp is green.");
+    let library = Library::new(room.dir.path().join("two.axil"), Box::new(open));
+    library
+        .add(&[room.path("alone.txt"), room.path("box")])
+        .unwrap();
+    assert_eq!(library.sync(&mut |_| {}).unwrap().added.len(), 2);
+    let elsewhere = room.dir.path().join("elsewhere");
+    fs::rename(room.path("box"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, room.path("box")).unwrap();
+    fs::remove_file(room.path("alone.txt")).unwrap();
+    std::os::unix::fs::symlink(&secret, room.path("alone.txt")).unwrap();
+    let report = library.sync(&mut |_| {}).unwrap();
+    assert_eq!(
+        (report.gone.len(), report.failed.len()),
+        (2, 0),
+        "{report:?}"
+    );
 }
 
 /// The sources of the hits, the best first.

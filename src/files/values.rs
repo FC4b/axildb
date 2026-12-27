@@ -85,7 +85,7 @@ pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
     let after = no_cents.unwrap_or(after);
 
     let in_brackets = before.contains('(') && after.contains(')');
-    let (before, is_less_before) = without_sign(before.trim())?;
+    let (before, sign) = without_sign(before.trim())?;
     // After a number, a sign belongs to it only if it stands apart from what
     // follows: `3-day` is no number.
     let after = after.trim_end();
@@ -96,8 +96,9 @@ pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
             _ => (after.trim(), false),
         },
     };
-    let is_less = [in_brackets, is_less_before, is_less_after];
-    if after.contains(['-', '+']) || is_less.iter().filter(|is| **is).count() > 1 {
+    // `(+5%)` is more to some and less to others.
+    let signs = [in_brackets, sign.is_some(), is_less_after];
+    if after.contains(['-', '+']) || signs.iter().filter(|is| **is).count() > 1 {
         return None;
     }
     let around = |part: &str| match in_brackets {
@@ -112,7 +113,7 @@ pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
         _ => return None,
     };
     let value = digits(body, decimals)?;
-    let is_less = is_less.contains(&true);
+    let is_less = in_brackets || is_less_after || sign == Some('-');
     Some(Number {
         value: if is_less { -value } else { value },
         unit,
@@ -120,12 +121,13 @@ pub(super) fn number(text: &str, decimals: Decimals) -> Option<Number> {
 }
 
 /// What stands before a number without the sign for more or less, which comes
-/// first or last, and whether that is one for less.
-fn without_sign(before: &str) -> Option<(&str, bool)> {
+/// first or last, and that sign.
+fn without_sign(before: &str) -> Option<(&str, Option<char>)> {
     let first = before.strip_prefix(['-', '+']);
     let rest = first.or_else(|| before.strip_suffix(['-', '+']));
     let rest = rest.unwrap_or(before);
-    (!rest.contains(['-', '+'])).then_some((rest.trim(), before.contains('-')))
+    let sign = before.chars().find(|c| matches!(c, '-' | '+'));
+    (!rest.contains(['-', '+'])).then_some((rest.trim(), sign))
 }
 
 /// The number that `cell` shows, where `value` is known to be what it means:
@@ -209,6 +211,8 @@ fn digits(body: &str, decimals: Decimals) -> Option<f64> {
         let fits = matches!(sign, ',' | '.' | ' ' | '\'' | '_')
             && groups.iter().all(|group| is_digits(group))
             && (1..=3).contains(&first.len())
+            // `0.500` has no thousands.
+            && !first.starts_with('0')
             && last.len() == 3
             && (are_of(3) || is_indian);
         if !fits {
@@ -235,6 +239,8 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
     };
     let day = day.trim().trim_end_matches(',');
     let (mut numbers, mut words, mut signs) = (Vec::new(), Vec::new(), Vec::new());
+    // How many words are before each number, and the sign right before it.
+    let mut before = Vec::new();
     let kind = |c: char| match c {
         c if c.is_ascii_digit() => 0,
         c if c.is_alphabetic() => 1,
@@ -246,7 +252,10 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
         let (run, after) = rest.split_at(end);
         rest = after;
         match kind(first) {
-            0 => numbers.push(run),
+            0 => {
+                before.push((words.len(), signs.last().copied()));
+                numbers.push(run);
+            }
             1 => words.push(run.to_lowercase()),
             _ => signs.push(run.trim()),
         }
@@ -277,10 +286,15 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
         ([y, m], []) if y.len() == 4 && m.len() == 2 && signs == ["-"] => (n(y)?, n(m)?, None),
         ([m, y], []) if y.len() == 4 && signs == ["/"] => (n(y)?, n(m)?, None),
         (numbers @ ([_] | [_, _]), words) if words.len() <= 4 => {
-            let mut month = None;
-            for word in words {
+            // `$10 / May` is a price.
+            let is_date = |sign: &&str| matches!(*sign, "" | "-" | "/" | "." | "," | "'");
+            if !signs.iter().all(|sign| is_date(sign)) {
+                return None;
+            }
+            let (mut month, mut place) = (None, 0);
+            for (at, word) in words.iter().enumerate() {
                 match month_named(word) {
-                    Some(found) if month.is_none() => month = Some(found),
+                    Some(found) if month.is_none() => (month, place) = (Some(found), at),
                     None if FILLERS.contains(&word.as_str()) => {}
                     _ => return None,
                 }
@@ -288,7 +302,14 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
             match numbers {
                 [y] if y.len() == 4 => (n(y)?, month?, None),
                 [y, d] if y.len() == 4 && d.len() <= 2 => (n(y)?, month?, Some(n(d)?)),
-                [d, y] if d.len() <= 2 => (year_of(y)?, month?, Some(n(d)?)),
+                // `10-20 May` are days, `10 May 20` and `May 10, 20` have a year.
+                [d, y] if d.len() <= 2 => {
+                    let is_between = before[0].0 <= place && place < before[1].0;
+                    if y.len() != 4 && !is_between && before[1].1 != Some(",") {
+                        return None;
+                    }
+                    (year_of(y)?, month?, Some(n(d)?))
+                }
                 _ => return None,
             }
         }
@@ -468,6 +489,7 @@ mod tests {
             ("100 €-", Point, -100.0, "€"),
             ("1.234,- €", Comma, 1234.0, "€"),
             ("1,234.--", Point, 1234.0, ""),
+            ("0,500", Comma, 0.5, ""),
             ("50 € / month", Point, 50.0, "€ / month"),
             ("$3.20/kg", Point, 3.2, "$/kg"),
         ] {
@@ -512,6 +534,9 @@ mod tests {
             "+-5",
             "100--",
             "100-%",
+            "(+5%)",
+            "+5-",
+            "0,500.0.1",
         ] {
             assert_eq!(read(text, Decimals::Point), None, "{text}");
             assert_eq!(read(text, Decimals::Comma), None, "{text}");
@@ -540,6 +565,8 @@ mod tests {
             ("1.234", None),
             ("1.234,-", Some(Decimals::Comma)),
             ("20.-", Some(Decimals::Point)),
+            ("0.500", Some(Decimals::Point)),
+            ("0,500", Some(Decimals::Comma)),
             ("17", None),
             ("Lyon", None),
         ] {
@@ -573,6 +600,9 @@ mod tests {
             ("03/2025", Order::Day, "2025-03"),
             ("2025年3月", Order::Day, "2025-03"),
             ("Set 2025", Order::Day, "2025-09"),
+            ("May 4, 25", Order::Day, "2025-05-04"),
+            ("4 de mayo de 25", Order::Day, "2025-05-04"),
+            ("4 May '25", Order::Day, "2025-05-04"),
             ("4 mai 2025", Order::Day, "2025-05-04"),
             ("4 марта 2025 г.", Order::Day, "2025-03-04"),
             ("4 lipca 2025", Order::Day, "2025-07-04"),
@@ -603,6 +633,10 @@ mod tests {
             "Main 2025",
             "LED 2025",
             "jui 2025",
+            "10-20 May",
+            "May 10-20",
+            "15.50 € (May)",
+            "$10 / May 2025",
         ] {
             assert_eq!(date(text, Order::Day), None, "{text}");
         }
