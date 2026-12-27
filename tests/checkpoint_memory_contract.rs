@@ -45,7 +45,7 @@ fn checkpoint_reuses_session_started_by_memory() {
     assert_eq!(
         record.data["session_id"].as_str().unwrap(),
         session.id.to_string(),
-        "axil-checkpoint must reuse axil-memory's active session — string drift in \
+        "checkpoint must reuse memory's active session — string drift in \
          table name or status sentinel will surface here",
     );
     // Sanity: exactly one session row exists. If checkpoint inserted a
@@ -77,7 +77,7 @@ fn checkpoint_creates_session_with_shape_memory_recognizes() {
     assert_eq!(
         active.len(),
         1,
-        "axil-memory's list_sessions(active_only=true) must see checkpoint's \
+        "memory's list_sessions(active_only=true) must see checkpoint's \
          auto-created row — drift in the status sentinel will surface here",
     );
 }

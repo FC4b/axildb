@@ -1635,11 +1635,14 @@ full_retention_days = 7
     }
 
     /// A relative start walks the directories its absolute form walks, past
-    /// the working directory: the workspace's own `axil.toml` sits above this
-    /// crate's directory, where tests run.
+    /// the working directory. No `axil.toml` sits above that in a checkout, so
+    /// the walk's first directory is checked instead: an absolute one has all
+    /// its parents.
     #[test]
     fn a_relative_start_walks_like_its_absolute_form() {
         let cwd = std::env::current_dir().unwrap();
+        assert_eq!(walk_start(Path::new("src")), cwd.join("src"));
+        assert_eq!(walk_start(Path::new("")), cwd);
         let from_abs = find_config_file(&cwd.join("src"));
         assert!(from_abs.is_some());
         assert_eq!(find_config_file(Path::new("src")), from_abs);

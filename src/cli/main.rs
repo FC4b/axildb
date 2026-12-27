@@ -14668,6 +14668,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 // SCIP arrived. Best-effort, only on real (non-dry) ingest;
                 // surfaces counts so downstream tooling can act on
                 // `proxy_backfill.upgraded > 0`.
+                #[cfg(feature = "indexer")]
                 if !dry_run {
                     if let Ok(bf) = axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db) {
                         if let Some(obj) = out_value.as_object_mut() {
@@ -15317,6 +15318,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         }
                     }
 
+                    #[cfg_attr(not(feature = "indexer"), allow(unused_mut))]
                     let mut proxy_backfill: Option<Value> = None;
                     let mut removed_projects: Option<Value> = None;
                     if !skip_ingest && !(produced.is_empty() && leftovers.is_empty()) {
@@ -15415,6 +15417,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         // Match `IngestScip`'s post-ingest backfill so
                         // `scip refresh` and `ingest-scip` produce
                         // identical DB state.
+                        #[cfg(feature = "indexer")]
                         if !dry_run {
                             if let Ok(bf) =
                                 axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db)
@@ -22656,6 +22659,21 @@ mod agents_md_drift {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // Without the stamp, builds of one version can't be told apart, and nothing
+    // else fails when build.rs looks for the checkout in the wrong place.
+    #[test]
+    fn a_build_from_a_checkout_names_its_commit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let has_commit = std::process::Command::new("git")
+            .args(["describe", "--always"])
+            .current_dir(root)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if root.join(".git").exists() && has_commit {
+            assert!(env!("AXIL_VERSION_SUFFIX").starts_with(" ("));
+        }
     }
 
     // The committed root AGENTS.md is a *generated* artifact: its AXIL:BEGIN/END

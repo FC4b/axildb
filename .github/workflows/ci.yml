@@ -30,7 +30,7 @@ jobs:
           # `indexer` without `scip`: catches code that assumes the SCIP
           # half is compiled in whenever the indexer is.
           - label: indexer without scip
-            cmd: cargo check -p axildb --no-default-features --features vector,fts,timeseries,checkpoint,indexer
+            cmd: cargo check -p axildb --no-default-features --features core,vector,fts,timeseries,checkpoint,indexer
           # What `cargo add axildb --no-default-features` gives: the storage
           # engine as a library, without the program or any module.
           - label: library alone
@@ -323,7 +323,7 @@ jobs:
       - name: cargo-semver-checks (public API vs crates.io)
         run: |
           set -euo pipefail
-          published=$(cargo info --registry crates-io axildb 2>/dev/null | sed -n 's/^version: \([0-9.]*\).*/\1/p')
+          published=$(cargo info --color never --registry crates-io axildb 2>/dev/null | sed -n 's/^version: \([0-9.]*\).*/\1/p')
           if [ -z "$published" ]; then
             echo "::error::could not read axildb's version from crates.io"
             exit 1

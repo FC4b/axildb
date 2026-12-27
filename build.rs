@@ -5,15 +5,22 @@
 //! Two same-version binaries are otherwise indistinguishable ("did I actually
 //! build what I think I built?"), because the crate version only moves at
 //! release time.
+//!
+//! A debug build names the commit and says `debug build`, but not whether the
+//! source was dirty. To know that, this script has to run after every edit,
+//! and each run makes cargo compile the library again, also when only the
+//! program changed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    // "release" for every profile that inherits from it, "debug" for the rest.
+    let release = std::env::var("PROFILE").is_ok_and(|p| p == "release");
     let describe = match repo_root() {
         Some(root) => {
-            watch_git_inputs(&root);
-            git_describe(&root)
+            watch_git_inputs(&root, release);
+            git_describe(&root, release)
         }
         None => {
             // Not a git checkout: there is no stamp to keep fresh, so the
@@ -33,21 +40,21 @@ fn main() {
     println!("cargo:rustc-env=AXIL_VERSION_SUFFIX={suffix}");
 }
 
-/// The workspace root when this crate is built from a git checkout of it, or
+/// The package's folder when it is built from a git checkout, or
 /// `None` otherwise (crates.io / vendored tarballs — the guard also keeps an
 /// unrelated enclosing repo from stamping bogus hashes). `.git` is a directory
 /// in a plain clone and a file in a linked worktree; either counts.
 fn repo_root() -> Option<PathBuf> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
-    let root = Path::new(&manifest_dir).join("../../..");
+    let root = PathBuf::from(manifest_dir);
     if !root.join(".git").exists() {
         return None;
     }
     Some(root.canonicalize().unwrap_or(root))
 }
 
-/// Rerun this script only when the `git describe --always --dirty` output can
-/// have changed.
+/// Rerun this script only when the output of [`git_describe`] can have
+/// changed.
 ///
 /// A `rerun-if-changed` path that does not exist makes cargo rerun the script
 /// — and recompile the whole crate — on every build, so only paths that exist
@@ -59,15 +66,19 @@ fn repo_root() -> Option<PathBuf> {
 ///   A branch that only exists in `packed-refs` has no loose file to watch,
 ///   but every move of HEAD is also appended to `logs/HEAD`.
 /// - `refs/tags` and `packed-refs`: a new tag changes the describe name.
-/// - `index`: staging changes the `-dirty` state.
-/// - `src`: an unstaged edit to this crate flips `-dirty` without touching any
-///   git file. Edits elsewhere in the workspace re-stamp at the next index or
-///   HEAD change.
-fn watch_git_inputs(root: &Path) {
-    println!("cargo:rerun-if-changed=src");
+/// - `index` (release builds): staging changes the `-dirty` state.
+/// - `src` (release builds): an unstaged edit there flips `-dirty` without
+///   touching any git file. Edits elsewhere re-stamp at the next index or HEAD
+///   change.
+fn watch_git_inputs(root: &Path, release: bool) {
+    println!("cargo:rerun-if-changed=build.rs");
 
     let head_ref = git(root, &["symbolic-ref", "-q", "HEAD"]);
-    let mut wanted = vec!["HEAD", "logs/HEAD", "index", "packed-refs", "refs/tags"];
+    let mut wanted = vec!["HEAD", "logs/HEAD", "packed-refs", "refs/tags"];
+    if release {
+        println!("cargo:rerun-if-changed=src");
+        wanted.push("index");
+    }
     if let Some(ref r) = head_ref {
         wanted.push(r);
     }
@@ -88,10 +99,15 @@ fn watch_git_inputs(root: &Path) {
     }
 }
 
-/// `git describe --always --dirty` for the checkout at `root`, or "" when git
-/// is unavailable or fails.
-fn git_describe(root: &Path) -> String {
-    git(root, &["describe", "--always", "--dirty"]).unwrap_or_default()
+/// `git describe --always` for the checkout at `root`, with `--dirty` in a
+/// release build, or "" when git is unavailable or fails.
+fn git_describe(root: &Path, release: bool) -> String {
+    if release {
+        return git(root, &["describe", "--always", "--dirty"]).unwrap_or_default();
+    }
+    git(root, &["describe", "--always"])
+        .map(|commit| format!("{commit}, debug build"))
+        .unwrap_or_default()
 }
 
 /// Run git in `root`, returning its trimmed stdout on success.

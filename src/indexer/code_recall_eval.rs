@@ -112,12 +112,12 @@ pub fn axil_dogfood_cases() -> Vec<EvalCase> {
             query: "Where is recall scoring implemented?".into(),
             expected: vec![
                 ExpectedPointer {
-                    path: Some("crates/axil-core/src/scoring.rs".into()),
+                    path: Some("src/scoring.rs".into()),
                     kind: Some("file".into()),
                     ..Default::default()
                 },
                 ExpectedPointer {
-                    path: Some("crates/axil-core/src/db.rs".into()),
+                    path: Some("src/db.rs".into()),
                     symbol: Some("recall".into()),
                     kind: Some("symbol".into()),
                 },
@@ -126,7 +126,7 @@ pub fn axil_dogfood_cases() -> Vec<EvalCase> {
         EvalCase {
             query: "What handles vector search?".into(),
             expected: vec![ExpectedPointer {
-                path: Some("crates/axil-vector/src/lib.rs".into()),
+                path: Some("src/vector/mod.rs".into()),
                 kind: Some("file".into()),
                 ..Default::default()
             }],
@@ -134,7 +134,7 @@ pub fn axil_dogfood_cases() -> Vec<EvalCase> {
         EvalCase {
             query: "Where are graph edges created?".into(),
             expected: vec![ExpectedPointer {
-                path: Some("crates/axil-graph/src/edge.rs".into()),
+                path: Some("src/graph/edge.rs".into()),
                 kind: Some("file".into()),
                 ..Default::default()
             }],
@@ -150,7 +150,7 @@ pub fn axil_dogfood_cases() -> Vec<EvalCase> {
         EvalCase {
             query: "Which tests cover memory superseding?".into(),
             expected: vec![ExpectedPointer {
-                path: Some("crates/axil-tests/tests/memory_supersede.rs".into()),
+                path: Some("tests/memory_supersede.rs".into()),
                 kind: Some("file".into()),
                 ..Default::default()
             }],

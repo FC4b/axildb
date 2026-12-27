@@ -29,7 +29,7 @@ fn every_bundle_extension_registers_cleanly() {
     let exts = axildb::bundle::builtin_extensions(&AxilConfig::default());
     assert!(
         !exts.is_empty(),
-        "no built-in Extensions in the bundle — under `full` at least axil-docs should be present",
+        "no built-in Extensions in the bundle — under `full` at least `docs` should be present",
     );
 
     for ext in &exts {

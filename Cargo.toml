@@ -136,7 +136,7 @@ sync-http = ["sync", "dep:ureq"]
 mcp = ["deps", "indexer", "dep:anyhow", "dep:tokio"]
 ql = []
 # The program's local web server.
-http = ["cli", "dep:axum", "dep:tower-http"]
+http = ["cli", "ql", "dep:axum", "dep:tower-http"]
 # Runtime WASM plugins (`axil ext …`, `.axil/plugins`). Default-OFF: pulls
 # Wasmtime in, so it's opt-in to preserve the small-binary posture.
 wasm-host = ["dep:anyhow", "dep:wasmtime", "dep:wasmtime-wasi"]

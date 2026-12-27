@@ -2,7 +2,7 @@
 //!
 //! RRF fusion and final-sort are deterministic. The unit/proptest coverage
 //! for the fusion comparators themselves lives next to the private
-//! `reciprocal_rank_fusion` fn inside `axil-core::query` (it can't be reached
+//! `reciprocal_rank_fusion` fn inside `src/query.rs` (it can't be reached
 //! from here). This file holds the cross-cutting *storage invariant* proptest:
 //! after any sequence of insert / update / delete / re-insert operations, the
 //! per-table counts must still sum to the database's total record count, and

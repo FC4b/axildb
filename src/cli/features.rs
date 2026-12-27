@@ -147,7 +147,7 @@ pub const CATALOG: &[FeatureInfo] = &[
         name: "mcp",
         tier: "adapter",
         description: "MCP server (stdio) for agent integration",
-        requires: &[],
+        requires: &["deps", "indexer"],
         in_default: true,
         in_full: true,
     },
@@ -163,7 +163,7 @@ pub const CATALOG: &[FeatureInfo] = &[
         name: "http",
         tier: "adapter",
         description: "HTTP API server (axum)",
-        requires: &[],
+        requires: &["ql"],
         in_default: true,
         in_full: true,
     },
@@ -232,7 +232,10 @@ const NOT_OFFERED: &[(&str, &str)] = &[
     ("cli", "the program itself; `core` turns it on"),
     ("cuda", "needs the CUDA toolkit and a matching ONNX Runtime"),
     ("directml", "needs a matching ONNX Runtime"),
-    ("cdc", "for programs that use the library; no command reads it"),
+    (
+        "cdc",
+        "for programs that use the library; no command reads it",
+    ),
     ("real-tokenizer", "for programs that use the library"),
     ("sync", "for programs that use the library"),
     ("sync-http", "for programs that use the library"),
@@ -486,7 +489,10 @@ pub fn run_wizard(quiet: bool) -> Result<i32> {
     let argv = install_argv(&selected, detect_local_path());
     let rendered = format!("cargo {}", argv.join(" "));
     println!();
-    println!("Selected: {}", selected.iter().copied().collect::<Vec<_>>().join(", "));
+    println!(
+        "Selected: {}",
+        selected.iter().copied().collect::<Vec<_>>().join(", ")
+    );
     println!("Install command:");
     println!("  {rendered}");
 
@@ -598,6 +604,25 @@ mod tests {
         }
     }
 
+    /// What a feature turns on is in the binary, so the wizard has to say so.
+    #[test]
+    fn catalog_requires_match_cargo_toml() {
+        let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let manifest: toml::Value =
+            toml::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap();
+        for f in CATALOG {
+            let turns_on: BTreeSet<&str> = manifest["features"][f.name]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|on| on.as_str())
+                .filter(|on| CATALOG.iter().any(|other| other.name == *on))
+                .collect();
+            let requires: BTreeSet<&str> = f.requires.iter().copied().collect();
+            assert_eq!(requires, turns_on, "`requires` of `{}`", f.name);
+        }
+    }
+
     #[test]
     fn enabling_pulls_required_features() {
         let mut s = BTreeSet::new();
@@ -629,7 +654,10 @@ mod tests {
     #[test]
     fn install_argv_full_set_uses_full_shorthand() {
         let argv = install_argv(&full_set(), None);
-        assert_eq!(argv, vec!["install", "axildb", "--force", "--features", "full"]);
+        assert_eq!(
+            argv,
+            vec!["install", "axildb", "--force", "--features", "full"]
+        );
     }
 
     #[test]
