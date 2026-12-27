@@ -1007,6 +1007,8 @@ fn names_can_have_numbers() {
         ",1,2,3",
         "Hour,8,9,10,11",
         "City,Q1,Q2",
+        ",Units",
+        ",0.25,0.5,0.75",
         "City,#,%",
         "City,№,€",
         "City,2024/25,2025/26",
@@ -1025,6 +1027,13 @@ fn names_can_have_numbers() {
         assert_eq!((table.header, table.count), (Some(1), 3), "{text}{table:?}");
         assert_eq!(table.notes, [""; 0], "{text}");
     }
+    let query = "0,Year,Sold,Paid\n1,2024,300,40\n2,2025,500,60\n";
+    let table = one(&files.write("query.csv", query));
+    assert_eq!((table.header, table.count), (Some(1), 2));
+    assert!(has(
+        &table.notes,
+        "row 1 has the names of the columns, but also the number 0"
+    ));
     // Without one it is said, as the row can be both.
     let note = "no names of columns found: if row 1 has them, say so with `header`";
     for rows in [
@@ -1041,6 +1050,7 @@ fn names_can_have_numbers() {
         "Kiel,n/a\nLund,4\nNice,5\n",
         "Kiel,---\nLund,4\nNice,5\n",
         "City,1,2\nKiel,30,4\nLund,5,6\n",
+        "Kiel,sold out,3\nLund,4,5\nNice,5,6\n",
     ] {
         let table = one(&files.write("bare.csv", rows));
         let count = rows.lines().count();

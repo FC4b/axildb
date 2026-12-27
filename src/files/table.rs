@@ -133,6 +133,19 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
                     rows_named(&above)
                 ));
             }
+            // Among names, a number can be one of them, or a value beside them.
+            if let Some(names) = names.map(|names| &all[names]) {
+                let cells = names.cells.iter().filter(|cell| !cell.is_empty());
+                let (words, numbers): (Vec<&String>, Vec<_>) =
+                    cells.partition(|cell| is_name(cell) || kind(cell) != Kind::Number);
+                if !numbers.is_empty() && numbers.len() < words.len() {
+                    let first = numbers[0];
+                    table.notes.push(format!(
+                        "row {} has the names of the columns, but also the number {first}",
+                        names.number
+                    ));
+                }
+            }
             if !doubtful.is_empty() {
                 table.notes.push(format!(
                     "{} counted as one of the rows, but could be the names of another table",
@@ -331,6 +344,22 @@ fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
         .iter()
         .take_while(|row| filled(row) < 2 || is_remark(row));
     let begin = begin.count();
+    // `| Units` above `Kiel | 3`
+    let is_alone = |at: &usize| {
+        let name = rows[*at].cells.iter().position(|cell| !cell.is_empty());
+        let below = rows.get(at + 1);
+        name.zip(below).is_some_and(|(name, below)| {
+            let own = below.cells.get(name).filter(|cell| !cell.is_empty());
+            name > 0
+                && filled(&rows[*at]) == 1
+                && !below.cells[0].is_empty()
+                && own.is_some_and(|own| kind(own) != Kind::Text)
+                && are_names(&rows[*at], &rows[at + 1..]) == Some(true)
+        })
+    };
+    if let Some(alone) = (0..begin).find(is_alone) {
+        return Some(alone);
+    }
     let mut remarks = (0..begin).filter(|at| is_remark(&rows[*at]));
     if let Some(remark) = remarks.next() {
         let below = names_at(&rows[begin..], must_be_sure).map(|at| begin + at);
@@ -396,7 +425,7 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
     let (mut years, mut prices): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     let mut counted: Vec<(usize, f64)> = Vec::new();
     let (mut measures, mut scales) = (0, 0);
-    let mut has_nothing = false;
+    let (mut has_nothing, mut texts) = (false, 0);
     let named = row.cells.iter().enumerate();
     for (at, name) in named.filter(|(_, name)| !name.is_empty()) {
         let cells = below.iter().filter_map(|row| row.cells.get(at));
@@ -411,7 +440,7 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
             continue;
         }
         if kind(name) != most {
-            is_sure = true;
+            (is_sure, texts) = (true, texts + 1);
             continue;
         }
         // Numbers above numbers, and dates above dates.
@@ -445,20 +474,33 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
             _ => measures += 1,
         }
     }
-    let are_in_order = |numbers: &[f64]| {
-        let is_step = |step: f64| numbers.windows(2).all(|two| two[1] - two[0] == step);
-        numbers.len() > 1 && (is_step(1.0) || is_step(-1.0))
+    let have_step = |numbers: &[f64], fits: fn(f64) -> bool| {
+        let step = numbers.get(1).map_or(0.0, |second| second - numbers[0]);
+        let is_step = |two: &[f64]| (two[1] - two[0] - step).abs() < 1e-9;
+        fits(step) && numbers.windows(2).all(is_step)
     };
-    if !counted.is_empty() {
-        // `Day | 1 | 2 | 3`, but not above `Lund | 2 | 3 | 4`.
+    let are_in_order = |numbers: &[f64]| have_step(numbers, |step| step.abs() == 1.0);
+    // Among many names, one can be a number: `0 | Year | Name | Sold`.
+    if !counted.is_empty() && (texts < 2 || counted.len() >= texts) {
+        // `Day | 1 | 2 | 3`, but not above `Lund | 2 | 3 | 4`. With nothing in
+        // the corner, any steps will do.
         let own: Vec<f64> = counted.iter().map(|(_, n)| *n).collect();
         let next = counted.iter().map(|(at, _)| below[0].cells.get(*at));
         let next: Option<Vec<f64>> = next.map(|cell| Some(number_of(cell?)?.value)).collect();
-        let least = if matches!(own[0], 0.0 | 1.0) { 3 } else { 4 };
-        let first = row.cells.first().map(String::as_str);
-        let has_name = first.is_none_or(|first| first.is_empty() || kind(first) == Kind::Text);
-        let are_all = own.len() >= least && own[1] > own[0] && are_in_order(&own);
-        if !has_name || !are_all || next.is_some_and(|next| are_in_order(&next)) {
+        let first = |row: &Row| row.cells.first().cloned().unwrap_or_default();
+        let is_corner = first(row).is_empty() && !first(below[0]).is_empty();
+        let least = if is_corner || matches!(own[0], 0.0 | 1.0) {
+            3
+        } else {
+            4
+        };
+        let fits: fn(f64) -> bool = match is_corner {
+            true => |step| step > 0.0,
+            false => |step| step == 1.0,
+        };
+        let has_name = kind(&first(row)) == Kind::Text;
+        let is_next = next.is_some_and(|next| have_step(&next, fits));
+        if !has_name || own.len() < least || !have_step(&own, fits) || is_next {
             return None;
         }
         is_sure = true;
