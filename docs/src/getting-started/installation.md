@@ -26,7 +26,9 @@ Each script detects the platform, downloads the archive from the latest
 release, and installs into `$AXIL_HOME/bin` (default `~/.axil/bin`), printing
 any PATH step you need. Prebuilt archives cover Linux and Windows on x86_64 and
 aarch64, and macOS on Apple Silicon; on an Intel Mac, build
-[from source](#from-source) instead. Review the script before piping it into a shell —
+[from source](#from-source) instead. The Linux archives need glibc 2.39 or newer
+(Ubuntu 24.04, Debian 13); on an older system, build from source too.
+Review the script before piping it into a shell —
 it is short on purpose.
 
 ### Via cargo-binstall
