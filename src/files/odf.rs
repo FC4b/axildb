@@ -11,6 +11,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use super::table::letter;
+use super::values::time;
 use super::{
     tidy, Cell, Cells, Collector, Content, Place, ReadError, Rows, Tall, BLOCK, CELL, COLUMNS,
 };
@@ -143,6 +144,33 @@ fn attribute(tag: &BytesStart, name: &str) -> Option<String> {
     )
 }
 
+/// The hours of a time as the file has it: `PT26H30M00S`. A month or a year has
+/// no certain number of them.
+fn hours_of(time: &str) -> Option<f64> {
+    let (sign, time) = match time.strip_prefix('-') {
+        Some(time) => (-1.0, time),
+        None => (1.0, time),
+    };
+    let (days, parts) = time.strip_prefix('P')?.split_once('T')?;
+    let days = match days {
+        "" => 0.0,
+        days => days.strip_suffix('D')?.parse::<f64>().ok()?,
+    };
+    let mut hours = days * 24.0;
+    let mut rest = parts;
+    while let Some(end) = rest.find(|c: char| !matches!(c, '0'..='9' | '.' | ',')) {
+        let number: f64 = rest[..end].replace(',', ".").parse().ok()?;
+        hours += match rest.as_bytes()[end] {
+            b'H' => number,
+            b'M' => number / 60.0,
+            b'S' => number / 3600.0,
+            _ => return None,
+        };
+        rest = &rest[end + 1..];
+    }
+    rest.is_empty().then_some(sign * hours)
+}
+
 /// How often a cell or a row repeats.
 fn times(tag: &BytesStart, name: &str) -> u32 {
     let n = attribute(tag, name).and_then(|n| n.parse().ok());
@@ -176,9 +204,10 @@ struct Sheet {
     cell_times: u32,
     cells: Cells,
     text: String,
-    /// The number or date the cell stands for.
+    /// The number, date or hours the cell stands for.
     number: Option<f64>,
     date: Option<String>,
+    hours: Option<f64>,
     /// The text of the cell, while a comment on it is read.
     commented: Option<String>,
     /// Over how many rows the cell goes, and which did over several.
@@ -257,6 +286,8 @@ impl Page {
                     sheet.number = number.and_then(|n| n.parse().ok());
                     let date = attribute(tag, "office:date-value");
                     sheet.date = date.filter(|date| !date.is_empty());
+                    let time = attribute(tag, "office:time-value");
+                    sheet.hours = time.and_then(|time| hours_of(&time));
                 }
             }
             _ => {}
@@ -394,10 +425,17 @@ impl Sheet {
     /// Take the cell as often as it repeats.
     fn end_cell(&mut self, out: &mut Collector) {
         let mut text = tidy(&std::mem::take(&mut self.text));
-        let number = self.number.take();
-        if let Some(date) = self.date.take().filter(|_| !text.is_empty()) {
-            // As the dates of Excel are read: it may be shown without a year.
-            text = date.replace('T', " ");
+        let mut number = self.number.take();
+        let (date, hours) = (self.date.take(), self.hours.take());
+        if !text.is_empty() {
+            // As those of Excel are read: a date may be shown without a year,
+            // and 26 hours as `02:00`.
+            if let Some(date) = date {
+                text = date.replace('T', " ");
+            } else if let Some(hours) = hours {
+                text = time(hours);
+                number = Some(hours / 24.0);
+            }
         }
         if !text.is_empty() {
             for copy in 1..=self.cell_times {
@@ -642,6 +680,26 @@ mod tests {
             ["1.234,57", "2026-05-04 10:30:00", "7", "b", "2026-05-05"]
         );
         assert_eq!(table.rows[0].exact, [(0, 1234.567)]);
+    }
+
+    #[test]
+    fn a_time_has_all_its_hours() {
+        for (time, hours) in [
+            ("PT08H30M00S", Some(8.5)),
+            ("PT26H00M00S", Some(26.0)),
+            ("P1DT2H", Some(26.0)),
+            ("-PT1H30M", Some(-1.5)),
+            ("PT0H0M1.8S", Some(0.0005)),
+            ("PT00H00M36,000S", Some(0.01)),
+            ("P1M", None),
+            ("P1MT2H", None),
+            ("PT5", None),
+            ("PT5é", None),
+            ("08:30", None),
+            ("", None),
+        ] {
+            assert_eq!(super::hours_of(time), hours, "{time}");
+        }
     }
 
     #[test]

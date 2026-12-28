@@ -184,3 +184,12 @@ for own in ((('Quay',), ('Side',), ('Ships',)), (('North', 2, 2), (3,)), ((None,
         if times > 1: k |= dict(numbercolumnsrepeated=times, numberrowsspanned=rows, numbercolumnsspanned=1)
         n = table.TableCell(**k); n.addElement(P(str(x))); e.addElement(n)
 d.spreadsheet.addElement(a); d.save('twice.ods')
+# The hours of `hours.xlsx`, shown without their days.
+d = OpenDocumentSpreadsheet(); a = table.Table(name='Hours')
+for i, (x, *times) in enumerate((('Shift', 'Start', 'Worked'), *hours)):
+    e = table.TableRow(); a.addElement(e)
+    n = table.TableCell(valuetype='string'); n.addElement(P(x)); e.addElement(n)
+    for x in times:
+        n = table.TableCell(valuetype='string') if i == 0 else table.TableCell(valuetype='time', timevalue='PT%02dH%02dM00S' % (x, x * 60 % 60))
+        n.addElement(P(x if i == 0 else '%02d:%02d' % (x % 24, x * 60 % 60))); e.addElement(n)
+d.spreadsheet.addElement(a); d.save('hours.ods')

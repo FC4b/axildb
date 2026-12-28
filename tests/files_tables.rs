@@ -984,6 +984,19 @@ fn totals_are_not_counted_twice() {
         has(&found.notes, "row 5 counted, though called an average"),
         "{found:?}"
     );
+    // `Media` is an average in Rome, beside a name as well.
+    let italian = "Regione,Citta,Unita\nNord,Milano,10\nNord,Torino,21\nNord,Media,16\n\
+                   Sud,Roma,40\nSud,Bari,60\nSud,Media,50\nEst,Udine,3\nEst,Media,3\n";
+    let found = run(&[files.write("italian.csv", italian)], "sum=Unita");
+    assert_eq!(values(&found), json!([[5, 134]]), "{found:?}");
+    let both = "Regione,Citta,Unita\nNord,Milano,10\nNord,Torino,20\nNord,Totale,30\n\
+                Nord,Media,15\nSud,Roma,40\nSud,Bari,60\nSud,Totale,100\nSud,Media,50\n";
+    let found = run(&[files.write("both.csv", both)], "sum=Unita");
+    assert_eq!(values(&found), json!([[4, 130]]), "{found:?}");
+    // One above the rows it is of.
+    let above = "Region,City,Units\nNorth,Average,15\nNorth,Kiel,10\nNorth,Lund,20\n";
+    let found = run(&[files.write("above.csv", above)], "sum=Units");
+    assert_eq!(values(&found), json!([[2, 30]]), "{found:?}");
     // One that is wrong is left out as well, and harms no other.
     let wrong = "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nAverage,,15\n\
                  South,Nice,40\nSouth,Bari,60\nAverage,,99\nWest,Brest,2\nWest,Faro,4\n\
@@ -1020,6 +1033,26 @@ fn totals_are_not_counted_twice() {
         (
             "Mark,Score\nAverage,3\nAverage,3\nAverage,3\nAverage,3\nGood,5\nPoor,1\n",
             json!([[6, 18]]),
+        ),
+        // Where all count once, each of them is the average.
+        (
+            "Day,Mark,Score\n2025-01-01,Good,1\n2025-01-02,Average,1\n2025-01-03,Poor,1\n\
+             2025-01-04,Good,1\n2025-01-05,Average,1\n",
+            json!([[5, 5]]),
+        ),
+        (
+            "Name,Mark,Score\nAnn,Good,1\nBob,Good,1\nCid,Average,1\n",
+            json!([[3, 3]]),
+        ),
+        (
+            "Region,Sector,Score\nNorth,Health,1\nNorth,Retail,1\nNorth,Media,1\n\
+             South,Health,1\nSouth,Retail,1\nSouth,Media,1\n",
+            json!([[6, 6]]),
+        ),
+        (
+            "Region,Sector,Score\nNorth,Health,5\nNorth,Media,8\nSouth,Health,7\n\
+             South,Media,7\n",
+            json!([[4, 27]]),
         ),
     ] {
         let found = run(&[files.write("marks.csv", marks)], "sum=Score");
@@ -1851,7 +1884,8 @@ fn hours_are_added_as_a_clock_counts() {
     let files = Files::new();
     let typed = "Shift,Start,Worked\nEarly,8:30,7:30\nLate,14:15,8:15\nWeek,9:00,26:00\n";
     let typed = files.write("hours.csv", typed);
-    for file in [fixture("hours.xlsx"), fixture("hours.xls"), typed] {
+    let sheets = ["xlsx", "xls", "ods"].map(|kind| fixture(&format!("hours.{kind}")));
+    for file in sheets.into_iter().chain([typed]) {
         let file = [file];
         let found = run(&file, "sum=Worked; average=Worked; min=Start; max=Start");
         // 7:30 + 8:15 + 26:00

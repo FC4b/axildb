@@ -1047,6 +1047,15 @@ struct Label {
     beside: Option<bool>,
 }
 
+impl Label {
+    /// Whether it is a word for an average beside others, and can as well be a
+    /// mark or, as `Media`, a trade.
+    fn is_loose(&self) -> bool {
+        let is_beside = |is_group: bool| !is_group || !self.is_name;
+        self.sums == Sums::Average && self.beside.is_some_and(is_beside)
+    }
+}
+
 /// How often the rows of a table can be added up for totals with others within.
 const LEVELS: usize = 16;
 
@@ -1496,7 +1505,7 @@ impl Table {
                 if let Some(label) = &mut labels[*at] {
                     label.is_repeated = places.len() > 1;
                     // The group before it can have a single row.
-                    let is_loose = label.beside == Some(false);
+                    let is_loose = label.is_loose();
                     if label.is_repeated || !(label.is_all || is_loose) {
                         label.least = 1;
                     }
@@ -1524,8 +1533,31 @@ impl Table {
         // One for each group is right nearly everywhere. A mark that many rows
         // have is it by chance, now and then.
         let (mut marks, mut wrong) = (Vec::new(), HashMap::new());
-        for places in same.into_values().filter(|places| places.len() > 1) {
+        for places in same.into_values() {
             let own = |at: &usize| found.binary_search_by_key(at, |(at, _)| *at).ok();
+            // Where all numbers are 1, a mark is an average as well.
+            let is_plain = |at: usize| {
+                let label = labels[at].filter(|label| label.is_name && !label.is_loose());
+                let mut before = self.values[at].iter().take(label.map_or(0, |l| l.column));
+                label.is_some() && !before.any(|value| matches!(value, Value::Date(_)))
+            };
+            // An average can stand above its rows, too.
+            let is_proven = |i: usize| {
+                let begin = i.checked_sub(1).map_or(0, |i| places[i] + 1);
+                let end = places.get(i + 1).copied().unwrap_or(self.len());
+                let sides = [begin..places[i], places[i] + 1..end];
+                sides
+                    .into_iter()
+                    .any(|rows| self.differ(places[i], rows, &labels))
+            };
+            let is_clear = places.len() == 1 && is_plain(places[0]);
+            if !is_clear && !(0..places.len()).any(is_proven) {
+                marks.extend(places);
+                continue;
+            }
+            if places.len() == 1 {
+                continue;
+            }
             let is_right = |i: &usize| {
                 let at = places[*i];
                 // Two can only stand together at the end: for the last group,
@@ -1566,9 +1598,27 @@ impl Table {
             // The others can be right without them, or with them.
             (found, open) = self.totals_among(&labels, wrong);
         }
-        open.extend(marks);
+        // Most who write `Media` beside something mean the trade.
+        let is_told = |(at, label): &(usize, Label)| {
+            (label.is_name || label.beside.is_none()) && !self.numbers(*at).is_empty()
+        };
+        open.extend(marks.into_iter().filter(is_told));
         open.sort_unstable_by_key(|(at, _)| *at);
         (found, open)
+    }
+
+    /// Whether some of these rows, but for those with a label, have another
+    /// number than the rest in a column where the row at `at` has one.
+    fn differ(&self, at: usize, rows: Range<usize>, labels: &[Option<Label>]) -> bool {
+        let numbers = self.numbers(at).into_iter();
+        let mut first: HashMap<usize, Option<f64>> = numbers.map(|(i, ..)| (i, None)).collect();
+        rows.filter(|at| labels[*at].is_none()).any(|at| {
+            let mut numbers = self.numbers(at).into_iter();
+            numbers.any(|(i, n, _)| match first.get_mut(&i) {
+                Some(first) => *first.get_or_insert(n) != n,
+                None => false,
+            })
+        })
     }
 
     /// Whether another row comes right after the one at `at`.
@@ -1874,17 +1924,16 @@ impl Table {
             return of_first;
         }
         let others = texts_of(at).enumerate().skip(1);
-        let mut others = others.filter_map(|(place, (column, cell))| {
+        let others = others.filter_map(|(place, (column, cell))| {
             let (sums, is_whole) = names.find(cell, false)?;
             let own = (place, column, cell);
             let label = self.label_beside(at, own, (sums, is_whole), before)?;
             Some((label, is_whole))
         });
-        // `Total` says more than `Total Station` before it.
-        let first_one = others.next();
-        let whole = first_one.filter(|(_, is_whole)| *is_whole);
-        let whole = whole.or_else(|| others.find(|(_, is_whole)| *is_whole));
-        whole.or(first_one).map(|(label, _)| label).or(of_first)
+        // `Total` says more than `Total Station` before it, and that more than
+        // `Media`.
+        let first_one = others.min_by_key(|(label, is_whole)| (!label.is_name, !is_whole));
+        first_one.map(|(label, _)| label).or(of_first)
     }
 
     /// What `cell` says in the row at `at`, which has other texts before it: as
@@ -1924,15 +1973,15 @@ impl Table {
             names.any(|name| !name.is_empty() && own.contains(&format!(" {name} ")))
         };
         let is_of_group = is_group && (is_whole || has_name());
-        // `Media` is a trade as well, and after the numbers it is a mark.
-        let is_media = fold(cell) == "media";
-        if sums == Sums::Average && (is_media || !is_beside) {
+        // After the numbers it is a mark.
+        if sums == Sums::Average && !is_beside {
             return None;
         }
+        let is_media = fold(cell) == "media";
         Some(Label {
             sums,
-            is_all: is_group && is_whole,
-            is_name: true,
+            is_all: is_group && is_whole && !is_media,
+            is_name: !is_media,
             least: match sums {
                 Sums::Total if is_of_group => 1,
                 _ => 2,
