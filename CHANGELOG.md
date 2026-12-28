@@ -9,50 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.1.0](https://github.com/FC4b/axildb/compare/axildb-v4.0.0...axildb-v4.1.0) - 2026-12-28
 
+**New: questions about your own files.** `axil files add ./reports` reads a folder, `axil files search "..."` finds the passages that answer a question, and `axil files table` calculates with tables. It all runs on your computer. The guide is [Questions About Your Files](https://github.com/FC4b/axildb/blob/main/docs/src/cli/files.md).
+
+Update as usual: your databases and the other commands stay the same.
+
 ### Added
 
-- *(files)* name the pages of a PDF with pictures beside the text
-- *(files)* dates in more languages, and say when formulas have no results
-- *(files)* know merged cells, names in two rows, and names written once
-- *(files)* read hours as a clock shows them, and calculate with them
-- *(files)* calculate with the tables of documents
-- *(files)* search documents by meaning and words, also over MCP
-- *(files)* a library of documents to ask questions about
-- *(vector)* bekko-embedding-v1-a25m, an embedding model for many languages
-- *(files)* read PDF, Office, OpenDocument, HTML, CSV and text files
+- *(files)* `axil files` reads PDF, Word, Excel, PowerPoint, OpenDocument, HTML, CSV and text files. It finds passages by their meaning and by their words, each with its file and its page, sheet or section. The question can be in another language than the document.
+- *(files)* `axil files table` sums, averages, counts, groups and filters the rows of a table. Rows with totals are left out, and `notes` says which rows were not counted and why.
+- *(files)* what can't be read is named: scanned pages, pictures in PDF files, files with a password and damaged files. There is no text recognition.
+- *(files)* documents have a database of their own, `files.axil`, and never turn up in `axil recall`.
+- *(mcp)* the tools `file_search` and `file_table`, and the skill `axil-files`.
+- *(vector)* the embedding model `bekko-embedding-v1-a25m` for many languages. The first `axil files add` downloads it (223 MB).
 
-### Fixed
+### Changed
 
-- *(files)* whether rows differ is found in one pass, and an average can stand above all
-- *(files)* `Media` above its rows, whole days, and a bound for the look at marks
-- *(files)* `Media` beside a name as an average, and the hours of LibreOffice in full
-- *(files)* averages beside another name count as averages, and errors stay short
-- *(files)* a mark beside a subtotal hides it no more, and amounts keep their millions
-- *(files)* a row called a total is left out if it fits, or named in a note
-- *(files)* totals beside the name of their group, and names with digits in groups
-- *(files)* blanks for thousands stay out of names, and months as 01 to 12
-- *(files)* zeros in front in Excel, months in capitals, names with an empty corner
-- *(files)* keep rows of merged cells, and thousands apart from plain numbers
-- *(files)* keep codes as they are written, and thousands apart from units
-- *(files)* let dates stand above a list and above names with years
-- *(files)* find the names below lines that stand above them
-- *(files)* find names above one column, and beside a number
-- *(files)* recognise names of columns that have numbers in them
-- *(files)* leave out remarks below a table, and keep every part of a list
-- *(files)* give titles to the table below them, and keep whole money signs
-- *(files)* one place decides what the number of a sheet stands for
-- *(files)* read what real sheets have, and say what they don't show
-- *(files)* keep long numbers, remarks after a time and shares apart
-- *(files)* keep signs, wrong averages and lines above the names apart
-- *(files)* tell averages, units, shifts and years from what looks like one
-- *(files)* find totals above their rows, and tables as wide as one row
-- *(files)* read units, signs, months and totals of tables as they are meant
-- *(files)* keep every file through swaps, stops and two runs at once
-- *(files)* count only what is kept, and tell which PDF pages lost text
-
-### Other
-
-- *(vector)* the model of the files stays out of the public list of models
+- the default build has the feature `files`. On Windows the program is about 19 MB bigger with it. A build without it leaves it out.
 
 ## [4.0.0](https://github.com/FC4b/axildb/compare/axildb-v3.0.0...axildb-v4.0.0) - 2026-12-27
 
