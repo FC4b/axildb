@@ -489,6 +489,18 @@ fn different_units_are_not_added() {
         values(&run(&pay, "where=Pay > 100K; sum=Pay")),
         json!([[2, 270]])
     );
+    let paid = |rows: &str| [files.write("paid.csv", &format!("City,Paid\n{rows}"))];
+    for rows in ["Kiel,1.5 M€\nLund,500000\n", "Kiel,900 k€\nLund,€500\n"] {
+        assert!(fails(&paid(rows), "sum=Paid").contains("different units"));
+    }
+    // Nor is it more than a billion.
+    let billions = paid("Kiel,2B\nLund,500000000\n");
+    let found = run(&billions, "where=Paid > 1B");
+    assert_eq!(found.from[0].rows, "2");
+    assert!(has(&found.notes, "can't be compared"), "{found:?}");
+    let bare = run(&paid("Kiel,120\nLund,500\n"), "where=Paid > 100K");
+    assert_eq!(bare.rows, 0);
+    assert!(!has(&bare.notes, "were taken as"), "{bare:?}");
     // Lengths and weights in one column are no numbers of it.
     let sizes = "What,Size\nRope,5 m\nNet,7 kg\n";
     let found = run(&[files.write("sizes.csv", sizes)], "sum=Size");
@@ -1345,6 +1357,25 @@ fn a_cell_over_several_rows_changes_nothing_else() {
 }
 
 #[test]
+fn a_row_with_one_cell_of_its_own_is_still_one() {
+    let files = Files::new();
+    let page = "<table><tr><th>Quay<th>Shift<th>Name<tr><td rowspan=3>North<td rowspan=2>Early\
+        <td>Anna<tr><td>Bo<tr><td>Late<td>Cy<tr><td>South<td>Early<td>Dan</table>";
+    let once = "Quay,Shift,Name\nNorth,Early,Anna\n,,Bo\n,Late,Cy\nSouth,Early,Dan\n";
+    for (file, fill) in [
+        (files.write("crew.html", page), ""),
+        (files.write("crew.csv", once), "; fill=Quay; fill=Shift"),
+    ] {
+        let file = [file];
+        let found = run(&file, &format!("by=Quay{fill}"));
+        assert_eq!(values(&found), json!([["North", 3], ["South", 1]]));
+        let found = run(&file, &format!("where=Name = Bo{fill}"));
+        let row = "Quay: North | Shift: Early | Name: Bo";
+        assert_eq!(found.matching[0].text, row);
+    }
+}
+
+#[test]
 fn a_name_that_is_written_once_can_be_for_the_rows_below() {
     let files = Files::new();
     let once = "Quay,Berth,Ships\nNorth,B1,3\n,B2,4\nSouth,B3,5\n,B4,6\n";
@@ -1379,6 +1410,13 @@ fn a_name_that_is_written_once_can_be_for_the_rows_below() {
         assert_eq!(values(&found), json!([[4, 20]]), "{asked}");
         assert!(has(&found.notes, "rows 4, 7 left out: an average"));
     }
+
+    // The names on each page, and a remark between empty rows, are no quays.
+    let pages = "Quay,Berth,Ships\nNorth,B1,3\nQuay,Berth,Ships\n,B2,4\n,,\nRate:,1.15,\n,,\n\
+        ,B5,1\nSouth,B3,5\n,B4,6\n";
+    let pages = [files.write("pages.csv", pages)];
+    let found = run(&pages, "sum=Ships; by=Quay; fill=Quay");
+    assert_eq!(values(&found), json!([["South", 2, 11], ["North", 3, 8]]));
 
     // The year of an outline stands in a row of its own.
     let years = "Year,Quarter,Ships\n2024,,\n,Q1,3\n,Q2,4\n2025,,\n,Q1,5\n";
@@ -1444,6 +1482,28 @@ fn names_can_be_in_two_rows() {
     assert_eq!((table.header, table.count), (Some(3), 2), "{table:?}");
     assert_eq!(found, wanted);
     assert!(table.notes.is_empty(), "{table:?}");
+    // Those that are written once are in one place only, and for no other.
+    let three = names(
+        ",Quays,,,Gates,,\n,Ships,Shift,,Ships,Shift,\nBerth,,Early,Late,,Early,Late\n\
+        B1,3,1,2,4,3,1\nB2,5,2,3,6,2,4\n",
+    );
+    assert_eq!(three, wanted);
+    let some = names("Quay,Berth,,2025,\n,,Units,Units,Fee\nNorth,B1,1,2,30\nSouth,B2,4,5,60\n");
+    assert_eq!(some, ["Quay", "Berth", "Units (C)", "Units (D)", "Fee"]);
+    // Columns that are empty until later make the first row the widest.
+    let wide = "Quay,Plan,,Actual,,Notes,Status\n,Ships,Fee,Ships,Fee,,\nNorth,3,30,4,40,,\n\
+        South,5,50,6,60,,\n";
+    let table = one(&files.write("wide.csv", wide));
+    assert_eq!((table.header, table.count), (Some(2), 2), "{table:?}");
+    let found: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(found[..3], ["Quay", "Plan Ships", "Plan Fee"]);
+    assert_eq!(found[5..], ["Notes", "Status"]);
+    // But a remark in a column without a name is none.
+    let table = one(&files.write(
+        "late.csv",
+        "City,Units,\nKiel,n/a,see mail\nLund,3,\nNice,5,\n",
+    ));
+    assert_eq!((table.header, table.count), (Some(1), 3), "{table:?}");
     // An empty row can be below them.
     let apart = names(&format!(
         "Rate:,1.15,,,\n,Plan,,Actual,\nQuay,Ships,Fee,Ships,Fee\n,,,,\n{rows}"

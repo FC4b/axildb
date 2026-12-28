@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
-use super::table::{fold, is_rounded, is_scale, is_share, tables_of, Column, Table, Value, NAMED};
+use super::table::{fold, is_rounded, is_scaled, is_share, tables_of, Column, Table, Value, NAMED};
 use super::values::{date, is_code, is_money, number, shown, time, Decimals, Order, TIME};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
@@ -459,6 +459,8 @@ struct Condition {
     /// Whether the column has no other unit. Then its numbers without one are
     /// in it too.
     is_only_unit: bool,
+    /// Whether a number without it is another thing.
+    is_own_unit: bool,
     date: Option<String>,
     notes: Vec<String>,
 }
@@ -563,12 +565,12 @@ impl Condition {
         };
         let of_date = of_date();
         let read = as_own.or(as_other);
+        let is_own_unit = read.as_ref().is_some_and(|n| is_of_its_own(&n.unit));
         let unit = read.as_ref().map_or(String::new(), |n| fold(&n.unit));
         let mut units = own.units.iter().filter(|unit| !unit.is_empty());
         let is_bare = units.clone().next().is_none() && table.has(column, is_number);
         let as_unit = read.as_ref().filter(|n| {
-            let is_other = is_share(&n.unit) || ["", TIME].contains(&n.unit.as_str());
-            is_bare && op != Op::Contains && !is_other
+            is_bare && op != Op::Contains && !n.unit.is_empty() && !is_of_its_own(&n.unit)
         });
         let of_unit = as_unit.map(|n| {
             let unit = &n.unit;
@@ -582,6 +584,7 @@ impl Condition {
             text: fold(value),
             number: read.map(|n| n.value),
             is_only_unit: units.all(|own| fold(own) == unit),
+            is_own_unit,
             unit,
             date: match is_year {
                 true => Some(value.to_owned()),
@@ -601,8 +604,7 @@ impl Condition {
             (Value::Number(n, unit), Some(wanted), _) => {
                 let unit = &column.units[*unit];
                 // A price without a sign has the sign of the others.
-                let is_one_of_them =
-                    unit.is_empty() && self.is_only_unit && !is_of_its_own(&self.unit);
+                let is_one_of_them = unit.is_empty() && self.is_only_unit && !self.is_own_unit;
                 let is_other = !self.unit.is_empty() && fold(unit) != self.unit && !is_one_of_them;
                 // A person asks for the number that is shown.
                 let is_shown = || {
@@ -748,7 +750,7 @@ impl Plan {
             let units = table.columns[column].units.iter();
             let mut units = units.filter(|unit| !unit.is_empty());
             match (units.next(), units.next()) {
-                (Some(sign), None) if is_money(sign) => Some(sign.clone()),
+                (Some(sign), None) if is_money(sign) && !is_of_its_own(sign) => Some(sign.clone()),
                 _ => None,
             }
         };
@@ -802,7 +804,7 @@ impl Plan {
 /// Whether a number without this unit is another thing: one without `%` is no
 /// share, one without `:` no time, and `50000` beside `120K` no thousands.
 fn is_of_its_own(unit: &str) -> bool {
-    is_share(unit) || unit == TIME || is_scale(unit)
+    is_share(unit) || unit == TIME || is_scaled(unit)
 }
 
 /// The columns `what` calculates with, those that are added up first.
