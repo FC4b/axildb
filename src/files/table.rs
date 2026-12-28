@@ -5,6 +5,7 @@
 //! total below, a remark at the side. What is taken for one of these is left
 //! out of the rows, and noted.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -1046,8 +1047,8 @@ struct Label {
     beside: Option<bool>,
 }
 
-/// The most rows that sum up others at the beginning or the end of a table.
-const EDGE: usize = 4;
+/// How often the rows of a table can be added up for totals with others within.
+const LEVELS: usize = 16;
 
 impl Table {
     /// One of `rows`, before anything is known of it.
@@ -1248,7 +1249,9 @@ impl Table {
         let of_numbers = votes.iter().filter(|own| own.numbers * 2 > own.filled);
         let all = of_numbers.fold(Votes::default(), Votes::and);
         let order = votes.iter().fold(Votes::default(), Votes::and).order();
-        let is_open_document = self.path.to_lowercase().ends_with(".ods");
+        let kind = Path::new(&self.path).extension().unwrap_or_default();
+        let kind = kind.to_string_lossy().to_lowercase();
+        let is_open_document = kind.starts_with("od") || kind.starts_with("ot");
         for (at, votes) in votes.into_iter().enumerate() {
             let letter = letter(first_column + at as u32);
             let name = names.get(at).filter(|name| !name.is_empty());
@@ -1493,10 +1496,12 @@ impl Table {
                 if let Some(label) = &mut labels[*at] {
                     label.is_repeated = places.len() > 1;
                     // The group before it can have a single row.
-                    if label.is_repeated || !label.is_all {
+                    let is_loose = label.beside == Some(false);
+                    if label.is_repeated || !(label.is_all || is_loose) {
                         label.least = 1;
                     }
-                    label.is_exact = label.is_all && places.len() == 1 && is_between;
+                    let is_mark = label.is_all || is_loose;
+                    label.is_exact = is_mark && places.len() == 1 && is_between;
                 }
             }
         }
@@ -1721,6 +1726,7 @@ impl Table {
             ways.push(way);
         }
         let mut above = Vec::new();
+        let left = Cell::new(LEVELS * self.len());
         for (n, (at, label)) in open.iter().enumerate().rev() {
             let is_first = n < MARKS && open[0].0 + n == *at;
             // One average ends at the next.
@@ -1740,8 +1746,12 @@ impl Table {
                 // `Land | Land Total` goes on over `Land | Region | Region Total`.
                 let is_within =
                     |at: &usize| labels[*at].is_some_and(|own| own.column > label.column);
-                let is_wide = end.is_some_and(|end| is_within(&end));
-                let mut wide = || after.find(|at| !is_within(at)).unwrap_or(self.len());
+                let is_wide = left.get() > 0 && end.is_some_and(|end| is_within(&end));
+                let mut wide = || {
+                    let end = after.find(|at| !is_within(at)).unwrap_or(self.len());
+                    left.set(left.get().saturating_sub(end - at));
+                    end
+                };
                 // Those that stand first can be those of all others.
                 is_sum_of(at + 1..end.unwrap_or(self.len()))
                     || (is_wide && is_sum_of(at + 1..wide()))
@@ -1867,7 +1877,7 @@ impl Table {
         let mut others = others.filter_map(|(place, (column, cell))| {
             let (sums, is_whole) = names.find(cell, false)?;
             let own = (place, column, cell);
-            let label = self.label_beside(at, own, (sums, is_whole), before, names)?;
+            let label = self.label_beside(at, own, (sums, is_whole), before)?;
             Some((label, is_whole))
         });
         // `Total` says more than `Total Station` before it.
@@ -1885,7 +1895,6 @@ impl Table {
         (place, own_column, cell): (usize, usize, &str),
         (sums, is_whole): (Sums, bool),
         before: &HashMap<usize, &str>,
-        names: &Names,
     ) -> Option<Label> {
         let texts_of = |at| self.texts_of(at);
         let column = texts_of(at).next()?.0;
@@ -1915,10 +1924,9 @@ impl Table {
             names.any(|name| !name.is_empty() && own.contains(&format!(" {name} ")))
         };
         let is_of_group = is_group && (is_whole || has_name());
-        // Elsewhere, an average can be a mark, and `Media` is a trade.
-        let is_media = sums == Sums::Average && fold(cell) == "media";
-        let is_named = || is_group || (is_beside && self.is_edge(at, names));
-        if sums == Sums::Average && (is_media || !is_named()) {
+        // `Media` is a trade as well, and after the numbers it is a mark.
+        let is_media = fold(cell) == "media";
+        if sums == Sums::Average && (is_media || !is_beside) {
             return None;
         }
         Some(Label {
@@ -1934,29 +1942,6 @@ impl Table {
             is_exact: false,
             beside: Some(is_group),
         })
-    }
-
-    /// Whether the row at `at` is one of those that sum up others at the
-    /// beginning or at the end.
-    fn is_edge(&self, at: usize, names: &Names) -> bool {
-        let is_one = |at: usize| {
-            let mut texts = self.texts_of(at);
-            texts.any(|(_, cell)| names.find(cell, false).is_some())
-        };
-        let begin = self.rows[..=at].iter().rev().take(EDGE).enumerate();
-        let mut begin = begin.map(|(n, row)| (at - n, self.all[*row].is_apart));
-        let is_first = begin.find_map(|(at, is_apart)| match is_one(at) {
-            false => Some(false),
-            true => (is_apart || at == 0).then_some(true),
-        });
-        let mut end = at..self.len().min(at + EDGE);
-        let mut is_last = || {
-            end.find_map(|at| match is_one(at) {
-                false => Some(false),
-                true => (!self.is_followed(at)).then_some(true),
-            })
-        };
-        is_first == Some(true) || is_last() == Some(true)
     }
 
     /// What to say if `name` is that of the column at `at` and the letter of
@@ -2231,8 +2216,9 @@ impl Column {
             self.settle_unit(value, &units, &mut places);
         }
         // `1.500 TEUR` for 1500 is 1500 of these, or 1500 euros.
-        let scaled = cells.iter().filter(|(_, cell)| {
-            cell.contains(['.', ',']) && cell.contains(char::is_alphabetic) && !is_sure[2]
+        let scaled = cells.iter().filter(|(row, cell)| {
+            let is_open = !is_sure[2] && cell.contains(['.', ',']);
+            is_open && cell.contains(char::is_alphabetic) && exact(row, at).is_some()
         });
         let scaled = scaled.take(LOOKED_AT).find_map(|(row, cell)| {
             let n = exact(row, at)?;

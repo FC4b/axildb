@@ -968,6 +968,22 @@ fn totals_are_not_counted_twice() {
                   West,Brest,2\nWest,Faro,4\nAverage,,3\nTotal,,136\n";
     let found = run(&[files.write("groups.csv", groups)], "sum=Units");
     assert_eq!(values(&found), json!([[6, 136]]), "{found:?}");
+    // Also with a name of its own, and only one of them.
+    let year = "Month,City,Units\n2025-01,Kiel,10\n2025-02,Lund,20\n2025-03,Bonn,30\n\
+                Q1,Average,20\n2025-04,Nice,40\n2025-05,Bari,50\n2025-06,Faro,60\n";
+    let found = run(&[files.write("year.csv", year)], "sum=Units");
+    assert_eq!(values(&found), json!([[6, 210]]), "{found:?}");
+    let found = run(
+        &[files.write("year.csv", &format!("{year}Q2,Average,50\n"))],
+        "sum=Units",
+    );
+    assert_eq!(values(&found), json!([[6, 210]]), "{found:?}");
+    let wrong = year.replace("Average,20", "Average,25");
+    let found = run(&[files.write("year.csv", &wrong)], "sum=Units");
+    assert!(
+        has(&found.notes, "row 5 counted, though called an average"),
+        "{found:?}"
+    );
     // One that is wrong is left out as well, and harms no other.
     let wrong = "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nAverage,,15\n\
                  South,Nice,40\nSouth,Bari,60\nAverage,,99\nWest,Brest,2\nWest,Faro,4\n\
@@ -1575,6 +1591,18 @@ fn a_day_in_an_unknown_language_is_told() {
 }
 
 #[test]
+fn an_error_names_not_all_of_many_columns() {
+    let names: Vec<String> = (0..2000).map(|n| format!("Item {n}x")).collect();
+    let row = vec!["7"; 2000].join(",");
+    let files = Files::new();
+    let wide = [files.write("wide.csv", &format!("{}\n{row}\n{row}\n", names.join(",")))];
+    let why = fails(&wide, "sum=Units");
+    assert!(why.contains("there is no column \"Units\""), "{why}");
+    assert!(why.contains("Item 1x") && why.contains(" more"), "{why}");
+    assert!(why.len() < 2000, "{}", why.len());
+}
+
+#[test]
 fn a_condition_that_leaves_nothing_out_is_told() {
     let files = Files::new();
     let cities = [files.write("c.csv", "City,Units\nLyon,12\nKiel,60\nLund,5\n")];
@@ -1582,6 +1610,8 @@ fn a_condition_that_leaves_nothing_out_is_told() {
         "City != Lyon OR Units > 50",
         "City = Lyon or City = Kiel",
         "City != Lyon || Units > 50",
+        "City = \"Lyon\" OR City = \"Kiel\"",
+        "City = 'Lyon' or City = 'Kiel'",
     ] {
         let why = fails(&cities, &format!("sum=Units; where={condition}"));
         assert!(why.contains("there is no OR"), "{why}");

@@ -235,8 +235,13 @@ pub fn calculate(files: &[PathBuf], what: &Calculation) -> Result<Calculated> {
 /// That none of `tables` has the column `name`, and what they have.
 fn no_column(name: &str, tables: &[&Table]) -> String {
     let have = tables.iter().take(NAMED).map(|table| {
-        let names: Vec<&str> = table.columns.iter().map(|c| &c.name[..]).collect();
-        format!("{} has {}", table.source, names.join(", "))
+        let names = table.columns.iter().take(DESCRIBED).map(|c| &c.name[..]);
+        let names: Vec<&str> = names.collect();
+        let more = match table.columns.len() - names.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        format!("{} has {}{more}", table.source, names.join(", "))
     });
     let have: Vec<String> = have.collect();
     format!("there is no column \"{name}\": {}", have.join("; "))
@@ -725,11 +730,13 @@ fn quoted_in(written: &str) -> Vec<Range<usize>> {
 }
 
 /// Where the quotes end that `value` begins with: at its own end, or before
-/// `AND`. There can be blanks after them.
+/// `AND` or `OR`. There can be blanks after them.
 fn end_of_quoted(value: &str) -> Option<usize> {
     let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let ands = ands_in(value).into_iter().map(|(at, _)| at);
-    let ends = ands.chain([value.len()]).filter(|end| *end > 0);
+    let mut ends: Vec<usize> = ands_in(value).into_iter().map(|(at, _)| at).collect();
+    ends.extend(ors_in(value).into_iter().map(|(at, _)| at));
+    ends.sort_unstable();
+    let ends = ends.into_iter().chain([value.len()]).filter(|end| *end > 0);
     let mut ends = ends.map(|end| value[1..end].trim_end());
     let inner = ends.find(|inner| inner.ends_with(quote))?;
     Some(1 + inner.len())
@@ -748,10 +755,15 @@ fn joined_to(value: &str) -> Option<&str> {
 
 /// Whether `OR` or `||` joins another condition to this value.
 fn has_or(value: &str, table: &Table) -> bool {
-    let small = value.to_ascii_lowercase();
-    let places = small.match_indices(" or ").chain(small.match_indices("||"));
-    let mut rest = places.map(|(at, or)| &value[at + or.len()..]);
-    rest.any(|rest| Condition::column_of(rest, table).is_some())
+    let mut ends = ors_in(value).into_iter().map(|(_, end)| end);
+    ends.any(|end| Condition::column_of(&value[end..], table).is_some())
+}
+
+/// Where the word `OR` or `||` is in `written`, and where it goes on after it.
+fn ors_in(written: &str) -> Vec<(usize, usize)> {
+    let small = written.to_ascii_lowercase();
+    let ors = small.match_indices(" or ").chain(small.match_indices("||"));
+    ors.map(|(at, or)| (at, at + or.len())).collect()
 }
 
 /// A [`Calculation`] for one table: its columns by their places.
