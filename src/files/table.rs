@@ -5,7 +5,7 @@
 //! total below, a remark at the side. What is taken for one of these is left
 //! out of the rows, and noted.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -1535,8 +1535,7 @@ impl Table {
         let (mut marks, mut wrong) = (Vec::new(), HashMap::new());
         let mut same: Vec<_> = same.into_values().collect();
         same.sort_unstable();
-        // Each row can have a text of its own with such a word.
-        let left = Cell::new(LEVELS * self.len());
+        let changes = OnceCell::new();
         for places in same {
             let own = |at: &usize| found.binary_search_by_key(at, |(at, _)| *at).ok();
             // Where all numbers are 1, a mark is an average as well.
@@ -1545,14 +1544,22 @@ impl Table {
                 let mut before = self.values[at].iter().take(label.map_or(0, |l| l.column));
                 label.is_some() && !before.any(|value| matches!(value, Value::Date(_)))
             };
+            // Whether not all of these rows have the same in a column where
+            // the row at `at` has a number.
+            let differ = |at: usize, rows: Range<usize>| {
+                let changes = changes.get_or_init(|| self.changes(&labels));
+                self.numbers(at).iter().any(|(i, ..)| {
+                    let of = changes.get(i).map_or(&[][..], Vec::as_slice);
+                    let next = of.partition_point(|(before, _)| *before < rows.start);
+                    of.get(next).is_some_and(|(_, at)| *at < rows.end)
+                })
+            };
             // An average can stand above its rows, too.
             let is_proven = |i: usize| {
                 let begin = i.checked_sub(1).map_or(0, |i| places[i] + 1);
                 let end = places.get(i + 1).copied().unwrap_or(self.len());
                 let sides = [begin..places[i], places[i] + 1..end];
-                sides
-                    .into_iter()
-                    .any(|rows| self.differ(places[i], rows, &labels, &left))
+                sides.into_iter().any(|rows| differ(places[i], rows))
             };
             let is_clear = places.len() == 1 && is_plain(places[0]);
             if !is_clear && !(0..places.len()).any(is_proven) {
@@ -1611,27 +1618,22 @@ impl Table {
         (found, open)
     }
 
-    /// Whether some of these rows, but for those with a label, have another
-    /// number than the rest in a column where the row at `at` has one. As many
-    /// rows are looked at as are `left`.
-    fn differ(
-        &self,
-        at: usize,
-        rows: Range<usize>,
-        labels: &[Option<Label>],
-        left: &Cell<usize>,
-    ) -> bool {
-        let numbers = self.numbers(at).into_iter();
-        let mut first: HashMap<usize, Option<f64>> = numbers.map(|(i, ..)| (i, None)).collect();
-        rows.take_while(|_| left.replace(left.get().saturating_sub(1)) > 0)
-            .filter(|at| labels[*at].is_none())
-            .any(|at| {
-                let mut numbers = self.numbers(at).into_iter();
-                numbers.any(|(i, n, _)| match first.get_mut(&i) {
-                    Some(first) => *first.get_or_insert(n) != n,
-                    None => false,
-                })
-            })
+    /// For each column, the rows without a label whose number is another than
+    /// that of the last one before, which comes first.
+    fn changes(&self, labels: &[Option<Label>]) -> HashMap<usize, Vec<(usize, usize)>> {
+        let mut last: HashMap<usize, (usize, f64)> = HashMap::new();
+        let mut changes: HashMap<usize, Vec<_>> = HashMap::new();
+        for at in (0..self.len()).filter(|at| labels[*at].is_none()) {
+            for (i, n, _) in self.numbers(at) {
+                match last.insert(i, (at, n)) {
+                    Some((before, own)) if own != n => {
+                        changes.entry(i).or_default().push((before, at));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        changes
     }
 
     /// Whether another row comes right after the one at `at`.
@@ -1733,7 +1735,7 @@ impl Table {
             }
             let label = label.filter(|_| !numbers.is_empty());
             open.extend(label.map(|label| (at, label)));
-            is_begin &= label.is_some_and(|label| label.is_name);
+            is_begin &= label.is_some();
             for (i, own, _) in numbers {
                 if let Some((_, part)) = parts.last_mut() {
                     add(part, i, Sum::of(own));

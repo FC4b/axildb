@@ -993,6 +993,16 @@ fn totals_are_not_counted_twice() {
                  Sud,Media,50\nSud,Roma,40\nSud,Bari,60\n";
     let found = run(&[files.write("italian.csv", above)], "sum=Unita");
     assert_eq!(values(&found), json!([[4, 130]]), "{found:?}");
+    let first = "Regione,Citta,Unita\nMedia,,26\nNord,Milano,10\nNord,Torino,20\n\
+                 Nord,Totale,30\nSud,Roma,48\n";
+    let found = run(&[files.write("italian.csv", first)], "sum=Unita");
+    assert_eq!(values(&found), json!([[3, 78]]), "{found:?}");
+    // Other texts with the word change nothing.
+    let mut others = "Regione,Citta,Unita\n".to_string();
+    others.extend((0..40).map(|n| format!("R{n},Media {n},{}\n", n * n)));
+    others.push_str(above.split_once('\n').unwrap().1);
+    let found = run(&[files.write("italian.csv", &others)], "sum=Unita");
+    assert_eq!(values(&found), json!([[44, 20_670]]), "{found:?}");
     let both = "Regione,Citta,Unita\nNord,Milano,10\nNord,Torino,20\nNord,Totale,30\n\
                 Nord,Media,15\nSud,Roma,40\nSud,Bari,60\nSud,Totale,100\nSud,Media,50\n";
     let found = run(&[files.write("both.csv", both)], "sum=Unita");
