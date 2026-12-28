@@ -219,7 +219,7 @@ pub fn calculate(files: &[PathBuf], what: &Calculation) -> Result<Calculated> {
             _ => "no rows".to_owned(),
         };
         notes.push(format!(
-            "{} was not used ({rows}): it has no column {name:?}{has}",
+            "{} was not used ({rows}): it has no column \"{name}\"{has}",
             table.source
         ));
     }
@@ -239,7 +239,7 @@ fn no_column(name: &str, tables: &[&Table]) -> String {
         format!("{} has {}", table.source, names.join(", "))
     });
     let have: Vec<String> = have.collect();
-    format!("there is no column {name:?}: {}", have.join("; "))
+    format!("there is no column \"{name}\": {}", have.join("; "))
 }
 
 fn invalid<T>(why: String) -> Result<T> {
@@ -297,7 +297,7 @@ fn tables_in(files: &[PathBuf], what: &Calculation) -> Result<(Vec<Table>, Vec<S
             parts.dedup();
             return invalid(match parts[..] {
                 [""] => "a CSV file has no sheets".into(),
-                _ => format!("there is no sheet {sheet:?}, only: {}", parts.join(", ")),
+                _ => format!("there is no sheet \"{sheet}\", only: {}", parts.join(", ")),
             });
         }
     }
@@ -492,7 +492,7 @@ impl Condition {
         match first {
             Some(name) if !name.is_empty() => Ok(Err(name.to_owned())),
             _ => invalid(format!(
-                "{written:?} is no condition: write it as `City = Lyon`, with =, !=, <, <=, >, >= \
+                "\"{written}\" is no condition: write it as `City = Lyon`, with =, !=, <, <=, >, >= \
                  or contains"
             )),
         }
@@ -664,7 +664,7 @@ impl Condition {
             (Some((first, last)), true) => format!("goes from {first} to {last}").replace('"', ""),
             (None, true) => "is empty".into(),
         };
-        format!("no row has `{}`: {:?} {there}", self.written, info.name)
+        format!("no row has `{}`: \"{}\" {there}", self.written, info.name)
     }
 }
 
@@ -889,8 +889,8 @@ impl Unused {
             .named
             .iter()
             .map(|(source, row, cell)| match are_of_one {
-                true => format!("row {row} ({cell:?})"),
-                false => format!("{source}, row {row} ({cell:?})"),
+                true => format!("row {row} (\"{cell}\")"),
+                false => format!("{source}, row {row} (\"{cell}\")"),
             });
         let named = named.collect::<Vec<_>>().join("; ");
         match self.count - self.named.len() {
@@ -1120,7 +1120,7 @@ impl<'a> Run<'a> {
                     let named: Vec<&str> = named.collect();
                     let unit = if unit == TIME { ":" } else { unit };
                     return invalid(format!(
-                        "{name:?} has numbers of different units: {}. Take those of one, with a \
+                        "\"{name}\" has numbers of different units: {}. Take those of one, with a \
                          condition as `{name} contains {unit}`",
                         named.join(", ")
                     ));
@@ -1133,7 +1133,7 @@ impl<'a> Run<'a> {
                     };
                     let bare = bare[..bare.len().min(NAMED)].join(", ");
                     self.done.notes.push(format!(
-                        "{name:?}: numbers without a unit were taken as {unit}, in {bare}{more}"
+                        "\"{name}\": numbers without a unit were taken as {unit}, in {bare}{more}"
                     ));
                 }
             }
@@ -1189,7 +1189,7 @@ impl<'a> Run<'a> {
             if unused.empty > 0 {
                 let s = if unused.empty == 1 { "" } else { "s" };
                 done.notes.push(format!(
-                    "{name:?}: {} empty cell{s} not counted",
+                    "\"{name}\": {} empty cell{s} not counted",
                     unused.empty
                 ));
             }
@@ -1199,7 +1199,7 @@ impl<'a> Run<'a> {
                     _ => ("s", "are"),
                 };
                 done.notes.push(format!(
-                    "{name:?}: {} cell{s} not counted that {are} part of the one above, which \
+                    "\"{name}\": {} cell{s} not counted that {are} part of the one above, which \
                      counts in its first row",
                     unused.copies
                 ));
@@ -1208,19 +1208,20 @@ impl<'a> Run<'a> {
                 let rows = unused.rows(are_of_one);
                 let what = if *is_dates { "date" } else { "number" };
                 done.notes
-                    .push(format!("{name:?}: not counted, being no {what}: {rows}"));
+                    .push(format!("\"{name}\": not counted, being no {what}: {rows}"));
             }
         }
         for (name, unused) in &self.uncompared {
             // These can be of a table that has no row in the result.
             let rows = unused.rows(self.tables < 2);
-            done.notes
-                .push(format!("{name:?}: can't be compared, and left out: {rows}"));
+            done.notes.push(format!(
+                "\"{name}\": can't be compared, and left out: {rows}"
+            ));
         }
         for (name, undated) in &self.undated {
             let rows = undated.rows(are_of_one);
             done.notes.push(format!(
-                "{name:?}: no date, and counted together under none: {rows}"
+                "\"{name}\": no date, and counted together under none: {rows}"
             ));
         }
         if !are_of_one {

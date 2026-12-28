@@ -171,6 +171,11 @@ a PDF only says where letters stand on a page.
   `Rate: | 1.25` with an empty row between it and the others. Rows with the
   highest, the lowest or the middle value of others are counted: leave them
   out with a condition.
+- Rows, columns and sheets that are hidden, or left out by a filter, are counted
+  as all others.
+- The result of a formula is the one that is saved in the file. Some programs
+  write formulas without results; a note then says to open the file in Excel or
+  LibreOffice and save it once.
 - Cells that are empty or no number are not counted, and `notes` says which.
   Among plain numbers, `5 pending` is none. But if as many have a word as have
   none, the word is taken for a unit, and a note says so.

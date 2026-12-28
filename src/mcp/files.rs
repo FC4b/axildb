@@ -65,7 +65,7 @@ fn wrong_in(args: &Value, tool: &ToolDefinition) -> Option<String> {
         let Some(own) = known.get(name) else {
             let known: Vec<&str> = known.keys().map(String::as_str).collect();
             return Some(format!(
-                "there is no parameter {name:?}, only: {}",
+                "there is no parameter \"{name}\", only: {}",
                 known.join(", ")
             ));
         };
@@ -131,7 +131,7 @@ pub(super) fn table(db: &Axil, args: &Value) -> ToolCallResult {
     };
     let done = library.files_with(&file).and_then(|files| {
         if files.is_empty() {
-            let why = format!("no document has {file:?} in its path");
+            let why = format!("no document has \"{file}\" in its path");
             return Err(crate::AxilError::InvalidQuery(why));
         }
         Ok(match what.is_empty() {

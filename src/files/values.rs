@@ -5,8 +5,11 @@
 //! which; the others of its column mostly can. So each is read in a given way,
 //! and the column decides which.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+
+use unicode_normalization::char::is_combining_mark;
 
 /// The sign before the decimals. The other one can part thousands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,10 +388,12 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
     let mut before = Vec::new();
     let kind = |c: char| match c {
         c if c.is_ascii_digit() => 0,
-        c if c.is_alphabetic() => 1,
+        // Some languages have marks for vowels and tones.
+        c if c.is_alphabetic() || is_combining_mark(c) => 1,
         _ => 2,
     };
-    let mut rest = day;
+    let day = with_whole_month(day);
+    let mut rest = &day[..];
     while let Some(first) = rest.chars().next() {
         let end = rest.find(|c| kind(c) != kind(first)).unwrap_or(rest.len());
         let (run, after) = rest.split_at(end);
@@ -414,6 +419,16 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
                 && more.iter().all(|c| c == "日" || c == "일") =>
         {
             (n(y)?, n(m)?, rest.first().and_then(|d| n(d)))
+        }
+        // `14 tháng 3 năm 2025`, with or without the day.
+        ([day @ .., m, y], [words @ .., month, year])
+            if y.len() == 4
+                && (&month[..], &year[..]) == ("tháng", "năm")
+                && day.len() < 2
+                && words.iter().all(|word| word == "ngày")
+                && signs.iter().all(|sign| sign.is_empty()) =>
+        {
+            (n(y)?, n(m)?, day.first().and_then(|d| n(d)))
         }
         ([a, b, c], []) => {
             let is_same = signs.len() == 2 && signs[0] == signs[1];
@@ -452,7 +467,15 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
                     if y.len() != 4 && !is_between && before[1].1 != Some(",") {
                         return None;
                     }
-                    (year_of(y)?, month?, Some(n(d)?))
+                    // There, `68` is 2568.
+                    let is_thai = words
+                        .get(place)
+                        .is_some_and(|word| THAI_MONTHS[1].contains(&word[..]));
+                    let year = match is_thai && y.len() == 2 {
+                        true => 2500 + n(y)?,
+                        false => year_of(y)?,
+                    };
+                    (year, month?, Some(n(d)?))
                 }
                 _ => return None,
             }
@@ -467,6 +490,19 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
         Some(day) => format!("{year:04}-{month:02}-{day:02}{time}"),
         None => format!("{year:04}-{month:02}"),
     })
+}
+
+/// `14 มี.ค. 2568` with the whole name of the month, which has no points in it.
+fn with_whole_month(text: &str) -> Cow<'_, str> {
+    if text.contains('.') && text.contains(|c| matches!(c, '\u{E01}'..='\u{E5B}')) {
+        let whole = THAI_MONTHS[1].split_whitespace();
+        for (short, whole) in THAI_MONTHS[0].split_whitespace().zip(whole) {
+            if let Some((before, after)) = text.split_once(short.trim_end_matches('.')) {
+                return format!("{before}{whole}{after}").into();
+            }
+        }
+    }
+    text.into()
 }
 
 /// The only order `text` can be a date with, if there is only one.
@@ -519,7 +555,30 @@ fn year_of(text: &str) -> Option<u32> {
 
 /// Words that can stand in a date beside the month.
 const FILLERS: &[&str] = &[
-    "st", "nd", "rd", "th", "of", "de", "del", "den", "le", "er", "г", "года", "р", "року",
+    "st",
+    "nd",
+    "rd",
+    "th",
+    "of",
+    "de",
+    "del",
+    "den",
+    "le",
+    "er",
+    "г",
+    "года",
+    "р",
+    "року",
+    "วันที่",
+    "พ",
+    "ศ",
+    "ค",
+];
+
+/// The months in Thai, short and whole.
+const THAI_MONTHS: [&str; 2] = [
+    "ม.ค. ก.พ. มี.ค. เม.ย. พ.ค. มิ.ย. ก.ค. ส.ค. ก.ย. ต.ค. พ.ย. ธ.ค.",
+    "มกราคม กุมภาพันธ์ มีนาคม เมษายน พฤษภาคม มิถุนายน กรกฎาคม สิงหาคม กันยายน ตุลาคม พฤศจิกายน ธันวาคม",
 ];
 
 /// The months in English, German, French, Spanish, Italian, Portuguese, Dutch,
@@ -545,8 +604,9 @@ const MONTHS: &[&str] = &[
      грудень",
 ];
 
-/// And in Polish, Czech, Turkish and Indonesian. Short, they would be words of
-/// other languages: `led`, `pro` and `lip`.
+/// And in Polish, Czech, Turkish, Indonesian, Malay, Filipino, Romanian,
+/// Hungarian, Finnish, Greek, Hebrew, Arabic and Hindi. Short, they would be
+/// words of other languages: `led`, `pro` and `lip`.
 const WHOLE_MONTHS: &[&str] = &[
     "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada \
      grudnia",
@@ -556,6 +616,25 @@ const WHOLE_MONTHS: &[&str] = &[
     "leden únor březen duben květen červen červenec srpen září říjen listopad prosinec",
     "ocak şubat mart nisan mayıs haziran temmuz ağustos eylül ekim kasım aralık",
     "januari februari maret april mei juni juli agustus september oktober november desember",
+    "januari februari mac april mei jun julai ogos september oktober november disember",
+    "enero pebrero marso abril mayo hunyo hulyo agosto setyembre oktubre nobyembre disyembre",
+    "ianuarie februarie martie aprilie mai iunie iulie august septembrie octombrie noiembrie \
+     decembrie",
+    "január február március április május június július augusztus szeptember október november \
+     december",
+    "tammikuu helmikuu maaliskuu huhtikuu toukokuu kesäkuu heinäkuu elokuu syyskuu lokakuu \
+     marraskuu joulukuu",
+    "tammikuuta helmikuuta maaliskuuta huhtikuuta toukokuuta kesäkuuta heinäkuuta elokuuta \
+     syyskuuta lokakuuta marraskuuta joulukuuta",
+    "ιανουάριος φεβρουάριος μάρτιος απρίλιος μάιος ιούνιος ιούλιος αύγουστος σεπτέμβριος \
+     οκτώβριος νοέμβριος δεκέμβριος",
+    "ιανουαρίου φεβρουαρίου μαρτίου απριλίου μαΐου ιουνίου ιουλίου αυγούστου σεπτεμβρίου \
+     οκτωβρίου νοεμβρίου δεκεμβρίου",
+    "ינואר פברואר מרץ אפריל מאי יוני יולי אוגוסט ספטמבר אוקטובר נובמבר דצמבר",
+    "בינואר בפברואר במרץ באפריל במאי ביוני ביולי באוגוסט בספטמבר באוקטובר בנובמבר בדצמבר",
+    "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر",
+    "जनवरी फरवरी मार्च अप्रैल मई जून जुलाई अगस्त सितंबर अक्टूबर नवंबर दिसंबर",
+    "जनवरी फ\u{93C}रवरी मार्च अप्रैल मई जून जुलाई अगस्त सितम्बर अक्तूबर नवम्बर दिसम्बर",
 ];
 
 /// The month that `word` is the name of, or the beginning of its name. Not
@@ -576,7 +655,9 @@ fn month_named(word: &str) -> Option<u32> {
             }
         }
         // Whole, it is that month, whatever else begins with it.
-        let whole = of(MONTHS).chain(of(WHOLE_MONTHS));
+        let whole = of(MONTHS)
+            .chain(of(WHOLE_MONTHS))
+            .chain(of(&THAI_MONTHS[1..]));
         found.extend(whole.map(|(month, name)| (name, Some(month))));
         found
     });
@@ -753,6 +834,18 @@ mod tests {
     }
 
     #[test]
+    fn the_name_of_a_month_is_that_of_no_other() {
+        let mut known: HashMap<&str, usize> = HashMap::new();
+        for months in MONTHS.iter().chain(WHOLE_MONTHS).chain(&THAI_MONTHS) {
+            let months: Vec<&str> = months.split_whitespace().collect();
+            assert_eq!(months.len(), 12, "{months:?}");
+            for (at, name) in months.into_iter().enumerate() {
+                assert_eq!(*known.entry(name).or_insert(at), at, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn dates_as_they_are_written_in_many_places() {
         for (text, order, iso) in [
             ("2025-03-04", Order::Month, "2025-03-04"),
@@ -784,6 +877,22 @@ mod tests {
             ),
             ("2025年3月4日", Order::Day, "2025-03-04"),
             ("2025년 3월 4일", Order::Day, "2025-03-04"),
+            ("4 มีนาคม 2568", Order::Day, "2568-03-04"),
+            ("วันที่ 4 มี.ค. 2568", Order::Day, "2568-03-04"),
+            ("4 มี.ค. 68", Order::Day, "2568-03-04"),
+            ("4มี.ค.68", Order::Day, "2568-03-04"),
+            ("๔ กุมภาพันธ์ พ.ศ. ๒๕๖๘", Order::Day, "2568-02-04"),
+            ("เม.ย. 2568", Order::Day, "2568-04"),
+            ("4 tháng 3 năm 2025", Order::Day, "2025-03-04"),
+            ("Ngày 4 tháng 3 năm 2025", Order::Day, "2025-03-04"),
+            ("Tháng 3 năm 2025", Order::Day, "2025-03"),
+            ("4 फ़रवरी 2025", Order::Day, "2025-02-04"),
+            ("4 अक्टूबर 2025", Order::Day, "2025-10-04"),
+            ("٤ مارس ٢٠٢٥", Order::Day, "2025-03-04"),
+            ("4 במרץ 2025", Order::Day, "2025-03-04"),
+            ("4 Μαρτίου 2025", Order::Day, "2025-03-04"),
+            ("4. maaliskuuta 2025", Order::Day, "2025-03-04"),
+            ("2025. március 4.", Order::Day, "2025-03-04"),
             ("4 March 2025", Order::Month, "2025-03-04"),
             ("March 4th, 2025", Order::Day, "2025-03-04"),
             ("4-Mar-25", Order::Day, "2025-03-04"),

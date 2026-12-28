@@ -1458,6 +1458,32 @@ fn names_can_be_in_two_rows() {
 }
 
 #[test]
+fn what_the_file_does_not_have_is_said() {
+    // Made by a program that leaves the results to Excel.
+    let fees = [fixture("formulas.xlsx")];
+    let found = run(&fees, "sum=Paid; sum=Ships");
+    assert_eq!(values(&found), json!([[2, null, 7]]));
+    let note = "every formula in it (2) has the result 0 or none";
+    assert!(has(&found.notes, note), "{found:?}");
+}
+
+#[test]
+fn notes_are_in_the_language_of_the_table() {
+    let files = Files::new();
+    let rent = "วันที่,รายการ,เงิน\n14 มี.ค. 2568,ค่าเช่า,\"฿1,200.50\"\n15 มี.ค. 2568,ค่าน้ำ,฿300\n\
+        2 เม.ย. 2568,ค่าไฟ,ฟรี\n";
+    let rent = [files.write("rent.csv", rent)];
+    let found = run(&rent, "sum=เงิน; by=วันที่:month");
+    assert_eq!(
+        values(&found),
+        json!([["2568-03", 2, 1500.5], ["2568-04", 1, null]])
+    );
+    let note = "\"เงิน\": not counted, being no number: row 4 (\"ฟรี\")";
+    assert!(has(&found.notes, note), "{found:?}");
+    assert!(fails(&rent, "sum=ค่า").contains("\"ค่า\": rent.csv has วันที่, รายการ"));
+}
+
+#[test]
 fn hours_are_added_as_a_clock_counts() {
     let files = Files::new();
     let typed = "Shift,Start,Worked\nEarly,8:30,7:30\nLate,14:15,8:15\nWeek,9:00,26:00\n";

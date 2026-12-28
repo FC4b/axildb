@@ -51,6 +51,9 @@ w = openpyxl.Workbook(); a = w.active; a.title = 'Parts'; a.append(['Name', 'Sha
 for r, (x, share, seconds, boats) in enumerate((('Kiel', 0.07, 30000, 5), ('Lund', 0.29, 36000, '7')), 2):
     a.append([x, share, seconds/86400, boats, share*10, 1500000 if r == 2 else 400]); a.cell(r, 5).number_format = '# ??/??'; a.cell(r, 6).number_format = '0.0,,"M"'; a.cell(r, 2).number_format = '0%'; a.cell(r, 3).number_format = 'h:mm'
 w.save('parts.xlsx')
+w = openpyxl.Workbook(); a = w.active; a.title = 'Fees'
+for r in (('Quay', 'Ships', 'Fee', 'Paid'), ('North', 3, 10, '=B2*C2'), ('South', 4, 20, '=B3*C3')): a.append(r)
+w.save('formulas.xlsx')
 w = xlwt.Workbook(); a = w.add_sheet('Hours')
 for c, x in enumerate(('Shift', 'Start', 'Worked')): a.write(0, c, x)
 for r, (x, start, worked) in enumerate(hours, 1):

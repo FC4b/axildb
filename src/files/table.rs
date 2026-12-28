@@ -1718,7 +1718,7 @@ impl Table {
         let (own, other) = (&self.columns[at], &self.columns[other]);
         (own.letter != name).then(|| {
             format!(
-                "{name} was taken as the name of column {}; column {name} is {:?}",
+                "{name} was taken as the name of column {}; column {name} is \"{}\"",
                 own.letter, other.name
             )
         })

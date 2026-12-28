@@ -142,7 +142,7 @@ impl Library {
         let within: Vec<(&RecordId, &Doc)> = within.collect();
         if within.is_empty() && !docs.is_empty() {
             return Err(AxilError::InvalidQuery(format!(
-                "no document has {:?} in its path",
+                "no document has \"{}\" in its path",
                 question.file.unwrap_or_default()
             )));
         }

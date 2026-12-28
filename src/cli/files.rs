@@ -265,7 +265,7 @@ fn tables_named(names: &[String], memory: impl Fn() -> Result<PathBuf>) -> Resul
         };
         if added.is_empty() {
             return Err(anyhow!(
-                "there is no file {name:?}, and no document with that in its path was added"
+                "there is no file \"{name}\", and no document with that in its path was added"
             ));
         }
         found.extend(added.into_iter().filter(&mut is_new));

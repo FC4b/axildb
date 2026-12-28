@@ -125,7 +125,29 @@ fn whole(shown: String, n: Option<f64>) -> String {
     }
 }
 
+/// What to say if a program wrote the formulas of `book` and left it to Excel
+/// to calculate them. Some write 0 for each result, and some nothing.
+fn note_formulas(book: &XlsxDocument, out: &mut Collector) {
+    let rows = book.worksheets.iter().flat_map(|sheet| &sheet.rows);
+    let cells = rows.flat_map(|row| &row.cells);
+    let mut formulas = 0;
+    for cell in cells.filter(|cell| cell.formula().is_some()) {
+        match &cell.value {
+            CellValue::Empty | CellValue::Number(0.0) => formulas += 1,
+            CellValue::String(text) if text.is_empty() => formulas += 1,
+            _ => return,
+        }
+    }
+    if formulas > 0 {
+        out.warnings.push(format!(
+            "every formula in it ({formulas}) has the result 0 or none: if that can't be, open \
+             the file in Excel or LibreOffice and save it there"
+        ));
+    }
+}
+
 fn workbook(book: &XlsxDocument, out: &mut Collector) {
+    note_formulas(book, out);
     let mut times: HashMap<u32, Option<f64>> = HashMap::new();
     let mut longest_time = |style: u32| {
         *times.entry(style).or_insert_with(|| {
