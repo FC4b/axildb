@@ -1248,6 +1248,7 @@ impl Table {
         let of_numbers = votes.iter().filter(|own| own.numbers * 2 > own.filled);
         let all = of_numbers.fold(Votes::default(), Votes::and);
         let order = votes.iter().fold(Votes::default(), Votes::and).order();
+        let is_open_document = self.path.to_lowercase().ends_with(".ods");
         for (at, votes) in votes.into_iter().enumerate() {
             let letter = letter(first_column + at as u32);
             let name = names.get(at).filter(|name| !name.is_empty());
@@ -1268,10 +1269,12 @@ impl Table {
                 numbers: 0,
                 notes: Vec::new(),
             };
-            let is_sure = (
+            let is_sure = [
                 votes.decimals().or(all.decimals()).is_some(),
                 votes.order().or(order).is_some(),
-            );
+                // A sheet of OpenDocument is shown as its country does.
+                votes.exact().or(all.exact()).is_some() || !is_open_document,
+            ];
             let read = column.read(&cells_of(&filled[at], at), at, is_sure);
             for (row, value) in filled[at].iter().zip(read) {
                 values[*row as usize][at] = value;
@@ -1840,10 +1843,10 @@ impl Table {
     fn label(&self, at: usize, before: &HashMap<usize, &str>, names: &Names) -> Option<Label> {
         let texts_of = |at| self.texts_of(at);
         let (column, first) = texts_of(at).next()?;
-        if let Some((sums, is_all)) = names.find(first, false) {
+        let of_first = names.find(first, false).map(|(sums, is_all)| {
             // `Media` is an average in Rome, and a trade elsewhere.
             let is_media = sums == Sums::Average && fold(first) == "media";
-            return Some(Label {
+            Label {
                 sums,
                 is_all: is_all && !is_media,
                 is_name: !is_media,
@@ -1855,18 +1858,37 @@ impl Table {
                 is_repeated: false,
                 is_exact: false,
                 beside: None,
-            });
+            }
+        });
+        if of_first.is_some_and(|label| label.is_name) {
+            return of_first;
         }
         let others = texts_of(at).enumerate().skip(1);
         let mut others = others.filter_map(|(place, (column, cell))| {
             let (sums, is_whole) = names.find(cell, false)?;
-            Some((place, column, cell, sums, is_whole))
+            let own = (place, column, cell);
+            let label = self.label_beside(at, own, (sums, is_whole), before, names)?;
+            Some((label, is_whole))
         });
         // `Total` says more than `Total Station` before it.
-        let first_one = others.next()?;
-        let whole = Some(first_one).filter(|own| own.4);
-        let whole = whole.or_else(|| others.find(|own| own.4));
-        let (place, own_column, cell, sums, is_whole) = whole.unwrap_or(first_one);
+        let first_one = others.next();
+        let whole = first_one.filter(|(_, is_whole)| *is_whole);
+        let whole = whole.or_else(|| others.find(|(_, is_whole)| *is_whole));
+        whole.or(first_one).map(|(label, _)| label).or(of_first)
+    }
+
+    /// What `cell` says in the row at `at`, which has other texts before it: as
+    /// many as its `place`.
+    fn label_beside(
+        &self,
+        at: usize,
+        (place, own_column, cell): (usize, usize, &str),
+        (sums, is_whole): (Sums, bool),
+        before: &HashMap<usize, &str>,
+        names: &Names,
+    ) -> Option<Label> {
+        let texts_of = |at| self.texts_of(at);
+        let column = texts_of(at).next()?.0;
         // After the numbers, in `Lyon | 8 | total`, it can say how it was paid.
         let numbers = self.numbers(at);
         let last = numbers.last().map(|(i, ..)| *i);
@@ -2151,9 +2173,9 @@ pub(super) fn is_rounded(cell: &str, shown: f64, n: f64) -> bool {
 
 impl Column {
     /// Read `cells`, which are those at `at` of their rows. Where `is_sure`
-    /// says that nothing told how numbers and dates are written, and that
-    /// matters, it is noted.
-    fn read(&mut self, cells: &[(&Row, &str)], at: usize, is_sure: (bool, bool)) -> Vec<Value> {
+    /// says that nothing told how numbers and dates are written, or the numbers
+    /// a sheet shows, and that matters, it is noted.
+    fn read(&mut self, cells: &[(&Row, &str)], at: usize, is_sure: [bool; 3]) -> Vec<Value> {
         let mut units = HashMap::new();
         let values = cells.iter();
         let values = values.map(|(row, cell)| self.value(row, at, cell, &mut units));
@@ -2208,11 +2230,33 @@ impl Column {
         for value in &mut values {
             self.settle_unit(value, &units, &mut places);
         }
+        // `1.500 TEUR` for 1500 is 1500 of these, or 1500 euros.
+        let scaled = cells.iter().filter(|(_, cell)| {
+            cell.contains(['.', ',']) && cell.contains(char::is_alphabetic) && !is_sure[2]
+        });
+        let scaled = scaled.take(LOOKED_AT).find_map(|(row, cell)| {
+            let n = exact(row, at)?;
+            let of = |way| OfSheet::read(cell, n, way).unit;
+            let (point, comma) = (of(Decimals::Point), of(Decimals::Comma));
+            let own = if self.exact_decimals == Decimals::Point {
+                &point
+            } else {
+                &comma
+            };
+            let read = format!("{n} {own}");
+            (point != comma).then(|| (cell, read.trim_end().to_owned()))
+        });
+        if let Some((cell, read)) = scaled {
+            self.notes.push(format!(
+                "{}: nothing tells whether {cell} has decimals; it was read as {read}",
+                self.name
+            ));
+        }
         let open = cells.iter().zip(&values);
         let open = open.filter(|((row, cell), _)| !is_exact(row, at, cell));
         for ((_, cell), value) in open {
             let is_number = matches!(value, Value::Number(..));
-            if is_number && !is_sure.0 && self.notes.is_empty() {
+            if is_number && !is_sure[0] && self.notes.is_empty() {
                 let both = number(cell, Decimals::Point).zip(number(cell, Decimals::Comma));
                 if let Some((point, comma)) = both.filter(|(a, b)| a.value != b.value) {
                     let read = match self.decimals {
@@ -2226,7 +2270,7 @@ impl Column {
                 }
             }
             let is_date = matches!(value, Value::Date(_));
-            if is_date && !is_sure.1 && self.notes.is_empty() {
+            if is_date && !is_sure[1] && self.notes.is_empty() {
                 let both = date(cell, Order::Day).zip(date(cell, Order::Month));
                 if let Some((day, _)) = both.filter(|(a, b)| a != b) {
                     self.notes.push(format!(
@@ -2433,7 +2477,14 @@ fn scaled(cell: &str, sign: &str, n: f64, decimals: Decimals) -> Option<(String,
     let is_sign = !sign.contains(char::is_alphabetic) && own.unit.len() == 1;
     let blank = if is_sign { "" } else { " " };
     let unit = format!("{}{blank}{sign}", own.unit);
-    Some((unit, is_rounded(&rest, own.value, n)))
+    // `EUR 1.500 Mio.` for 1500 can't be 1.5 million.
+    let is_in = times_of(&own.unit, "").iter();
+    let is_in = is_in
+        .into_iter()
+        .any(|by| is_rounded(&rest, own.value, n / by));
+    let is_shown = || shown(&rest, n).is_some_and(|(own, _)| is_rounded(&rest, own.value, n));
+    let is_all = is_rounded(&rest, own.value, n) || (!is_in && is_shown());
+    Some((unit, is_all))
 }
 
 /// The sign or code of money in `cell`, as `R$` in `R$ 1.5M`.
@@ -2564,6 +2615,10 @@ mod tests {
     use super::*;
 
     fn table(rows: Vec<Row>) -> Table {
+        table_in("a.xlsx", rows)
+    }
+
+    fn table_in(path: &str, rows: Vec<Row>) -> Table {
         let blocks = vec![Block {
             place: Some(Place::Sheet("S".into())),
             content: Content::Table(Rows {
@@ -2578,7 +2633,7 @@ mod tests {
             blocks,
             warnings: Vec::new(),
         };
-        tables_of(Path::new("a.xlsx"), document, None, &[]).remove(0)
+        tables_of(Path::new(path), document, None, &[]).remove(0)
     }
 
     fn row(number: u32, cells: &[&str], exact: &[(u32, f64)]) -> Row {
@@ -2927,6 +2982,48 @@ mod tests {
             });
             let numbers: Vec<(f64, &str)> = numbers.collect();
             assert_eq!(numbers, [(1500.0, unit), (2200.0, unit), (800.0, unit)]);
+        }
+    }
+
+    #[test]
+    fn an_amount_keeps_its_millions() {
+        // 1500 and 2300, as sheets of several countries show them.
+        for (path, first, second, unit, is_told) in [
+            (
+                "a.ods",
+                "EUR 1.500 Mio.",
+                "EUR 2.300 Mio.",
+                "Mio. EUR",
+                false,
+            ),
+            ("a.ods", "1.500 TEUR", "2.300 TEUR", "EUR", true),
+            ("a.ods", "1.500 M€", "2.300 M€", "€", true),
+            ("a.ods", "1.500 kg", "2.300 kg", "kg", false),
+            ("a.xlsx", "1,500 k€", "2,300 k€", "k€", false),
+        ] {
+            let own = |at: u32, cell: &str, n: f64| row(at, &["Kiel", "45", cell], &[(2, n)]);
+            let table = table_in(
+                path,
+                vec![
+                    row(1, &["City", "Orders", "Revenue"], &[]),
+                    own(2, first, 1500.0),
+                    own(3, second, 2300.0),
+                ],
+            );
+            let column = &table.columns[2];
+            for (at, right) in [1500.0, 2300.0].into_iter().enumerate() {
+                match table.value(at, 2) {
+                    Value::Number(n, own) => {
+                        assert_eq!((*n, &column.units[*own][..]), (right, unit), "{first}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            let has_note = column
+                .notes
+                .iter()
+                .any(|note| note.contains("has decimals"));
+            assert_eq!(has_note, is_told, "{first}: {:?}", column.notes);
         }
     }
 

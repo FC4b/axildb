@@ -927,6 +927,30 @@ fn totals_are_not_counted_twice() {
             assert_eq!(values(&found), json!([[3, 78]]), "{table}: {found:?}");
         }
     }
+    // Another such word in the row, as a mark or a trade, hides none.
+    for (table, rows, sum) in [
+        (
+            "Region,City,Units,Grade\nNorth,Kiel,10,Good\nNorth,Lund,20,Poor\n\
+             North,North Total,30,Average\nSouth,Nice,40,Good\n",
+            3,
+            70,
+        ),
+        (
+            "Region,City,Sector,Units\nNorth,Kiel,Health,10\nNorth,Lund,Media,20\n\
+             North,North Total,Media,30\nSouth,Nice,Health,40\n",
+            3,
+            70,
+        ),
+        (
+            "Topic,Kind,Units\nPrint,Book,10\nOnline,Ad,20\nMedia,Total,30\n",
+            2,
+            30,
+        ),
+    ] {
+        let found = run(&[files.write("two.csv", table)], "sum=Units");
+        assert_eq!(values(&found), json!([[rows, sum]]), "{table}: {found:?}");
+        assert!(has(&found.notes, "left out: a total"), "{found:?}");
+    }
     // `Total Station` is a thing to sell, and other words stand in a remark.
     let things = "Shop,Item,Units,Remark\nA,Lamp,10,\nA,Total Station,10,\nA,Pump,30,paid\n\
                   B,Lamp,5,\nC,Lamp,45,paid in total\nB,Total Station,5,\n";
