@@ -280,6 +280,7 @@ Available models:
 | `bge-base-en-v1.5` | 768 | 416 MB | Better |
 | `nomic-embed-text-v1.5` | 768 | 523 MB | Best |
 | `granite-embedding-small-english-r2` (`granite-small`) | 384 | 188 MB | Experimental, see below |
+| `bekko-embedding-v1-a25m` (`bekko`) | 384 | 223 MB | Many languages; `axil files` uses it for documents |
 
 The model is set with `[database] embedding_model` in `axil.toml`
 (see [Configuration](configuration.md)). Changing it needs a rebuild of the

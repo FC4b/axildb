@@ -68,6 +68,41 @@ struct Runtime {
 #[cfg(feature = "embed")]
 impl Runtime {
     fn load(model: &EmbeddingModel, files: &ModelFiles) -> Result<Self, String> {
+        // Side by side: for a model of many languages each takes a second.
+        let (runtime, tokenizer) = std::thread::scope(|scope| {
+            let tokenizer = scope.spawn(|| super::tokenizer::load(&files.tokenizer));
+            (Self::load_sessions(files), tokenizer.join())
+        });
+        let (sessions, accepts_token_type_ids) = runtime?;
+        let mut tokenizer =
+            tokenizer.map_err(|_| "failed to load tokenizer: it panicked".to_string())??;
+
+        // Enforce truncation to the model's max sequence length.
+        let truncation = tokenizers::TruncationParams {
+            max_length: model.max_seq_len(),
+            ..Default::default()
+        };
+        tokenizer
+            .with_truncation(Some(truncation))
+            .map_err(|e| format!("failed to set truncation: {e}"))?;
+
+        if files.pool_size > 1 {
+            crate::diagln!("[axil-vector] session pool size = {}", files.pool_size);
+        }
+
+        Ok(Self {
+            sessions,
+            next_session: AtomicUsize::new(0),
+            tokenizer,
+            accepts_token_type_ids,
+        })
+    }
+
+    /// The sessions, and whether the model takes `token_type_ids`.
+    #[allow(clippy::type_complexity)]
+    fn load_sessions(
+        files: &ModelFiles,
+    ) -> Result<(Vec<parking_lot::Mutex<ort::session::Session>>, bool), String> {
         // Build `pool_size` independent sessions. Each owns its own GPU
         // memory, so multiple workers can run forward passes concurrently
         // without contending on a shared mutex.
@@ -90,28 +125,7 @@ impl Runtime {
             sessions.push(parking_lot::Mutex::new(session));
         }
 
-        let mut tokenizer = tokenizers::Tokenizer::from_file(&files.tokenizer)
-            .map_err(|e| format!("failed to load tokenizer: {e}"))?;
-
-        // Enforce truncation to the model's max sequence length.
-        let truncation = tokenizers::TruncationParams {
-            max_length: model.max_seq_len(),
-            ..Default::default()
-        };
-        tokenizer
-            .with_truncation(Some(truncation))
-            .map_err(|e| format!("failed to set truncation: {e}"))?;
-
-        if files.pool_size > 1 {
-            crate::diagln!("[axil-vector] session pool size = {}", files.pool_size);
-        }
-
-        Ok(Self {
-            sessions,
-            next_session: AtomicUsize::new(0),
-            tokenizer,
-            accepts_token_type_ids,
-        })
+        Ok((sessions, accepts_token_type_ids))
     }
 
     /// Return one of the pooled sessions with exclusive access. Tries each
@@ -177,19 +191,22 @@ impl Embedder {
     pub fn new_with_pool(model: EmbeddingModel, pool_size: usize) -> Result<Self, String> {
         let pool_size = pool_size.max(1);
 
-        let (model_file, tokenizer_file) = if let EmbeddingModel::Custom { ref path, .. } = model {
-            let dir = path.parent().ok_or_else(|| {
-                format!(
-                    "cannot determine directory for custom model: {}",
-                    path.display()
-                )
-            })?;
-            (path.clone(), dir.join("tokenizer.json"))
-        } else {
-            let dir = model
-                .model_dir()
-                .ok_or_else(|| "cannot resolve model directory".to_string())?;
-            (dir.join("model.onnx"), dir.join("tokenizer.json"))
+        let (model_file, tokenizer_file) = match &model {
+            EmbeddingModel::Custom { path, .. } if model.is_custom() => {
+                let dir = path.parent().ok_or_else(|| {
+                    format!(
+                        "cannot determine directory for custom model: {}",
+                        path.display()
+                    )
+                })?;
+                (path.clone(), dir.join("tokenizer.json"))
+            }
+            _ => {
+                let dir = model
+                    .model_dir()
+                    .ok_or_else(|| "cannot resolve model directory".to_string())?;
+                (dir.join("model.onnx"), dir.join("tokenizer.json"))
+            }
         };
 
         if !model_file.exists() {

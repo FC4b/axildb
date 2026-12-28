@@ -69,7 +69,7 @@ jobs:
       - name: cargo test (the library without embeddings)
         run: >
           cargo test --no-default-features --features
-          vector,graph,fts,timeseries,memory,indexer,scip,deps,checkpoint,cache,ql,mcp
+          vector,graph,fts,timeseries,memory,indexer,scip,deps,checkpoint,cache,files,ql,mcp
       # The judge's pure logic (calibration math, batch planning, pinned-file
       # install and verification) needs no model; it links ONNX Runtime, which
       # ort downloads at build time like the cargo check job's default build.

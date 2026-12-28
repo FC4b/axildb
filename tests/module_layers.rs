@@ -19,6 +19,7 @@ const MAY_USE: &[(&str, &[&str])] = &[
     ("cache", &[]),
     ("checkpoint", &[]),
     ("docs", &[]),
+    ("files", &[]),
     ("indexer", &[]),
     ("judge", &[]),
     ("memory", &[]),
@@ -26,7 +27,10 @@ const MAY_USE: &[(&str, &[&str])] = &[
     ("sync", &["atlas_proto"]),
     ("workspace", &[]),
     // The registry of the built-in extensions.
-    ("bundle", &["cache", "checkpoint", "docs"]),
+    (
+        "bundle",
+        &["cache", "checkpoint", "docs", "files", "fts", "vector"],
+    ),
     // Adapters.
     ("ql", &[]),
     ("runtime", &[]),
@@ -37,6 +41,7 @@ const MAY_USE: &[(&str, &[&str])] = &[
             "cache",
             "checkpoint",
             "docs",
+            "files",
             "fts",
             "graph",
             "indexer",

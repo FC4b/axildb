@@ -1,0 +1,7 @@
+# Read byte for byte: git must not touch their line ends.
+*.pdf binary
+*.docx binary
+*.pptx binary
+*.xlsx binary
+*.xls binary
+*.od? binary

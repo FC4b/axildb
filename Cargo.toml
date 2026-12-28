@@ -42,7 +42,7 @@ pkg-fmt = "zip"
 # The library's docs, without the program and without ONNX Runtime.
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["vector", "graph", "fts", "timeseries", "memory", "indexer", "scip", "deps", "checkpoint", "cache", "mcp", "ql", "sync", "event-log", "encryption"]
+features = ["vector", "graph", "fts", "timeseries", "memory", "indexer", "scip", "deps", "checkpoint", "cache", "files", "mcp", "ql", "sync", "event-log", "encryption"]
 
 [workspace]
 # Benchmark harnesses live under `benchmarks/`, with their sources tracked
@@ -77,8 +77,8 @@ required-features = ["cli"]
 # As a library: `default-features = false` and the parts you need, e.g.
 # `features = ["vector", "graph"]`. The storage engine itself needs none.
 [features]
-default = ["core", "vector", "embed", "graph", "fts", "timeseries", "indexer", "scip", "deps", "checkpoint", "cache", "memory", "llm-http", "mcp", "ql", "http"]
-full = ["core", "vector", "embed", "graph", "fts", "timeseries", "indexer", "scip", "deps", "checkpoint", "cache", "rerank", "memory", "llm-http", "mcp", "ql", "http"]
+default = ["core", "vector", "embed", "graph", "fts", "timeseries", "indexer", "scip", "deps", "checkpoint", "cache", "files", "memory", "llm-http", "mcp", "ql", "http"]
+full = ["core", "vector", "embed", "graph", "fts", "timeseries", "indexer", "scip", "deps", "checkpoint", "cache", "files", "rerank", "memory", "llm-http", "mcp", "ql", "http"]
 
 # The `axil` program. `core` is its smallest build: `--no-default-features
 # --features core`.
@@ -88,7 +88,7 @@ core = ["cli"]
 # ── Engines ──
 vector = ["dep:hnsw_rs", "dep:ureq"]
 # Turns text into vectors with a local ONNX model.
-embed = ["vector", "dep:ort", "dep:tokenizers"]
+embed = ["vector", "dep:ahash", "dep:ort", "dep:tokenizers"]
 # CUDA execution provider for ONNX Runtime. Uses `load-dynamic` so we
 # don't statically link ort_sys (avoids MSVC STL symbol mismatches with
 # the cuda-variant prebuilt binaries on older VS Build Tools).
@@ -121,6 +121,9 @@ checkpoint = []
 # question, with code-aware invalidation. The Extension declares its CLI
 # surface, and the external-subcommand path routes `axil cache …` to it.
 cache = []
+# Reads documents (PDF, Office, OpenDocument, HTML, CSV, text) with the page,
+# slide or row of everything they say. Most of its size is the PDF reader.
+files = ["dep:chardetng", "dep:csv-core", "dep:encoding_rs", "dep:htmlescape", "dep:office_oxide", "dep:pdf_oxide", "dep:quick-xml", "dep:unicode-normalization", "dep:zip"]
 # "Possible contradiction" review: a small local NLI model (opt-in download,
 # ~96 MB) judges new decisions/context/rules against the older records they
 # may replace and flags pairs for review; it never supersedes anything.
@@ -185,20 +188,30 @@ thiserror = "2"
 toml = "0.8"
 ulid = "1"
 
+ahash = { version = "0.8", features = ["serde"], optional = true }
 anyhow = { version = "1", optional = true }
 axum = { version = "0.8", optional = true }
 # AEAD for encryption-at-rest. Pure-Rust XChaCha20-Poly1305 — no AES-NI
 # assumption. `getrandom` pulls the OS CSPRNG for per-write nonces.
 chacha20poly1305 = { version = "0.10", features = ["getrandom"], optional = true }
+chardetng = { version = "1", optional = true }
 clap = { version = "4", features = ["derive", "env"], optional = true }
+csv-core = { version = "0.1", optional = true }
+encoding_rs = { version = "0.8", optional = true }
 hnsw_rs = { version = "0.3", optional = true }
+htmlescape = { version = "0.3", optional = true }
 ignore = { version = "0.4", optional = true }
 indicatif = { version = "0.17", optional = true }
+office_oxide = { version = "0.1.17", features = ["default-password"], optional = true }
 opentelemetry = { version = "0.28", optional = true }
 opentelemetry-otlp = { version = "0.28", features = ["grpc-tonic", "metrics"], optional = true }
 opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"], optional = true }
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["download-binaries", "std"], optional = true }
+# `legacy-crypto`: PDFs encrypted before 2006 are still everywhere, most of them
+# with an empty password.
+pdf_oxide = { version = "0.3.82", default-features = false, features = ["legacy-crypto"], optional = true }
 prost = { version = "0.13", optional = true }
+quick-xml = { version = "0.42", optional = true }
 rustyline = { version = "15", optional = true }
 tantivy = { version = "0.22", optional = true }
 tempfile = { version = "3", optional = true }
@@ -207,12 +220,14 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt", "rt-mu
 tower-http = { version = "0.6", features = ["cors"], optional = true }
 # Model downloads, LLM calls and other HTTP; blocking, no async runtime.
 ureq = { version = "3", optional = true }
+unicode-normalization = { version = "0.1", optional = true }
 walkdir = { version = "2", optional = true }
 wasmtime = { version = "27", default-features = false, features = ["runtime", "cranelift", "component-model"], optional = true }
 # WASI is linked with a DENY-BY-DEFAULT context (no fs/net/env access) — present
 # only so std-using guests instantiate. Ambient access is off; capabilities are
 # the grant.
 wasmtime-wasi = { version = "27", optional = true }
+zip = { version = "9.1", default-features = false, features = ["deflate"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -227,6 +242,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
 wat = "1"
+zip = { version = "9.1", default-features = false, features = ["deflate"] }
 
 # Tests name the features they need in the file (`#![cfg(feature = …)]`);
 # examples and benches, which need a `main`, name them here.

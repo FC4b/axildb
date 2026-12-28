@@ -352,7 +352,7 @@ fn test_skill_list_shows_all() {
 
     let json: Value = serde_json::from_str(stdout.trim()).unwrap();
     let skills = json.as_array().unwrap();
-    assert_eq!(skills.len(), 9, "should list 9 skills");
+    assert_eq!(skills.len(), 10, "should list 10 skills");
 
     let names: Vec<&str> = skills.iter().map(|s| s["name"].as_str().unwrap()).collect();
     for expected in [
@@ -365,6 +365,7 @@ fn test_skill_list_shows_all() {
         "retro",
         "brief",
         "checkpoint",
+        "files",
     ] {
         assert!(names.contains(&expected), "skill list missing `{expected}`");
     }
@@ -386,7 +387,7 @@ fn test_skill_install_and_uninstall() {
     assert_eq!(code, 0, "skill install should succeed");
 
     let json = parse_json(&stdout);
-    assert_eq!(json["installed"], 9);
+    assert_eq!(json["installed"], 10);
 
     // Verify files exist (skills/<name>/SKILL.md directory layout)
     assert!(skills_dir.join("axil").join("SKILL.md").exists());
@@ -419,7 +420,7 @@ fn test_skill_install_and_uninstall() {
     assert_eq!(code, 0, "skill uninstall should succeed");
 
     let json = parse_json(&stdout);
-    assert_eq!(json["removed"], 9);
+    assert_eq!(json["removed"], 10);
 
     // Verify skill directories removed
     assert!(!skills_dir.join("axil").exists());
