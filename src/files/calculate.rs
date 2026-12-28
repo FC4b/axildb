@@ -482,6 +482,12 @@ impl Condition {
                     // `Lyon AND Unitz > 5`: this table has no such column.
                     end => match joined_to(&value[end.unwrap_or(0)..]) {
                         Some(name) => return Ok(Err(name.to_owned())),
+                        None if has_or(&value[end.unwrap_or(0)..], table) => {
+                            return invalid(format!(
+                                "\"{written}\": there is no OR. Ask once for each, or group the \
+                                 rows by the column"
+                            ))
+                        }
                         None => value,
                     },
                 };
@@ -740,6 +746,14 @@ fn joined_to(value: &str) -> Option<&str> {
     names.next()
 }
 
+/// Whether `OR` or `||` joins another condition to this value.
+fn has_or(value: &str, table: &Table) -> bool {
+    let small = value.to_ascii_lowercase();
+    let places = small.match_indices(" or ").chain(small.match_indices("||"));
+    let mut rest = places.map(|(at, or)| &value[at + or.len()..]);
+    rest.any(|rest| Condition::column_of(rest, table).is_some())
+}
+
 /// A [`Calculation`] for one table: its columns by their places.
 struct Plan {
     filter: Vec<Condition>,
@@ -938,6 +952,8 @@ struct Run<'a> {
     unused: BTreeMap<(&'a str, bool), Unused>,
     /// Cells that a condition can't be compared with, by its column.
     uncompared: BTreeMap<String, Unused>,
+    /// The conditions with `!=`, and whether one of the cells was that.
+    unlike: BTreeMap<String, bool>,
     /// Cells without a date, by the grouping that asks for one.
     undated: BTreeMap<String, Unused>,
     /// What to say if no row matches.
@@ -959,6 +975,7 @@ impl<'a> Run<'a> {
             are_dates: BTreeMap::new(),
             unused: BTreeMap::new(),
             uncompared: BTreeMap::new(),
+            unlike: BTreeMap::new(),
             undated: BTreeMap::new(),
             hints: Vec::new(),
             tables: 0,
@@ -999,6 +1016,12 @@ impl<'a> Run<'a> {
                 self.add(table, plan, at);
             } else if self.done.matching.len() < self.what.limit {
                 self.done.matching.push(matching(table, at));
+            }
+        }
+        for (condition, alone) in plan.filter.iter().zip(&alone) {
+            if condition.op == Op::IsNot {
+                let has_one = self.unlike.entry(condition.written.clone()).or_default();
+                *has_one |= *alone < table.len();
             }
         }
         let of_filter = plan.filter.iter().map(|condition| condition.column);
@@ -1247,6 +1270,13 @@ impl<'a> Run<'a> {
                 "\"{name}\": can't be compared, and left out: {rows}"
             ));
         }
+        // It can be written in another way there.
+        let nothing = self.unlike.iter().filter(|(_, has_one)| !**has_one);
+        done.notes.extend(
+            nothing.map(|(written, _)| {
+                format!("`{written}` leaves nothing out: no row has that value")
+            }),
+        );
         for (name, undated) in &self.undated {
             let rows = undated.rows(are_of_one);
             done.notes.push(format!(

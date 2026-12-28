@@ -826,6 +826,18 @@ fn totals_are_not_counted_twice() {
          South,Nice,48\nSouth,Sub-total,48\n",
         "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nNorth,North Average,15\n\
          South,Nice,48\n",
+        // Above its rows, in capitals, or beside a number of its own.
+        "Region,City,Units\nAll,Grand Total,78\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\n",
+        "Region,City,Units\nNorth,Subtotal,30\nNorth,Kiel,10\nNorth,Lund,20\n\
+         South,South Subtotal,48\nSouth,Nice,48\n",
+        "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nNORTH,NORTH SUBTOTAL,30\n\
+         South,Nice,48\nSOUTH,SUBTOTAL,48\n",
+        "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nN-1,Total of the north,30\n\
+         South,Nice,48\n",
+        "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\nAll,Average,26\n\
+         All,Grand Total,78\n",
+        "Region,City,Units\nAll,Average,26\nAll,Grand Total,78\nNorth,Kiel,10\nNorth,Lund,20\n\
+         South,Nice,48\n",
         "Region,City,Units\nTotal,,78\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\n",
         "Region,City,Units\nTotal,,78\nNorth,Kiel,10\nNorth,Lund,20\nNorth,Subtotal,30\n\
          South,Nice,48\n",
@@ -857,6 +869,41 @@ fn totals_are_not_counted_twice() {
                   SE,West,Mora,8\nSE,West,West Total,15\nSE,SE Total,,15\n,Grand Total,,56\n";
     let found = run(&[files.write("levels.csv", levels)], "sum=Units; by=Land");
     assert_eq!(values(&found), json!([["DE", 4, 41], ["SE", 2, 15]]));
+    let above = "Land,Region,City,Units\n,Grand Total,,56\nDE,DE Total,,41\n\
+                 DE,North,North Total,30\nDE,North,Kiel,10\nDE,North,Husum,20\n\
+                 DE,South,South Total,11\nDE,South,Ulm,5\nDE,South,Bonn,6\nSE,SE Total,,15\n\
+                 SE,West,West Total,15\nSE,West,Lund,7\nSE,West,Mora,8\n";
+    let found = run(&[files.write("above.csv", above)], "sum=Units; by=Land");
+    assert_eq!(values(&found), json!([["DE", 4, 41], ["SE", 2, 15]]));
+    // The word can be a way to pay, a mark or a trade: these rows count.
+    for (table, sum) in [
+        ("City,Units,Kind\nLyon,5,partial\nLyon,8,total\n", 13),
+        (
+            "City,Units,Kind\nLyon,5,total\nLyon,5,total\nLund,4,part\nNice,7,total\n",
+            21,
+        ),
+        (
+            "City,Pay,Units\nKiel,total,10\nLund,part,20\nBari,total,30\nNice,part,4\n",
+            64,
+        ),
+        (
+            "City,Pay,Units\nKiel,part,10\nKiel,total,10\nKiel,total,7\nLund,part,5\n\
+             Lund,total,9\nLund,total,8\n",
+            49,
+        ),
+        (
+            "City,Grade,Units\nKiel,Good,10\nLund,Average,20\nBari,Poor,30\n",
+            60,
+        ),
+        (
+            "Region,Sector,Units\nNorth,Retail,500\nNorth,Health,100\nNorth,Media,70\n",
+            670,
+        ),
+    ] {
+        let found = run(&[files.write("word.csv", table)], "sum=Units");
+        let rows = table.lines().count() - 1;
+        assert_eq!(values(&found), json!([[rows, sum]]), "{table}: {found:?}");
+    }
     // As Excel writes a pivot table with the names in each row.
     for (one, two, all) in [
         ("Nord Ergebnis", "Süd Ergebnis", "Gesamtergebnis"),
@@ -1459,6 +1506,24 @@ fn names_in_two_rows_can_have_an_empty_corner() {
     assert_eq!(names, ["Quay", "Ships", "Fee", "Total", "Notes"]);
     let total = run(&[file], "sum=Total; by=Quay");
     assert_eq!(values(&total), json!([["South", 1, 55], ["North", 1, 33]]));
+    // Below names there can be numbers and days.
+    for names in [
+        "1,2,3",
+        "01,02,03",
+        "2025-01,2025-02,2025-03",
+        "8:00,9:00,10:00",
+    ] {
+        let text = format!(
+            "Account,Name,Q1,,,YTD,Notes\n,,{names},,\n1001,Rent,500,500,500,1500,paid\n\
+             1002,Power,120,110,130,360,paid\n"
+        );
+        let file = files.write("quarter.csv", &text);
+        assert_eq!(one(&file).header, Some(2), "{names}");
+        let year = run(&[file], "sum=YTD");
+        assert_eq!(values(&year), json!([[2, 1860]]), "{names}");
+    }
+    let apart = "Region,Q1,,\nCity,1,2,3\n\nKiel,10,20,30\nLund,40,50,60\n";
+    assert_eq!(one(&files.write("apart.csv", apart)).header, Some(2));
     // With a name above each, the second row could have values.
     let text = ",Q1,Q2\nNorth,pending,pending\nSouth,5,50\nWest,6,60\n";
     let file = files.write("quarters.csv", text);
@@ -1482,6 +1547,31 @@ fn a_day_in_an_unknown_language_is_told() {
         let found = run(&file, &format!("where={condition}"));
         assert_eq!(found.rows, rows, "{condition}");
         assert_eq!(has(&found.notes, "4 Machi 2025"), is_told, "{found:?}");
+    }
+}
+
+#[test]
+fn a_condition_that_leaves_nothing_out_is_told() {
+    let files = Files::new();
+    let cities = [files.write("c.csv", "City,Units\nLyon,12\nKiel,60\nLund,5\n")];
+    for condition in [
+        "City != Lyon OR Units > 50",
+        "City = Lyon or City = Kiel",
+        "City != Lyon || Units > 50",
+    ] {
+        let why = fails(&cities, &format!("sum=Units; where={condition}"));
+        assert!(why.contains("there is no OR"), "{why}");
+    }
+    for (condition, sum, is_told) in [
+        ("City != Lyon", 65, false),
+        ("City != Lion", 77, true),
+        ("City != Lyon or Kiel", 77, true),
+        ("City != \"Lyon or Units > 5\"", 77, true),
+    ] {
+        let found = run(&cities, &format!("sum=Units; where={condition}"));
+        assert_eq!(found.results[0].sum["Units"], json!(sum), "{condition}");
+        let told = has(&found.notes, "leaves nothing out");
+        assert_eq!(told, is_told, "{condition}: {found:?}");
     }
 }
 

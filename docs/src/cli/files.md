@@ -177,6 +177,8 @@ a PDF only says where letters stand on a page.
   `Rate: | 1.25` with an empty row between it and the others. Rows with the
   highest, the lowest or the middle value of others are counted: leave them
   out with a condition.
+- Two tables side by side in one sheet are read as one. If a row has a total on
+  one side, it is left out with what stands beside it, and named in `notes`.
 - Rows, columns and sheets that are hidden, or left out by a filter, are counted
   as all others.
 - The result of a formula is the one that is saved in the file. Some programs
