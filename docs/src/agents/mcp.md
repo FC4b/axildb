@@ -218,6 +218,19 @@ it says which tables and columns there are. It is the MCP form of
 [`axil files table`](../cli/files.md#calculating-with-tables), for the documents
 that were added.
 
+While a PDF has [pictures nobody has read](../cli/files.md#pictures-in-pdfs), two
+more are served:
+
+- `file_pictures(file?, page?, limit?)` returns the next pictures as image
+  blocks, each after a text block with its `id`, and in the first block what to
+  write down. Your client has to pass images on to the model. If it doesn't, use
+  `axil jobs`, which names files to open.
+- `file_picture_done(id, text?, unsure?)` stores the text that was read. Without
+  `text` the picture is skipped.
+
+They are for when the user asks for it: the pictures go to the provider of the
+model.
+
 ### Cross-agent delta — `recall_delta` (`event-log` feature, off by default)
 
 When the server is built with the `event-log` feature, it exposes one more

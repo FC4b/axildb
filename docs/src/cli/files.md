@@ -46,8 +46,8 @@ in Word, PowerPoint and Excel files, which are not read either.
 - Axil has no text recognition. A page of a PDF that is only a picture, such as
   a scan, has no text to read, and of a page with pictures beside its text only
   the text is read. `axil files list` names both kinds of pages under
-  `warnings`. Small pictures, and those on more than two pages, such as a logo,
-  are not named.
+  `warnings`, and the AI you work with [can read them](#pictures-in-pdfs). Small
+  pictures, and those on more than two pages, such as a logo, are not named.
 - Files that need a password or are damaged are listed with the reason.
 - Files of other kinds are counted by their ending in the report of `add`.
 - A file over 512 MB is not opened.
@@ -84,7 +84,8 @@ was. `--words-only` leaves it for later.
 
 Documents are not memories. They have a database of their own, `files.axil`
 beside `memory.axil`, and never turn up in `axil recall`. To throw all of them
-away, delete `files.axil`, `files.axil.vec` and the folder `files.axil.fts`.
+away, delete `files.axil`, `files.axil.vec` and the folders `files.axil.fts` and
+`files.axil.jobs`.
 
 ## Asking
 
@@ -105,6 +106,58 @@ axil files search "<question>" [--file <part of the path>] [--limit 5] [--max-to
 A passage is up to about 1,500 characters and never goes over the end of a page,
 slide or sheet. Each part of a long table keeps the table's header. Hits that
 follow each other in a document are given as one.
+
+## Pictures in PDFs
+
+Scans, charts and photographed tables have no text Axil could find. The AI you
+work with can look at them: Claude Code, Codex or another agent that can see
+pictures. Axil keeps a list of such pages, draws them, and stores what the AI
+reads there. Then it is found like all other text.
+
+It never starts by itself. `axil jobs` says what waits:
+
+```bash
+axil jobs
+```
+
+```json
+{
+  "waiting": 12,
+  "files": [{ "path": "D:\\reports\\lease-2019.pdf", "pages": "pages 1-12", "waiting": 12 }],
+  "estimated_tokens": 50400
+}
+```
+
+Then tell your agent, for example: *"Read the pictures in lease-2019.pdf with
+axil jobs."* It uses these commands:
+
+| Command | What it does |
+|---|---|
+| `axil jobs next [--file X] [--limit 5]` | Draws the next pages as JPEG files and says what to write down |
+| `axil jobs next --file X --page 12` | This page, also if it was read before or isn't in the list |
+| `axil jobs done ID --from FILE [--unsure]` | Stores the text for that page. Without `--from`, it is read from stdin |
+| `axil jobs skip ID...` | Nothing to read there, as in a photo |
+
+A hit from a picture says so: `lease-2019.pdf, page 3 (picture read by AI)`, and
+`(picture read by AI, unsure)` if the AI was not sure of all of it.
+
+- **Privacy.** Axil sends nothing. But an agent that looks at a picture sends it
+  to the company whose AI it is, as Anthropic or OpenAI, like everything else
+  you let it read. Leave out files that must not go there.
+- **Cost.** A full page takes about 4,200 tokens, the picture and the text that
+  is written, measured with Claude Opus 5.6 on 24 test pages. With another AI it
+  can differ, so `estimated_tokens` is an estimate. Parts of a page take less.
+- **Mistakes.** An AI can misread. In our test with 24 made-up pages, among them
+  small and blurred ones, Opus 5.6 read every number right, and Haiku 5.5, a
+  small model, read one of 27 wrong on the hard pages. Compare what matters with
+  the page.
+- What was read stays when the file is changed, as long as the page looks the
+  same, and is forgotten with the file.
+- The pictures are in `files.axil.jobs` beside the library, and are deleted when
+  they are done, or after a day.
+- `axil files table` doesn't calculate with tables in pictures: one misread digit
+  would make a wrong sum.
+- Pictures in Word, PowerPoint and Excel files are not in the list yet.
 
 ## Calculating with tables
 
@@ -196,7 +249,8 @@ a PDF only says where letters stand on a page.
   `axil-files`, which tells the agent to answer from the passages only and to
   name the page.
 - **MCP**: once documents were added, the server has the tools
-  [`file_search` and `file_table`](../agents/mcp.md#documents--file_search-and-file_table).
+  [`file_search` and `file_table`](../agents/mcp.md#documents--file_search-and-file_table),
+  and `file_pictures` and `file_picture_done` while pictures wait.
 
 > What a document says reaches your agent as text. Add only documents you would
 > also let it read.

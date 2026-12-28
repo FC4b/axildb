@@ -273,6 +273,9 @@ fn tables_named(names: &[String], memory: impl Fn() -> Result<PathBuf>) -> Resul
     Ok(found)
 }
 
+#[cfg(all(feature = "fts", feature = "vector"))]
+pub(crate) use library::existing as library_of;
+
 /// The commands on the documents that were added.
 #[cfg(all(feature = "fts", feature = "vector"))]
 mod library {
@@ -293,7 +296,7 @@ mod library {
         document_library(&memory)
     }
 
-    pub(super) fn existing(memory: PathBuf) -> Result<Library> {
+    pub(crate) fn existing(memory: PathBuf) -> Result<Library> {
         let library = of(memory);
         if !library.exists() {
             bail!("no documents yet: `axil files add <folder>` reads those in a folder");
@@ -336,6 +339,14 @@ mod library {
         }
         if !report.other_kinds.is_empty() {
             summary["other_kinds"] = json!(report.other_kinds);
+        }
+        let jobs = library.jobs(None)?.waiting;
+        if jobs > 0 {
+            summary["jobs"] = json!(jobs);
+            out.status(&format!(
+                "{jobs} pages have pictures Axil can't read, and the AI you work with can: \
+                 `axil jobs`"
+            ));
         }
         out.print(&summary);
         Ok(())
@@ -386,6 +397,7 @@ mod library {
             "read_in_part": sum(|doc| !doc.warnings.is_empty() as usize),
             "passages": sum(|doc| doc.passages),
             "embedded": sum(|doc| doc.embedded),
+            "jobs": library.jobs(None)?.waiting,
         }));
         Ok(())
     }

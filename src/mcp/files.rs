@@ -1,21 +1,26 @@
 //! The tools `file_search` and `file_table`: questions about the documents that
-//! were added with `axil files add`, and calculations with their tables.
+//! were added with `axil files add`, and calculations with their tables. And
+//! `file_pictures` and `file_picture_done`: the pictures in them, for a model
+//! that can see.
 //!
-//! Only a memory with documents serves them. Every tool costs the model tokens
-//! in every request, and these are of no use without documents.
+//! Only a memory with documents serves them, and the last two only while
+//! pictures wait. Every tool costs the model tokens in every request, and these
+//! are of no use without them.
 
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
 use crate::bundle::{document_embedder, document_library, has_document_model};
-use crate::files::{self, Calculation, Question};
+use crate::files::{self, Calculation, Question, TASK};
 use crate::mcp::protocol::{ToolCallResult, ToolDefinition};
 use crate::plugin::TextEmbedder;
 use crate::Axil;
 
 pub(super) const SEARCH: &str = "file_search";
 pub(super) const TABLE: &str = "file_table";
+pub(super) const PICTURES: &str = "file_pictures";
+pub(super) const DONE: &str = "file_picture_done";
 
 const NONE_ADDED: &str =
     "no documents were added: `axil files add <folder>` reads those in a folder";
@@ -23,12 +28,117 @@ const NONE_ADDED: &str =
 /// The model, which takes a second to load, kept from the first question on.
 static EMBEDDER: Mutex<Option<Arc<dyn TextEmbedder>>> = Mutex::new(None);
 
-pub(super) fn is_served(db: &Axil) -> bool {
-    document_library(db.path()).exists()
+/// The tools for the memory `db`.
+pub(super) fn definitions(db: &Axil) -> Vec<ToolDefinition> {
+    let library = document_library(db.path());
+    if !library.exists() {
+        return Vec::new();
+    }
+    let mut tools = vec![search_definition(), table_definition()];
+    if library.jobs(None).is_ok_and(|jobs| jobs.waiting > 0) {
+        tools.extend([pictures_definition(), done_definition()]);
+    }
+    tools
 }
 
-pub(super) fn definitions() -> [ToolDefinition; 2] {
-    [search_definition(), table_definition()]
+fn pictures_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: PICTURES.into(),
+        description: "Get pictures from the user's PDFs that Axil can't read (scans, charts, photographed tables), so that you read them and give the text back with file_picture_done; file_search finds it then. Only when the user asks for it: the pictures are sent to your provider, and a full page costs about 4,200 tokens (an estimate).".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "file": {"type": "string", "description": "Only of files with this in their path"},
+                "page": {"type": "integer", "description": "This page of `file`, also if it was read before"},
+                "limit": {"type": "integer", "description": "Most pictures (default 3)", "default": 3}
+            }
+        }),
+    }
+}
+
+fn done_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: DONE.into(),
+        description: "Store the text you read in a picture from file_pictures.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "The id of the picture"},
+                "text": {"type": "string", "description": "What it says, in Markdown. Leave it out if there is nothing to read in it, as in a photo"},
+                "unsure": {"type": "boolean", "description": "Some of it may be wrong"}
+            },
+            "required": ["id"]
+        }),
+    }
+}
+
+pub(super) fn pictures(db: &Axil, args: &Value) -> ToolCallResult {
+    if let Some(why) = wrong_in(args, &pictures_definition()) {
+        return ToolCallResult::error(why);
+    }
+    let library = document_library(db.path());
+    if !library.exists() {
+        return ToolCallResult::error(NONE_ADDED);
+    }
+    let file = args.get("file").and_then(text);
+    let number = |name: &str| args.get(name).and_then(whole);
+    let lot = match (&file, number("page")) {
+        (Some(file), Some(page)) => library.show_page(file, page.try_into().unwrap_or(u32::MAX)),
+        (None, Some(_)) => return ToolCallResult::error("page needs file: a part of its path"),
+        (_, None) => library.next_jobs(file.as_deref(), number("limit").unwrap_or(3) as usize),
+    };
+    let lot = match lot {
+        Ok(lot) => lot,
+        Err(e) => return ToolCallResult::error(e.to_string()),
+    };
+    let mut head = json!({ "waiting": lot.waiting });
+    if !lot.failed.is_empty() {
+        head["failed"] = json!(lot.failed);
+    }
+    if !lot.jobs.is_empty() {
+        head["task"] = json!(TASK);
+        head["then"] = json!("file_picture_done with the id of each picture");
+    }
+    let mut result = ToolCallResult::json(&head);
+    for shown in &lot.jobs {
+        let bytes = match std::fs::read(&shown.picture) {
+            Ok(bytes) => bytes,
+            Err(e) => return ToolCallResult::error(format!("{}: {e}", shown.job.source)),
+        };
+        let job = &shown.job;
+        let name = json!({ "id": job.id, "source": job.source, "shows": job.shows });
+        result = result
+            .with_note(name.to_string())
+            .with_picture("image/jpeg", &bytes);
+    }
+    result
+}
+
+pub(super) fn picture_done(db: &Axil, args: &Value) -> ToolCallResult {
+    if let Some(why) = wrong_in(args, &done_definition()) {
+        return ToolCallResult::error(why);
+    }
+    let Some(id) = args.get("id").and_then(text) else {
+        return ToolCallResult::error("missing required parameter: id");
+    };
+    let library = document_library(db.path());
+    if !library.exists() {
+        return ToolCallResult::error(NONE_ADDED);
+    }
+    let is_sure = args.get("unsure").and_then(Value::as_bool) != Some(true);
+    let done = match args.get("text").and_then(text) {
+        None => library
+            .skip_jobs(&[id])
+            .map(|waiting| json!({ "skipped": true, "waiting": waiting })),
+        Some(text) => embedder().and_then(|embedder| {
+            let stored = library.finish_job(&id, &text, is_sure, embedder.as_deref())?;
+            Ok(serde_json::to_value(stored)?)
+        }),
+    };
+    match done {
+        Ok(done) => ToolCallResult::json(&done),
+        Err(e) => ToolCallResult::error(e.to_string()),
+    }
 }
 
 fn table_definition() -> ToolDefinition {
@@ -72,6 +182,7 @@ fn wrong_in(args: &Value, tool: &ToolDefinition) -> Option<String> {
         let (fits, what) = match own["type"].as_str() {
             Some("integer") => (whole(value).is_some(), "a whole number"),
             Some("array") => (texts(value).is_some(), "a list of texts"),
+            Some("boolean") => (value.is_boolean(), "true or false"),
             _ => (text(value).is_some(), "a text"),
         };
         if !fits && !value.is_null() {
@@ -216,12 +327,12 @@ mod tests {
     fn a_memory_without_documents_has_no_such_tool() {
         let dir = tempfile::tempdir().unwrap();
         let db = Axil::open(dir.path().join("memory.axil")).build().unwrap();
-        assert!(!is_served(&db));
+        assert!(definitions(&db).is_empty());
         let found = dispatch(&db, SEARCH, &json!({ "question": "x" }));
         assert_eq!(found.is_error, Some(true));
         assert!(found.content[0].text.contains("axil files add"));
         // Asking makes no database.
-        assert!(!is_served(&db));
+        assert!(definitions(&db).is_empty());
     }
 
     #[test]
@@ -236,7 +347,7 @@ mod tests {
         library.add(&[page, other]).unwrap();
         library.sync(&mut |_| {}).unwrap();
         let db = Axil::open(path).build().unwrap();
-        assert!(is_served(&db));
+        assert_eq!(definitions(&db).len(), 2);
         assert_eq!(
             dispatch(&db, SEARCH, &json!({})).content[0].text,
             "missing required parameter: question"
@@ -340,5 +451,53 @@ mod tests {
         }
         let all = json!({ "file": "fees", "header": "1", "sum": "Fee", "by": null });
         assert_eq!(ask(all)["results"][0]["sum"]["Fee"], 9.5);
+    }
+
+    #[test]
+    fn pictures_go_out_and_their_text_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.axil");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fixture = fixture.join("tests/fixtures/files/tides.pdf");
+        let library = document_library(&path);
+        library.add(&[fixture]).unwrap();
+        library.sync(&mut |_| {}).unwrap();
+        let db = Axil::open(path).build().unwrap();
+        let names = || definitions(&db).into_iter().map(|tool| tool.name);
+        assert_eq!(names().collect::<Vec<_>>(), [SEARCH, TABLE, PICTURES, DONE]);
+        let ask = |tool: &str, args: Value| {
+            let answer = serde_json::to_value(dispatch(&db, tool, &args)).unwrap();
+            let is_error = answer["isError"] == json!(true);
+            (answer["content"].clone(), is_error)
+        };
+        let of = |block: &Value| -> Value {
+            serde_json::from_str(block["text"].as_str().unwrap()).unwrap()
+        };
+        let (blocks, _) = ask(PICTURES, json!({ "file": "tides" }));
+        assert_eq!(of(&blocks[0])["waiting"], 1);
+        let job = of(&blocks[1]);
+        assert_eq!(job["source"], "tides.pdf, page 3");
+        assert_eq!(blocks[2]["type"], "image");
+        assert_eq!(blocks[2]["mimeType"], "image/jpeg");
+        assert!(blocks[2]["data"].as_str().unwrap().starts_with("/9j/"));
+
+        let wrong = [
+            (PICTURES, json!({ "page": 3 }), "needs file"),
+            (DONE, json!({}), "parameter: id"),
+            (DONE, json!({ "id": "x", "text": "a" }), "no job x"),
+            (
+                DONE,
+                json!({ "id": job["id"], "text": "a", "unsure": "no" }),
+                "unsure has to be true or false",
+            ),
+        ];
+        for (tool, args, why) in wrong {
+            let (blocks, is_error) = ask(tool, args);
+            assert!(is_error && blocks[0]["text"].as_str().unwrap().contains(why));
+        }
+        // Without a text there was nothing to read.
+        let (blocks, _) = ask(DONE, json!({ "id": job["id"] }));
+        assert_eq!(of(&blocks[0]), json!({ "skipped": true, "waiting": 0 }));
+        assert_eq!(names().count(), 2);
     }
 }

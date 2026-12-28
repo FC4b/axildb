@@ -8,7 +8,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::library::{mark, name_of, rows, with_context, Doc, Library, Stored, DOCS, FIELD};
+use super::library::{
+    mark, mark_of, name_of, rows, with_context, Doc, Library, Stored, DOCS, FIELD,
+};
 use super::{words, Passage, Place};
 use crate::plugin::TextEmbedder;
 use crate::{Axil, AxilError, Record, RecordId, Result};
@@ -110,6 +112,7 @@ struct Candidate {
 /// A hit being put together: passages `first..=last` of a document.
 struct Run {
     doc: RecordId,
+    is_sure: Option<bool>,
     first: usize,
     last: usize,
     score: f32,
@@ -319,7 +322,12 @@ fn runs(
         let Some(stored) = db.get(&id)?.map(read).transpose()? else {
             continue;
         };
-        let Stored { doc, n, passage } = stored;
+        let Stored {
+            doc,
+            n,
+            is_sure,
+            passage,
+        } = stored;
         // A run that was stopped can have left some of a file that is gone.
         if !docs.contains_key(&doc) {
             continue;
@@ -329,6 +337,7 @@ fn runs(
         let neighbour = runs.iter_mut().find(|run| {
             let is_next = n + 1 == run.first || n == run.last + 1;
             run.doc == doc
+                && run.is_sure == is_sure
                 && is_next
                 && run.parts.len() < JOINED
                 && run.parts[0].place == passage.place
@@ -350,6 +359,7 @@ fn runs(
         bytes += size;
         runs.push(Run {
             doc,
+            is_sure,
             first: n,
             last: n,
             score,
@@ -384,6 +394,7 @@ fn hit(doc: &Doc, run: Run, wanted: &Option<String>, words: &[String]) -> Option
         Some(Place::Sheet(name)) => source += &format!(", sheet {name}"),
         Some(Place::Line(_)) | None => {}
     }
+    source += mark_of(run.is_sure);
     if let Some((from, to)) = lines {
         let what = match first.place {
             Some(Place::Sheet(_)) => "row",

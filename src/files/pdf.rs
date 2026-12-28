@@ -2,13 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use pdf_oxide::converters::ConversionOptions;
 use pdf_oxide::extractors::auto::PageKind;
 use pdf_oxide::extractors::warnings::WarningCategory;
+use pdf_oxide::rendering::{render_page_fit, render_page_region, RenderOptions};
 use pdf_oxide::PdfDocument;
+use serde::{Deserialize, Serialize};
 
-use super::{Collector, Place, ReadError, BLOCK};
+use super::{guarded, Collector, Place, ReadError, BLOCK};
 
 /// The most lines at the top, and at the bottom, that can be running heads.
 const EDGE: usize = 3;
@@ -16,19 +20,133 @@ const EDGE: usize = 3;
 /// The longest line that is taken for a running head.
 const HEAD: usize = 200;
 
-pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, ReadError> {
-    let damaged = |e: pdf_oxide::Error| match e {
+/// A page that has something only an eye can read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Unread {
+    pub(super) page: u32,
+    pub(super) what: What,
+    /// The part of the page it is in: the place of its lower left corner, its
+    /// width and its height, in points. `None` is the whole page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) part: Option<(f32, f32, f32, f32)>,
+}
+
+/// What [`Unread`] there is to see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum What {
+    /// A page that is a picture, as a scan is.
+    Page,
+    /// Pictures on a page whose text was read.
+    Beside,
+    /// Letters of a font that doesn't tell which they are, or damage.
+    Letters,
+}
+
+/// What to tell a person who has files with such pages.
+pub(super) fn warnings<'a>(unread: impl Iterator<Item = &'a Unread> + Clone) -> Vec<String> {
+    let all = [
+        (
+            What::Page,
+            "mostly a picture (a scan?), and text in it was not read",
+        ),
+        (
+            What::Beside,
+            "with pictures beside the text, and text in these was not read",
+        ),
+        (
+            What::Letters,
+            "not read, damaged or in a font that doesn't tell its letters",
+        ),
+    ];
+    let all = all.into_iter().filter_map(|(what, why)| {
+        let pages = unread.clone().filter(|own| own.what == what);
+        let pages: Vec<u32> = pages.map(|own| own.page).collect();
+        (!pages.is_empty()).then(|| format!("{}: {why}", named(&pages)))
+    });
+    all.collect()
+}
+
+fn damaged(e: pdf_oxide::Error) -> ReadError {
+    match e {
         pdf_oxide::Error::EncryptedPdf => ReadError::Password,
         other => ReadError::Damaged(other.to_string()),
-    };
+    }
+}
+
+fn open(path: &Path) -> Result<PdfDocument, ReadError> {
+    let pdf = PdfDocument::open(path).map_err(damaged)?;
+    // Many files are encrypted with an empty password, to forbid printing.
+    match pdf.is_encrypted() && !pdf.authenticate(b"").map_err(damaged)? {
+        true => Err(ReadError::Password),
+        false => Ok(pdf),
+    }
+}
+
+/// The long side of a drawn page, in pixels. Models take a picture of this
+/// size as it is, and shrink larger ones. Letters of 7 points on a page of
+/// paper are 14 pixels high in it, which was enough in a test.
+const SIDE: u32 = 1568;
+
+/// The most dots per inch: a small picture isn't blown up to the full size.
+const DOTS: f32 = 300.0;
+
+/// Draws the pages of one file.
+pub(super) struct Painter {
+    pdf: Arc<PdfDocument>,
+    time: Duration,
+}
+
+/// A drawn page.
+pub(super) struct Drawn {
+    pub(super) jpeg: Vec<u8>,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+impl Painter {
+    /// `time` is the most that opening the file, and drawing a page, may take.
+    pub(super) fn of(path: &Path, time: Duration) -> Result<Self, ReadError> {
+        let path = path.to_owned();
+        let pdf = guarded(time, move || open(&path))?;
+        Ok(Self {
+            pdf: Arc::new(pdf),
+            time,
+        })
+    }
+
+    pub(super) fn draw(&self, unread: &Unread) -> Result<Drawn, ReadError> {
+        let (pdf, page, part) = (self.pdf.clone(), unread.page as usize - 1, unread.part);
+        let image = guarded(self.time, move || {
+            let mut options = RenderOptions::default().as_jpeg(85);
+            let dots = |side: f32| (SIDE as f32 * 72.0 / side.max(1.0)).min(DOTS);
+            let image = match part {
+                Some(part) => {
+                    options.dpi = (dots(part.2.max(part.3)) as u32).max(1);
+                    render_page_region(&pdf, page, part, &options)
+                }
+                None => {
+                    let (left, low, right, top) = pdf.get_page_media_box(page).map_err(damaged)?;
+                    let side = (right - left).max(top - low);
+                    let side = (side * dots(side) / 72.0).ceil().max(1.0) as u32;
+                    render_page_fit(&pdf, page, side, side, &options)
+                }
+            };
+            image.map_err(damaged)
+        })?;
+        Ok(Drawn {
+            width: image.width,
+            height: image.height,
+            jpeg: image.data,
+        })
+    }
+}
+
+pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, ReadError> {
     // Letters without a meaning are left out by default, and a page of them
     // would look empty. See `letters`.
     pdf_oxide::extractors::text::set_preserve_unmapped_glyphs(true);
-    let pdf = PdfDocument::open(path).map_err(damaged)?;
-    // Many files are encrypted with an empty password, to forbid printing.
-    if pdf.is_encrypted() && !pdf.authenticate(b"").map_err(damaged)? {
-        return Err(ReadError::Password);
-    }
+    let pdf = open(path)?;
     let options = ConversionOptions {
         extract_tables: true,
         expand_ligatures: true,
@@ -103,38 +221,58 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
     if has_more {
         out.cut();
     }
-    let beside: Vec<u32> = beside
-        .into_iter()
-        .filter(|(number, own)| {
-            // On page after page, it is a logo or a background.
-            let own = own.iter().filter(|own| times[&own.seen] <= SAME);
-            own.map(|own| own.area).sum::<f32>() >= LEAST && !is_read(&pdf, *number as usize - 1)
-        })
-        .map(|(number, _)| number)
-        .collect();
-    for (pages, why) in [
-        (
-            pictures,
-            "mostly a picture (a scan?), and text in it was not read",
-        ),
-        (
-            beside,
-            "with pictures beside the text, and text in these was not read",
-        ),
-        (
-            unread,
-            "not read, damaged or in a font that doesn't tell its letters",
-        ),
-        (
-            in_part,
-            "not all read, part is damaged or in a font that doesn't tell its letters",
-        ),
-    ] {
-        if !pages.is_empty() {
-            out.warnings.push(format!("{}: {why}", named(&pages)));
+    for (number, mut own) in beside {
+        // On page after page, it is a logo or a background.
+        own.retain(|own| times[&own.seen] <= SAME);
+        let page = number as usize - 1;
+        if own.iter().map(|own| own.area).sum::<f32>() >= LEAST && !is_read(&pdf, page) {
+            out.unread.push(Unread {
+                page: number,
+                what: What::Beside,
+                part: part_with(&own, pdf.get_page_media_box(page).ok()),
+            });
         }
     }
+    for (pages, what) in [(pictures, What::Page), (unread, What::Letters)] {
+        // A page that is damaged can be a picture as well.
+        for page in pages {
+            if out.unread.iter().all(|own| own.page != page) {
+                out.unread.push(Unread {
+                    page,
+                    what,
+                    part: None,
+                });
+            }
+        }
+    }
+    out.unread.sort_unstable_by_key(|own| own.page);
+    if !in_part.is_empty() {
+        out.warnings.push(format!(
+            "{}: not all read, part is damaged or in a font that doesn't tell its letters",
+            named(&in_part)
+        ));
+    }
     Ok(None)
+}
+
+/// The part of a page that the pictures `own` are in, with a little around
+/// them, where a title or the names of an axis can be. `page` is the lower left
+/// corner of the page and its upper right one.
+fn part_with(own: &[Picture], page: Option<(f32, f32, f32, f32)>) -> Option<(f32, f32, f32, f32)> {
+    const AROUND: f32 = 18.0;
+    let page = page?;
+    let corners = own.iter().map(|own| {
+        let (x, y, width, height) = own.at;
+        let (right, top) = (x + width, y + height);
+        (x.min(right), y.min(top), x.max(right), y.max(top))
+    });
+    let all = corners.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+    let (left, low) = ((all.0 - AROUND).max(page.0), (all.1 - AROUND).max(page.1));
+    let right = (all.2 + AROUND).min(page.2);
+    let top = (all.3 + AROUND).min(page.3);
+    let part = (left, low, right - left, top - low);
+    // What is nowhere on the page is looked for on all of it.
+    (part.2 > 1.0 && part.3 > 1.0).then_some(part)
 }
 
 /// What the library says when text is lost. It has the same category for
@@ -185,6 +323,8 @@ fn is_picture(pdf: &PdfDocument, page: usize) -> bool {
 /// A picture as its page has it, without what it shows.
 struct Picture {
     seen: Seen,
+    /// Its place, its width and its height, in points.
+    at: (f32, f32, f32, f32),
     /// In square points, of which a page has some 500,000.
     area: f32,
 }
@@ -202,6 +342,7 @@ fn pictures_on(pdf: &PdfDocument, page: usize) -> Vec<Picture> {
     let own = pdf.page_image_handles(page).unwrap_or_default();
     let own = own.iter().map(|own| Picture {
         seen: (own.width, own.height, own.byte_size_compressed),
+        at: (own.bbox.x, own.bbox.y, own.bbox.width, own.bbox.height),
         area: (own.bbox.width * own.bbox.height).abs(),
     });
     own.collect()
@@ -269,7 +410,7 @@ fn without_gaps(text: &str) -> String {
 }
 
 /// `page 3`, `pages 1-4, 9`.
-fn named(pages: &[u32]) -> String {
+pub(super) fn named(pages: &[u32]) -> String {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for &page in pages {
         match runs.last_mut() {

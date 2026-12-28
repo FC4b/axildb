@@ -785,3 +785,230 @@ fn many_languages_are_found_by_their_words() {
         );
     }
 }
+
+fn fixture(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    folder.join("tests/fixtures/files").join(name)
+}
+
+/// A room with a scan on page 3 of `tides.pdf` and a map beside the text of
+/// page 1 of `pier.pdf`.
+fn with_pictures() -> Room {
+    let room = Room::new();
+    fs::copy(fixture("tides.pdf"), room.path("tides.pdf")).unwrap();
+    fs::copy(fixture("pier-map.pdf"), room.path("pier.pdf")).unwrap();
+    room.library.add(&[room.path("")]).unwrap();
+    assert_eq!(room.sync().warnings.len(), 2);
+    room.embed();
+    room
+}
+
+const LOG: &str = "# Diver's log\n\nThe anchor of the Kormoran lies nine metres deep.\n\n\
+                   | Dive | Depth |\n|---|---|\n| First | 9 |\n| Second | 11 |";
+
+impl Room {
+    /// The sources of the hits for `text`.
+    fn sources(&self, text: &str) -> Vec<String> {
+        let hits = self.ask(text).hits.into_iter();
+        hits.map(|hit| hit.source).collect()
+    }
+
+    fn waiting(&self) -> usize {
+        self.library.jobs(None).unwrap().waiting
+    }
+
+    /// The id of the next job of `file`.
+    fn job(&self, file: &str) -> String {
+        let lot = self.library.next_jobs(Some(file), 1).unwrap();
+        lot.jobs[0].job.id.clone()
+    }
+}
+
+#[test]
+fn a_picture_waits_until_somebody_read_it() {
+    let room = with_pictures();
+    let waiting = room.library.jobs(None).unwrap();
+    let pages: Vec<&str> = waiting.files.iter().map(|file| &file.pages[..]).collect();
+    assert_eq!((waiting.waiting, pages), (2, vec!["page 1", "page 3"]));
+
+    let lot = room.library.next_jobs(None, 5).unwrap();
+    assert_eq!((lot.waiting, lot.failed.len()), (2, 0));
+    let [map, scan] = &lot.jobs[..] else {
+        panic!("{lot:?}")
+    };
+    assert_eq!(map.job.source, "pier.pdf, page 1");
+    assert!(map.job.shows.contains("pictures of a page"));
+    assert_eq!(scan.job.source, "tides.pdf, page 3");
+    // The whole page is as long as a model takes it, and the map is a part.
+    assert_eq!(scan.height, 1568);
+    assert!(map.width < 1568 && map.height < 1568, "{map:?}");
+    for shown in &lot.jobs {
+        let jpeg = fs::read(&shown.picture).unwrap();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8, 0xFF]));
+    }
+
+    let (id, picture) = (&scan.job.id, &scan.picture);
+    let embedder = Words::default();
+    let [docs, passages, vectors] = room.counts();
+    let stored = room.library.finish_job(id, LOG, true, Some(&embedder));
+    let stored = stored.unwrap();
+    assert_eq!(stored.source, "tides.pdf, page 3 (picture read by AI)");
+    assert_eq!((stored.passages, stored.waiting), (1, 1));
+    assert_eq!(room.counts(), [docs, passages + 1, vectors + 1]);
+    assert!(!picture.exists());
+    let answers = room.ask("Kormoran anchor: nine metres deep?");
+    let source = "tides.pdf, page 3 (picture read by AI)";
+    assert!(answers.hits[0].source.starts_with(source), "{answers:?}");
+    assert!(answers.hits[0].text.contains("Second | 11"));
+    // What is in the file as text has no such mark.
+    let others = room.sources("the harbour master closed the low quay");
+    assert_eq!(others[0], "tides.pdf, page 1");
+
+    let list = room.library.list().unwrap();
+    assert_eq!((list[0].warnings.len(), list[1].warnings.len()), (1, 0));
+    assert_eq!(room.library.skip_jobs(&[map.job.id.clone()]).unwrap(), 0);
+    assert!(room.library.list().unwrap()[0].warnings.is_empty());
+    assert!(!map.picture.exists());
+    // It is read once: neither comes again.
+    assert_eq!((room.sync().unchanged, room.waiting()), (2, 0));
+    assert!(room.library.next_jobs(None, 5).unwrap().jobs.is_empty());
+}
+
+#[test]
+fn what_was_read_stays_while_the_page_looks_the_same() {
+    let room = with_pictures();
+    let done = |file: &str, text: &str| {
+        let id = room.job(file);
+        room.library.finish_job(&id, text, false, None).unwrap()
+    };
+    assert!(done("tides", LOG).source.ends_with("AI, unsure)"));
+    done("pier", "Depth at berth two: 7 metres.");
+    room.embed();
+    let anchor = "Kormoran anchor: nine metres deep?";
+    let unsure = "tides.pdf, page 3 (picture read by AI, unsure)";
+    assert!(room.sources(anchor)[0].starts_with(unsure));
+
+    // Another file with the same pages: nothing has to be read or embedded
+    // again.
+    let counts = room.counts();
+    fs::copy(fixture("tides-no-printing.pdf"), room.path("tides.pdf")).unwrap();
+    let report = room.sync();
+    assert_eq!(names(&report.changed), ["tides.pdf"]);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!((room.waiting(), room.counts()), (0, counts));
+    assert_eq!(room.embed(), 0);
+    assert!(room.sources(anchor)[0].starts_with(unsure));
+
+    // Another name: it is found by that, and what was read stays.
+    fs::rename(room.path("tides.pdf"), room.path("log.pdf")).unwrap();
+    room.sync();
+    assert!(room.sources(anchor)[0].starts_with("log.pdf, page 3 (picture"));
+    assert_eq!(room.waiting(), 0);
+
+    // Another page in its place takes the text with it.
+    fs::copy(fixture("pier-map.pdf"), room.path("log.pdf")).unwrap();
+    room.sync();
+    assert_eq!(room.having("Kormoran").len(), 0);
+    fs::remove_file(room.path("log.pdf")).unwrap();
+    fs::remove_file(room.path("pier.pdf")).unwrap();
+    room.sync();
+    assert_eq!(room.counts(), [0, 0, 0]);
+}
+
+#[test]
+fn a_page_can_be_read_again_and_any_page_can_be_asked_for() {
+    let room = with_pictures();
+    let library = &room.library;
+    let id = room.job("tides");
+    library
+        .finish_job(&id, "Nine metres of chain.", true, None)
+        .unwrap();
+    let again = library.show_page("tides", 3).unwrap();
+    assert_eq!((&again.jobs[0].job.id, again.waiting), (&id, 1));
+    library
+        .finish_job(&id, "Ten metres of rope.", true, None)
+        .unwrap();
+    assert_eq!(
+        (room.having("chain").len(), room.having("rope").len()),
+        (0, 1)
+    );
+
+    // Page 2 has text, and nothing said that it has to be looked at.
+    let second = format!("{}2", id.strip_suffix('3').unwrap());
+    let early = library.finish_job(&second, "Rust", true, None);
+    assert!(early.unwrap_err().to_string().contains("there is no job"));
+    let asked = library.show_page("tides", 2).unwrap();
+    assert_eq!(asked.jobs[0].job.id, second);
+    library
+        .finish_job(&second, "Rust at the pump.", true, None)
+        .unwrap();
+    assert_eq!(room.having("rust").len(), 1);
+    assert_eq!(room.waiting(), 1);
+
+    let wrong = |file: &str, page| {
+        let shown = library.show_page(file, page);
+        shown.map(|lot| lot.failed).map_err(|e| e.to_string())
+    };
+    assert!(wrong("pdf", 1).unwrap_err().contains("in several paths"));
+    assert!(wrong("sails", 1).unwrap_err().contains("no document"));
+    for page in [0, 99] {
+        assert_eq!(wrong("tides", page).unwrap().len(), 1, "page {page}");
+    }
+}
+
+#[test]
+fn what_is_no_text_of_a_picture_is_refused() {
+    let room = with_pictures();
+    let id = room.job("tides");
+    let why = |id: &str, text: &str| {
+        let done = room.library.finish_job(id, text, true, None);
+        done.unwrap_err().to_string()
+    };
+    assert!(why(&id, " \u{feff}\n").contains("no text"));
+    assert!(why(&id, "???? ?? 12 ?????? 7").contains("letters were lost"));
+    assert!(why(&id, &"a".repeat(300_000)).contains("more than one page"));
+    for other in [
+        "",
+        "3",
+        "../../tides-3",
+        "0123456789ab-3",
+        "é-1",
+        "-",
+        &id[..11],
+    ] {
+        assert!(why(other, "x").contains("there is no job"), "{other:?}");
+    }
+    assert_eq!(room.waiting(), 2);
+    // Some of it can't be read, and that is no reason to refuse it.
+    let text = "The [?] of the pier: why was it closed?";
+    room.library.finish_job(&id, text, true, None).unwrap();
+
+    // A file that is not what was read is not shown.
+    fs::write(room.path("pier.pdf"), "other").unwrap();
+    let lot = room.library.next_jobs(None, 5).unwrap();
+    assert_eq!((lot.jobs.len(), lot.failed.len()), (0, 1));
+    assert!(lot.failed[0].why.contains("axil files sync"));
+}
+
+#[test]
+fn only_what_is_new_in_a_changed_file_is_embedded() {
+    let room = Room::new();
+    let pages = |last: &str| {
+        let page = |n| {
+            format!(
+                "# Part {n}\n\n{}\n\n",
+                format!("Boat {n} sails. ").repeat(60)
+            )
+        };
+        (1..=5).map(page).collect::<String>() + last
+    };
+    room.write("a.md", &pages("# End\n\nThe quay opens at seven."));
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    let all = room.embed();
+    assert!(all > 4);
+    room.write("a.md", &pages("# End\n\nThe quay is closed for good."));
+    assert_eq!(room.sync().changed.len(), 1);
+    assert_eq!(room.embed(), 1);
+    assert_eq!(room.counts(), [1, all, all]);
+}
