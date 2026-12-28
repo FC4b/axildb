@@ -11,6 +11,8 @@
 //! - Server capabilities: `{"tools": {}}`
 //! - Tool profile: [`ToolProfile::Core`] by default, [`ToolProfile::Full`] on request
 
+#[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+mod files;
 pub mod profile;
 pub mod protocol;
 pub mod tools;
@@ -575,6 +577,10 @@ impl McpServer {
                     }
                 }
             }
+        }
+        #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+        if files::is_served(&self.db) {
+            tools.extend(files::definitions());
         }
         tools.retain(|t| self.profile.allows(&t.name));
         let result = ToolsListResult { tools };

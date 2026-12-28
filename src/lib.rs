@@ -128,6 +128,8 @@ pub mod cache;
 pub mod checkpoint;
 #[cfg(feature = "deps")]
 pub mod docs;
+#[cfg(feature = "files")]
+pub mod files;
 #[cfg(feature = "indexer")]
 pub mod indexer;
 #[cfg(feature = "decide")]

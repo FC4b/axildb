@@ -127,6 +127,14 @@ pub const CATALOG: &[FeatureInfo] = &[
         in_full: true,
     },
     FeatureInfo {
+        name: "files",
+        tier: "extension",
+        description: "Reads PDF, Office, HTML, CSV and text files (axil files)",
+        requires: &[],
+        in_default: true,
+        in_full: true,
+    },
+    FeatureInfo {
         name: "memory",
         tier: "extension",
         description: "Agent memory patterns (TTL, superseding, sessions)",
@@ -255,6 +263,7 @@ fn is_compiled(name: &str) -> bool {
         "deps" => cfg!(feature = "deps"),
         "checkpoint" => cfg!(feature = "checkpoint"),
         "cache" => cfg!(feature = "cache"),
+        "files" => cfg!(feature = "files"),
         "memory" => cfg!(feature = "memory"),
         "rerank" => cfg!(feature = "rerank"),
         "mcp" => cfg!(feature = "mcp"),

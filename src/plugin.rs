@@ -210,6 +210,12 @@ pub trait VectorIndex: Engine {
         Ok(None)
     }
 
+    /// Whether there is a vector for a record. The default asks for the vector
+    /// itself; an index that can tell without a copy of it should override it.
+    fn contains(&self, id: &RecordId) -> bool {
+        self.get_vector(id).ok().flatten().is_some()
+    }
+
     /// Rebuild the vector index from scratch (compact tombstones).
     /// Returns the number of vectors in the rebuilt index.
     fn rebuild(&self) -> Result<usize> {

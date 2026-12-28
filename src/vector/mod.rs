@@ -6,6 +6,8 @@ pub mod identity;
 pub mod mmap;
 pub mod models;
 pub mod quantize;
+#[cfg(feature = "embed")]
+mod tokenizer;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -323,18 +325,15 @@ impl VectorEngine {
         if !self.check_model(&model) {
             return Ok(self);
         }
-        if !matches!(model, EmbeddingModel::Custom { .. })
-            && !crate::vector::download::is_model_available(&model)
-        {
-            crate::diagln!(
-                "Model {} is not installed or does not match its pinned files — downloading ({})...",
-                model.name(),
-                model.approx_size(),
-            );
-            crate::vector::download::download_model(&model)?;
-        }
-        let embedder = Embedder::new(model)?;
-        Ok(self.with_embedder(embedder))
+        Ok(self.with_embedder(with_files(model)?))
+    }
+
+    /// Compare a query with each vector, up to `max` of them, before a graph
+    /// is built to search in. Building it takes longer than many such scans,
+    /// so a store that is opened for a single question does better without.
+    pub fn with_exact_scan_max(self, max: usize) -> Self {
+        self.index.write().set_exact_scan_max(max);
+        self
     }
 
     /// Number of vectors currently indexed.
@@ -640,6 +639,10 @@ impl VectorIndex for VectorEngine {
         Ok(self.index.read().vectors().get(id).cloned())
     }
 
+    fn contains(&self, id: &RecordId) -> bool {
+        self.index.read().vectors().contains_key(id)
+    }
+
     fn rebuild(&self) -> crate::Result<usize> {
         let mut idx = self.index.write();
         idx.rebuild_if_needed();
@@ -691,6 +694,27 @@ impl TextEmbedder for VectorEngine {
     fn detached(&self) -> Option<Arc<dyn TextEmbedder>> {
         self.model_embedder().ok()?.detached()
     }
+}
+
+/// `model`, its files downloaded if they aren't there.
+fn with_files(model: EmbeddingModel) -> Result<Embedder, String> {
+    if !model.is_custom() && !crate::vector::download::is_model_available(&model) {
+        crate::diagln!(
+            "Model {} is not installed or does not match its pinned files — downloading ({})...",
+            model.name(),
+            model.approx_size(),
+        );
+        crate::vector::download::download_model(&model)?;
+    }
+    Embedder::new(model)
+}
+
+/// An embedding model without a store, for someone who embeds while no
+/// database is open. Its files are downloaded if they aren't there, and the
+/// first text loads it.
+pub fn load_embedder(model: EmbeddingModel) -> crate::Result<Arc<dyn TextEmbedder>> {
+    let embedder = with_files(model).map_err(AxilError::plugin)?;
+    Ok(Arc::new(ModelEmbedder(Arc::new(embedder))))
 }
 
 /// An embedding model on its own: what a [`VectorEngine`] embeds with, and

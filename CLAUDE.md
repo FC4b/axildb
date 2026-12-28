@@ -481,6 +481,7 @@ axil/
 │   ├── docs/               # Extension: dependency docs (feature `deps`)
 │   ├── checkpoint/         # Extension: session checkpoints
 │   ├── cache/              # Extension: semantic answer cache
+│   ├── files/              # Extension: documents, their passages and tables
 │   ├── workspace/          # Extension: several projects, federation
 │   ├── judge/              # Extension: local NLI model (feature `decide`)
 │   ├── sync/, atlas_proto/ # Atlas sync client and its wire format

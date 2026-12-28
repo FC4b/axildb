@@ -60,7 +60,48 @@ pub enum EmbeddingModel {
     },
 }
 
+const BEKKO: &str = "bekko-embedding-v1-a25m";
+
 impl EmbeddingModel {
+    /// Every model Axil can download, the default first.
+    pub fn built_in() -> Vec<Self> {
+        vec![
+            Self::BgeSmall,
+            Self::BgeSmallInt8,
+            Self::BgeBase,
+            Self::Nomic,
+            Self::BgeM3,
+            Self::GteModernbertBase,
+            Self::GraniteSmallR2,
+            Self::bekko(),
+        ]
+    }
+
+    /// hotchpotch/bekko-embedding-v1-a25m: 384 dimensions, ~190 MB ONNX,
+    /// 8192-token context, mean pooling, no prompts, MIT.
+    ///
+    /// Multilingual, and the model of `axil files`: over 12 languages
+    /// (XQuAD) it puts the right passage first for 90% of the questions,
+    /// where bge-small-en does for 41%, and for 95% against 92% in English.
+    ///
+    /// It has no variant of its own, because one more would break every
+    /// `match` that names them all. Its name stands where a custom model has
+    /// its path, and [`Self::is_custom`] tells the two apart.
+    pub(crate) fn bekko() -> Self {
+        Self::Custom {
+            path: BEKKO.into(),
+            dimensions: 384,
+            pooling: PoolingStrategy::Mean,
+            max_seq_len: 8192,
+        }
+    }
+
+    /// Whether the user brought this model, so that its files are where they
+    /// say and Axil can't download them.
+    pub(crate) fn is_custom(&self) -> bool {
+        matches!(self, Self::Custom { path, .. } if path.as_os_str() != BEKKO)
+    }
+
     /// Output vector dimensions for this model.
     pub fn dimensions(&self) -> usize {
         match self {
@@ -115,7 +156,7 @@ impl EmbeddingModel {
     /// export included, and a custom model is named by its ONNX file's path.
     pub fn store_identity(&self) -> String {
         match self {
-            Self::Custom { path, .. } => format!("custom:{}", path.display()),
+            Self::Custom { path, .. } if self.is_custom() => format!("custom:{}", path.display()),
             other => other.name().to_string(),
         }
     }
@@ -142,6 +183,7 @@ impl EmbeddingModel {
             | "granite-small-r2"
             | "granite-small-english-r2"
             | "granite-embedding-small-english-r2" => Some(Self::GraniteSmallR2),
+            "bekko" | BEKKO => Some(Self::bekko()),
             _ => None,
         }
     }
@@ -159,7 +201,8 @@ impl EmbeddingModel {
             Self::BgeM3 => "~2.1 GB",
             Self::GteModernbertBase => "~572 MB",
             Self::GraniteSmallR2 => "~188 MB",
-            Self::Custom { .. } => "unknown",
+            Self::Custom { .. } if self.is_custom() => "unknown",
+            Self::Custom { .. } => "~223 MB",
         }
     }
 
@@ -203,7 +246,7 @@ impl EmbeddingModel {
     /// For custom models: the provided path's parent directory.
     pub fn model_dir(&self) -> Option<PathBuf> {
         match self {
-            Self::Custom { path, .. } => path.parent().map(|p| p.to_path_buf()),
+            Self::Custom { path, .. } if self.is_custom() => path.parent().map(|p| p.to_path_buf()),
             Self::BgeSmallInt8 => {
                 dirs_or_home().map(|base| base.join("models").join("bge-small-en-v1.5-int8"))
             }
@@ -245,6 +288,7 @@ impl std::str::FromStr for EmbeddingModel {
             | "granite-small-r2"
             | "granite-small-english-r2"
             | "granite-embedding-small-english-r2" => Ok(Self::GraniteSmallR2),
+            "bekko" | BEKKO => Ok(Self::bekko()),
             other => {
                 // Check the custom model registry.
                 if let Some(model) = load_custom_model(other) {
@@ -405,16 +449,8 @@ mod tests {
 
     #[test]
     fn approx_sizes_match_the_pinned_files() {
-        for model in [
-            EmbeddingModel::BgeSmall,
-            EmbeddingModel::BgeSmallInt8,
-            EmbeddingModel::BgeBase,
-            EmbeddingModel::Nomic,
-            EmbeddingModel::BgeM3,
-            EmbeddingModel::GteModernbertBase,
-            EmbeddingModel::GraniteSmallR2,
-        ] {
-            let total = crate::vector::download::pinned_model(&model).unwrap().total_size() as f64;
+        for model in &EmbeddingModel::built_in() {
+            let total = crate::vector::download::pinned_model(model).unwrap().total_size() as f64;
             let label = model.approx_size();
             let (number, unit) = label.trim_start_matches('~').split_once(' ').unwrap();
             let scale = match unit {
@@ -499,23 +535,44 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn bekko_metadata() {
+        let m = EmbeddingModel::bekko();
+        assert!(!m.is_custom());
+        assert_eq!(m.approx_size(), "~223 MB");
+        // Its files are with those of the other built-in models.
+        let bge = EmbeddingModel::BgeSmall.model_dir().unwrap();
+        assert_eq!(m.model_dir().unwrap(), bge.with_file_name(m.name()));
+        assert_eq!((m.dimensions(), m.max_seq_len()), (384, 8192));
+        assert_eq!(m.pooling(), PoolingStrategy::Mean);
+        assert_eq!((m.query_prefix(), m.document_prefix()), ("", ""));
+        for name in ["bekko", "Bekko", m.name()] {
+            let found = EmbeddingModel::from_name(name).unwrap();
+            assert_eq!(found.store_identity(), "bekko-embedding-v1-a25m", "{name}");
+        }
+        let parsed: EmbeddingModel = m.name().parse().unwrap();
+        assert_eq!(parsed.store_identity(), m.name());
+
+        // A file of that name is still the user's own.
+        let theirs = EmbeddingModel::Custom {
+            path: PathBuf::from("/models/bekko-embedding-v1-a25m"),
+            dimensions: 384,
+            pooling: PoolingStrategy::Mean,
+            max_seq_len: 8192,
+        };
+        assert!(theirs.is_custom());
+        assert_ne!(theirs.store_identity(), m.store_identity());
+    }
+
     /// Every built-in model has a store identity of its own, so a store built
     /// by one is never taken for another's: the 384-dimension trio above all.
     #[test]
     fn store_identities_tell_every_model_apart() {
-        let models = [
-            EmbeddingModel::BgeSmall,
-            EmbeddingModel::BgeSmallInt8,
-            EmbeddingModel::BgeBase,
-            EmbeddingModel::Nomic,
-            EmbeddingModel::BgeM3,
-            EmbeddingModel::GteModernbertBase,
-            EmbeddingModel::GraniteSmallR2,
-        ];
+        let models = EmbeddingModel::built_in();
         let identities: std::collections::HashSet<String> =
             models.iter().map(EmbeddingModel::store_identity).collect();
         assert_eq!(identities.len(), models.len(), "{identities:?}");
-        for model in &models {
+        for model in models {
             // An identity reads back as its model, so a store's record names
             // a model the config can name too.
             let back = EmbeddingModel::from_name(&model.store_identity()).unwrap();

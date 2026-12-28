@@ -29,6 +29,7 @@
 
 - [Overview](./cli/overview.md)
 - [Data Commands](./cli/data.md)
+- [Questions About Your Files](./cli/files.md)
 - [Vectors & Similarity](./cli/vectors.md)
 - [Graph Commands](./cli/graph.md)
 - [Export & Import](./cli/export-import.md)
