@@ -1533,7 +1533,11 @@ impl Table {
         // One for each group is right nearly everywhere. A mark that many rows
         // have is it by chance, now and then.
         let (mut marks, mut wrong) = (Vec::new(), HashMap::new());
-        for places in same.into_values() {
+        let mut same: Vec<_> = same.into_values().collect();
+        same.sort_unstable();
+        // Each row can have a text of its own with such a word.
+        let left = Cell::new(LEVELS * self.len());
+        for places in same {
             let own = |at: &usize| found.binary_search_by_key(at, |(at, _)| *at).ok();
             // Where all numbers are 1, a mark is an average as well.
             let is_plain = |at: usize| {
@@ -1548,7 +1552,7 @@ impl Table {
                 let sides = [begin..places[i], places[i] + 1..end];
                 sides
                     .into_iter()
-                    .any(|rows| self.differ(places[i], rows, &labels))
+                    .any(|rows| self.differ(places[i], rows, &labels, &left))
             };
             let is_clear = places.len() == 1 && is_plain(places[0]);
             if !is_clear && !(0..places.len()).any(is_proven) {
@@ -1608,17 +1612,26 @@ impl Table {
     }
 
     /// Whether some of these rows, but for those with a label, have another
-    /// number than the rest in a column where the row at `at` has one.
-    fn differ(&self, at: usize, rows: Range<usize>, labels: &[Option<Label>]) -> bool {
+    /// number than the rest in a column where the row at `at` has one. As many
+    /// rows are looked at as are `left`.
+    fn differ(
+        &self,
+        at: usize,
+        rows: Range<usize>,
+        labels: &[Option<Label>],
+        left: &Cell<usize>,
+    ) -> bool {
         let numbers = self.numbers(at).into_iter();
         let mut first: HashMap<usize, Option<f64>> = numbers.map(|(i, ..)| (i, None)).collect();
-        rows.filter(|at| labels[*at].is_none()).any(|at| {
-            let mut numbers = self.numbers(at).into_iter();
-            numbers.any(|(i, n, _)| match first.get_mut(&i) {
-                Some(first) => *first.get_or_insert(n) != n,
-                None => false,
+        rows.take_while(|_| left.replace(left.get().saturating_sub(1)) > 0)
+            .filter(|at| labels[*at].is_none())
+            .any(|at| {
+                let mut numbers = self.numbers(at).into_iter();
+                numbers.any(|(i, n, _)| match first.get_mut(&i) {
+                    Some(first) => *first.get_or_insert(n) != n,
+                    None => false,
+                })
             })
-        })
     }
 
     /// Whether another row comes right after the one at `at`.
@@ -1643,6 +1656,8 @@ impl Table {
             known.extend(more.into_iter().map(|(at, sums)| (at, (sums, true))));
             (found, open) = self.totals_below(labels, &known);
         }
+        // `Media` that is an average of nothing is a trade.
+        open.retain(|(_, label)| label.is_name);
         (found, open)
     }
 
@@ -1716,11 +1731,9 @@ impl Table {
                 }
                 continue;
             }
-            if let Some(label) = label.filter(|label| label.is_name && !numbers.is_empty()) {
-                open.push((at, label));
-            } else {
-                is_begin = false;
-            }
+            let label = label.filter(|_| !numbers.is_empty());
+            open.extend(label.map(|label| (at, label)));
+            is_begin &= label.is_some_and(|label| label.is_name);
             for (i, own, _) in numbers {
                 if let Some((_, part)) = parts.last_mut() {
                     add(part, i, Sum::of(own));

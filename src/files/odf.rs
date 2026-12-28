@@ -151,7 +151,11 @@ fn hours_of(time: &str) -> Option<f64> {
         Some(time) => (-1.0, time),
         None => (1.0, time),
     };
-    let (days, parts) = time.strip_prefix('P')?.split_once('T')?;
+    let time = time.strip_prefix('P')?;
+    let (days, parts) = time.split_once('T').unwrap_or((time, ""));
+    if time.is_empty() || time.ends_with('T') {
+        return None;
+    }
     let days = match days {
         "" => 0.0,
         days => days.strip_suffix('D')?.parse::<f64>().ok()?,
@@ -688,12 +692,15 @@ mod tests {
             ("PT08H30M00S", Some(8.5)),
             ("PT26H00M00S", Some(26.0)),
             ("P1DT2H", Some(26.0)),
+            ("P1D", Some(24.0)),
             ("-PT1H30M", Some(-1.5)),
             ("PT0H0M1.8S", Some(0.0005)),
             ("PT00H00M36,000S", Some(0.01)),
             ("P1M", None),
             ("P1MT2H", None),
             ("PT5", None),
+            ("PT", None),
+            ("P", None),
             ("PT5é", None),
             ("08:30", None),
             ("", None),
