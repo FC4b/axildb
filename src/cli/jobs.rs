@@ -10,6 +10,7 @@ use axildb::files::{Library, TASK};
 use clap::Subcommand;
 use serde_json::{json, to_value};
 
+use crate::files::NAMED;
 use crate::Output;
 
 /// Tokens a full page takes, its picture and the text that is written. Measured
@@ -59,11 +60,22 @@ pub(crate) enum JobsCommand {
     },
 }
 
-pub(crate) fn run(library: &Library, command: Option<JobsCommand>, out: &Output) -> Result<()> {
+/// Run `command`, or without one say what waits: in all files, or in those with
+/// `file` in their path.
+pub(crate) fn run(
+    library: &Library,
+    file: Option<String>,
+    command: Option<JobsCommand>,
+    out: &Output,
+) -> Result<()> {
     let answer = match command {
         None => {
-            let waiting = library.jobs(None)?;
-            let mut answer = to_value(&waiting)?;
+            let waiting = library.jobs(file.as_deref())?;
+            let named = waiting.files.iter().take(NAMED).collect::<Vec<_>>();
+            let mut answer = json!({ "waiting": waiting.waiting, "files": named });
+            if waiting.files.len() > NAMED {
+                answer["more_files"] = json!(waiting.files.len() - NAMED);
+            }
             if waiting.waiting > 0 {
                 answer["estimated_tokens"] = json!(waiting.waiting * TOKENS);
                 answer["before"] = json!(BEFORE);

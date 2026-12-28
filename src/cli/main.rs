@@ -922,7 +922,11 @@ enum Command {
     /// Without a command, how many wait, and in which files. Axil itself sends
     /// nothing anywhere; the AI that reads a picture gets to see it.
     #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+    #[command(args_conflicts_with_subcommands = true)]
     Jobs {
+        /// Only in files with this in their path.
+        #[arg(long)]
+        file: Option<String>,
         #[command(subcommand)]
         command: Option<jobs::JobsCommand>,
     },
@@ -14733,8 +14737,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         }
 
         #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
-        Command::Jobs { command } => {
-            jobs::run(&files::library_of(require_db(&db_opt)?)?, command, out)?;
+        Command::Jobs { file, command } => {
+            let library = files::library_of(require_db(&db_opt)?)?;
+            jobs::run(&library, file, command, out)?;
             Ok(EXIT_OK)
         }
 

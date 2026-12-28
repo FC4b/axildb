@@ -274,7 +274,7 @@ fn tables_named(names: &[String], memory: impl Fn() -> Result<PathBuf>) -> Resul
 }
 
 #[cfg(all(feature = "fts", feature = "vector"))]
-pub(crate) use library::existing as library_of;
+pub(crate) use library::{existing as library_of, NAMED};
 
 /// The commands on the documents that were added.
 #[cfg(all(feature = "fts", feature = "vector"))]
@@ -288,6 +288,10 @@ mod library {
     use serde_json::json;
 
     use crate::{cli_io, Output, OutputFormat};
+
+    /// The most files that are named in a report. An agent reads all of it, and
+    /// a folder of scans has a warning for each.
+    pub(crate) const NAMED: usize = 20;
 
     /// How often a run that nobody watches says how far it is.
     const SAY: Duration = Duration::from_secs(30);
@@ -331,11 +335,14 @@ mod library {
             }
             summary["embedded"] = json!(embedded);
         }
-        if !report.failed.is_empty() {
-            summary["failed"] = json!(report.failed);
-        }
-        if !report.warnings.is_empty() {
-            summary["warnings"] = json!(report.warnings);
+        for (name, list) in [("failed", &report.failed), ("warnings", &report.warnings)] {
+            if !list.is_empty() {
+                summary[name] = json!(list[..list.len().min(NAMED)]);
+            }
+            if list.len() > NAMED {
+                summary[format!("more_{name}")] = json!(list.len() - NAMED);
+                out.status(&format!("all {name} are in `axil files list`"));
+            }
         }
         if !report.other_kinds.is_empty() {
             summary["other_kinds"] = json!(report.other_kinds);

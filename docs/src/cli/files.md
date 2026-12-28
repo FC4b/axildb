@@ -133,6 +133,7 @@ axil jobs."* It uses these commands:
 
 | Command | What it does |
 |---|---|
+| `axil jobs [--file X]` | Says how many pages wait, and in which files |
 | `axil jobs next [--file X] [--limit 5]` | Draws the next pages as JPEG files and says what to write down |
 | `axil jobs next --file X --page 12` | This page, also if it was read before or isn't in the list |
 | `axil jobs done ID --from FILE [--unsure]` | Stores the text for that page. Without `--from`, it is read from stdin |
