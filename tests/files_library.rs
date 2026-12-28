@@ -933,6 +933,12 @@ fn a_page_can_be_read_again_and_any_page_can_be_asked_for() {
         (0, 1)
     );
 
+    // Skipped after all: the text goes.
+    let counts = room.counts();
+    assert_eq!(library.skip_jobs(std::slice::from_ref(&id)).unwrap(), 1);
+    assert_eq!(room.having("rope").len(), 0);
+    assert_eq!(room.counts()[1], counts[1] - 1);
+
     // Page 2 has text, and nothing said that it has to be looked at.
     let second = format!("{}2", id.strip_suffix('3').unwrap());
     let early = library.finish_job(&second, "Rust", true, None);
@@ -950,10 +956,24 @@ fn a_page_can_be_read_again_and_any_page_can_be_asked_for() {
         shown.map(|lot| lot.failed).map_err(|e| e.to_string())
     };
     assert!(wrong("pdf", 1).unwrap_err().contains("in several paths"));
-    assert!(wrong("sails", 1).unwrap_err().contains("no document"));
-    for page in [0, 99] {
-        assert_eq!(wrong("tides", page).unwrap().len(), 1, "page {page}");
+    // With a wrong id among them, none is skipped and no text goes.
+    let both = [second.clone(), "x-1".to_owned()];
+    assert!(library.skip_jobs(&both).is_err());
+    assert_eq!(room.having("rust").len(), 1);
+    fs::write(room.path("old tides.pdf"), "no PDF").unwrap();
+    room.sync();
+    for file in ["tides.pdf", "papers/tides", "PAPERS\\tides.pdf"] {
+        assert_eq!(wrong(file, 3), Ok(Vec::new()), "{file}");
     }
+    assert!(wrong("old tides", 1).unwrap_err().contains("can't be read"));
+    fs::remove_file(room.path("old tides.pdf")).unwrap();
+    room.sync();
+    assert!(wrong("sails", 1).unwrap_err().contains("no document"));
+    assert!(wrong("tides", 0).unwrap_err().contains("page 1"));
+    let none = &wrong("tides", 99).unwrap()[0];
+    assert!(none.why.contains("can't be shown") && !none.why.contains("failed"));
+    // Nor does a page that can't be drawn lose what was read there.
+    assert_eq!(room.having("rust").len(), 1);
 }
 
 #[test]
@@ -967,16 +987,12 @@ fn what_is_no_text_of_a_picture_is_refused() {
     assert!(why(&id, " \u{feff}\n").contains("no text"));
     assert!(why(&id, "???? ?? 12 ?????? 7").contains("letters were lost"));
     assert!(why(&id, &"a".repeat(300_000)).contains("more than one page"));
-    for other in [
-        "",
-        "3",
-        "../../tides-3",
-        "0123456789ab-3",
-        "é-1",
-        "-",
-        &id[..11],
-    ] {
+    let doc = id.strip_suffix("-3").unwrap();
+    for other in ["", "3", "../../tides-3", "é-1", "-", doc] {
         assert!(why(other, "x").contains("there is no job"), "{other:?}");
+    }
+    for page in ["-03", "-+3", "-3/../x", "-4"] {
+        assert!(why(&format!("{doc}{page}"), "x").contains("there is no job"));
     }
     assert_eq!(room.waiting(), 2);
     // Some of it can't be read, and that is no reason to refuse it.
@@ -988,6 +1004,77 @@ fn what_is_no_text_of_a_picture_is_refused() {
     let lot = room.library.next_jobs(None, 5).unwrap();
     assert_eq!((lot.jobs.len(), lot.failed.len()), (0, 1));
     assert!(lot.failed[0].why.contains("axil files sync"));
+}
+
+/// Make the documents look as if an older version had read them.
+fn read_by_an_older_version(room: &Room) {
+    let db = open(room.library.path()).unwrap();
+    for mut record in db.list("_files_docs").unwrap() {
+        record.data["reader"] = 1.into();
+        db.replace_internal_batch(&[record]).unwrap();
+    }
+}
+
+#[test]
+fn a_new_version_reads_all_again_and_loses_nothing() {
+    let room = with_pictures();
+    let id = room.job("tides");
+    room.library.finish_job(&id, LOG, true, None).unwrap();
+    room.embed();
+    let counts = room.counts();
+    read_by_an_older_version(&room);
+    let report = room.sync();
+    assert_eq!((report.unchanged, report.changed.len()), (2, 0));
+    assert_eq!((room.waiting(), room.counts()), (1, counts));
+
+    // Moved at the same time.
+    read_by_an_older_version(&room);
+    fs::create_dir(room.path("old")).unwrap();
+    fs::rename(room.path("tides.pdf"), room.path("old/tides.pdf")).unwrap();
+    room.sync();
+    assert_eq!((room.waiting(), room.counts()), (1, counts));
+    let sources = room.sources("Kormoran anchor: nine metres deep?");
+    assert!(sources[0].starts_with("tides.pdf, page 3 (picture read by AI)"));
+}
+
+/// The same bytes as a PDF and under a name that promises another kind are two
+/// documents, each with its own pages.
+#[test]
+fn what_was_read_goes_to_its_own_document() {
+    let room = with_pictures();
+    fs::copy(fixture("tides.pdf"), room.path("a.docx")).unwrap();
+    room.sync();
+    assert_eq!(room.waiting(), 3);
+    let (word, pdf) = (room.job("a.docx"), room.job("tides.pdf"));
+    assert_ne!(word, pdf);
+    let done = room
+        .library
+        .finish_job(&pdf, "Nine metres of chain.", true, None);
+    assert!(done.unwrap().source.starts_with("tides.pdf, page 3"));
+    let done = room
+        .library
+        .finish_job(&word, "Ten metres of rope.", true, None);
+    let done = done.unwrap();
+    assert_eq!((&done.source[..6], done.waiting), ("a.docx", 1));
+}
+
+/// An agent stores a text while a run has read the changed file already, and
+/// not stored it.
+#[test]
+fn what_is_read_during_a_run_is_not_lost() {
+    let room = with_pictures();
+    let id = room.job("tides");
+    fs::copy(fixture("tides-no-printing.pdf"), room.path("tides.pdf")).unwrap();
+    let mut is_done = false;
+    let mut meanwhile = |_: axildb::files::Progress| {
+        if !std::mem::replace(&mut is_done, true) {
+            room.library.finish_job(&id, LOG, true, None).unwrap();
+        }
+    };
+    let report = room.library.sync(&mut meanwhile).unwrap();
+    assert!(is_done);
+    assert_eq!(names(&report.changed), ["tides.pdf"]);
+    assert_eq!((room.waiting(), room.having("Kormoran").len()), (1, 1));
 }
 
 #[test]

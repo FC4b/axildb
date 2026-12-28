@@ -86,7 +86,7 @@ pub(super) struct Doc {
     pub(super) pages: Vec<Page>,
     /// Why nothing of it could be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub(super) error: Option<String>,
     /// The files with this content. Without any, it is about to be deleted.
     pub(super) files: Vec<Copy>,
     pub(super) passages: Vec<RecordId>,
@@ -203,7 +203,7 @@ struct Read {
     unread: Vec<pdf::Unread>,
     /// How the pages in `unread` look, by their number. Only of a file that
     /// was another before, with pages somebody has looked at.
-    looks: HashMap<u32, String>,
+    looks: Option<HashMap<u32, String>>,
 }
 
 impl Library {
@@ -452,9 +452,9 @@ impl Library {
             document,
             looks: match shelf.file(&file.path) {
                 Some((before, _)) if before.hash != hash && before.was_looked_at() => {
-                    jobs::looks(path, &unread, &self.limits)
+                    Some(jobs::looks(path, &unread, &self.limits))
                 }
-                _ => HashMap::new(),
+                _ => None,
             },
             unread,
         });
@@ -512,6 +512,14 @@ impl Library {
                 continue;
             }
             let before = shelf.by_path.get(&path).copied();
+            // Somebody has read a page of what it was since this run began.
+            // That is kept if the page is still there, so it has to be known.
+            let old = before.map(|at| &shelf.docs[at].1);
+            let is_late = old.is_some_and(|old| old.hash != hash && old.was_looked_at());
+            if is_late && matches!(&what, What::Read(read) if read.looks.is_none()) {
+                again.push(file);
+                continue;
+            }
             shelf.take(&path);
             let is_new = before.is_none();
             let is_touched = before.is_some_and(|at| shelf.docs[at].1.hash == hash);
@@ -568,10 +576,14 @@ impl Library {
                         })
                         .collect();
                     let mut embedded = HashMap::new();
-                    if let Some(at) = before {
+                    // What it was before, or its content at another place, which
+                    // an older reader has read.
+                    let same = shelf.by_hash.get(&doc.hash).into_iter().flatten().copied();
+                    let same = same.filter(|at| shelf.docs[*at].1.kind == doc.kind).last();
+                    if let Some(at) = same.or(before) {
                         let (_, old) = &shelf.docs[at];
                         let old_parts = parts_of(&db, old)?;
-                        let same = jobs::carry(old, &mut doc, &read.looks);
+                        let same = jobs::carry(old, &mut doc, &read.looks.unwrap_or_default());
                         all.extend(jobs::carried(&old_parts, &same, &id));
                         for (part, stored) in old_parts {
                             embedded.insert(with_context(&old.name, &stored.passage), part);
@@ -708,11 +720,11 @@ impl Library {
     /// The files with `part` in their path, in whatever case: one of each
     /// document, however many copies there are.
     pub fn files_with(&self, part: &str) -> Result<Vec<PathBuf>> {
-        let part = part.to_lowercase();
+        let part = plain(part);
         let docs = rows::<Doc>(&self.open()?, DOCS)?.into_iter();
         let files = docs.filter_map(|(_, doc)| {
             let mut paths = doc.files.into_iter().map(|file| file.path);
-            paths.find(|path| path.to_lowercase().contains(&part))
+            paths.find(|path| plain(path).contains(&part))
         });
         let mut files: Vec<PathBuf> = files.map(PathBuf::from).collect();
         files.sort_unstable();
@@ -1168,6 +1180,12 @@ fn is_link(path: &Path) -> bool {
 /// Whether `path` is `source` or in it.
 fn covers(source: &str, path: &str) -> bool {
     !source.is_empty() && Path::new(path).starts_with(source)
+}
+
+/// A path, or a part of one, as it is compared: in small letters, and with the
+/// `/` that Windows takes as well.
+pub(super) fn plain(path: &str) -> String {
+    path.to_lowercase().replace('\\', "/")
 }
 
 pub(super) fn name_of(path: &str) -> &str {

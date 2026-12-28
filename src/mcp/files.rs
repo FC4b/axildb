@@ -115,6 +115,14 @@ pub(super) fn pictures(db: &Axil, args: &Value) -> ToolCallResult {
 }
 
 pub(super) fn picture_done(db: &Axil, args: &Value) -> ToolCallResult {
+    picture_done_with(db, args, embedder)
+}
+
+fn picture_done_with(
+    db: &Axil,
+    args: &Value,
+    embedder: impl FnOnce() -> crate::Result<Option<Arc<dyn TextEmbedder>>>,
+) -> ToolCallResult {
     if let Some(why) = wrong_in(args, &done_definition()) {
         return ToolCallResult::error(why);
     }
@@ -494,6 +502,26 @@ mod tests {
         for (tool, args, why) in wrong {
             let (blocks, is_error) = ask(tool, args);
             assert!(is_error && blocks[0]["text"].as_str().unwrap().contains(why));
+        }
+        for (unsure, mark) in [
+            (json!({}), "(picture read by AI)"),
+            (json!({ "unsure": true }), "(picture read by AI, unsure)"),
+        ] {
+            let mut args = json!({ "id": job["id"], "text": "Nine metres of chain." });
+            args.as_object_mut()
+                .unwrap()
+                .extend(unsure.as_object().unwrap().clone());
+            let done = picture_done_with(&db, &args, || Ok(None));
+            let done: Value = serde_json::from_str(&done.content[0].text).unwrap();
+            assert_eq!(
+                (&done["passages"], &done["waiting"]),
+                (&json!(1), &json!(0))
+            );
+            let found = search_with(&db, &json!({ "question": "chain" }), || Ok(None));
+            let found: Value = serde_json::from_str(&found.content[0].text).unwrap();
+            let source = found["hits"][0]["source"].as_str().unwrap();
+            assert_eq!(source, format!("tides.pdf, page 3 {mark}"));
+            assert_eq!(done["source"], source);
         }
         // Without a text there was nothing to read.
         let (blocks, _) = ask(DONE, json!({ "id": job["id"] }));

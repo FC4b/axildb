@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use super::library::{
-    mark, mark_of, name_of, rows, with_context, Doc, Library, Stored, DOCS, FIELD,
+    mark, mark_of, name_of, plain, rows, with_context, Doc, Library, Stored, DOCS, FIELD,
 };
 use super::{words, Passage, Place};
 use crate::plugin::TextEmbedder;
@@ -134,9 +134,9 @@ impl Library {
             .into_iter()
             .filter(|(_, doc)| !doc.files.is_empty())
             .collect();
-        let wanted = question.file.map(str::to_lowercase);
+        let wanted = question.file.map(plain);
         let is_wanted = |doc: &Doc| {
-            let mut paths = doc.files.iter().map(|file| file.path.to_lowercase());
+            let mut paths = doc.files.iter().map(|file| plain(&file.path));
             wanted
                 .as_ref()
                 .is_none_or(|part| paths.any(|path| path.contains(part)))
@@ -384,7 +384,7 @@ fn hit(doc: &Doc, run: Run, wanted: &Option<String>, words: &[String]) -> Option
     }
     let is_wanted = |path: &str| {
         let part = wanted.as_ref();
-        part.is_none_or(|part| path.to_lowercase().contains(part))
+        part.is_none_or(|part| plain(path).contains(part))
     };
     let path = &doc.files.iter().find(|file| is_wanted(&file.path))?.path;
     let mut source = name_of(path).to_owned();

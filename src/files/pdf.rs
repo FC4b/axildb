@@ -116,7 +116,8 @@ impl Painter {
     }
 
     pub(super) fn draw(&self, unread: &Unread) -> Result<Drawn, ReadError> {
-        let (pdf, page, part) = (self.pdf.clone(), unread.page as usize - 1, unread.part);
+        let (pdf, part) = (self.pdf.clone(), unread.part);
+        let page = (unread.page as usize).saturating_sub(1);
         let image = guarded(self.time, move || {
             let mut options = RenderOptions::default().as_jpeg(85);
             let dots = |side: f32| (SIDE as f32 * 72.0 / side.max(1.0)).min(DOTS);
@@ -221,20 +222,8 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
     if has_more {
         out.cut();
     }
-    for (number, mut own) in beside {
-        // On page after page, it is a logo or a background.
-        own.retain(|own| times[&own.seen] <= SAME);
-        let page = number as usize - 1;
-        if own.iter().map(|own| own.area).sum::<f32>() >= LEAST && !is_read(&pdf, page) {
-            out.unread.push(Unread {
-                page: number,
-                what: What::Beside,
-                part: part_with(&own, pdf.get_page_media_box(page).ok()),
-            });
-        }
-    }
+    // A page that is damaged can have pictures as well, and is shown whole.
     for (pages, what) in [(pictures, What::Page), (unread, What::Letters)] {
-        // A page that is damaged can be a picture as well.
         for page in pages {
             if out.unread.iter().all(|own| own.page != page) {
                 out.unread.push(Unread {
@@ -243,6 +232,22 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
                     part: None,
                 });
             }
+        }
+    }
+    let whole: HashSet<u32> = out.unread.iter().map(|own| own.page).collect();
+    for (number, mut own) in beside {
+        // On page after page, it is a logo or a background.
+        own.retain(|own| times[&own.seen] <= SAME);
+        let page = number as usize - 1;
+        if whole.contains(&number) {
+            continue;
+        }
+        if own.iter().map(|own| own.area).sum::<f32>() >= LEAST && !is_read(&pdf, page) {
+            out.unread.push(Unread {
+                page: number,
+                what: What::Beside,
+                part: part_with(&own, pdf.get_page_media_box(page).ok()),
+            });
         }
     }
     out.unread.sort_unstable_by_key(|own| own.page);
