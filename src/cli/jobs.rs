@@ -13,18 +13,19 @@ use serde_json::{json, to_value};
 use crate::files::NAMED;
 use crate::Output;
 
-/// Tokens a full page takes, its picture and the text that is written. Measured
-/// with Claude Opus 5.6 on 24 pages; a part of a page takes less.
-const TOKENS: usize = 4_200;
+/// Tokens a full page takes: its picture, the text that is written, and the
+/// commands. An agent with Claude Opus 5.6 took some 46,000 for 9 pages. A part
+/// of a page takes less.
+const TOKENS: usize = 5_000;
 
 const BEFORE: &str = "Start only if the user asks for it. Each picture is sent to the company \
-    whose AI reads it, and costs tokens: estimated at 4,200 for a full page, less for a part of \
+    whose AI reads it, and costs tokens: estimated at 5,000 for a full page, less for a part of \
     one.";
 
 const THEN: &str = "`axil jobs done ID --from FILE` stores the text you wrote to FILE (UTF-8); \
-    without --from it is read from stdin. Add --unsure if you are not sure of all of it. \
-    `axil jobs skip ID...` is for pictures with nothing to read. Then `axil jobs next` gives \
-    the following ones.";
+    without --from it is read from stdin. Add --unsure if you doubt something you wrote. The \
+    same command again replaces the text. `axil jobs skip ID...` is for pictures with nothing to \
+    read. Then `axil jobs next` gives the following ones.";
 
 #[derive(Subcommand)]
 pub(crate) enum JobsCommand {
@@ -44,17 +45,22 @@ pub(crate) enum JobsCommand {
         limit: usize,
     },
     /// Store the text that was read in a picture.
+    ///
+    /// A text that was stored for this picture before is replaced.
     Done {
+        /// The id of the picture, from `axil jobs next`.
         id: String,
         /// The file with the text, in place of stdin.
         #[arg(long, value_name = "FILE")]
         from: Option<PathBuf>,
-        /// Some of it may be wrong. Every hit in it will say so.
+        /// A number, a name or a word in it may be wrong. Every hit in it will
+        /// say so.
         #[arg(long)]
         unsure: bool,
     },
     /// Leave out pictures that have nothing to read, as photos.
     Skip {
+        /// The ids of the pictures, from `axil jobs next`.
         #[arg(required = true)]
         ids: Vec<String>,
     },

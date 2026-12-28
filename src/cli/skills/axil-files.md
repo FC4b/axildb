@@ -82,12 +82,12 @@ keeps a list of such pages, draws them for you and stores what you read.
 axil jobs                                 # how many wait, in which files
 axil jobs next --file report.pdf          # up to 5 pictures, and what to write down
 axil jobs done <id> --from page.md        # the text you read, from a file in UTF-8
-axil jobs done <id> --unsure < page.md    # or from stdin; some of it may be wrong
+axil jobs done <id> --unsure < page.md    # or from stdin; you doubt a word in it
 axil jobs skip <id> <id>                  # photos, covers: nothing to read
 ```
 
 - **Never start it by yourself.** Each picture is sent to the company whose AI
-  you are, and a full page takes about 4,200 tokens (an estimate). Say how many
+  you are, and a full page takes about 5,000 tokens (an estimate). Say how many
   wait and in which files, and let the user choose. If a question can't be
   answered because of such a page, offer to read that one:
   `axil jobs next --file report.pdf --page 12`. This works for every page, also

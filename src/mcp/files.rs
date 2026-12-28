@@ -44,7 +44,7 @@ pub(super) fn definitions(db: &Axil) -> Vec<ToolDefinition> {
 fn pictures_definition() -> ToolDefinition {
     ToolDefinition {
         name: PICTURES.into(),
-        description: "Get pictures from the user's PDFs that Axil can't read (scans, charts, photographed tables), so that you read them and give the text back with file_picture_done; file_search finds it then. Only when the user asks for it: the pictures are sent to your provider, and a full page costs about 4,200 tokens (an estimate).".into(),
+        description: "Get pictures from the user's PDFs that Axil can't read (scans, charts, photographed tables), so that you read them and give the text back with file_picture_done; file_search finds it then. Only when the user asks for it: the pictures are sent to your provider, and a full page costs about 5,000 tokens (an estimate).".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -64,8 +64,8 @@ fn done_definition() -> ToolDefinition {
             "type": "object",
             "properties": {
                 "id": {"type": "string", "description": "The id of the picture"},
-                "text": {"type": "string", "description": "What it says, in Markdown. Leave it out if there is nothing to read in it, as in a photo"},
-                "unsure": {"type": "boolean", "description": "Some of it may be wrong"}
+                "text": {"type": "string", "description": "What it says, in Markdown; it replaces what was stored for this id. Leave it out if there is nothing to read in it, as in a photo"},
+                "unsure": {"type": "boolean", "description": "You doubt a number, a name or a word you wrote"}
             },
             "required": ["id"]
         }),

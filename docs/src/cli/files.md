@@ -124,7 +124,7 @@ axil jobs
 {
   "waiting": 12,
   "files": [{ "path": "D:\\reports\\lease-2019.pdf", "pages": "pages 1-12", "waiting": 12 }],
-  "estimated_tokens": 50400
+  "estimated_tokens": 60000
 }
 ```
 
@@ -140,14 +140,14 @@ axil jobs."* It uses these commands:
 | `axil jobs skip ID...` | Nothing to read there, as in a photo |
 
 A hit from a picture says so: `lease-2019.pdf, page 3 (picture read by AI)`, and
-`(picture read by AI, unsure)` if the AI was not sure of all of it.
+`(picture read by AI, unsure)` if the AI had doubts about something in it.
 
 - **Privacy.** Axil sends nothing. But an agent that looks at a picture sends it
   to the company whose AI it is, as Anthropic or OpenAI, like everything else
   you let it read. Leave out files that must not go there.
-- **Cost.** A full page takes about 4,200 tokens, the picture and the text that
-  is written, measured with Claude Opus 5.6 on 24 test pages. With another AI it
-  can differ, so `estimated_tokens` is an estimate. Parts of a page take less.
+- **Cost.** `estimated_tokens` counts 5,000 for each page. An agent with Claude
+  Opus 5.6 took about 46,000 tokens for nine full pages: the pictures, the texts
+  and its commands. Parts of a page take less, and other AIs differ.
 - **Mistakes.** An AI can misread. In our test with 24 made-up pages, among them
   small and blurred ones, Opus 5.6 read every number right, and Haiku 5.5, a
   small model, read one of 27 wrong on the hard pages. Compare what matters with
