@@ -142,3 +142,45 @@ page(4, ['港は毎朝七時に開きます。'], 'HeiseiMin-W3'); c.showPage()
 page(5, ['Neap tide', 'The lowest water was 0.3 metres on 12 Septem-', 'ber. Boats of the north-', 'west pier lay dry.']); c.save()
 for name, password, how in (('tides-no-printing.pdf', '', 'RC4-128'), ('tides-locked.pdf', 'open sesame', 'AES-256')):
     w = PdfWriter(clone_from=PdfReader('tides.pdf')); w.encrypt(password, 'owner', algorithm=how); w.write(name)
+
+# A mark on every page, a map beside the text, a picture's text laid over it, and an icon.
+def drawn(words, wide, high):
+    i = Image.new('L', (wide, high), 230); ImageDraw.Draw(i).text((20, 20), words, fill=0, font_size=40); return ImageReader(i)
+c = canvas.Canvas('pier-map.pdf', invariant=1); PAGES = 4
+mark, chart, sheet, icon = drawn('Port Elna', 300, 100), drawn('Depth at the pier: 7 metres', 700, 400), drawn('Rules of the pier', 1240, 1754), drawn('i', 60, 60)
+for n, lines in enumerate((['The pier has three berths. The map shows the depth at each of them,', 'and the way from the gate to the crane.'],
+                           ['No boat may lie at the pier for more than two days.', 'The harbour master can allow a third day in bad weather.'],
+                           [], ['Ask at the gate for the key of the crane.', 'It is open from seven in the morning until eight at night.']), 1):
+    if n == 3:
+        c.drawImage(sheet, 0, 0, 595, 842); t = c.beginText(72, 700); t.setTextRenderMode(3); t.setFont('Helvetica', 11)
+        for line in ('Rules of the pier', 'Nobody may swim or fish within fifty metres of the pier.', 'Dogs must be kept on a lead, also at night and in winter.'): t.textLine(line)
+        c.drawText(t)
+    else:
+        c.drawImage(mark, 400, 770, 150, 50); page(n, lines)
+        if n == 1: c.drawImage(chart, 72, 400, 350, 200)
+        if n == 4: c.drawImage(icon, 72, 500, 30, 30)
+    c.showPage()
+c.save()
+
+# Numbers whose zeros in front are a format, and amounts in millions of which one is another number.
+w = openpyxl.Workbook(); a = w.active; a.title = 'Codes'
+for r, (city, code, zero, bill, fee) in enumerate((('Kiel', 1067, '00000', 7, 5), ('Lund', 1067, 'General', 8, 3), ('Nice', 80331, '00000', 1234, 2)), 2):
+    for c, x in enumerate((city, code, bill, fee), 1): a.cell(r, c, x)
+    a.cell(r, 2).number_format = zero; a.cell(r, 3).number_format = '"A-"0000'
+for c, x in enumerate(('City', 'Zip', 'Bill', 'Units'), 1): a.cell(1, c, x)
+for title, own, x in (('Half', '"$"0.0"M"', 0.5), ('None', '"$"0.0,,"M"', 0), ('Word', '"EUR "0.0"M"', 1.5)):
+    a = w.create_sheet(title); a.append(('City', 'Sold')); a.append(('Kiel', 2.5e6)); a.append(('Lund', x)); a.append(('Nice', 1e6))
+    for r in (2, 4): a.cell(r, 2).number_format = '"$"0.0,,"M"' if title != 'Word' else '"EUR "0.0"M"'; a.cell(r, 2).value = a.cell(r, 2).value if title != 'Word' else r + 0.5
+    a.cell(3, 2).number_format = own
+    if title == 'Word': a.append(('Oslo', '5 pending'))
+w.save('codes.xlsx')
+# One merged cell for each of two columns, written once.
+d = OpenDocumentSpreadsheet(); a = table.Table(name='Twice')
+for own in ((('Quay',), ('Side',), ('Ships',)), (('North', 2, 2), (3,)), ((None, 2), (4,)), (('South',), ('West',), (5,))):
+    e = table.TableRow(); a.addElement(e)
+    for x, times, rows in ((*x, 1, 1)[:3] if len(x) == 1 else (*x, 1)[:3] for x in own):
+        if x is None: e.addElement(table.CoveredTableCell(numbercolumnsrepeated=times)); continue
+        k = dict(valuetype='float', value=x) if isinstance(x, int) else dict(valuetype='string')
+        if times > 1: k |= dict(numbercolumnsrepeated=times, numberrowsspanned=rows, numbercolumnsspanned=1)
+        n = table.TableCell(**k); n.addElement(P(str(x))); e.addElement(n)
+d.spreadsheet.addElement(a); d.save('twice.ods')

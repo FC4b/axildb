@@ -81,6 +81,9 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
     }
     in_part.retain(|page| !unread.contains(page));
     let mut pictures = Vec::new();
+    // What else is on the pages with text, and on how many each of it is.
+    let mut beside: Vec<(u32, Vec<Picture>)> = Vec::new();
+    let mut times: HashMap<Seen, usize> = HashMap::new();
     for (number, text) in &pages {
         if out.full() {
             break;
@@ -88,16 +91,35 @@ pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, R
         // A scanned page can still have a head or a stamp of real letters.
         if text.trim().len() < 100 && is_picture(&pdf, *number as usize - 1) {
             pictures.push(*number);
+        } else {
+            let own = pictures_on(&pdf, *number as usize - 1);
+            let seen: HashSet<Seen> = own.iter().map(|picture| picture.seen).collect();
+            seen.into_iter()
+                .for_each(|seen| *times.entry(seen).or_default() += 1);
+            beside.extend((!own.is_empty()).then_some((*number, own)));
         }
         out.text(Some(Place::Page(*number)), &without_gaps(text));
     }
     if has_more {
         out.cut();
     }
+    let beside: Vec<u32> = beside
+        .into_iter()
+        .filter(|(number, own)| {
+            // On page after page, it is a logo or a background.
+            let own = own.iter().filter(|own| times[&own.seen] <= SAME);
+            own.map(|own| own.area).sum::<f32>() >= LEAST && !is_read(&pdf, *number as usize - 1)
+        })
+        .map(|(number, _)| number)
+        .collect();
     for (pages, why) in [
         (
             pictures,
             "mostly a picture (a scan?), and text in it was not read",
+        ),
+        (
+            beside,
+            "with pictures beside the text, and text in these was not read",
         ),
         (
             unread,
@@ -158,6 +180,38 @@ fn is_picture(pdf: &PdfDocument, page: usize) -> bool {
             || class.signals.image_area_ratio >= 0.5
             || class.signals.vector_path_count >= 500
     })
+}
+
+/// A picture as its page has it, without what it shows.
+struct Picture {
+    seen: Seen,
+    /// In square points, of which a page has some 500,000.
+    area: f32,
+}
+
+/// What tells a picture from others: its width, its height and its bytes.
+type Seen = (u32, u32, u64);
+
+/// The most pages one that is there to be read is on.
+const SAME: usize = 2;
+
+/// The least area that is more than an icon: 1.4 by 0.7 inches.
+const LEAST: f32 = 5_000.0;
+
+fn pictures_on(pdf: &PdfDocument, page: usize) -> Vec<Picture> {
+    let own = pdf.page_image_handles(page).unwrap_or_default();
+    let own = own.iter().map(|own| Picture {
+        seen: (own.width, own.height, own.byte_size_compressed),
+        area: (own.bbox.width * own.bbox.height).abs(),
+    });
+    own.collect()
+}
+
+/// Whether the text of a page is that of its picture: a program for scans lays
+/// it over the picture, unseen.
+fn is_read(pdf: &PdfDocument, page: usize) -> bool {
+    let class = pdf.classify_page(page);
+    class.is_ok_and(|class| class.signals.invisible_text_ratio >= 0.5)
 }
 
 /// What a letter without a meaning is read as.

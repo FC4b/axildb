@@ -69,6 +69,21 @@ fn pdf() {
     );
 }
 
+/// A mark on every page, an icon, and a scan with its text laid over it are no
+/// pictures that somebody misses. A map beside the text is one.
+#[test]
+fn a_picture_beside_text_is_told() {
+    let doc = doc("pier-map.pdf");
+    let said = "The pier has three berths. The map shows the depth";
+    assert!(lines(&doc)[0].contains(said), "{:?}", lines(&doc));
+    let scan = "Nobody may swim or fish within fifty metres of the pier.";
+    assert!(lines(&doc)[2].contains(scan), "{:?}", lines(&doc));
+    assert_eq!(
+        doc.warnings,
+        ["page 1: with pictures beside the text, and text in these was not read"]
+    );
+}
+
 #[test]
 fn a_pdf_locked_only_against_printing_is_read() {
     assert_eq!(lines(&doc("tides-no-printing.pdf")), TIDES);

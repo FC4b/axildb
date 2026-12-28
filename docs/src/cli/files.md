@@ -40,10 +40,14 @@ axil files search "How long is the warranty on pumps?"
 | Tables | `.csv`, `.tsv` | the lines |
 | Text | `.txt`, `.md`, `.html` and similar | the lines or the heading |
 
-What can't be read is said, never left out in silence:
+What can't be read is said, with one exception: there is no warning for pictures
+in Word, PowerPoint and Excel files, which are not read either.
 
-- A page that is only a picture, such as a scan, has no text to read. `axil
-  files list` names these pages under `warnings`. Axil has no text recognition.
+- Axil has no text recognition. A page of a PDF that is only a picture, such as
+  a scan, has no text to read, and of a page with pictures beside its text only
+  the text is read. `axil files list` names both kinds of pages under
+  `warnings`. Small pictures, and those on more than two pages, such as a logo,
+  are not named.
 - Files that need a password or are damaged are listed with the reason.
 - Files of other kinds are counted by their ending in the report of `add`.
 - A file over 512 MB is not opened.
@@ -164,6 +168,8 @@ a PDF only says where letters stand on a page.
   a sheet is counted too, with a note: Excel's own sum leaves it out.
 - A number that begins with a zero or has more than 15 digits is a name, as a
   postcode `01067` or an order: `--where "Zip = 01067"` finds just that one.
+  A number that an Excel sheet shows so, because of its format, is found so too,
+  but not in the old `.xls`: there it is 1067.
 - Hours such as `7:30` are added as a clock counts: `41:45`, with the unit
   `h:mm`. Conditions take them too: `Start >= 9:00`.
 - A row with the total or the average of others is left out, and named in
