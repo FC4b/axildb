@@ -130,8 +130,9 @@ pub struct Row {
     /// one that holds anything.
     pub cells: Vec<String>,
     /// The numbers of cells that show them in another form or not in full, as
-    /// `19.50` for 19.4975, each with its place in `cells`. Decimals can be
-    /// written in more than one way, so numbers with some are always here.
+    /// `19.50` for 19.4975 or `01067` for 1067, each with its place in `cells`.
+    /// Decimals can be written in more than one way, so numbers with some are
+    /// always here.
     #[serde(skip)]
     pub exact: Vec<(u32, f64)>,
     /// The places of cells that look like a plain number and are a text in the
@@ -585,7 +586,8 @@ impl Collector {
                         texts.push(at);
                     }
                     if let Some(value) = cell.number.filter(|n| n.is_finite()) {
-                        if cell.text.contains('.') || cell.text.parse() != Ok(value) {
+                        let is_other = cell.text.parse() != Ok(value);
+                        if is_other || cell.text.contains('.') || values::is_code(&cell.text) {
                             exact.push((at, value));
                         }
                     }

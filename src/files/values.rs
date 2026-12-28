@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 /// The sign before the decimals. The other one can part thousands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +83,27 @@ const LONGEST: usize = 100;
 pub(super) fn is_code(text: &str) -> bool {
     let is_long = text.len() > 15 || (text.len() > 1 && text.starts_with('0'));
     is_long && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `cell` shows the number `n` as the name of something, with more than
+/// its digits: `01067`, `A-0007` or `555-0134`.
+pub(super) fn is_name_of(cell: &str, n: f64) -> bool {
+    if is_code(cell) {
+        return true;
+    }
+    let is_digit = |c: char| c.is_ascii_digit();
+    let (Some(first), Some(last)) = (cell.find(is_digit), cell.rfind(is_digit)) else {
+        return false;
+    };
+    let own = &cell[first..=last];
+    let has_more =
+        own.len() > 1 && own.starts_with('0') || !own.bytes().all(|b| b.is_ascii_digit());
+    let is_all = || {
+        let digits: String = own.chars().filter(|c| is_digit(*c)).collect();
+        digits.parse() == Ok(n)
+    };
+    let is_number = |decimals| number(cell, decimals).is_some();
+    has_more && is_all() && !is_number(Decimals::Point) && !is_number(Decimals::Comma)
 }
 
 /// The number `text` is.
@@ -392,7 +414,12 @@ pub(super) fn date(text: &str, order: Order) -> Option<String> {
         c if c.is_alphabetic() || is_combining_mark(c) => 1,
         _ => 2,
     };
-    let day = with_whole_month(day);
+    // A letter with a mark can be written as two.
+    let day: Cow<'_, str> = match day.is_ascii() {
+        true => day.into(),
+        false => day.nfc().collect::<String>().into(),
+    };
+    let day = with_whole_month(&day);
     let mut rest = &day[..];
     while let Some(first) = rest.chars().next() {
         let end = rest.find(|c| kind(c) != kind(first)).unwrap_or(rest.len());
@@ -640,17 +667,17 @@ const WHOLE_MONTHS: &[&str] = &[
 /// The month that `word` is the name of, or the beginning of its name. Not
 /// `Market`, though it begins as March does, and not `jui`, which is two.
 fn month_named(word: &str) -> Option<u32> {
-    static NAMES: OnceLock<HashMap<&str, Option<u32>>> = OnceLock::new();
+    static NAMES: OnceLock<HashMap<String, Option<u32>>> = OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let of = |languages: &'static [&str]| {
             let months = languages.iter().map(|months| months.split_whitespace());
             months.flat_map(|months| (1..).zip(months))
         };
-        let mut found = HashMap::new();
+        let mut found: HashMap<String, Option<u32>> = HashMap::new();
         for (month, name) in of(MONTHS) {
             let ends = name.char_indices().map(|(at, _)| at).skip(3);
             for end in ends {
-                let own = found.entry(&name[..end]).or_insert(Some(month));
+                let own = found.entry(name[..end].into()).or_insert(Some(month));
                 *own = own.filter(|own| *own == month);
             }
         }
@@ -658,10 +685,27 @@ fn month_named(word: &str) -> Option<u32> {
         let whole = of(MONTHS)
             .chain(of(WHOLE_MONTHS))
             .chain(of(&THAI_MONTHS[1..]));
-        found.extend(whole.map(|(month, name)| (name, Some(month))));
-        found
+        found.extend(whole.map(|(month, name)| (name.into(), Some(month))));
+        // `FEVRIER`, `ΜΑΡΤΙΟΥ` and `KASIM`: in capitals many leave the marks out.
+        let mut without: HashMap<String, Option<u32>> = HashMap::new();
+        for (name, month) in &found {
+            let own = without.entry(bare(name)).or_insert(*month);
+            *own = own.filter(|_| own == month);
+        }
+        without.extend(found);
+        without
     });
-    *names.get(word)?
+    let found = names.get(word).copied();
+    let found = found.or_else(|| names.get(&bare(word)).copied().filter(|_| !word.is_ascii()));
+    found?
+}
+
+/// `word` without the marks over and under its letters, and with a point on
+/// each `i`.
+fn bare(word: &str) -> String {
+    let is_mark = |c: &char| ('\u{300}'..='\u{36F}').contains(c);
+    let own = word.nfd().filter(|c| !is_mark(c));
+    own.map(|c| if c == 'ı' { 'i' } else { c }).nfc().collect()
 }
 
 #[cfg(test)]
@@ -841,7 +885,39 @@ mod tests {
             assert_eq!(months.len(), 12, "{months:?}");
             for (at, name) in months.into_iter().enumerate() {
                 assert_eq!(*known.entry(name).or_insert(at), at, "{name}");
+                // Nor in capitals without its marks, of which `ม.ค.` has none.
+                let own = bare(&name.to_uppercase()).to_lowercase();
+                let found = month_named(&own);
+                let is_short = name.contains('.');
+                assert_eq!(found, (!is_short).then_some(at as u32 + 1), "{own}");
             }
+        }
+    }
+
+    #[test]
+    fn digits_can_be_a_name() {
+        for (cell, n) in [
+            ("01067", 1067.0),
+            ("00000", 0.0),
+            ("A-0007", 7.0),
+            ("555-0134", 5_550_134.0),
+            ("1234567890123456", 1_234_567_890_123_456.0),
+        ] {
+            assert!(is_name_of(cell, n), "{cell}");
+        }
+        for (cell, n) in [
+            ("1067", 1067.0),
+            ("0", 0.0),
+            ("0.00", 0.0),
+            ("0.5", 0.5),
+            ("1,067", 1067.0),
+            ("1 067.50", 1067.5),
+            ("$1.5M", 1.5e6),
+            ("5.\u{2013}", 5.0),
+            ("A-0007", 8.0),
+            ("none", 0.0),
+        ] {
+            assert!(!is_name_of(cell, n), "{cell}");
         }
     }
 
@@ -887,6 +963,15 @@ mod tests {
             ("Ngày 4 tháng 3 năm 2025", Order::Day, "2025-03-04"),
             ("Tháng 3 năm 2025", Order::Day, "2025-03"),
             ("4 फ़रवरी 2025", Order::Day, "2025-02-04"),
+            // The same with its first letter in one sign, and others in two.
+            ("4 \u{95E}रवरी 2025", Order::Day, "2025-02-04"),
+            ("4 fe\u{301}vrier 2025", Order::Day, "2025-02-04"),
+            ("4 tha\u{301}ng 3 na\u{306}m 2025", Order::Day, "2025-03-04"),
+            ("04 NİSAN 2025", Order::Day, "2025-04-04"),
+            ("04 KASIM 2025", Order::Day, "2025-11-04"),
+            ("04 HAZİRAN 2025", Order::Day, "2025-06-04"),
+            ("4 ΜΑΡΤΙΟΥ 2025", Order::Day, "2025-03-04"),
+            ("4 AOÛT 2025", Order::Day, "2025-08-04"),
             ("4 अक्टूबर 2025", Order::Day, "2025-10-04"),
             ("٤ مارس ٢٠٢٥", Order::Day, "2025-03-04"),
             ("4 במרץ 2025", Order::Day, "2025-03-04"),

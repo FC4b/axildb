@@ -94,7 +94,7 @@ pub(super) fn tables_of(
 ) -> Vec<Table> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut found = Vec::new();
-    let mut number = 0;
+    let (mut number, mut left) = (0, COPIED);
     for block in document.blocks {
         let Content::Table(table) = block.content else {
             continue;
@@ -116,13 +116,13 @@ pub(super) fn tables_of(
             }
         };
         let (first_column, mut all) = (table.first_column, table.rows);
-        let mut are_all_copied = cover(&mut all, table.tall, first_column);
+        let mut are_all_copied = cover(&mut all, table.tall, first_column, &mut left);
         let parts = parts_of(&all, header);
         let mut all = Rc::new(all);
         for part in parts.iter().filter(|_| !fill.is_empty()) {
             let (places, others) = places_of(fill, &all, part, first_column);
             if let Some(all) = Rc::get_mut(&mut all) {
-                are_all_copied &= fill_down(all, part.rows.clone(), &places, &others);
+                are_all_copied &= fill_down(all, part.rows.clone(), &places, &others, &mut left);
             }
         }
         for Part {
@@ -166,6 +166,15 @@ pub(super) fn tables_of(
                     rows_named(&doubtful)
                 ));
             }
+            let upper = names.filter(|at| *at > 0 && header.is_none());
+            if upper.is_some_and(|at| could_be_values(&all[at - 1], &all[at])) {
+                table.notes.push(format!(
+                    "row {} was taken for a part of the names of the columns: if it has values, \
+                     say `header` {}",
+                    all[upper.unwrap_or_default()].number,
+                    all[upper.unwrap_or_default() - 1].number
+                ));
+            }
             table.leave_out_remarks(names);
             // Without a word, the names would be counted as a row.
             if let (None, Some(first)) = (names, table.rows.first()) {
@@ -192,15 +201,14 @@ pub(super) fn tables_of(
     found
 }
 
-/// Bytes that the copies of cells for the rows below can take. It is as much as
-/// all text of a file: more is no table.
+/// Bytes that the copies of cells for the rows below can take, in all tables of
+/// a file. It is as much as all its text: more is no table.
 const COPIED: usize = 256 << 20;
 
-/// Have each row say what a cell above it says that covers it. `false` if
-/// there is too much of that.
-fn cover(rows: &mut [Row], mut tall: Vec<Tall>, first_column: u32) -> bool {
+/// Have each row say what a cell above it says that covers it. `false` if that
+/// takes more than what is `left`.
+fn cover(rows: &mut [Row], mut tall: Vec<Tall>, first_column: u32, left: &mut usize) -> bool {
     tall.sort_unstable();
-    let mut left = COPIED;
     let mut end = (0, 0);
     for Tall {
         column,
@@ -224,7 +232,7 @@ fn cover(rows: &mut [Row], mut tall: Vec<Tall>, first_column: u32) -> bool {
         for row in below {
             let cost = copy_down(&own[0], row, at as usize);
             match left.checked_sub(cost + std::mem::size_of::<u32>()) {
-                Some(rest) => left = rest,
+                Some(rest) => *left = rest,
                 None => return false,
             }
         }
@@ -284,16 +292,16 @@ fn places_of(
 
 /// Have the empty cells of `own` in the columns at `places` say what the one
 /// above them does. Below a total, nothing says of what a row is. `others` are
-/// passed over, but for the name of a group that stands alone. `false` if there
-/// is too much of it.
+/// passed over, but for the name of a group that stands alone. `false` if that
+/// takes more than what is `left`.
 fn fill_down(
     rows: &mut [Row],
     own: Range<usize>,
     places: &[usize],
     others: &HashSet<usize>,
+    left: &mut usize,
 ) -> bool {
     let sums = Names::new();
-    let mut left = COPIED;
     for at in places {
         let mut above: Option<usize> = None;
         for own in own.clone() {
@@ -305,7 +313,7 @@ fn fill_down(
                 (None, Some(above)) if !is_other => {
                     let (before, rest) = rows.split_at_mut(own);
                     match left.checked_sub(copy_down(&before[above], &mut rest[0], *at)) {
-                        Some(rest) => left = rest,
+                        Some(rest) => *left = rest,
                         None => return false,
                     }
                 }
@@ -603,13 +611,31 @@ fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
 }
 
 /// Whether the name of the first column in `row` is that of `next` as well,
-/// which has it again or has none. A row of values has its own.
+/// which has it again or has none. A row of values has its own. With nothing in
+/// the corner, as in `| 2025 | | Total`, there have to be names below a gap.
 fn have_one_first(row: &Row, next: &Row) -> bool {
+    let is_there = |cells: &[String], at: usize| cells.get(at).is_some_and(|c| !c.is_empty());
     let first = row.cells.iter().position(|cell| !cell.is_empty());
     first.is_some_and(|first| {
-        let below = next.cells.get(first).filter(|cell| !cell.is_empty());
-        below.is_none_or(|below| *below == row.cells[first])
+        let is_one = !is_there(&next.cells, first) || next.cells[first] == row.cells[first];
+        let mut gaps = (first..next.cells.len()).filter(|at| !is_there(&row.cells, *at));
+        let begins_before = (0..first).any(|at| is_there(&next.cells, at));
+        is_one || (begins_before && gaps.any(|at| is_there(&next.cells, at)))
     })
+}
+
+/// Whether nothing tells names in two rows from names and a first row of texts:
+/// `| Q1 | Q2` above `North | pending | pending`.
+fn could_be_values(above: &Row, names: &Row) -> bool {
+    let is_there = |row: &Row, at: usize| row.cells.get(at).is_some_and(|cell| !cell.is_empty());
+    let own = 1..names.cells.len();
+    !names.is_apart
+        && filled(above) > 1
+        && !is_there(above, 0)
+        && is_there(names, 0)
+        && own
+            .into_iter()
+            .all(|at| is_there(above, at) || !is_there(names, at))
 }
 
 /// Whether `row` can have the names of the columns of the rows `below`, and
@@ -672,8 +698,8 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
             unit if has_words || units.iter().any(|other| other == unit) => return None,
             "%" | TIME => measures += 1,
             unit if SCALES.contains(&unit) => scales += 1,
-            unit if is_amount(unit) => return None,
             _ if is_year => is_sure = true,
+            unit if is_amount(unit) => return None,
             // `24h Change` is more likely a name, and `5 pending` a value.
             unit if unit.contains(' ') => (measures, is_like_name) = (measures + 1, true),
             _ => measures += 1,
@@ -807,7 +833,9 @@ fn is_copy(row: &Row, at: usize) -> bool {
 /// `text` for comparing it: in small letters, and what is written in several
 /// ways in one.
 pub(super) fn fold(text: &str) -> String {
-    let text: String = text.nfkc().flat_map(char::to_lowercase).collect();
+    let small = text.nfkc().flat_map(char::to_lowercase);
+    // `İ` is made of `i` and this.
+    let text: String = small.filter(|c| *c != '\u{307}').collect();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -1987,12 +2015,14 @@ impl Column {
         let values = cells.iter();
         let values = values.map(|(row, cell)| self.value(row, at, cell, &mut units));
         let mut values: Vec<Value> = values.collect();
-        // `0.0M` beside `2.5M` has no unit either.
+        // `0.0M` beside `2.5M` has no unit either, but `0.5M` for 0.5 has.
         if !self.scales.is_empty() {
-            for (value, (row, _)) in values.iter_mut().zip(cells) {
+            for (value, (row, cell)) in values.iter_mut().zip(cells) {
                 if let Value::Number(n, unit) = value {
                     let own = self.scales.get(&self.units[*unit]).cloned();
-                    let own = own.filter(|_| n.abs() < 1.0 && exact(row, at).is_some());
+                    let is_none = || !plain(cell).contains(|c| matches!(c, '1'..='9'));
+                    let own = own.filter(|_| exact(row, at).is_some() && n.abs() < 1.0);
+                    let own = own.filter(|_| is_none());
                     if let Some(own) = own {
                         *unit = self.unit(&own, &mut units);
                     }
@@ -2358,7 +2388,9 @@ const OF_OTHERS: &str = "-";
 /// Whether two of these can't be added, while `kg` beside `m` means that the
 /// column has no numbers at all.
 pub(super) fn is_amount(unit: &str) -> bool {
-    unit.is_empty() || unit == "%" || unit == TIME || unit == OF_OTHERS || is_money(unit)
+    let is_plain = matches!(unit, "" | "%" | TIME | OF_OTHERS);
+    // `€`, `M EUR` and `TEUR`
+    is_plain || is_money(unit) || !without_scale(unit, false).is_empty()
 }
 
 #[cfg(test)]
@@ -2727,7 +2759,8 @@ mod tests {
             let mut rows = vec![own(1, cells)];
             rows.extend((2..200_000).map(|number| own(number, vec![String::new(), "7".into()])));
             let all = rows.len();
-            let is_done = fill_down(&mut rows, 0..all, &[at], &HashSet::new());
+            let (mut left, others) = (COPIED, HashSet::new());
+            let is_done = fill_down(&mut rows, 0..all, &[at], &others, &mut left);
             let last = rows.len() as u32;
             let tall = Tall {
                 column: at as u32 + 1,
@@ -2739,8 +2772,25 @@ mod tests {
                 row.copies.clear();
             });
             rows.iter_mut().skip(1).for_each(|row| row.cells[0].clear());
-            assert!(!is_done && !cover(&mut rows, vec![tall], 1), "{at}");
+            let mut left = COPIED;
+            assert!(
+                !is_done && !cover(&mut rows, vec![tall], 1, &mut left),
+                "{at}"
+            );
         }
+        // It is one end for all tables of a file.
+        let of = |left: &mut usize| {
+            let mut rows = vec![row(1, &[&long[..100]], &[]), row(2, &["", "7"], &[])];
+            let (column, first, last) = (1, 1, 2);
+            let tall = Tall {
+                column,
+                first,
+                last,
+            };
+            cover(&mut rows, vec![tall], 1, left)
+        };
+        let mut left = 200;
+        assert!(of(&mut left) && !of(&mut left));
     }
 
     #[test]

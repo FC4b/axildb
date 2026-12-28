@@ -400,13 +400,6 @@ impl Sheet {
             text = date.replace('T', " ");
         }
         if !text.is_empty() {
-            if self.cell_rows > 1 {
-                self.tall.push(Tall {
-                    column: self.column.saturating_add(1),
-                    first: self.row.saturating_add(1),
-                    last: self.row.saturating_add(self.cell_rows),
-                });
-            }
             for copy in 1..=self.cell_times {
                 let column = self.column.saturating_add(copy);
                 if column > COLUMNS {
@@ -416,6 +409,13 @@ impl Sheet {
                 self.size += text.len() + CELL;
                 if self.size > out.left {
                     return out.cut();
+                }
+                if self.cell_rows > 1 {
+                    self.tall.push(Tall {
+                        column,
+                        first: self.row.saturating_add(1),
+                        last: self.row.saturating_add(self.cell_rows),
+                    });
                 }
                 let text = text.clone();
                 self.cells.push((column, Cell { text, number }));

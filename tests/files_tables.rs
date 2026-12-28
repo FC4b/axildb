@@ -1338,6 +1338,113 @@ fn a_cell_over_several_rows_is_for_each_of_them() {
     }
 }
 
+/// A program can write two merged cells beside each other as one that repeats.
+#[test]
+fn merged_cells_that_repeat_are_for_each_row() {
+    let file = [fixture("twice.ods")];
+    for name in ["Quay", "Side"] {
+        let ships = run(&file, &format!("sum=Ships; where={name} = North"));
+        assert_eq!(values(&ships), json!([[2, 7]]), "{name}");
+    }
+}
+
+/// A sheet shows 1067 as `01067` if its format says so.
+#[test]
+fn zeros_in_front_are_a_part_of_the_name() {
+    let file = [fixture("codes.xlsx")];
+    let of = |condition: &str| run(&file, &format!("sum=Units; where={condition}"));
+    assert_eq!(values(&of("Zip = 01067")), json!([[1, 5]]));
+    assert_eq!(values(&of("Zip != 01067")), json!([[2, 5]]));
+    assert_eq!(values(&of("Zip > 1000")), json!([[3, 10]]));
+    // They are numbers all the same.
+    let all = run(&file, "sheet=Codes; sum=Zip; max=Bill");
+    assert_eq!(values(&all), json!([[3, 82_465, 1234]]));
+    assert_eq!(values(&of("Bill = A-0007")), json!([[1, 5]]));
+    // The other one is 1067 as well, but isn't shown so.
+    for (condition, sum) in [("Zip = 1067", 3), ("Zip != 1067", 2)] {
+        let found = of(condition);
+        assert_eq!(values(&found), json!([[1, sum]]), "{condition}");
+        let is_told = has(&found.notes, "can't be compared, and left out: row 2");
+        assert!(is_told, "{found:?}");
+    }
+    let by = run(&file, "sum=Units; by=Zip");
+    assert_eq!(
+        values(&by),
+        json!([["01067", 1, 5], [1067, 1, 3], [80331, 1, 2]])
+    );
+    let by = run(&file, "sum=Units; by=Bill; limit=1");
+    assert_eq!(values(&by), json!([["A-0007", 1, 5]]));
+}
+
+#[test]
+fn an_amount_in_millions_is_no_other_beside_it() {
+    let file = [fixture("codes.xlsx")];
+    // `$0.5M` for 0.5, beside `$2.5M` for 2,500,000.
+    let why = fails(&file, "sheet=Half; sum=Sold");
+    assert!(why.contains("different units"), "{why}");
+    let none = run(&file, "sheet=None; sum=Sold");
+    assert_eq!(values(&none), json!([[3, 3_500_000]]));
+    // `EUR 1.5M` for 1.5, and a remark that is no number.
+    let word = run(&file, "sheet=Word; sum=Sold");
+    assert_eq!(values(&word), json!([[4, 8.5]]));
+    assert_eq!(word.units["Sold"], "M EUR");
+    assert!(has(&word.notes, "5 pending"), "{word:?}");
+    // Values as those below are no names.
+    let files = Files::new();
+    let costs = files.write("costs.csv", "Kiel,12 TEUR\nLund,20\nNice,30\n");
+    assert_eq!(one(&costs).header, None);
+    let years = files.write("years.csv", "City,2024 TEUR\nLund,20\nNice,30\n");
+    assert_eq!(one(&years).header, Some(1));
+}
+
+#[test]
+fn names_in_two_rows_can_have_an_empty_corner() {
+    let files = Files::new();
+    let text = ",2025,,Total,Notes\nQuay,Ships,Fee,,\nNorth,3,30,33,ok\nSouth,5,50,55,ok\n";
+    let file = files.write("corner.csv", text);
+    let table = one(&file);
+    let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Quay", "Ships", "Fee", "Total", "Notes"]);
+    let total = run(&[file], "sum=Total; by=Quay");
+    assert_eq!(values(&total), json!([["South", 1, 55], ["North", 1, 33]]));
+    // With a name above each, the second row could have values.
+    let text = ",Q1,Q2\nNorth,pending,pending\nSouth,5,50\nWest,6,60\n";
+    let file = files.write("quarters.csv", text);
+    let is_told = has(&one(&file).notes, "if it has values, say `header` 1");
+    assert!(is_told, "{:?}", one(&file));
+    let found = run(&[file], "header=1; sum=Q1");
+    assert_eq!(values(&found), json!([[3, 11]]));
+}
+
+#[test]
+fn a_day_in_an_unknown_language_is_told() {
+    let files = Files::new();
+    let days = "Date,Units\n4 May 2025,1\n5 May 2025,2\n6 May 2025,4\n4 Machi 2025,8\n";
+    let file = [files.write("days.csv", days)];
+    for (condition, rows, is_told) in [
+        ("Date = 2025", 3, true),
+        ("Date != 2025-05-04", 2, true),
+        ("Date >= 2025", 3, true),
+        ("Date = 4 Machi 2025", 1, false),
+    ] {
+        let found = run(&file, &format!("where={condition}"));
+        assert_eq!(found.rows, rows, "{condition}");
+        assert_eq!(has(&found.notes, "4 Machi 2025"), is_told, "{found:?}");
+    }
+}
+
+#[test]
+fn groups_with_the_latest_days_come_first() {
+    let files = Files::new();
+    let days = "City,Day\nAarhus,2024-01-01\nBergen,2026-12-01\nCork,2026-11-01\n";
+    let file = [files.write("days.csv", days)];
+    let found = run(&file, "max=Day; by=City; limit=2");
+    assert_eq!(
+        values(&found),
+        json!([["Bergen", 1, "2026-12-01"], ["Cork", 1, "2026-11-01"]])
+    );
+}
+
 #[test]
 fn a_cell_over_several_rows_changes_nothing_else() {
     let files = Files::new();

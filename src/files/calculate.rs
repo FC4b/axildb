@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
 use super::table::{fold, is_rounded, is_scaled, is_share, tables_of, Column, Table, Value, NAMED};
-use super::values::{date, is_code, is_money, number, shown, time, Decimals, Order, TIME};
+use super::values::{date, is_money, is_name_of, number, shown, time, Decimals, Order, TIME};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
 
@@ -601,6 +601,23 @@ impl Condition {
         let is_equality = matches!(self.op, Op::Is | Op::IsNot);
         let order = match (value, &self.number, &self.date) {
             _ if self.op == Op::Contains => return Some(fold(cell).contains(&self.text)),
+            // `01067` is not 1067, but who asks for that can mean it.
+            (Value::Number(n, _), wanted, _) if is_equality && is_name_of(cell, *n) => {
+                match fold(cell) == self.text {
+                    true => Equal,
+                    false if *wanted == Some(*n) => return None,
+                    false => Less,
+                }
+            }
+            // `4 Machi 2025` can be a day in a language that isn't known.
+            (Value::Text, _, Some(_))
+                if is_equality
+                    && column.is_dates
+                    && cell.contains(char::is_numeric)
+                    && fold(cell) != self.text =>
+            {
+                return None;
+            }
             (Value::Number(n, unit), Some(wanted), _) => {
                 let unit = &column.units[*unit];
                 // A price without a sign has the sign of the others.
@@ -1039,7 +1056,9 @@ impl<'a> Run<'a> {
                     (String::new(), Json::Null)
                 }
                 // `01067`, which a sheet has as 1067.
-                (Value::Number(..), None) if is_code(shown) => (fold(shown), Json::from(shown)),
+                (Value::Number(n, _), None) if is_name_of(shown, *n) => {
+                    (fold(shown), Json::from(shown))
+                }
                 (Value::Number(n, unit), None) => {
                     let unit = &table.columns[*column].units[*unit];
                     let sign = sign.as_ref().filter(|_| unit.is_empty());
@@ -1141,20 +1160,24 @@ impl<'a> Run<'a> {
             }
         }
 
-        let first = |group: &Group| {
-            let own = group.gathered.first();
-            match own {
-                None => Some(group.rows as f64),
-                Some(own) if !what.sum.is_empty() => own.sum(),
-                Some(own) if !what.average.is_empty() => own.average(),
-                Some(own) if !what.min.is_empty() => own.least,
-                Some(own) => own.most,
+        // A number, or else a date.
+        type First<'a> = (Option<f64>, Option<&'a String>);
+        fn first<'a>(what: &Calculation, group: &'a Group) -> First<'a> {
+            match group.gathered.first() {
+                None => (Some(group.rows as f64), None),
+                Some(own) if !what.sum.is_empty() => (own.sum(), None),
+                Some(own) if !what.average.is_empty() => (own.average(), None),
+                Some(own) if !what.min.is_empty() => (own.least, own.first.as_ref()),
+                Some(own) => (own.most, own.last.as_ref()),
             }
-        };
+        }
         let mut groups: Vec<Group> = self.groups.into_values().collect();
         if !self.is_by_date {
-            let of = |group: &Group| first(group).unwrap_or(f64::NEG_INFINITY);
-            groups.sort_by(|a, b| of(b).total_cmp(&of(a)));
+            groups.sort_by(|a, b| {
+                let ((a, day), (b, other)) = (first(what, a), first(what, b));
+                let of = |n: Option<f64>| n.unwrap_or(f64::NEG_INFINITY);
+                of(b).total_cmp(&of(a)).then_with(|| other.cmp(&day))
+            });
         }
         let limit = what.limit.max(1);
         self.done.groups = Some(groups.len()).filter(|n| *n > limit);

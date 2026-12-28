@@ -125,6 +125,92 @@ fn whole(shown: String, n: Option<f64>) -> String {
     }
 }
 
+/// The whole number `n` in a format that has a place for each digit, with the
+/// zeros in front: `01067` for `00000`, `A-0007` for `"A-"0000` and `078-05-1120`
+/// for `000-00-0000`. `None` for any other format.
+fn in_places(code: &str, n: f64) -> Option<String> {
+    let has_choice = code.contains(';');
+    if n.fract() != 0.0 || !(0.0..1e15).contains(&n) || (n == 0.0 && has_choice) {
+        return None;
+    }
+    // A place that is always there, one that can stay empty, or a letter.
+    let (mut places, mut is_meant) = (Vec::new(), true);
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '0' => places.push(Ok(true)),
+            '#' => places.push(Ok(false)),
+            '\\' => places.extend(chars.next().map(Err)),
+            '"' => places.extend(chars.by_ref().take_while(|c| *c != '"').map(Err)),
+            // As wide as the letter that follows, or filled with it.
+            '_' | '*' => drop(chars.next()),
+            '-' | ' ' | '(' | ')' | '+' => places.push(Err(c)),
+            '[' => {
+                let inner: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                let least = inner.trim_start_matches(['<', '>', '=']);
+                match &inner[..inner.len() - least.len()] {
+                    // `[Red]` and `[$-407]`
+                    "" if inner.starts_with("$-") => {}
+                    "" if matches!(
+                        inner.to_ascii_lowercase().as_str(),
+                        "red" | "blue" | "black"
+                    ) => {}
+                    sign => {
+                        let least: f64 = least.trim().parse().ok()?;
+                        is_meant = match sign {
+                            "<" => n < least,
+                            "<=" => n <= least,
+                            ">" => n > least,
+                            ">=" => n >= least,
+                            "=" => n == least,
+                            _ => return None,
+                        };
+                    }
+                }
+            }
+            ';' if is_meant => break,
+            // For the numbers that the one before isn't for.
+            ';' => (places, is_meant) = (Vec::new(), true),
+            _ if is_meant => return None,
+            _ => {}
+        }
+    }
+    let count = places.iter().filter(|place| place.is_ok()).count();
+    let zeros = places.iter().filter(|place| **place == Ok(true)).count();
+    let begin = places.iter().position(Result::is_ok)?;
+    let end = places.iter().rposition(Result::is_ok)?;
+    // `0` and `#` alone say nothing about zeros, nor do they part the digits.
+    if !is_meant || (zeros < 2 && end + 1 - begin == count) {
+        return None;
+    }
+    let digits = if n == 0.0 {
+        String::new()
+    } else {
+        n.to_string()
+    };
+    let more = digits.len().saturating_sub(count);
+    let (first, mut digits) = (&digits[..more], digits[more..].chars());
+    let mut free = count - digits.as_str().len();
+    let mut text = String::new();
+    for (at, place) in places.into_iter().enumerate() {
+        if at == begin {
+            text.push_str(first);
+        }
+        match place {
+            Err(c) => text.push(c),
+            Ok(is_always) if free > 0 => {
+                free -= 1;
+                text.extend(is_always.then_some('0'));
+            }
+            Ok(_) => text.extend(digits.next()),
+        }
+    }
+    // `12-03-56` is the number of a bank, and would be read as a day.
+    let is_day = |order| date(&text, order).is_some();
+    let text = text.trim();
+    (!is_day(Order::Day) && !is_day(Order::Month)).then(|| text.to_owned())
+}
+
 /// What to say if a program wrote the formulas of `book` and left it to Excel
 /// to calculate them. Some write 0 for each result, and some nothing.
 fn note_formulas(book: &XlsxDocument, out: &mut Collector) {
@@ -149,12 +235,12 @@ fn note_formulas(book: &XlsxDocument, out: &mut Collector) {
 fn workbook(book: &XlsxDocument, out: &mut Collector) {
     note_formulas(book, out);
     let mut times: HashMap<u32, Option<f64>> = HashMap::new();
+    let styles = book.styles.as_ref();
+    let code_of = |style| styles.and_then(|styles| styles.number_format_override_for(style));
     let mut longest_time = |style: u32| {
         *times.entry(style).or_insert_with(|| {
-            let styles = book.styles.as_ref();
             let id = styles.and_then(|styles| styles.number_format_id_for(style));
-            let code = styles.and_then(|styles| styles.number_format_override_for(style));
-            id.and_then(|id| longest_of(id, code))
+            id.and_then(|id| longest_of(id, code_of(style)))
         })
     };
     for sheet in &book.worksheets {
@@ -171,7 +257,8 @@ fn workbook(book: &XlsxDocument, out: &mut Collector) {
                 };
                 let longest = number.and(cell.style_index).and_then(&mut longest_time);
                 let time = number.zip(longest).and_then(|(n, own)| time_of(n, own));
-                let text = time.unwrap_or_else(|| whole(book.format_cell_value(cell), number));
+                let text = time.or_else(|| in_places(cell.style_index.and_then(code_of)?, number?));
+                let text = text.unwrap_or_else(|| whole(book.format_cell_value(cell), number));
                 (cell.reference.col + 1, Cell { text, number })
             });
             if !out.row(&mut rows, row.index, cells) {
@@ -473,6 +560,55 @@ mod tests {
             assert_eq!(time_of(days, LONGEST_COUNT).as_deref(), Some(text));
             let own = number(text, Decimals::Point);
             assert_eq!(own.map(|own| own.value), Some(days * 24.0));
+        }
+    }
+
+    #[test]
+    fn a_format_with_places_for_digits_keeps_the_zeros() {
+        for (code, n, right) in [
+            ("00000", 1067.0, "01067"),
+            ("00000", 123_456.0, "123456"),
+            ("00000", 0.0, "00000"),
+            ("[$-407]00000", 1067.0, "01067"),
+            ("00000_);[Red](00000)", 7.0, "00007"),
+            ("\"A-\"0000", 7.0, "A-0007"),
+            ("\\N\\r000", 12.0, "Nr012"),
+            ("000-00-0000", 78_051_120.0, "078-05-1120"),
+            ("[<=99999]00000;00000-0000", 1067.0, "01067"),
+            ("[<=99999]00000;00000-0000", 10_670_012.0, "01067-0012"),
+            (
+                "[<=9999999]###-####;(###) ###-####",
+                5_550_134.0,
+                "555-0134",
+            ),
+            (
+                "[<=9999999]###-####;(###) ###-####",
+                2_125_550_134.0,
+                "(212) 555-0134",
+            ),
+            ("#0000", 7.0, "0007"),
+        ] {
+            assert_eq!(in_places(code, n).as_deref(), Some(right), "{code}");
+        }
+        for (code, n) in [
+            ("0", 7.0),
+            ("#", 7.0),
+            ("General", 7.0),
+            ("00.0", 7.0),
+            ("#,##0", 1067.0),
+            ("00%", 0.07),
+            ("00000", 12.5),
+            ("00000", -7.0),
+            ("0000;;", 0.0),
+            ("[<=99999]00000;General", 123_456.0),
+            ("00\" kg\";0", f64::NAN),
+            // A day, if it had one.
+            ("00-00-00", 120_356.0),
+            ("[h]000", 7.0),
+            ("[DBNum1]000", 7.0),
+            ("dd000", 7.0),
+        ] {
+            assert_eq!(in_places(code, n), None, "{code}");
         }
     }
 
