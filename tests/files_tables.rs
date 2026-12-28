@@ -1073,6 +1073,7 @@ fn names_can_have_numbers() {
         "Room,8:00,9:00",
         "City,10%,20%",
         "Day,1,2,3",
+        "City,01,02,03",
         ",1,2,3",
         "Hour,8,9,10,11",
         "City,Q1,Q2",

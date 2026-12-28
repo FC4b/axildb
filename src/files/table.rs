@@ -758,9 +758,17 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
     (is_sure || !is_like).then_some(is_sure)
 }
 
-/// The number that `cell` is, whichever way it is written.
+/// The number that `cell` is, whichever way it is written, also with a zero in
+/// front as in the months `01` to `12`.
 fn number_of(cell: &str) -> Option<Number> {
-    number(cell, Decimals::Point).or_else(|| number(cell, Decimals::Comma))
+    let of_code = || {
+        is_code(cell).then(|| Number {
+            value: cell.parse().unwrap_or(0.0),
+            unit: String::new(),
+        })
+    };
+    let own = number(cell, Decimals::Point).or_else(|| number(cell, Decimals::Comma));
+    own.or_else(of_code)
 }
 
 fn is_year(number: &Number) -> bool {

@@ -179,8 +179,14 @@ fn in_places(code: &str, n: f64) -> Option<String> {
     let zeros = places.iter().filter(|place| **place == Ok(true)).count();
     let begin = places.iter().position(Result::is_ok)?;
     let end = places.iter().rposition(Result::is_ok)?;
-    // `0` and `#` alone say nothing about zeros, nor do they part the digits.
-    if !is_meant || (zeros < 2 && end + 1 - begin == count) {
+    // `0` and `#` alone say nothing about zeros. In `# ##0`, `#'##0` and `0.00`
+    // the sign is one of a number, and in `###-####` it is none.
+    let has = |signs: &[char]| {
+        let mut own = places[begin..=end].iter();
+        own.any(|place| place.is_err_and(|c| signs.contains(&c)))
+    };
+    let is_name = zeros > 1 || has(&['-', ')']);
+    if !is_meant || !is_name || has(&['.', ',', '\'', '\u{2019}']) {
         return None;
     }
     let digits = if n == 0.0 {
@@ -587,6 +593,7 @@ mod tests {
                 "(212) 555-0134",
             ),
             ("#0000", 7.0, "0007"),
+            ("0000 000", 1067.0, "0001 067"),
         ] {
             assert_eq!(in_places(code, n).as_deref(), Some(right), "{code}");
         }
@@ -596,6 +603,9 @@ mod tests {
             ("General", 7.0),
             ("00.0", 7.0),
             ("#,##0", 1067.0),
+            ("#\\ ##0\\ \"kr\"", 1_234_567.0),
+            ("#\\'##0", 1067.0),
+            ("0\\.00", 1067.0),
             ("00%", 0.07),
             ("00000", 12.5),
             ("00000", -7.0),
