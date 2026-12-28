@@ -1087,7 +1087,7 @@ fn what_was_read_goes_to_its_own_document() {
         (read.map(str::to_owned).to_vec(), 1)
     );
 
-    // It becomes what the other is: a page nobody read there is no loss here.
+    // The other becomes what one is that nobody has read, in each order.
     fs::copy(fixture("tides-no-printing.pdf"), room.path("a.docx")).unwrap();
     room.sync();
     fs::copy(fixture("tides-no-printing.pdf"), room.path("tides.pdf")).unwrap();
@@ -1115,6 +1115,62 @@ fn what_is_read_during_a_run_is_not_lost() {
     assert!(is_done);
     assert_eq!(names(&report.changed), ["tides.pdf"]);
     assert_eq!((room.waiting(), room.having("Kormoran").len()), (1, 1));
+}
+
+/// A file is replaced by a copy of another document, whose pictures nobody has
+/// read.
+#[test]
+fn a_copy_of_an_unread_document_takes_no_text_away() {
+    for draft in ["a draft.pdf", "z draft.pdf"] {
+        let room = with_pictures();
+        fs::copy(fixture("tides-no-printing.pdf"), room.path(draft)).unwrap();
+        room.sync();
+        room.embed();
+        let id = room.job("tides.pdf");
+        assert_eq!(room.waiting(), 3);
+        room.library.finish_job(&id, LOG, true, None).unwrap();
+        room.embed();
+        fs::copy(room.path(draft), room.path("tides.pdf")).unwrap();
+        let report = room.sync();
+        assert_eq!(names(&report.changed), ["tides.pdf"]);
+        assert_eq!((report.unchanged, report.gone.len()), (2, 0));
+        // It is one document with two files now, and its picture is read.
+        assert_eq!((room.waiting(), room.having("Kormoran").len()), (1, 1));
+        assert_eq!((room.counts()[0], room.embed()), (2, 0));
+        let list = room.library.list().unwrap();
+        assert_eq!(list.iter().map(|doc| doc.files.len()).sum::<usize>(), 3);
+        assert_eq!(room.sync().unchanged, 3);
+        // The other way round nothing is lost either.
+        fs::copy(fixture("tides.pdf"), room.path("new.pdf")).unwrap();
+        room.sync();
+        assert_eq!((room.waiting(), room.having("Kormoran").len()), (2, 1));
+    }
+}
+
+#[test]
+fn a_page_is_asked_for_by_the_whole_path_if_need_be() {
+    let room = with_pictures();
+    fs::create_dir(room.path("papers")).unwrap();
+    fs::copy(
+        fixture("tides-no-printing.pdf"),
+        room.path("papers/tides.pdf"),
+    )
+    .unwrap();
+    room.sync();
+    let shown = |file: &str| {
+        let lot = room.library.show_page(file, 3).map_err(|e| e.to_string());
+        lot.map(|lot| lot.jobs[0].job.path.clone())
+    };
+    assert!(shown("tides.pdf").unwrap_err().contains("in several paths"));
+    let paths = room
+        .library
+        .list()
+        .unwrap()
+        .into_iter()
+        .flat_map(|doc| doc.files);
+    for path in paths.filter(|path| path.ends_with("tides.pdf")) {
+        assert_eq!(shown(&path).unwrap(), path);
+    }
 }
 
 #[test]

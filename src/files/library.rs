@@ -444,7 +444,9 @@ impl Library {
             Ok(hash) => hash,
             Err(e) => return change(String::new(), What::NotNow(e.to_string())),
         };
-        if shelf.with_content(&hash, &file.path).is_some() {
+        let known = shelf.with_content(&hash, &file.path);
+        let before = shelf.by_path.get(&file.path).copied();
+        if known.is_some() && !shelf.lacks_what(known, before) {
             return change(hash, What::Known);
         }
         let read = super::read_what_can_be(path, &self.limits).map(|(document, unread)| Read {
@@ -506,20 +508,26 @@ impl Library {
             if !sources.iter().any(|source| covers(source, &path)) {
                 continue;
             }
-            let known = shelf.with_content(&hash, &path);
+            let mut known = shelf.with_content(&hash, &path);
             if known.is_none() && matches!(what, What::Known) {
                 again.push(file);
                 continue;
             }
             let before = shelf.by_path.get(&path).copied();
-            // Somebody has read a page of what it was since this run began.
-            // That is kept if the page is still there, so it has to be known.
+            // What somebody has read of the file as it was is kept, if the page
+            // is still there. That can have happened since this run began, and
+            // then it isn't known how the pages look.
+            let has_looks = matches!(&what, What::Read(read) if read.looks.is_some());
+            let is_read = !matches!(what, What::Failed(_));
             let old = before.map(|at| &shelf.docs[at].1);
-            let is_late = old.is_some_and(|old| old.hash != hash && old.was_looked_at());
-            if is_late && matches!(&what, What::Read(read) if read.looks.is_none()) {
+            let is_late = old.is_some_and(|old| old.hash != hash) && !has_looks;
+            if is_late && is_read && shelf.lacks_what(known, before) {
                 again.push(file);
                 continue;
             }
+            // The document that has this content already, and nothing that was
+            // read in its pictures, makes room for one that has.
+            let replaced = known.take_if(|at| has_looks && shelf.lacks_what(Some(*at), before));
             shelf.take(&path);
             let is_new = before.is_none();
             let is_touched = before.is_some_and(|at| shelf.docs[at].1.hash == hash);
@@ -576,7 +584,18 @@ impl Library {
                         })
                         .collect();
                     let mut embedded = HashMap::new();
-                    if let Some(at) = shelf.forerunner(before, &doc.hash, &path) {
+                    if let Some(at) = replaced {
+                        doc.files.append(&mut shelf.change(at).files);
+                        let (_, old) = &shelf.docs[at];
+                        for (part, stored) in parts_of(&db, old)? {
+                            embedded.insert(with_context(&old.name, &stored.passage), part);
+                        }
+                    }
+                    let old = match replaced {
+                        Some(_) => before,
+                        None => shelf.forerunner(before, &doc.hash, &path),
+                    };
+                    if let Some(at) = old {
                         let (_, old) = &shelf.docs[at];
                         let old_parts = parts_of(&db, old)?;
                         let same = jobs::carry(old, &mut doc, &read.looks.unwrap_or_default());
@@ -850,6 +869,13 @@ impl Shelf {
         let mut same = same.filter(|at| self.docs[*at].1.reader == READER);
         let kind = FileKind::of(Path::new(path));
         same.find(|at| FileKind::of(Path::new(&self.docs[*at].1.name)) == kind)
+    }
+
+    /// Whether somebody has read pictures of the document `before`, and none of
+    /// `known`, which would take its place.
+    fn lacks_what(&self, known: Option<usize>, before: Option<usize>) -> bool {
+        let is_read = |at: usize| self.docs[at].1.was_looked_at();
+        known != before && before.is_some_and(is_read) && !known.is_some_and(is_read)
     }
 
     /// The document that a newly read one, of the content `hash` and at `path`,

@@ -255,17 +255,23 @@ impl Library {
         if page == 0 {
             return Err(wrong("the first page is page 1"));
         }
-        // `report.pdf` is also a part of `old-report.pdf`.
-        let exact = |path: &str| plain(name_of(path)) == plain(file);
+        // `report.pdf` is also a part of `old-report.pdf`: the whole path is
+        // best, then the whole name.
+        let wanted = plain(file);
+        let distance = |path: &str| match plain(path) {
+            path if path == wanted => Some(0),
+            _ if plain(name_of(path)) == wanted => Some(1),
+            path => path.contains(&wanted).then_some(2),
+        };
         let named = docs.iter().filter_map(|(id, doc)| {
-            let mut paths = doc.files.iter().map(|file| &file.path[..]);
-            let path = paths.find(|path| exact(path));
-            Some((id, doc, path.or_else(|| path_with(doc, file))?))
+            let paths = doc.files.iter().map(|file| &file.path[..]);
+            let paths = paths.filter_map(|path| Some((distance(path)?, path)));
+            paths.min().map(|(far, path)| (far, (id, doc, path)))
         });
-        let mut named: Vec<(&RecordId, &Doc, &str)> = named.collect();
-        if named.iter().filter(|(.., path)| exact(path)).count() == 1 {
-            named.retain(|(.., path)| exact(path));
-        }
+        let named: Vec<(u8, (&RecordId, &Doc, &str))> = named.collect();
+        let nearest = named.iter().map(|(far, _)| *far).min();
+        let named = named.into_iter().filter(|(far, _)| Some(*far) == nearest);
+        let named: Vec<(&RecordId, &Doc, &str)> = named.map(|(_, one)| one).collect();
         let (id, doc, path) = match &named[..] {
             [one] if one.1.kind == Some(FileKind::Pdf) => *one,
             [_] => return Err(wrong("only the pages of a PDF can be shown")),
