@@ -211,7 +211,7 @@ sentence that fits best. `file` looks only in files with this in their path.
 The first question after the server started takes longer, because it loads the
 model.
 
-`file_table(file, sheet?, header?, where?, sum?, average?, min?, max?, by?, limit?)`
+`file_table(file, sheet?, header?, fill?, where?, sum?, average?, min?, max?, by?, limit?)`
 calculates with the rows of a table in a sheet, a CSV file, a Word file, a web
 page or a slide, and names the rows that went into the result. With `file` alone
 it says which tables and columns there are. It is the MCP form of

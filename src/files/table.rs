@@ -16,7 +16,7 @@ use super::cut::widest_of;
 use super::values::{
     date, is_code, is_money, number, order_of, plain, shown, Decimals, Number, Order, TIME,
 };
-use super::{words, Content, Document, FileKind, Place, Row};
+use super::{words, Content, Document, FileKind, Place, Row, Tall};
 
 /// Rows below a header that are looked at to tell whether it is one.
 const LOOKED_AT: usize = 20;
@@ -59,8 +59,9 @@ pub(super) struct Column {
     pub(super) is_dates: bool,
     /// How many numbers it has.
     numbers: usize,
-    /// What a sheet shows with some of them for thousands or millions.
-    scales: HashSet<String>,
+    /// What a sheet shows with some of them for thousands or millions, with
+    /// the unit they have: `M€` for `€`.
+    scales: HashMap<String, String>,
     pub(super) notes: Vec<String>,
 }
 
@@ -83,8 +84,14 @@ pub(super) struct Table {
 }
 
 /// The tables of the document at `path`, with the names of their columns in
-/// the row `header` if that is given.
-pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) -> Vec<Table> {
+/// the row `header` if that is given. In the columns named in `fill`, an empty
+/// cell means the one above it.
+pub(super) fn tables_of(
+    path: &Path,
+    document: Document,
+    header: Option<u32>,
+    fill: &[String],
+) -> Vec<Table> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut found = Vec::new();
     let mut number = 0;
@@ -108,33 +115,38 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
                 (part, source)
             }
         };
-        let (first_column, all) = (table.first_column, Rc::new(table.rows));
+        let (first_column, mut all) = (table.first_column, table.rows);
+        let are_all_covered = cover(&mut all, table.tall, first_column);
+        let parts = parts_of(&all, header);
+        let mut all = Rc::new(all);
+        for part in parts.iter().filter(|_| !fill.is_empty()) {
+            let places = places_of(fill, &all, part, first_column);
+            if let Some(all) = Rc::get_mut(&mut all) {
+                fill_down(&mut all[part.rows.clone()], &places);
+            }
+        }
         for Part {
             names,
             rows,
-            above,
+            mut above,
             doubtful,
             ..
-        } in parts_of(&all, header)
+        } in parts
         {
             let mut table = Table {
                 source: source.clone(),
                 path: path.display().to_string(),
                 part: part.clone(),
-                header: names.map(|at| all[at].number),
-                columns: Vec::new(),
-                all: all.clone(),
-                rows: rows.collect(),
-                values: Vec::new(),
-                notes: Vec::new(),
+                ..Table::new(&all, names, rows)
             };
             let is_sheet = matches!(block.place, Some(Place::Sheet(_)));
-            if !above.is_empty() {
-                table.notes.push(format!(
-                    "{} left out: above the names of the columns",
-                    rows_named(&above)
-                ));
+            if !are_all_covered {
+                table
+                    .notes
+                    .push("not all merged cells were taken for the rows they cover".into());
             }
+            // Those that parts of names are taken from aren't left out.
+            let above_names = table.notes.len();
             // Among names, a number can be one of them, or a value beside them.
             if let Some(names) = names.map(|names| &all[names]) {
                 let cells = names.cells.iter().filter(|cell| !cell.is_empty());
@@ -162,7 +174,13 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
                     "no names of columns found: if row {first} has them, say so with `header`"
                 ));
             }
-            table.read_columns(names, first_column);
+            let used = table.read_columns(names, first_column);
+            above.retain(|number| !used.contains(number));
+            if !above.is_empty() {
+                let rows = rows_named(&above);
+                let note = format!("{rows} left out: above the names of the columns");
+                table.notes.insert(above_names, note);
+            }
             table.leave_out_totals();
             table.note_remarks();
             if is_sheet {
@@ -172,6 +190,102 @@ pub(super) fn tables_of(path: &Path, document: Document, header: Option<u32>) ->
         }
     }
     found
+}
+
+/// Bytes that the copies of merged cells can take. It is as much as all text
+/// of a file: more is no table.
+const COPIED: usize = 256 << 20;
+
+/// Have each row say what a cell above it says that covers it. `false` if
+/// there is too much of that.
+fn cover(rows: &mut [Row], mut tall: Vec<Tall>, first_column: u32) -> bool {
+    tall.sort_unstable();
+    let mut left = COPIED;
+    let mut end = (0, 0);
+    for Tall {
+        column,
+        first,
+        last,
+    } in tall
+    {
+        // One that begins below another's first row is none of a real sheet.
+        let Some(at) = column
+            .checked_sub(first_column)
+            .filter(|_| (column, first) > end)
+        else {
+            continue;
+        };
+        end = (column, last);
+        let Ok(begin) = rows.binary_search_by_key(&first, |row| row.number) else {
+            continue;
+        };
+        let covered = rows[begin..].partition_point(|row| row.number <= last);
+        let (own, below) = rows[begin..begin + covered].split_at_mut(1);
+        for row in below {
+            let cost = copy_down(&own[0], row, at as usize);
+            match left.checked_sub(cost + std::mem::size_of::<u32>()) {
+                Some(rest) => left = rest,
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Have the cell of `row` at `at` say what that of the row `above` does, if it
+/// is empty. Gives the bytes it takes.
+fn copy_down(above: &Row, row: &mut Row, at: usize) -> usize {
+    let Some(text) = above.cells.get(at).filter(|text| !text.is_empty()) else {
+        return 0;
+    };
+    let longer = (at + 1).saturating_sub(row.cells.len());
+    if longer > 0 {
+        row.cells.resize(at + 1, String::new());
+    } else if !row.cells[at].is_empty() {
+        return 0;
+    }
+    row.cells[at].clone_from(text);
+    let place = at as u32;
+    let mark = |places: &mut Vec<u32>| {
+        let next = places.partition_point(|own| *own < place);
+        places.insert(next, place);
+    };
+    mark(&mut row.copies);
+    if above.texts.binary_search(&place).is_ok() {
+        mark(&mut row.texts);
+    }
+    if let Some(n) = exact(above, at) {
+        let next = row.exact.partition_point(|(own, _)| *own < place);
+        row.exact.insert(next, (place, n));
+    }
+    longer.max(1) * std::mem::size_of::<String>() + text.len()
+}
+
+/// The places of the columns of `part` that `fill` names.
+fn places_of(fill: &[String], all: &Rc<Vec<Row>>, part: &Part, first_column: u32) -> Vec<usize> {
+    let mut table = Table::new(all, part.names, part.rows.clone());
+    table.read_columns(part.names, first_column);
+    fill.iter().filter_map(|name| table.find(name)).collect()
+}
+
+/// Have the empty cells of `rows` in the columns at `places` say what the one
+/// above them does. Below a total, nothing says of what a row is.
+fn fill_down(rows: &mut [Row], places: &[usize]) {
+    let sums = Names::new();
+    for at in places {
+        let mut above: Option<usize> = None;
+        for own in 0..rows.len() {
+            let cell = rows[own].cells.get(*at).filter(|cell| !cell.is_empty());
+            match (cell, above) {
+                (Some(cell), _) => above = sums.find(cell, false).is_none().then_some(own),
+                (None, Some(above)) => {
+                    let (before, rest) = rows.split_at_mut(own);
+                    copy_down(&before[above], &mut rest[0], *at);
+                }
+                (None, None) => {}
+            }
+        }
+    }
 }
 
 /// One table among the rows of a sheet.
@@ -208,6 +322,14 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
         let gap = rows[at + 1..].iter().position(|row| row.is_apart);
         gap.map_or(rows.len(), |gap| at + 1 + gap)
     };
+    // `Company | Acme` stands above `City | Units`, not the numbers. That can
+    // have an empty row below it as well.
+    let have_own_names = |from: usize, end: usize| {
+        let far = if end < rows.len() { end_of(end) } else { end };
+        let below =
+            || names_at(&rows[from..far], true).is_some_and(|names| from + names + 1 == end);
+        names_at(&rows[from..end], true).is_some() || below()
+    };
     // A list has nothing but single texts, from its name on. Lines such as
     // `Report: | Harbour` can stand above that, and below the list, and so can
     // the day it was made.
@@ -240,23 +362,27 @@ fn parts_of(rows: &[Row], header: Option<u32>) -> Vec<Part> {
             true => None,
             false => names_at(&rows[at..end], !is_below_title),
         };
+        // `2024 |` above `Units | Paid`, and an empty row below them.
+        if names.is_some_and(|names| at + names + 1 < end) && end < rows.len() {
+            let is_name = |cell: &String| is_name(cell);
+            let are_names = |row: &Row| row.cells.iter().all(is_name);
+            let lines = rows[at..end].iter();
+            let lines = lines.skip_while(|row| filled(row) < 2 || is_remark(row));
+            let mut lines = lines.take(1 + LINES_OF_TITLE + 1).enumerate();
+            let is_header = lines.all(|(n, row)| n <= LINES_OF_TITLE && are_names(row));
+            let next = end_of(end);
+            if is_header && !have_own_names(end, next) {
+                let below = names_at(&rows[at..next], true).filter(|names| at + names + 1 == end);
+                (names, end) = below.map_or((names, end), |_| (below, next));
+            }
+        }
         if names.is_none() && end < rows.len() {
             // The empty row can be right below the names. But between titles
             // there can be one as well.
             let next = end_of(end);
             let are_titles =
                 is_title && next < rows.len() && rows[end..next].iter().all(is_text_alone);
-            // `Company | Acme` stands above `City | Units`, not the numbers.
-            // That can have an empty row below it as well.
-            let own = names_at(&rows[end..next], true).or_else(|| {
-                let far = if next < rows.len() {
-                    end_of(next)
-                } else {
-                    next
-                };
-                names_at(&rows[end..far], true).filter(|names| end + names + 1 == next)
-            });
-            let below = match are_titles || own.is_some() {
+            let below = match are_titles || have_own_names(end, next) {
                 true => None,
                 // The day it was made is no name.
                 false => {
@@ -334,8 +460,8 @@ const LINES_OF_TITLE: usize = 3;
 
 /// Whether `row` has nothing but a text, or is a line such as `Report: | 7`.
 fn is_text_alone(row: &Row) -> bool {
-    let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
-    let is_alone = texts.next().is_some_and(|text| is_line(text)) && texts.next().is_none();
+    let mut texts = own_cells(row);
+    let is_alone = texts.next().is_some_and(is_line) && texts.next().is_none();
     is_alone || is_remark(row)
 }
 
@@ -347,8 +473,8 @@ fn is_line(cell: &str) -> bool {
 
 /// Whether `row` is a line such as `Report: | Harbour`.
 fn is_remark(row: &Row) -> bool {
-    let mut cells = row.cells.iter().filter(|cell| !cell.is_empty());
-    let is_open = |cell: &String| cell.ends_with([':', '：']);
+    let mut cells = own_cells(row);
+    let is_open = |cell: &str| cell.ends_with([':', '：']);
     cells.next().is_some_and(is_open)
         && cells.next().is_some_and(|cell| !is_open(cell))
         && cells.next().is_none()
@@ -362,7 +488,7 @@ fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
     // `Report: | Harbour` above them, and titles.
     let begin = rows
         .iter()
-        .take_while(|row| filled(row) < 2 || is_remark(row));
+        .take_while(|row| width_of(row) < 2 || is_remark(row));
     let begin = begin.count();
     // `| Units` above `Kiel | 3`
     let is_alone = |at: &usize| {
@@ -407,17 +533,32 @@ fn names_at(rows: &[Row], must_be_sure: bool) -> Option<usize> {
         let next = below.into_iter().find(|at| has_names(&rows[*at]));
         let next = next.filter(|at| {
             !has_names(&rows[widest])
-                && filled(&rows[*at]) >= filled(&rows[widest])
+                && width_of(&rows[*at]) >= width_of(&rows[widest])
                 && are_named(*at) == Some(true)
         });
         return Some(next.unwrap_or(widest));
     }
-    let mut above: Vec<usize> = (0..widest).filter(|at| filled(&rows[*at]) > 1).collect();
-    above.sort_by_key(|at| std::cmp::Reverse(filled(&rows[*at])));
+    let mut above: Vec<usize> = (0..widest).filter(|at| width_of(&rows[*at]) > 1).collect();
+    above.sort_by_key(|at| std::cmp::Reverse(width_of(&rows[*at])));
     let sure = above
         .iter()
         .copied()
         .find(|at| are_named(*at) == Some(true));
+    // `City | Plan | | Actual |` has the names of the row below it, which says
+    // what its empty cells are.
+    let is_open =
+        |at: usize, column: usize| rows[at].cells.get(column).is_none_or(String::is_empty);
+    let goes_on = |at: usize| {
+        let mut own = rows[at + 1].cells.iter().enumerate();
+        at + 1 < widest
+            && has_names(&rows[at + 1])
+            && own.any(|(column, cell)| !cell.is_empty() && is_open(at, column))
+            && are_named(at + 1) == Some(true)
+    };
+    let sure = sure.map(|at| {
+        let last = (at..at + LINES_OF_TITLE).find(|at| !goes_on(*at));
+        last.unwrap_or(at)
+    });
     if sure.is_some() || must_be_sure {
         return sure;
     }
@@ -455,7 +596,9 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
     let (mut has_nothing, mut is_like_name, mut texts) = (false, false, 0);
     let named = row.cells.iter().enumerate();
     for (at, name) in named.filter(|(_, name)| !name.is_empty()) {
-        let cells = below.iter().filter_map(|row| row.cells.get(at));
+        // A value that goes on below says nothing more about its name.
+        let own = below.iter().filter(|row| !is_copy(row, at));
+        let cells = own.filter_map(|row| row.cells.get(at));
         let cells = cells.filter(|cell| !cell.is_empty());
         let kinds: Vec<Kind> = cells.clone().map(|cell| kind(cell)).collect();
         let is_most = |own: &Kind| kinds.iter().filter(|k| *k == own).count() * 2 > kinds.len();
@@ -502,7 +645,18 @@ fn are_names(row: &Row, below: &[Row]) -> Option<bool> {
         let is_step = |two: &[f64]| (two[1] - two[0] - step).abs() < 1e-9;
         fits(step) && numbers.windows(2).all(is_step)
     };
-    let are_in_order = |numbers: &[f64]| have_step(numbers, |step| step.abs() == 1.0);
+    // `2024 | 2025 | 2024 | 2025`, with other names above them.
+    let once = |numbers: &[f64]| {
+        let again = numbers.iter().skip(1).position(|n| *n == numbers[0]);
+        let len = again.map_or(numbers.len(), |again| again + 1);
+        let is_round = |part: &[f64]| part == &numbers[..part.len()];
+        match numbers.chunks(len.max(1)).all(is_round) {
+            true => len,
+            false => numbers.len(),
+        }
+    };
+    let are_in_order =
+        |numbers: &[f64]| have_step(&numbers[..once(numbers)], |step| step.abs() == 1.0);
     // Among many names, one can be a number: `0 | Year | Name | Sold`.
     if !counted.is_empty() && (texts < 2 || counted.len() >= texts) {
         // `Day | 1 | 2 | 3`, but not above `Lund | 2 | 3 | 4`. With nothing in
@@ -591,7 +745,24 @@ fn kind(text: &str) -> Kind {
 }
 
 fn filled(row: &Row) -> usize {
+    own_cells(row).count()
+}
+
+/// The same with those that a cell above goes on in: names can be in it.
+fn width_of(row: &Row) -> usize {
     row.cells.iter().filter(|cell| !cell.is_empty()).count()
+}
+
+/// What the cells of `row` say in the file itself.
+fn own_cells(row: &Row) -> impl Iterator<Item = &str> {
+    let cells = row.cells.iter().enumerate();
+    let own = cells.filter(|(at, cell)| !cell.is_empty() && !is_copy(row, *at));
+    own.map(|(_, cell)| cell.as_str())
+}
+
+/// Whether the cell of `row` at `at` only has what the one above it says.
+fn is_copy(row: &Row, at: usize) -> bool {
+    row.copies.binary_search(&(at as u32)).is_ok()
 }
 
 /// `text` for comparing it: in small letters, and what is written in several
@@ -769,6 +940,21 @@ struct Label {
 }
 
 impl Table {
+    /// One of `rows`, before anything is known of it.
+    fn new(all: &Rc<Vec<Row>>, names: Option<usize>, rows: Range<usize>) -> Self {
+        Self {
+            source: String::new(),
+            path: String::new(),
+            part: String::new(),
+            header: names.map(|at| all[at].number),
+            columns: Vec::new(),
+            all: all.clone(),
+            rows: rows.collect(),
+            values: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
     pub(super) fn row(&self, at: usize) -> &Row {
         &self.all[self.rows[at]]
     }
@@ -776,6 +962,46 @@ impl Table {
     /// What the cell of the row at `at` in `column` stands for.
     pub(super) fn value(&self, at: usize, column: usize) -> &Value {
         self.values[at].get(column).unwrap_or(&Value::Empty)
+    }
+
+    /// Whether the cell of the row at `at` in `column` is empty in the file,
+    /// and has what the one above it says.
+    pub(super) fn is_copy(&self, at: usize, column: usize) -> bool {
+        is_copy(self.row(at), column)
+    }
+
+    /// What to say if `column` seems to have a name only in the first of the
+    /// rows it is meant for.
+    pub(super) fn note_gaps(&self, column: usize) -> Option<String> {
+        let mut last: Option<String> = None;
+        let mut gaps = Vec::new();
+        let mut is_right_below = false;
+        for at in 0..self.len() {
+            let cell = self.row(at).cells.get(column).map_or("", String::as_str);
+            match self.value(at, column) {
+                // The first row has to have one.
+                Value::Empty if last.is_none() => return None,
+                Value::Empty => gaps.push(self.row(at).number),
+                // Prices can be missing, and nothing above is meant.
+                Value::Number(..) if !is_plain_year(cell) && !is_code(cell) => return None,
+                _ => {
+                    // Written twice, it is written in each row.
+                    let own = Some(fold(cell));
+                    if is_right_below && own == last {
+                        return None;
+                    }
+                    last = own;
+                }
+            }
+            is_right_below = gaps.last() != Some(&self.row(at).number);
+        }
+        (!gaps.is_empty()).then(|| {
+            format!(
+                "{}: empty in {}: if the one above is meant there, say so with `fill`",
+                self.columns[column].name,
+                rows_named(&gaps)
+            )
+        })
     }
 
     /// Whether a value of `column` is as `is_it` says.
@@ -815,17 +1041,17 @@ impl Table {
         let widest = self.rows.iter().map(|at| filled(&all[*at])).max();
         let sums = Names::new();
         let is_sum = |row: &Row| {
-            let first = row.cells.iter().find(|cell| !cell.is_empty());
+            let first = own_cells(row).next();
             first.is_some_and(|cell| sums.find(cell, false).is_some())
         };
         let (mut alone, mut remarks) = (Vec::new(), Vec::new());
         self.rows.retain(|at| {
             let row = &all[*at];
             let is_apart = apart.contains(at);
-            let mut texts = row.cells.iter().filter(|cell| !cell.is_empty());
+            let mut texts = own_cells(row);
             let first = texts.next();
             let is_line = match is_apart {
-                true => widest_other > Some(1) && first.is_some_and(|cell| is_line(cell)),
+                true => widest_other > Some(1) && first.is_some_and(is_line),
                 false => widest > Some(2) && first.is_none_or(|cell| kind(cell) == Kind::Text),
             };
             if is_line && texts.next().is_none() {
@@ -867,9 +1093,11 @@ impl Table {
         }
     }
 
-    fn read_columns(&mut self, names: Option<usize>, first_column: u32) {
+    /// Read what the cells stand for. Gives the numbers of the rows above the
+    /// names that these have a part from.
+    fn read_columns(&mut self, header: Option<usize>, first_column: u32) -> Vec<u32> {
         let rows: Vec<&Row> = self.rows.iter().map(|at| &self.all[*at]).collect();
-        let names: &[String] = names.map_or(&[], |at| &self.all[at].cells);
+        let names: &[String] = header.map_or(&[], |at| &self.all[at].cells);
         let width = rows.iter().map(|row| row.cells.len()).max();
         let width = width.unwrap_or(0).max(names.len());
         // Which rows have something in each column: a table can be as wide as
@@ -910,7 +1138,7 @@ impl Table {
                 exact_decimals: votes.exact().or(all.exact()).unwrap_or(Decimals::Point),
                 order: votes.order().or(order).unwrap_or(Order::Day),
                 units: Vec::new(),
-                scales: HashSet::new(),
+                scales: HashMap::new(),
                 is_dates: false,
                 numbers: 0,
                 notes: Vec::new(),
@@ -926,6 +1154,7 @@ impl Table {
             self.columns.push(column);
         }
         self.values = values;
+        let used = header.map_or(Vec::new(), |header| self.add_titles(header));
         // Two columns of the same name are told apart by their letters.
         let mut times: HashMap<String, usize> = HashMap::new();
         for column in &self.columns {
@@ -936,6 +1165,80 @@ impl Table {
                 column.name = format!("{} ({})", column.name, column.letter);
             }
         }
+        used
+    }
+
+    /// Tell columns of the same name apart by what stands above the names:
+    /// `2024` and `2025` above `Units | Paid | Units | Paid`. A column with no
+    /// name of its own has the one above, as `Region` beside `2024`. Gives the
+    /// numbers of the rows of which everything is in a name.
+    fn add_titles(&mut self, header: usize) -> Vec<u32> {
+        let all = &self.all;
+        // By the level above the names and the place in its row: where the title
+        // of each column is from, and which are a part of a name.
+        let mut from: Vec<Vec<Option<usize>>> = Vec::new();
+        let mut used: HashSet<(usize, usize)> = HashSet::new();
+        let names = &all[header].cells;
+        let has_name = |at: usize| names.get(at).is_some_and(|name| !name.is_empty());
+        let mut is_open: Vec<bool> = (0..self.columns.len()).map(|at| !has_name(at)).collect();
+        let mut titles = vec![String::new(); self.columns.len()];
+        for level in 1..=LINES_OF_TITLE.min(header) {
+            let (row, next) = (&all[header - level], &all[header - level + 1]);
+            if next.is_apart || filled(row) < 2 || is_remark(row) {
+                break;
+            }
+            for (at, cell) in row.cells.iter().enumerate() {
+                if is_line(cell) && !cell.is_empty() && is_open.get(at) == Some(&true) {
+                    is_open[at] = false;
+                    used.insert((level, at));
+                    self.columns[at].name.clone_from(cell);
+                }
+            }
+            // The first of the columns it is for has it.
+            let mut title = None;
+            let mut places = vec![None; titles.len()];
+            for (at, own) in titles.iter_mut().enumerate() {
+                let cell = row.cells.get(at).filter(|cell| !cell.is_empty());
+                if let Some(cell) = cell {
+                    // One that goes on below is there already.
+                    let is_new = is_line(cell) && !is_copy(next, at);
+                    title = is_new.then_some(at);
+                }
+                if let Some(title) = title {
+                    let below = std::mem::take(own);
+                    *own = format!("{} {below}", row.cells[title])
+                        .trim_end()
+                        .to_owned();
+                }
+                places[at] = title;
+            }
+            from.push(places);
+            let mut same: HashMap<String, Vec<usize>> = HashMap::new();
+            for (at, column) in self.columns.iter().enumerate() {
+                same.entry(fold(&column.name)).or_default().push(at);
+            }
+            for places in same.into_values().filter(|places| places.len() > 1) {
+                let own: HashSet<String> = places.iter().map(|at| fold(&titles[*at])).collect();
+                if own.len() < places.len() || own.contains("") {
+                    continue;
+                }
+                for at in places {
+                    let name = &mut self.columns[at].name;
+                    *name = format!("{} {name}", titles[at]);
+                    let own = (1..).zip(&from);
+                    used.extend(own.filter_map(|(level, from)| Some((level, from[at]?))));
+                }
+            }
+        }
+        let is_used = |level: &usize| {
+            let (row, next) = (&all[header - level], &all[header - level + 1]);
+            let mut cells = row.cells.iter().enumerate();
+            cells.all(|(at, cell)| {
+                cell.is_empty() || is_copy(next, at) || used.contains(&(*level, at))
+            })
+        };
+        let rows = (1..=from.len()).filter(is_used);
+        rows.map(|level| all[header - level].number).collect()
     }
 
     /// Say which numbers a sheet has as texts, beside others that are none: a
@@ -946,6 +1249,7 @@ impl Table {
             let row = self.row(at);
             for (column, value) in values.iter().enumerate() {
                 let is_text = matches!(value, Value::Number(..))
+                    && !is_copy(row, column)
                     && exact(row, column).is_none()
                     && (row.cells[column].parse::<f64>().is_err()
                         || row.texts.binary_search(&(column as u32)).is_ok());
@@ -1030,12 +1334,13 @@ impl Table {
     /// them, or those since another total; or what the rows below it do.
     fn totals(&self) -> (Vec<Summed>, Vec<(usize, Label)>) {
         let names = Names::new();
-        // The last row before each that is one of the table's own.
-        let mut before = None;
+        // The last text above each row in every column, of the table's own rows.
+        // The name of a group can stand only in its first one.
+        let mut before: HashMap<usize, &str> = HashMap::new();
         let label = |at| {
-            let label = self.label(at, before, &names);
+            let label = self.label(at, &before, &names);
             if label.is_none_or(|label| !label.is_name && !label.is_all) {
-                before = Some(at);
+                before.extend(self.texts_of(at));
             }
             label
         };
@@ -1282,6 +1587,7 @@ impl Table {
     /// whether they are shares.
     fn numbers(&self, at: usize) -> Vec<(usize, f64, bool)> {
         let values = self.values[at].iter().enumerate();
+        let values = values.filter(|(i, _)| !self.is_copy(at, *i));
         let numbers = values.filter_map(|(i, value)| match value {
             Value::Number(n, unit) => Some((i, *n, is_share(&self.columns[i].units[*unit]))),
             _ => None,
@@ -1345,18 +1651,23 @@ impl Table {
         }
     }
 
-    /// What the words in the row at `at` say it sums up, if they do.
-    /// `before` is the last one above it that sums up nothing.
-    fn label(&self, at: usize, before: Option<usize>, names: &Names) -> Option<Label> {
-        let texts_of = |at: usize| {
-            let cells = self.row(at).cells.iter().enumerate();
-            cells.filter(move |(i, _)| match self.value(at, *i) {
-                Value::Text => true,
-                // `2024 total`
-                Value::Number(_, unit) => !is_amount(&self.columns[*i].units[*unit]),
-                _ => false,
-            })
-        };
+    /// The texts of the row at `at`, with the places of their columns.
+    fn texts_of(&self, at: usize) -> impl Iterator<Item = (usize, &str)> {
+        let cells = self.row(at).cells.iter().enumerate();
+        let texts = cells.filter(move |(i, _)| match self.value(at, *i) {
+            _ if self.is_copy(at, *i) => false,
+            Value::Text => true,
+            // `2024 total`
+            Value::Number(_, unit) => !is_amount(&self.columns[*i].units[*unit]),
+            _ => false,
+        });
+        texts.map(|(i, cell)| (i, cell.as_str()))
+    }
+
+    /// What the words in the row at `at` say it sums up, if they do. `before`
+    /// are the last texts above it, of rows that sum up nothing.
+    fn label(&self, at: usize, before: &HashMap<usize, &str>, names: &Names) -> Option<Label> {
+        let texts_of = |at| self.texts_of(at);
         let (column, first) = texts_of(at).next()?;
         if let Some((sums, is_all)) = names.find(first, false) {
             // `Media` is an average in Rome, and a trade elsewhere.
@@ -1381,8 +1692,8 @@ impl Table {
         })?;
         // `North | Subtotal` below other rows of the north. Elsewhere it can
         // be a way to pay.
-        let begin = texts_of(at).map(|(_, cell)| cell).take(place);
-        let is_group = begin.eq(texts_of(before?).map(|(_, cell)| cell).take(place));
+        let mut begin = texts_of(at).take(place);
+        let is_group = begin.all(|(i, cell)| before.get(&i) == Some(&cell));
         if sums == Sums::Average && !is_group && self.is_followed(at) {
             return None;
         }
@@ -1505,7 +1816,7 @@ impl Votes {
                 [None, Some(_)] => Some(Decimals::Comma),
                 // `1.500 k€` fits both ways.
                 [Some(a), Some(b)] if a.value != b.value => exact
-                    .filter(|_| without_scale(&a.unit, false) == a.unit)
+                    .filter(|_| is_share(&a.unit) || without_scale(&a.unit, false) == a.unit)
                     .and_then(|n| Some(meant(cell, n)?.1)),
                 _ => None,
             };
@@ -1624,10 +1935,11 @@ impl Column {
         // `0.0M` beside `2.5M` has no unit either.
         if !self.scales.is_empty() {
             for (value, (row, _)) in values.iter_mut().zip(cells) {
-                if let Value::Number(_, unit) = value {
-                    let own = self.units[*unit].clone();
-                    if self.scales.contains(&own) && exact(row, at).is_some() {
-                        *unit = self.unit(&without_scale(&own, false), &mut units);
+                if let Value::Number(n, unit) = value {
+                    let own = self.scales.get(&self.units[*unit]).cloned();
+                    let own = own.filter(|_| n.abs() < 1.0 && exact(row, at).is_some());
+                    if let Some(own) = own {
+                        *unit = self.unit(&own, &mut units);
                     }
                 }
             }
@@ -1754,7 +2066,8 @@ impl Column {
         }
         if let Some(n) = exact {
             let own = OfSheet::read(cell, n, self.exact_decimals);
-            self.scales.extend(own.scale);
+            let scale = own.scale.map(|scale| (scale, own.unit.clone()));
+            self.scales.extend(scale);
             return Value::Number(own.value, self.unit(&own.unit, units));
         }
         match number(cell, self.decimals) {
@@ -1818,6 +2131,18 @@ impl OfSheet {
             if let (None, Some(share)) = (&sign, share_in(cell, n)) {
                 return of(share, "%");
             }
+            let scaled = sign
+                .as_deref()
+                .and_then(|sign| scaled(cell, sign, n, decimals));
+            if let (Some((unit, is_all)), Some(sign)) = (scaled, &sign) {
+                return match is_all {
+                    true => of(n, &unit),
+                    false => Self {
+                        scale: Some(unit),
+                        ..of(n, sign)
+                    },
+                };
+            }
             let is_open = n == 0.0 && sign.is_none();
             return of(
                 n,
@@ -1847,10 +2172,10 @@ impl OfSheet {
         let unit = without_scale(&own.unit, is_in_front);
         let has_scale = unit != own.unit && (!unit.is_empty() || is_scale(&own.unit));
         // `1.500 k€` is 1500 of these, or 1500 €: that is for the sign of the
-        // decimals to say. `1.021K` is never 1021 of something.
+        // decimals to say.
         let read = number(cell, decimals).filter(|_| has_scale);
         let value = read.map_or(own.value, |read| read.value);
-        if is_near(value, n) && !matches!(&own.unit[..], "k" | "K") {
+        if is_near(value, n) {
             return of(n, &own.unit);
         }
         Self {
@@ -1859,6 +2184,17 @@ impl OfSheet {
             unit,
         }
     }
+}
+
+/// What a `cell` as `$1.5M` shows its number `n` in, `M$`, and whether `n` is
+/// 1.5 of these and not 1,500,000.
+fn scaled(cell: &str, sign: &str, n: f64, decimals: Decimals) -> Option<(String, bool)> {
+    let rest = plain(cell).replacen(sign, "", 1);
+    let own = number(&rest, decimals).filter(|own| is_scale(&own.unit))?;
+    let is_sign = !sign.contains(char::is_alphabetic) && own.unit.len() == 1;
+    let blank = if is_sign { "" } else { " " };
+    let unit = format!("{}{blank}{sign}", own.unit);
+    Some((unit, is_rounded(&rest, own.value, n)))
 }
 
 /// The sign or code of money in `cell`, as `R$` in `R$ 1.5M`.
@@ -1903,13 +2239,15 @@ fn share_in(cell: &str, n: f64) -> Option<f64> {
 /// for `TEUR`. Nothing is left of a unit that isn't money.
 fn without_scale(unit: &str, is_in_front: bool) -> String {
     let unit = unit.trim();
-    // `k€/t`
-    if let Some((unit, per)) = unit.split_once('/') {
+    // `k€/t` and `€ / month`, but not `S/` and `B/.`
+    let per = unit.rsplit_once('/');
+    if let Some((unit, per)) = per.filter(|(_, per)| !matches!(per.trim(), "" | ".")) {
         let own = without_scale(unit, is_in_front);
+        let blank = &unit[unit.trim_end().len()..];
         return if own.is_empty() {
             own
         } else {
-            format!("{own}/{per}")
+            format!("{own}{blank}/{per}")
         };
     }
     // `RMB` has no billions in it.
@@ -1934,7 +2272,7 @@ fn without_scale(unit: &str, is_in_front: bool) -> String {
 /// What stands before `$` where that has letters for thousands before it.
 const DOLLARS: &[&str] = &["", "US", "R", "A", "C", "S", "AU", "CA", "HK", "NT", "NZ"];
 
-fn is_scale(unit: &str) -> bool {
+pub(super) fn is_scale(unit: &str) -> bool {
     SCALES.contains(&unit)
 }
 
@@ -1969,6 +2307,7 @@ mod tests {
             content: Content::Table(Rows {
                 first_column: 2,
                 rows,
+                tall: Vec::new(),
             }),
         }];
         let document = Document {
@@ -1977,7 +2316,7 @@ mod tests {
             blocks,
             warnings: Vec::new(),
         };
-        tables_of(Path::new("a.xlsx"), document, None).remove(0)
+        tables_of(Path::new("a.xlsx"), document, None, &[]).remove(0)
     }
 
     fn row(number: u32, cells: &[&str], exact: &[(u32, f64)]) -> Row {
@@ -1987,6 +2326,7 @@ mod tests {
             cells: cells.iter().map(|cell| cell.to_string()).collect(),
             exact: exact.to_vec(),
             texts: Vec::new(),
+            copies: Vec::new(),
         }
     }
 
@@ -2123,6 +2463,26 @@ mod tests {
                 );
             }
         }
+        // Where a sheet has millions as they are shown, `1.5` is no 1.5 dollars.
+        for (cell, n, unit) in [
+            ("$1.5M", 1.5, "M$"),
+            ("EUR 1.5M", 1.5, "M EUR"),
+            ("1.5 Mio. €", 1.5, "Mio. €"),
+            ("1.5 Mio. €", 1.5e6, "€"),
+            ("($150k)", -150.0, "k$"),
+            ("($150k)", -150_000.0, "$"),
+            ("120K", 120.0, "K"),
+            ("120K", 120_000.0, ""),
+            ("S/ 1.5M", 1.5e6, "S/"),
+            ("S/. 1.5M", 1.5, "M S/."),
+            ("B/. 1.5", 1.5e6, "B/."),
+            ("€ 1.5 / month", 1.5, "€/ month"),
+            ("50 € / month", 50.0, "€ / month"),
+            ("1.5 k€ / month", 1500.0, "€ / month"),
+        ] {
+            let own = OfSheet::read(cell, n, Decimals::Point);
+            assert_eq!((own.value, &own.unit[..]), (n, unit), "{cell}");
+        }
         // A zero in millions is known by the others.
         let table = table(vec![
             row(1, &["City", "Sold"], &[]),
@@ -2132,6 +2492,37 @@ mod tests {
         ]);
         assert_eq!(table.columns[1].units, [""]);
         assert_eq!(*table.value(1, 1), Value::Number(0.0, 0));
+        let units = |cells: [(&str, f64); 3]| {
+            let rows = (2..).zip(cells);
+            let rows = rows.map(|(at, (cell, n))| row(at, &["Kiel", cell], &[(1, n)]));
+            let names = row(1, &["City", "Sold"], &[]);
+            let table = self::table([names].into_iter().chain(rows).collect());
+            table.columns[1].units.clone()
+        };
+        let paid = units([("$2.5M", 2.5e6), ("$0.0M", 0.0), ("$500", 500.0)]);
+        assert_eq!(paid, ["$"]);
+        // There, all are millions. And one alone isn't added to the others.
+        assert_eq!(
+            units([("$2.5M", 2.5), ("$0.0M", 0.0), ("$1.0M", 1.0)]),
+            ["M$"]
+        );
+        let mixed = units([("$2.5M", 2.5e6), ("$1.5M", 1.5), ("$1.0M", 1e6)]);
+        assert_eq!(mixed, ["$", "M$"]);
+        // A share tells how the others are written as well.
+        let table = self::table(vec![
+            row(1, &["City", "Sold", "Growth"], &[]),
+            row(
+                2,
+                &["Kiel", "1.500 k€", "1.200 %"],
+                &[(1, 1500.0), (2, 12.0)],
+            ),
+            row(
+                3,
+                &["Lund", "1.700 k€", "1.300 %"],
+                &[(1, 1700.0), (2, 13.0)],
+            ),
+        ]);
+        assert_eq!(table.columns[1].units, ["k€"]);
     }
 
     #[test]

@@ -43,6 +43,7 @@ fn table_definition() -> ToolDefinition {
                 "file": {"type": "string", "description": "A part of the path; several files are taken together"},
                 "sheet": {"type": "string", "description": "Only this sheet, or `table 2` or `slide 5`"},
                 "header": {"type": "integer", "description": "The row with the column names, if the wrong one was taken"},
+                "fill": columns("Columns whose empty cells mean the one above them (a name written only once for several rows)"),
                 "where": columns("Conditions that must all hold: `City = Lyon`, `Unit price >= 12.5`, `Date = 2025-03`, `Name contains ltd`; 20 % is written `20`"),
                 "sum": columns("Columns to add up"),
                 "average": columns("Columns to average"),
@@ -56,8 +57,57 @@ fn table_definition() -> ToolDefinition {
     }
 }
 
+/// What is wrong with the arguments of a call, if something is. One that is
+/// passed over would give the answer to another question.
+fn wrong_in(args: &Value, tool: &ToolDefinition) -> Option<String> {
+    let known = tool.input_schema["properties"].as_object()?;
+    for (name, value) in args.as_object()? {
+        let Some(own) = known.get(name) else {
+            let known: Vec<&str> = known.keys().map(String::as_str).collect();
+            return Some(format!(
+                "there is no parameter {name:?}, only: {}",
+                known.join(", ")
+            ));
+        };
+        let (fits, what) = match own["type"].as_str() {
+            Some("integer") => (whole(value).is_some(), "a whole number"),
+            Some("array") => (texts(value).is_some(), "a list of texts"),
+            _ => (text(value).is_some(), "a text"),
+        };
+        if !fits && !value.is_null() {
+            return Some(format!("{name} has to be {what}, and not {value}"));
+        }
+    }
+    None
+}
+
+/// A text, or a number that is the name of a sheet or a column.
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Texts, or one that isn't given as a list.
+fn texts(value: &Value) -> Option<Vec<String>> {
+    match value {
+        Value::Array(all) => all.iter().map(text).collect(),
+        one => text(one).map(|one| vec![one]),
+    }
+}
+
+fn whole(value: &Value) -> Option<u64> {
+    let written = || value.as_str()?.trim().parse().ok();
+    value.as_u64().or_else(written)
+}
+
 pub(super) fn table(db: &Axil, args: &Value) -> ToolCallResult {
-    let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::to_owned);
+    if let Some(why) = wrong_in(args, &table_definition()) {
+        return ToolCallResult::error(why);
+    }
+    let text = |name: &str| args.get(name).and_then(text);
     let Some(file) = text("file") else {
         return ToolCallResult::error("missing required parameter: file");
     };
@@ -65,19 +115,12 @@ pub(super) fn table(db: &Axil, args: &Value) -> ToolCallResult {
     if !library.exists() {
         return ToolCallResult::error(NONE_ADDED);
     }
-    // One column is often given as a text and not as a list.
-    let list = |name: &str| match args.get(name) {
-        Some(Value::String(one)) => vec![one.clone()],
-        Some(Value::Array(all)) => {
-            let all = all.iter().filter_map(Value::as_str);
-            all.map(str::to_owned).collect()
-        }
-        _ => Vec::new(),
-    };
-    let number = |name: &str| args.get(name).and_then(Value::as_u64);
+    let list = |name: &str| args.get(name).and_then(texts).unwrap_or_default();
+    let number = |name: &str| args.get(name).and_then(whole);
     let what = Calculation {
         sheet: text("sheet"),
-        header: number("header").and_then(|n| n.try_into().ok()),
+        header: number("header").map(|n| n.try_into().unwrap_or(u32::MAX)),
+        fill: list("fill"),
         filter: list("where"),
         sum: list("sum"),
         average: list("average"),
@@ -128,18 +171,22 @@ fn search_with(
     args: &Value,
     embedder: impl FnOnce() -> crate::Result<Option<Arc<dyn TextEmbedder>>>,
 ) -> ToolCallResult {
-    let Some(text) = args.get("question").and_then(Value::as_str) else {
+    if let Some(why) = wrong_in(args, &search_definition()) {
+        return ToolCallResult::error(why);
+    }
+    let Some(question) = args.get("question").and_then(text) else {
         return ToolCallResult::error("missing required parameter: question");
     };
     let library = document_library(db.path());
     if !library.exists() {
         return ToolCallResult::error(NONE_ADDED);
     }
-    let number = |name: &str| args.get(name).and_then(Value::as_u64).map(|n| n as usize);
+    let number = |name: &str| args.get(name).and_then(whole).map(|n| n as usize);
+    let file = args.get("file").and_then(text);
     let question = Question {
-        text,
+        text: &question,
         limit: number("limit").unwrap_or(5),
-        file: args.get("file").and_then(Value::as_str),
+        file: file.as_deref(),
         bytes: number("max_tokens").map(|tokens| tokens.saturating_mul(4)),
     };
     let found = embedder().and_then(|e| library.search(&question, e.as_deref()));
@@ -264,5 +311,34 @@ mod tests {
             .unwrap()
             .contains("nowhere"));
         assert!(ask(json!({})).as_str().unwrap().contains("file"));
+        // Passed over, each of these would give the sum of all rows.
+        for (args, why) in [
+            (
+                json!({ "where": { "Quay": "Low" } }),
+                "where has to be a list",
+            ),
+            (json!({ "where": ["Fee > 2", ["Quay = Low"]] }), "where has"),
+            (
+                json!({ "header": "first" }),
+                "header has to be a whole number",
+            ),
+            (json!({ "header": -1 }), "header has"),
+            (json!({ "sheet": ["fees"] }), "sheet has to be a text"),
+            (
+                json!({ "filter": ["Quay = Low"] }),
+                "\"filter\", only: average, by",
+            ),
+        ] {
+            let mut all = json!({ "file": "fees", "sum": "Fee" });
+            let own = args.as_object().unwrap().clone();
+            all.as_object_mut().unwrap().extend(own);
+            let answer = ask(all);
+            assert!(
+                answer.as_str().is_some_and(|text| text.contains(why)),
+                "{answer}"
+            );
+        }
+        let all = json!({ "file": "fees", "header": "1", "sum": "Fee", "by": null });
+        assert_eq!(ask(all)["results"][0]["sum"]["Fee"], 9.5);
     }
 }

@@ -5,14 +5,14 @@
 //! those it comes from. A result that would mislead, as a sum of dollars and
 //! euros, is refused, and what was left out is said.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
-use super::table::{fold, is_rounded, is_share, tables_of, Column, Table, Value, NAMED};
+use super::table::{fold, is_rounded, is_scale, is_share, tables_of, Column, Table, Value, NAMED};
 use super::values::{date, is_code, is_money, number, shown, time, Decimals, Order, TIME};
 use super::{FileKind, Limits};
 use crate::{AxilError, Result};
@@ -39,6 +39,9 @@ pub struct Calculation {
     /// The number of the row with the names of the columns, where the wrong
     /// one was taken for it.
     pub header: Option<u32>,
+    /// Columns with a name only in the first of the rows it is for: their
+    /// empty cells mean the one above. Merged cells need no such word.
+    pub fill: Vec<String>,
     /// Only rows for which all of these hold: `City = Lyon`,
     /// `Unit price >= 12.5`, `Date = 2025-03`, `Name contains ltd`.
     pub filter: Vec<String>,
@@ -165,6 +168,10 @@ pub struct Origin {
 /// Say which tables `files` have, and what is in them.
 pub fn describe(files: &[PathBuf], what: &Calculation) -> Result<Vec<Description>> {
     let (tables, mut notes) = tables_in(files, what)?;
+    let is_missing = |name: &&String| tables.iter().all(|table| table.find(name).is_none());
+    if let Some(name) = what.fill.iter().find(is_missing) {
+        return invalid(no_column(name, &tables.iter().collect::<Vec<_>>()));
+    }
     let limit = what.limit.max(1);
     let shown = tables.iter().take(limit);
     let mut found: Vec<Description> = shown.map(describe_table).collect();
@@ -193,13 +200,9 @@ pub fn calculate(files: &[PathBuf], what: &Calculation) -> Result<Calculated> {
         }
     }
     if missing.len() == tables.len() {
-        let have = missing.iter().take(NAMED).map(|(table, _)| {
-            let names: Vec<&str> = table.columns.iter().map(|c| &c.name[..]).collect();
-            format!("{} has {}", table.source, names.join(", "))
-        });
-        let have: Vec<String> = have.collect();
         let name = missing.first().map_or("", |(_, name)| name);
-        return invalid(format!("there is no column {name:?}: {}", have.join("; ")));
+        let tables: Vec<&Table> = missing.iter().map(|(table, _)| *table).collect();
+        return invalid(no_column(name, &tables));
     }
     for (table, name) in missing.iter().take(NAMED) {
         // What it has says whether it is another table, or was read as one.
@@ -229,6 +232,16 @@ pub fn calculate(files: &[PathBuf], what: &Calculation) -> Result<Calculated> {
     run.finish(notes)
 }
 
+/// That none of `tables` has the column `name`, and what they have.
+fn no_column(name: &str, tables: &[&Table]) -> String {
+    let have = tables.iter().take(NAMED).map(|table| {
+        let names: Vec<&str> = table.columns.iter().map(|c| &c.name[..]).collect();
+        format!("{} has {}", table.source, names.join(", "))
+    });
+    let have: Vec<String> = have.collect();
+    format!("there is no column {name:?}: {}", have.join("; "))
+}
+
 fn invalid<T>(why: String) -> Result<T> {
     Err(AxilError::InvalidQuery(why))
 }
@@ -247,7 +260,7 @@ fn tables_in(files: &[PathBuf], what: &Calculation) -> Result<(Vec<Table>, Vec<S
             Ok(document) => {
                 let warnings = document.warnings.iter();
                 notes.extend(warnings.map(|warning| format!("{name}: {warning}")));
-                tables.extend(tables_of(file, document, what.header));
+                tables.extend(tables_of(file, document, what.header, &what.fill));
             }
             Err(e) => {
                 let why = format!("{name} can't be read: {e}");
@@ -587,12 +600,9 @@ impl Condition {
             _ if self.op == Op::Contains => return Some(fold(cell).contains(&self.text)),
             (Value::Number(n, unit), Some(wanted), _) => {
                 let unit = &column.units[*unit];
-                // A price without a sign has the sign of the others. A number
-                // without `%` is no share, and one without `:` no time.
-                let is_one_of_them = unit.is_empty()
-                    && self.is_only_unit
-                    && !is_share(&self.unit)
-                    && self.unit != TIME;
+                // A price without a sign has the sign of the others.
+                let is_one_of_them =
+                    unit.is_empty() && self.is_only_unit && !is_of_its_own(&self.unit);
                 let is_other = !self.unit.is_empty() && fold(unit) != self.unit && !is_one_of_them;
                 // A person asks for the number that is shown.
                 let is_shown = || {
@@ -748,6 +758,11 @@ impl Plan {
                 Err(name) => return Ok(Err(name)),
             }
         }
+        for name in &what.fill {
+            if table.find(name).is_none() {
+                return Ok(Err(name.clone()));
+            }
+        }
         for written in &what.by {
             let step = || {
                 let (name, step) = written.rsplit_once(':')?;
@@ -765,6 +780,11 @@ impl Plan {
                 None => return Ok(Err(written.clone())),
             }
         }
+        let of_filter = plan.filter.iter().map(|condition| condition.column);
+        let named = of_filter.chain(plan.by.iter().map(|(column, _)| *column));
+        let named: BTreeSet<usize> = named.collect();
+        plan.notes
+            .extend(named.into_iter().filter_map(|at| table.note_gaps(at)));
         for name in names_in(what) {
             match table.find(name) {
                 Some(at) => {
@@ -777,6 +797,12 @@ impl Plan {
         }
         Ok(Ok(plan))
     }
+}
+
+/// Whether a number without this unit is another thing: one without `%` is no
+/// share, one without `:` no time, and `50000` beside `120K` no thousands.
+fn is_of_its_own(unit: &str) -> bool {
+    is_share(unit) || unit == TIME || is_scale(unit)
 }
 
 /// The columns `what` calculates with, those that are added up first.
@@ -841,6 +867,8 @@ struct Group {
 #[derive(Default)]
 struct Unused {
     empty: usize,
+    /// Those that only repeat the one above them.
+    copies: usize,
     count: usize,
     /// The first of them: the table, the row and what is there.
     named: Vec<(String, u32, String)>,
@@ -1041,7 +1069,13 @@ impl<'a> Run<'a> {
             let is_new = !before.any(|(j, own)| own == name && are_dates(j, own) == is_dates);
             let gathered = &mut group.gathered[i];
             let own = &table.columns[*column];
+            // An amount for several rows is added up once.
+            let is_twice = i < added_up && table.is_copy(at, *column);
             match table.value(at, *column) {
+                Value::Number(..) if is_twice => {
+                    let unused = self.unused.entry((name, is_dates)).or_default();
+                    unused.copies += usize::from(is_new);
+                }
                 Value::Number(n, unit) if !is_dates => {
                     gathered.add(*n);
                     let units = self.units.entry(name).or_default();
@@ -1074,10 +1108,9 @@ impl<'a> Run<'a> {
         let what = self.what;
         for (name, units) in &self.units {
             let unit = units.iter().find(|unit| !unit.is_empty());
-            // A price without a sign has the sign of the others. A number
-            // without `%` is no share, and one without `:` no time.
+            // A price without a sign has the sign of the others.
             let are_mixed = units.iter().filter(|unit| !unit.is_empty()).count() > 1
-                || (units.len() > 1 && units.iter().any(|unit| is_share(unit) || unit == TIME));
+                || (units.len() > 1 && units.iter().any(|unit| is_of_its_own(unit)));
             if let Some(unit) = unit {
                 if are_mixed {
                     let named = units.iter().map(|unit| match unit.is_empty() {
@@ -1158,6 +1191,17 @@ impl<'a> Run<'a> {
                 done.notes.push(format!(
                     "{name:?}: {} empty cell{s} not counted",
                     unused.empty
+                ));
+            }
+            if unused.copies > 0 {
+                let (s, are) = match unused.copies {
+                    1 => ("", "is"),
+                    _ => ("s", "are"),
+                };
+                done.notes.push(format!(
+                    "{name:?}: {} cell{s} not counted that {are} part of the one above, which \
+                     counts in its first row",
+                    unused.copies
                 ));
             }
             if unused.count > 0 {

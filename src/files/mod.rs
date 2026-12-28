@@ -102,6 +102,19 @@ pub struct Table {
     /// Number of the first column that holds anything: 1 for A, 2 for B.
     pub first_column: u32,
     pub rows: Vec<Row>,
+    /// The cells that cover others below them. In `rows`, those are empty.
+    #[serde(skip)]
+    pub tall: Vec<Tall>,
+}
+
+/// A cell over several rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Tall {
+    /// Its first column, with 1 for A.
+    pub column: u32,
+    /// The numbers of its first and last row.
+    pub first: u32,
+    pub last: u32,
 }
 
 /// One row of a [`Table`].
@@ -125,6 +138,10 @@ pub struct Row {
     /// sheet, which a sum made there leaves out.
     #[serde(skip)]
     pub texts: Vec<u32>,
+    /// The places of cells that are empty in the file and have here what the
+    /// one above them says. [`read`] leaves them empty.
+    #[serde(skip)]
+    pub copies: Vec<u32>,
 }
 
 /// The kinds of files [`read`] knows.
@@ -548,7 +565,7 @@ impl Collector {
     }
 
     /// Add the table of `rows`, without the columns before the first used one.
-    fn table(&mut self, place: Option<Place>, rows: Rows) {
+    fn table(&mut self, place: Option<Place>, rows: Rows, tall: Vec<Tall>) {
         let columns = rows
             .iter()
             .flat_map(|(.., cells)| cells.iter().map(|c| c.0));
@@ -582,10 +599,16 @@ impl Collector {
                     cells: row,
                     exact,
                     texts,
+                    copies: Vec::new(),
                 }
             })
             .collect();
-        self.push(place, Content::Table(Table { first_column, rows }));
+        let table = Table {
+            first_column,
+            rows,
+            tall,
+        };
+        self.push(place, Content::Table(table));
     }
 }
 
@@ -705,19 +728,21 @@ mod tests {
         ));
         assert!(out.row(&mut rows, 3, Cells::new()));
         assert!(out.row(&mut rows, 5, vec![cell(4, "2\n04")]));
-        out.table(None, rows);
+        out.table(None, rows, Vec::new());
         let row = |number, cells: &[&str]| Row {
             number,
             is_apart: number > 2,
             cells: cells.iter().map(|c| c.to_string()).collect(),
             exact: Vec::new(),
             texts: Vec::new(),
+            copies: Vec::new(),
         };
         assert_eq!(
             out.blocks[0].content,
             Content::Table(Table {
                 first_column: 3,
                 rows: vec![row(2, &["Name", "Room"]), row(5, &["", "2 04"])],
+                tall: Vec::new(),
             })
         );
     }

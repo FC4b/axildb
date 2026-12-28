@@ -45,6 +45,7 @@ fn what(written: &str) -> Calculation {
             "where" => what.filter.push(value),
             "sheet" => what.sheet = Some(value),
             "header" => what.header = value.parse().ok(),
+            "fill" => what.fill.push(value),
             "limit" => what.limit = value.parse().unwrap(),
             other => panic!("{other}"),
         }
@@ -481,6 +482,13 @@ fn different_units_are_not_added() {
     );
     let shares = "What,Share\nRope,0.5\nNet,50%\n";
     assert!(fails(&[files.write("s.csv", shares)], "sum=Share").contains('%'));
+    // Nor is one without `K` one of thousands.
+    let pay = [files.write("pay.csv", "Name,Pay\nAnna,120K\nBo,150K\nCy,50000\n")];
+    assert!(fails(&pay, "sum=Pay").contains("K, none"));
+    assert_eq!(
+        values(&run(&pay, "where=Pay > 100K; sum=Pay")),
+        json!([[2, 270]])
+    );
     // Lengths and weights in one column are no numbers of it.
     let sizes = "What,Size\nRope,5 m\nNet,7 kg\n";
     let found = run(&[files.write("sizes.csv", sizes)], "sum=Size");
@@ -1271,6 +1279,182 @@ fn sheets_give_the_numbers_behind_what_they_show() {
     assert_eq!(values(&old), json!([[1, 7.5, "1999-05-04"]]));
     let why = fails(&[fixture("tides.pdf")], "sum=Units");
     assert!(why.contains("PDF"), "{why}");
+}
+
+#[test]
+fn a_cell_over_several_rows_is_for_each_of_them() {
+    let files = Files::new();
+    let page =
+        "<table><tr><th rowspan=2>Quay<th rowspan=2>Berth<th colspan=2>2025<th colspan=2>2026\
+        <tr><th>Ships<th>Fee<th>Ships<th>Fee\
+        <tr><td rowspan=2>North<td>B1<td>3<td rowspan=2>500<td>5<td>700\
+        <tr><td>B2<td>4<td>6<td>80\
+        <tr><td rowspan=2>South<td>B3<td>5<td>60<td>7<td>90\
+        <tr><td>B4<td>6<td>70<td>8<td>100</table>";
+    let page = files.write("berths.html", page);
+    let sheets = ["xlsx", "xls", "ods", "docx"].map(|kind| fixture(&format!("berths.{kind}")));
+    for file in sheets.into_iter().chain([page]) {
+        // The names are in two rows, and those of the first are for two columns.
+        let table = one(&file);
+        let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+        let wanted = [
+            "Quay",
+            "Berth",
+            "2025 Ships",
+            "2025 Fee",
+            "2026 Ships",
+            "2026 Fee",
+        ];
+        assert_eq!(names, wanted, "{file:?}");
+        assert!(table.notes.is_empty(), "{table:?}");
+        let file = [file];
+        let ships = run(&file, "sum=2025 Ships; by=Quay");
+        assert_eq!(values(&ships), json!([["South", 2, 11], ["North", 2, 7]]));
+        assert!(ships.notes.is_empty(), "{ships:?}");
+        let north = run(&file, "where=Quay = North");
+        assert_eq!(north.from[0].rows, "3-4", "{file:?}");
+        assert!(north.matching[1]
+            .text
+            .starts_with("Quay: North | Berth: B2"));
+        // One fee for two berths: 500 and not 1,000.
+        let fees = run(&file, "sum=2025 Fee; average=2025 Fee");
+        assert_eq!(values(&fees), json!([[4, 630, 210]]), "{file:?}");
+        assert!(has(&fees.notes, "1 cell not counted"), "{fees:?}");
+        let second = run(&file, "sum=2025 Fee; max=2025 Fee; where=Berth = B2");
+        assert_eq!(values(&second), json!([[1, null, 500]]), "{file:?}");
+        assert!(has(&second.notes, "1 cell not counted"), "{second:?}");
+    }
+}
+
+#[test]
+fn a_cell_over_several_rows_changes_nothing_else() {
+    let files = Files::new();
+    // Beside a merged title, the last row is the total of all, and the first
+    // one has the names.
+    let page = "<table><tr><th>Title<th>Berth<th>Ships\
+        <tr><td rowspan=4>All berths<td>B1<td>3<tr><td>B2<td>4<tr><td>B3<td>5\
+        <tr><td>Total<td>12</table>";
+    let found = run(&[files.write("total.html", page)], "sum=Ships");
+    assert_eq!(values(&found), json!([[3, 12]]));
+    assert!(has(&found.notes, "row 5 left out: a total"), "{found:?}");
+    let page = "<table><tr><td>Income<td><td>Spent\
+        <tr><td>Item<td>Amount<td rowspan=2>2336\
+        <tr><td>Rent<td>2500<tr><td>Fees<td>1000<tr><td>Other<td>250</table>";
+    let table = one(&files.write("budget.html", page));
+    assert_eq!((table.header, table.count), (Some(2), 3), "{table:?}");
+}
+
+#[test]
+fn a_name_that_is_written_once_can_be_for_the_rows_below() {
+    let files = Files::new();
+    let once = "Quay,Berth,Ships\nNorth,B1,3\n,B2,4\nSouth,B3,5\n,B4,6\n";
+    let once = [files.write("once.csv", once)];
+    // Nothing in the file says so. But it is told, and can be asked for.
+    for asked in ["sum=Ships; by=Quay", "sum=Ships; where=Quay = North"] {
+        let found = run(&once, asked);
+        assert!(has(&found.notes, "Quay: empty in rows 3, 5"), "{found:?}");
+    }
+    let found = run(&once, "sum=Ships; by=Quay; fill=Quay");
+    assert_eq!(values(&found), json!([["South", 2, 11], ["North", 2, 7]]));
+    assert!(found.notes.is_empty(), "{found:?}");
+    let found = run(&once, "sum=Ships; where=quay = north; fill=A");
+    assert_eq!(values(&found), json!([[2, 7]]));
+    assert!(fails(&once, "fill=Key; sum=Ships").contains("no column \"Key\""));
+    let described = describe(&once, &what("fill=Key")).unwrap_err();
+    assert!(described.to_string().contains("no column \"Key\""));
+
+    // Totals stay what they are, and a row without a name below one is of none.
+    let totals = "Quay,Berth,Ships\nNorth,B1,3\n,B2,4\nNorth total,,7\nSouth,B3,5\n,B4,6\n\
+        South total,,11\n,,18\n";
+    let totals = [files.write("totals.csv", totals)];
+    let found = run(&totals, "sum=Ships; by=Quay; fill=Quay");
+    assert_eq!(values(&found), json!([["South", 2, 11], ["North", 2, 7]]));
+    assert!(has(&found.notes, "rows 4, 7, 8 left out: a total"));
+
+    let averages = "Quay,Berth,Ships\nNorth,B1,3\n,B2,5\nNorth,Average,4\nSouth,B3,5\n,B4,7\n\
+        South,Average,6\n";
+    let averages = [files.write("averages.csv", averages)];
+    for asked in ["sum=Ships", "sum=Ships; fill=Quay"] {
+        let found = run(&averages, asked);
+        assert_eq!(values(&found), json!([[4, 20]]), "{asked}");
+        assert!(has(&found.notes, "rows 4, 7 left out: an average"));
+    }
+
+    // The year of an outline stands in a row of its own.
+    let years = "Year,Quarter,Ships\n2024,,\n,Q1,3\n,Q2,4\n2025,,\n,Q1,5\n";
+    let years = [files.write("years.csv", years)];
+    let found = run(&years, "sum=Ships; where=Year = 2024");
+    assert!(has(&found.notes, "Year: empty in rows 3, 4, 6"));
+    let found = run(&years, "sum=Ships; where=Year = 2024; fill=Year");
+    assert_eq!(values(&found), json!([[3, 7]]));
+
+    // A remark on some rows, a price that is missing, and a name in each row
+    // but one are none of that.
+    let others = "Berth,Price,Quay,Remark\nB1,5,North,\nB2,,North,late\nB3,7,,\nB4,8,South,late\n";
+    let others = [files.write("others.csv", others)];
+    for asked in ["by=Remark", "by=Quay", "where=Price > 5"] {
+        let found = run(&others, asked);
+        assert!(!has(&found.notes, "`fill`"), "{asked}: {found:?}");
+    }
+}
+
+#[test]
+fn names_can_be_in_two_rows() {
+    let files = Files::new();
+    let names = |text: &str| -> Vec<String> {
+        let table = one(&files.write("names.csv", text));
+        table
+            .columns
+            .into_iter()
+            .map(|column| column.name)
+            .collect()
+    };
+    let rows = "North,3,30,4,40\nSouth,5,50,6,60\n";
+    // The name of the first column is in the upper row.
+    let plan = names(&format!("Quay,Plan,,Actual,\n,Ships,Fee,Ships,Fee\n{rows}"));
+    let wanted = [
+        "Quay",
+        "Plan Ships",
+        "Plan Fee",
+        "Actual Ships",
+        "Actual Fee",
+    ];
+    assert_eq!(plan, wanted);
+    let three = names(&format!(
+        ",2025,,,\n,May,,June,\nQuay,Ships,Fee,Ships,Fee\n{rows}"
+    ));
+    let wanted = ["Quay", "May Ships", "May Fee", "June Ships", "June Fee"];
+    assert_eq!(three, wanted);
+    // One name over two rows is no part of itself.
+    let page = "<table><tr><th rowspan=3>Berth<th colspan=3>Quays<th colspan=3>Gates\
+        <tr><th rowspan=2>Ships<th colspan=2>Shift<th rowspan=2>Ships<th colspan=2>Shift\
+        <tr><th>Early<th>Late<th>Early<th>Late\
+        <tr><td>B1<td>3<td>1<td>2<td>4<td>3<td>1<tr><td>B2<td>5<td>2<td>3<td>6<td>2<td>4</table>";
+    let table = one(&files.write("names.html", page));
+    let found: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    let wanted = [
+        "Berth",
+        "Quays Ships",
+        "Quays Shift Early",
+        "Quays Shift Late",
+        "Gates Ships",
+        "Gates Shift Early",
+        "Gates Shift Late",
+    ];
+    assert_eq!((table.header, table.count), (Some(3), 2), "{table:?}");
+    assert_eq!(found, wanted);
+    assert!(table.notes.is_empty(), "{table:?}");
+    // An empty row can be below them.
+    let apart = names(&format!(
+        "Rate:,1.15,,,\n,Plan,,Actual,\nQuay,Ships,Fee,Ships,Fee\n,,,,\n{rows}"
+    ));
+    assert_eq!(apart, plan);
+    // What tells none apart is no part of the names.
+    let title = names(&format!(
+        "Harbour,2025,,,\nQuay,Ships,Fee,Ships,Fee\n{rows}"
+    ));
+    let wanted = ["Quay", "Ships (B)", "Fee (C)", "Ships (D)", "Fee (E)"];
+    assert_eq!(title, wanted);
 }
 
 #[test]

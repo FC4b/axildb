@@ -86,6 +86,10 @@ pub(crate) enum FilesCommand {
         /// The row with the names of the columns, if the wrong one is taken.
         #[arg(long)]
         header: Option<u32>,
+        /// Take an empty cell of this column as the one above it, where a name
+        /// is only in the first of the rows it is for. Merged cells are known.
+        #[arg(long, value_name = "COLUMN")]
+        fill: Vec<String>,
         /// Only rows for which this holds: `City = Lyon`, `Unit price >= 12.5`,
         /// `Date = 2025-03`, `Name contains ltd`. All of several must hold.
         #[arg(long = "where", value_name = "CONDITION")]
@@ -179,6 +183,7 @@ pub(crate) fn run(
             files,
             sheet,
             header,
+            fill,
             filter,
             sum,
             average,
@@ -191,6 +196,7 @@ pub(crate) fn run(
             let what = Calculation {
                 sheet,
                 header,
+                fill,
                 filter,
                 sum,
                 average,

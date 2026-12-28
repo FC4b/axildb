@@ -133,6 +133,7 @@ axil files table orders.csv --where "Total > 1000"  # the rows themselves
 | `--where "CONDITION"` | `=`, `!=`, `<`, `<=`, `>`, `>=` or `contains`. All conditions must hold; there is no `OR` |
 | `--sheet NAME` | Only this sheet, or `table 2` of a document, or `slide 5` |
 | `--header ROW` | The row with the names of the columns, if the wrong one was taken |
+| `--fill COLUMN` | Take an empty cell of this column as the one above it |
 
 It works for Excel, OpenDocument, CSV, Word, PowerPoint and HTML, for files that
 were added and for any other. **The tables of a PDF can't be calculated with**:
@@ -140,7 +141,13 @@ a PDF only says where letters stand on a page.
 
 - Columns go by their name or their letter (`C`), the name first. If no row
   has names, by their letter, and a note says so: `--header 1` if the first row
-  has them after all.
+  has them after all. Where names repeat below others, as `Units` and `Paid`
+  below both `2025` and `2026`, they go by both: `2025 Units`.
+- A merged cell is for all rows it covers: `--where "Region = North"` finds each
+  of them. An amount in one is added up once, with a note.
+- If a name is only written in the first of its rows and no cells are merged,
+  the file doesn't say what the empty ones mean. A note then names those rows.
+  `--fill Region` takes the name above for them.
 - Dates in conditions are written `2025-05-31`, `2025-05` or `2025`, whatever
   the table has: `Date = 2025-05` is all of May.
 - Numbers in conditions can be written as in the table or as `1234.5`, and a
@@ -152,7 +159,8 @@ a PDF only says where letters stand on a page.
 - Numbers are read as the table writes them: `1.234,50 €`, `1,234.50`, `(35)`
   and `12 %`. If nothing tells whether `1,234` has decimals, a note says how it
   was read. Excel's own numbers are used in full, not as they are rounded on
-  the screen or shown in millions (`1.5M`). A number that is stored as text in
+  the screen or shown in millions (`$1.5M`). If the sheet itself has just 1.5
+  there, the result is in millions too, with the unit `M$`. A number that is stored as text in
   a sheet is counted too, with a note: Excel's own sum leaves it out.
 - A number that begins with a zero or has more than 15 digits is a name, as a
   postcode `01067` or an order: `--where "Zip = 01067"` finds just that one.

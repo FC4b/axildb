@@ -3,7 +3,7 @@
 //! Tolerant like a browser: a tag that never closes, or closes twice, costs
 //! nothing but itself.
 
-use super::{tidy, Cells, Collector, Grid, ReadError, Rows, CELL, COLUMNS};
+use super::{tidy, Cells, Collector, Grid, ReadError, Rows, Tall, CELL, COLUMNS};
 
 /// Tags that begin a new line.
 const BREAKS: &str =
@@ -241,8 +241,10 @@ struct Page {
     /// Bytes `table` will take.
     size: usize,
     grid: Grid,
-    /// The column of the cell being read.
-    cell: Option<u32>,
+    /// The column of the cell being read, and over how many rows it goes.
+    cell: Option<(u32, u32)>,
+    /// The cells of `table` that go over several.
+    tall: Vec<Tall>,
 }
 
 impl Page {
@@ -311,7 +313,7 @@ impl Page {
                     self.end_text(out);
                     self.grid.row = self.grid.row.max(1);
                     let column = self.grid.place(tag.columns, tag.rows);
-                    self.cell = opens.then_some(column);
+                    self.cell = opens.then_some((column, tag.rows));
                 }
             }
             ("pre", _) => {
@@ -345,7 +347,7 @@ impl Page {
     }
 
     fn end_cell(&mut self, out: &mut Collector) {
-        let (Some(column), Some(rows)) = (self.cell.take(), &mut self.table) else {
+        let (Some((column, high)), Some(rows)) = (self.cell.take(), &mut self.table) else {
             return;
         };
         let text = tidy(&std::mem::take(&mut self.text));
@@ -356,6 +358,15 @@ impl Page {
             return out.note_far_cell();
         }
         self.size += text.len() + CELL;
+        if high > 1 {
+            let first = self.grid.row;
+            let last = first.saturating_add(high - 1);
+            self.tall.push(Tall {
+                column,
+                first,
+                last,
+            });
+        }
         match rows.last_mut().filter(|(row, _)| *row == self.grid.row) {
             Some((_, cells)) => cells.push((column, text.into())),
             None => rows.push((self.grid.row, vec![(column, text.into())])),
@@ -375,8 +386,9 @@ impl Page {
                     break;
                 }
             }
-            out.table(None, kept);
+            out.table(None, kept, std::mem::take(&mut self.tall));
         }
+        self.tall.clear();
         self.size = 0;
     }
 
@@ -386,6 +398,7 @@ impl Page {
                 .iter()
                 .for_each(|(_, cell)| out.text(None, &cell.text));
         }
+        self.tall.clear();
         self.size = 0;
     }
 }

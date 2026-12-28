@@ -5,12 +5,12 @@ use std::path::Path;
 
 use office_oxide::ir::{DocumentIR, Element, HeaderFooter, InlineContent, List};
 use office_oxide::xls::{CellValue as OldValue, XlsDocument};
-use office_oxide::xlsx::cell::CellValue;
+use office_oxide::xlsx::cell::{CellRef, CellValue};
 use office_oxide::xlsx::XlsxDocument;
 use office_oxide::Document as Office;
 
 use super::values::{date, time, Order};
-use super::{Cell, Collector, Grid, Place, ReadError, Rows};
+use super::{Cell, Collector, Grid, Place, ReadError, Rows, Tall};
 
 pub(super) fn read(path: &Path, out: &mut Collector) -> Result<Option<String>, ReadError> {
     let doc = Office::open(path).map_err(|e| {
@@ -156,7 +156,9 @@ fn workbook(book: &XlsxDocument, out: &mut Collector) {
                 break;
             }
         }
-        out.table(place.clone(), rows);
+        let merged = sheet.merged_cells.iter();
+        let tall = merged.filter_map(|range| tall_of(range)).collect();
+        out.table(place.clone(), rows, tall);
         for comment in sheet.comments.iter() {
             out.text(
                 place.clone(),
@@ -198,6 +200,17 @@ fn workbook(book: &XlsxDocument, out: &mut Collector) {
     }
 }
 
+/// The cells of a range as `A2:A4`, if it has several rows.
+fn tall_of(range: &str) -> Option<Tall> {
+    let (first, last) = range.split_once(':')?;
+    let (first, last) = (CellRef::parse(first)?, CellRef::parse(last)?);
+    (first.row < last.row).then_some(Tall {
+        column: first.col + 1,
+        first: first.row + 1,
+        last: last.row + 1,
+    })
+}
+
 fn old_workbook(book: &XlsDocument, out: &mut Collector) {
     for sheet in &book.sheets {
         if out.full() {
@@ -233,7 +246,14 @@ fn old_workbook(book: &XlsDocument, out: &mut Collector) {
                 break;
             }
         }
-        out.table(place.clone(), rows);
+        let merged = sheet.merged_cells.iter();
+        let tall = merged.map(|(first, last, column, _)| Tall {
+            column: u32::from(*column) + 1,
+            first: u32::from(*first) + 1,
+            last: u32::from(*last) + 1,
+        });
+        let tall = tall.filter(|own| own.first < own.last).collect();
+        out.table(place.clone(), rows, tall);
         for comment in &sheet.comments {
             let column = office_oxide::xlsx::cell::CellRef::col_name(comment.col.into());
             let row = u32::from(comment.row) + 1;
@@ -298,18 +318,27 @@ fn put(element: &Element, place: &Option<Place>, out: &mut Collector) {
                 return content().for_each(|e| put(e, place, out));
             }
             let mut kept = Rows::new();
+            let mut tall = Vec::new();
             let mut grid = Grid::default();
-            for (number, row) in (1..).zip(&t.rows) {
+            for (number, row) in (1u32..).zip(&t.rows) {
                 grid.next_row();
                 let cells = row.cells.iter().map(|cell| {
                     let column = grid.place(cell.col_span, cell.row_span);
+                    if cell.row_span > 1 {
+                        let last = number.saturating_add(cell.row_span - 1);
+                        tall.push(Tall {
+                            column,
+                            first: number,
+                            last,
+                        });
+                    }
                     (column, lines(&cell.content))
                 });
                 if !out.row(&mut kept, number, cells) {
                     break;
                 }
             }
-            out.table(place.clone(), kept);
+            out.table(place.clone(), kept, tall);
         }
         Element::TextBox(b) => b.content.iter().for_each(|e| put(e, place, out)),
         other => {

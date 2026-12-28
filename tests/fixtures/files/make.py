@@ -100,6 +100,29 @@ from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen import canvas
 pdfmetrics.registerFont(UnicodeCIDFont('HeiseiMin-W3'))
 c = canvas.Canvas('tides.pdf', invariant=1); PAGES = 5
+# Cells that cover others: `text, rows, columns` at each place.
+cells = {(0, 0): ('Quay', 2, 1), (0, 1): ('Berth', 2, 1), (0, 2): (2025, 1, 2), (0, 4): (2026, 1, 2)}
+cells |= {(1, c): (x, 1, 1) for c, x in enumerate(('Ships', 'Fee') * 2, 2)}
+for r, own in enumerate((('North', 'B1', 3, 500, 5, 700), (None, 'B2', 4, None, 6, 80), ('South', 'B3', 5, 60, 7, 90), (None, 'B4', 6, 70, 8, 100)), 2):
+    cells |= {(r, c): (x, 2 if x in ('North', 'South', 500) else 1, 1) for c, x in enumerate(own) if x}
+w = openpyxl.Workbook(); a = w.active; a.title = 'Berths'; b = xlwt.Workbook(); old = b.add_sheet('Berths')
+d = docx.Document(); t = d.add_table(rows=6, cols=6)
+for (r, c), (x, high, wide) in cells.items():
+    a.cell(r+1, c+1, x); a.merge_cells(start_row=r+1, end_row=r+high, start_column=c+1, end_column=c+wide)
+    old.write_merge(r, r+high-1, c, c+wide-1, x)
+    t.cell(r, c).merge(t.cell(r+high-1, c+wide-1)).text = str(x)
+w.save('berths.xlsx'); b.save('berths.xls'); d.save('berths.docx')
+d = OpenDocumentSpreadsheet(); a = table.Table(name='Berths')
+for r in range(6):
+    own = table.TableRow(); a.addElement(own); c = 0
+    while c < 6:
+        x, high, wide = cells.get((r, c), (None, 1, 1)); c += wide
+        if x is None: own.addElement(table.CoveredTableCell()); continue
+        k = dict(valuetype='float', value=x) if isinstance(x, int) else dict(valuetype='string')
+        e = table.TableCell(numberrowsspanned=high, numbercolumnsspanned=wide, **k); e.addElement(P(str(x))); own.addElement(e)
+        if wide > 1: own.addElement(table.CoveredTableCell(numbercolumnsrepeated=wide-1))
+d.spreadsheet.addElement(a); d.save('berths.ods')
+
 def page(n, lines, font='Helvetica'):
     c.setFont('Helvetica', 9); c.drawString(72, 800, 'Tide report 2026'); c.drawString(280, 30, f'{n + 10} of {PAGES + 10}')
     c.setFont(font, 11)

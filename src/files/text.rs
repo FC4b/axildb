@@ -174,7 +174,7 @@ pub(super) fn csv(text: &str, out: &mut Collector) {
             break;
         }
     }
-    out.table(None, rows);
+    out.table(None, rows, Vec::new());
 }
 
 /// The values of a CSV text, one after the other: a row can have as many of

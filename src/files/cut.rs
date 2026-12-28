@@ -333,10 +333,12 @@ mod tests {
             cells: cells.iter().map(|c| c.to_string()).collect(),
             exact: Vec::new(),
             texts: Vec::new(),
+            copies: Vec::new(),
         };
         Content::Table(Table {
             first_column: 1,
             rows: rows.iter().map(row).collect(),
+            tall: Vec::new(),
         })
     }
 

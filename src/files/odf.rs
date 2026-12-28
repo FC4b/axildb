@@ -11,7 +11,9 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use super::table::letter;
-use super::{tidy, Cell, Cells, Collector, Content, Place, ReadError, Rows, BLOCK, CELL, COLUMNS};
+use super::{
+    tidy, Cell, Cells, Collector, Content, Place, ReadError, Rows, Tall, BLOCK, CELL, COLUMNS,
+};
 
 /// Elements whose text is about the text: who changed it when, the number of a
 /// note, and what was deleted. A date or a name in a sentence has other tags.
@@ -179,6 +181,9 @@ struct Sheet {
     date: Option<String>,
     /// The text of the cell, while a comment on it is read.
     commented: Option<String>,
+    /// Over how many rows the cell goes, and which did over several.
+    cell_rows: u32,
+    tall: Vec<Tall>,
     /// Comments on cells, which come after the table, as those of Excel do.
     comments: Vec<String>,
     /// Bytes in `cells`.
@@ -246,6 +251,7 @@ impl Page {
                 if let Some(sheet) = self.tables.last_mut() {
                     sheet.commented = None;
                     sheet.cell_times = times(tag, "table:number-columns-repeated");
+                    sheet.cell_rows = times(tag, "table:number-rows-spanned");
                     sheet.text.clear();
                     let number = attribute(tag, "office:value");
                     sheet.number = number.and_then(|n| n.parse().ok());
@@ -300,7 +306,7 @@ impl Page {
                 };
                 match self.tables.last_mut() {
                     None => {
-                        out.table(self.place.clone(), sheet.rows);
+                        out.table(self.place.clone(), sheet.rows, sheet.tall);
                         for comment in sheet.comments {
                             out.push(self.place.clone(), Content::Text(comment));
                         }
@@ -394,6 +400,13 @@ impl Sheet {
             text = date.replace('T', " ");
         }
         if !text.is_empty() {
+            if self.cell_rows > 1 {
+                self.tall.push(Tall {
+                    column: self.column.saturating_add(1),
+                    first: self.row.saturating_add(1),
+                    last: self.row.saturating_add(self.cell_rows),
+                });
+            }
             for copy in 1..=self.cell_times {
                 let column = self.column.saturating_add(copy);
                 if column > COLUMNS {

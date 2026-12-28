@@ -63,6 +63,9 @@ axil files table sales.xlsx --where "Units > 100" --limit 50      # the rows the
 - Write a share in a condition as it is shown: `Share >= 20` for 20 %, not `0.2`.
 - Read `notes` and say what matters of them: rows that were left out as totals,
   cells that are no number, several tables in one result.
+- A note that a column is empty in some rows can mean that a name was written
+  only in the first of its rows. If the rows show that, ask again with
+  `--fill COLUMN`.
 - Name the source: "412 units (sales.xlsx, sheet May, rows 2-15)."
 - It can't read tables in a PDF. Search for the row, and say that you read the
   number from the text.
