@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0](https://github.com/FC4b/axildb/compare/axildb-v4.0.0...axildb-v4.1.0) - 2026-12-28
+
+**New: questions about your own files.** `axil files add ./reports` reads a folder, `axil files search "..."` finds the passages that answer a question, and `axil files table` calculates with tables. It all runs on your computer. The guide is [Questions About Your Files](https://github.com/FC4b/axildb/blob/main/docs/src/cli/files.md).
+
+Update as usual: your databases and the other commands stay the same.
+
+### Added
+
+- *(files)* `axil files` reads PDF, Word, Excel, PowerPoint, OpenDocument, HTML, CSV and text files. It finds passages by their meaning and by their words, each with its file and its page, sheet or section. The question can be in another language than the document.
+- *(files)* `axil files table` sums, averages, counts, groups and filters the rows of a table. Rows with totals are left out, and `notes` says which rows were not counted and why.
+- *(files)* what can't be read is named: scanned pages, pictures in PDF files, files with a password and damaged files. There is no text recognition.
+- *(files)* documents have a database of their own, `files.axil`, and never turn up in `axil recall`.
+- *(mcp)* the tools `file_search` and `file_table`, and the skill `axil-files`.
+- *(vector)* the embedding model `bekko-embedding-v1-a25m` for many languages. The first `axil files add` downloads it (223 MB).
+
+### Changed
+
+- the default build has the feature `files`. On Windows the program is about 19 MB bigger with it. A build without it leaves it out.
+
 ## [4.0.0](https://github.com/FC4b/axildb/compare/axildb-v3.0.0...axildb-v4.0.0) - 2026-12-27
 
 **If you only use the `axil` program,** update it as usual: the commands and your database stay the same.
