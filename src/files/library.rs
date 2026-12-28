@@ -576,11 +576,7 @@ impl Library {
                         })
                         .collect();
                     let mut embedded = HashMap::new();
-                    // What it was before, or its content at another place, which
-                    // an older reader has read.
-                    let same = shelf.by_hash.get(&doc.hash).into_iter().flatten().copied();
-                    let same = same.filter(|at| shelf.docs[*at].1.kind == doc.kind).last();
-                    if let Some(at) = same.or(before) {
+                    if let Some(at) = shelf.forerunner(before, &doc.hash, &path) {
                         let (_, old) = &shelf.docs[at];
                         let old_parts = parts_of(&db, old)?;
                         let same = jobs::carry(old, &mut doc, &read.looks.unwrap_or_default());
@@ -854,6 +850,21 @@ impl Shelf {
         let mut same = same.filter(|at| self.docs[*at].1.reader == READER);
         let kind = FileKind::of(Path::new(path));
         same.find(|at| FileKind::of(Path::new(&self.docs[*at].1.name)) == kind)
+    }
+
+    /// The document that a newly read one, of the content `hash` and at `path`,
+    /// takes the place of: what `before` it was there, or the same content at
+    /// another path, read by an older reader.
+    fn forerunner(&self, before: Option<usize>, hash: &str, path: &str) -> Option<usize> {
+        let kind = FileKind::of(Path::new(path));
+        let same = self.by_hash.get(hash).into_iter().flatten().copied();
+        // As in `with_content`: under a name of another kind it is another one.
+        let same = same.filter(|at| FileKind::of(Path::new(&self.docs[*at].1.name)) == kind);
+        let same: Vec<usize> = same.collect();
+        // Its own content is best, then one with pages somebody has read.
+        let own = before.filter(|at| same.contains(at));
+        let read = same.iter().find(|at| self.docs[**at].1.was_looked_at());
+        own.or(read.copied()).or(before).or(same.last().copied())
     }
 
     /// The document at `at`, to be changed.

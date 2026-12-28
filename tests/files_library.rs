@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use axildb::files::{Answers, Failure, Library, Question, Report};
+use axildb::files::{Answers, Failure, Library, Limits, Question, Report};
 use axildb::fts::FtsEngine;
 use axildb::plugin::{TextEmbedder, VectorIndex};
 use axildb::vector::VectorEngine;
@@ -972,8 +972,21 @@ fn a_page_can_be_read_again_and_any_page_can_be_asked_for() {
     assert!(wrong("tides", 0).unwrap_err().contains("page 1"));
     let none = &wrong("tides", 99).unwrap()[0];
     assert!(none.why.contains("can't be shown") && !none.why.contains("failed"));
-    // Nor does a page that can't be drawn lose what was read there.
-    assert_eq!(room.having("rust").len(), 1);
+
+    // A page that was read before, and now can't be drawn in time.
+    let hasty = Limits {
+        time: std::time::Duration::ZERO,
+        ..Limits::default()
+    };
+    let hasty = Library::new(library.path().to_owned(), Box::new(open)).with_limits(hasty);
+    let lot = hasty.show_page("tides", 2).unwrap();
+    assert_eq!((lot.jobs.len(), lot.failed.len(), lot.waiting), (0, 1, 1));
+    let list = library.list().unwrap();
+    assert!(list[1].warnings.is_empty(), "{:?}", list[1].warnings);
+    // One that waits is not asked for again.
+    let lot = hasty.show_page("pier", 1).unwrap();
+    assert_eq!((lot.failed.len(), lot.waiting, room.waiting()), (1, 0, 0));
+    assert_eq!(library.list().unwrap()[0].warnings.len(), 1);
 }
 
 #[test]
@@ -1056,6 +1069,33 @@ fn what_was_read_goes_to_its_own_document() {
         .finish_job(&word, "Ten metres of rope.", true, None);
     let done = done.unwrap();
     assert_eq!((&done.source[..6], done.waiting), ("a.docx", 1));
+
+    let both = |room: &Room| {
+        let mut both = [room.sources("chain"), room.sources("rope")];
+        both.iter_mut().for_each(|sources| sources.truncate(1));
+        both.concat()
+    };
+    let read = [
+        "tides.pdf, page 3 (picture read by AI)",
+        "a.docx, page 3 (picture read by AI)",
+    ];
+    assert_eq!(both(&room), read);
+    read_by_an_older_version(&room);
+    room.sync();
+    assert_eq!(
+        (both(&room), room.waiting()),
+        (read.map(str::to_owned).to_vec(), 1)
+    );
+
+    // It becomes what the other is: a page nobody read there is no loss here.
+    fs::copy(fixture("tides-no-printing.pdf"), room.path("a.docx")).unwrap();
+    room.sync();
+    fs::copy(fixture("tides-no-printing.pdf"), room.path("tides.pdf")).unwrap();
+    room.sync();
+    assert_eq!(
+        (both(&room), room.waiting()),
+        (read.map(str::to_owned).to_vec(), 1)
+    );
 }
 
 /// An agent stores a text while a run has read the changed file already, and

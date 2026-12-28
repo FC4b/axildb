@@ -255,12 +255,14 @@ impl Library {
         if page == 0 {
             return Err(wrong("the first page is page 1"));
         }
-        let named = docs
-            .iter()
-            .filter_map(|(id, doc)| Some((id, doc, path_with(doc, file)?)));
-        let mut named: Vec<(&RecordId, &Doc, &str)> = named.collect();
         // `report.pdf` is also a part of `old-report.pdf`.
         let exact = |path: &str| plain(name_of(path)) == plain(file);
+        let named = docs.iter().filter_map(|(id, doc)| {
+            let mut paths = doc.files.iter().map(|file| &file.path[..]);
+            let path = paths.find(|path| exact(path));
+            Some((id, doc, path.or_else(|| path_with(doc, file))?))
+        });
+        let mut named: Vec<(&RecordId, &Doc, &str)> = named.collect();
         if named.iter().filter(|(.., path)| exact(path)).count() == 1 {
             named.retain(|(.., path)| exact(path));
         }
@@ -287,7 +289,7 @@ impl Library {
         let (jobs, failed, _) = self.show(&[(job(id, path, &unread), doc, unread)], 1)?;
         Ok(Lot {
             jobs,
-            waiting: waiting(&docs, None).count(),
+            waiting: self.jobs(None)?.waiting,
             failed,
         })
     }
@@ -492,7 +494,7 @@ impl Library {
                     Ok(drawn) => {
                         let picture = self.picture_of(&job.id);
                         // Whoever reads it at this moment gets all of it.
-                        let new = folder.join(format!("{}.{}.new", job.id, std::process::id()));
+                        let new = folder.join(format!("{}.{}.new", job.id, RecordId::new()));
                         std::fs::write(&new, &drawn.jpeg).map_err(not_kept)?;
                         std::fs::rename(&new, &picture).map_err(not_kept)?;
                         jobs.push(Shown {
