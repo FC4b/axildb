@@ -819,6 +819,13 @@ fn totals_are_not_counted_twice() {
     for table in [
         "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nNorth,Subtotal,30\n\
          South,Nice,48\nSouth,Subtotal,48\n",
+        // It can have that name in it, also for a group with a single row.
+        "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nNorth,North Subtotal,30\n\
+         South,Nice,48\nSouth,Total South,48\nAll,Grand Total,78\n",
+        "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nNorth,Sub-total,30\n\
+         South,Nice,48\nSouth,Sub-total,48\n",
+        "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nNorth,North Average,15\n\
+         South,Nice,48\n",
         "Region,City,Units\nTotal,,78\nNorth,Kiel,10\nNorth,Lund,20\nSouth,Nice,48\n",
         "Region,City,Units\nTotal,,78\nNorth,Kiel,10\nNorth,Lund,20\nNorth,Subtotal,30\n\
          South,Nice,48\n",
@@ -843,6 +850,47 @@ fn totals_are_not_counted_twice() {
         assert_eq!(values(&found), right, "{table}: {found:?}");
         assert!(!has(&found.notes, "not the sum"), "{table}: {found:?}");
     }
+    // Each level can repeat the names of those above it.
+    let levels = "Land,Region,City,Units\nDE,North,Kiel,10\nDE,North,Husum,20\n\
+                  DE,North,North Total,30\nDE,South,Ulm,5\nDE,South,Bonn,6\n\
+                  DE,South,South Total,11\nDE,DE Total,,41\nSE,West,Lund,7\n\
+                  SE,West,Mora,8\nSE,West,West Total,15\nSE,SE Total,,15\n,Grand Total,,56\n";
+    let found = run(&[files.write("levels.csv", levels)], "sum=Units; by=Land");
+    assert_eq!(values(&found), json!([["DE", 4, 41], ["SE", 2, 15]]));
+    // As Excel writes a pivot table with the names in each row.
+    for (one, two, all) in [
+        ("Nord Ergebnis", "Süd Ergebnis", "Gesamtergebnis"),
+        ("Total Nord", "Total Süd", "Total général"),
+        ("Nord Итог", "Süd Итог", "Общий итог"),
+        ("Nord 集計", "Süd 集計", "総計"),
+        ("Nord 汇总", "Süd 汇总", "总计"),
+        ("Nord Suma", "Süd Suma", "Suma końcowa"),
+    ] {
+        for beside in [false, true] {
+            let of = |name: &str, own: &str, n: usize| match beside {
+                true => format!("{name},{own},{n}\n"),
+                false => format!("{own},,{n}\n"),
+            };
+            let table = format!(
+                "Region,City,Units\nNord,Kiel,10\nNord,Husum,20\n{}Süd,Ulm,48\n{}{all},,78\n",
+                of("Nord", one, 30),
+                of("Süd", two, 48)
+            );
+            let found = run(&[files.write("pivot.csv", &table)], "sum=Units");
+            assert_eq!(values(&found), json!([[3, 78]]), "{table}: {found:?}");
+        }
+    }
+    // `Total Station` is a thing to sell, and other words stand in a remark.
+    let things = "Shop,Item,Units,Remark\nA,Lamp,10,\nA,Total Station,10,\nA,Pump,30,paid\n\
+                  B,Lamp,5,\nC,Lamp,45,paid in total\nB,Total Station,5,\n";
+    let found = run(&[files.write("things.csv", things)], "sum=Units");
+    assert_eq!(values(&found), json!([[6, 105]]), "{found:?}");
+    let is_told = has(&found.notes, "rows 3, 7 counted, though called a total");
+    assert!(is_told, "{found:?}");
+    // One at the end that isn't right is told as well.
+    let last = "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nAll,Grand Total,35\n";
+    let found = run(&[files.write("last.csv", last)], "sum=Units");
+    assert!(has(&found.notes, "row 4 counted"), "{found:?}");
     // An average for each group.
     let groups = "Region,City,Units\nNorth,Kiel,10\nNorth,Lund,20\nAverage,,15\n\
                   South,Nice,40\nSouth,Bari,60\nAverage,,50\n\
@@ -1373,8 +1421,11 @@ fn zeros_in_front_are_a_part_of_the_name() {
         values(&by),
         json!([["01067", 1, 5], [1067, 1, 3], [80331, 1, 2]])
     );
-    let by = run(&file, "sum=Units; by=Bill; limit=1");
-    assert_eq!(values(&by), json!([["A-0007", 1, 5]]));
+    let by = run(&file, "sum=Units; by=Bill");
+    assert_eq!(
+        values(&by),
+        json!([["A-0007", 1, 5], ["A-0008", 1, 3], ["A-1234", 1, 2]])
+    );
 }
 
 #[test]

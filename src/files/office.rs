@@ -176,6 +176,12 @@ fn in_places(code: &str, n: f64) -> Option<String> {
         }
     }
     let count = places.iter().filter(|place| place.is_ok()).count();
+    // After a `0`, a `#` is one as well.
+    let mut has_zero = false;
+    for place in places.iter_mut().flatten() {
+        has_zero |= *place;
+        *place = has_zero;
+    }
     let zeros = places.iter().filter(|place| **place == Ok(true)).count();
     let begin = places.iter().position(Result::is_ok)?;
     let end = places.iter().rposition(Result::is_ok)?;
@@ -593,6 +599,10 @@ mod tests {
                 "(212) 555-0134",
             ),
             ("#0000", 7.0, "0007"),
+            ("0# ## ## ## ##", 123_456_789.0, "01 23 45 67 89"),
+            ("0# ## ## ## ##", 12_345_678.0, "00 12 34 56 78"),
+            ("0####", 7.0, "00007"),
+            ("0#", 7.0, "07"),
             ("0000 000", 1067.0, "0001 067"),
         ] {
             assert_eq!(in_places(code, n).as_deref(), Some(right), "{code}");

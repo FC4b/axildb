@@ -922,6 +922,26 @@ const TOTALS: &[&str] = &[
     "총계",
     "소계",
     "총합계",
+    // Of more than one word, and what Excel calls those of a pivot table.
+    "sub-total",
+    "grand total",
+    "sous-total",
+    "total général",
+    "total general",
+    "total geral",
+    "totale complessivo",
+    "ergebnis",
+    "gesamtergebnis",
+    "eindtotaal",
+    "totalsumma",
+    "suma końcowa",
+    "celkový součet",
+    "итог",
+    "общий итог",
+    "genel toplam",
+    "集計",
+    "汇总",
+    "요약",
 ];
 
 /// What a row with an average is called.
@@ -1776,24 +1796,38 @@ impl Table {
                 is_exact: false,
             });
         }
-        let mut others = texts_of(at).enumerate().skip(1);
-        let (place, column, sums) = others.find_map(|(place, (column, cell))| {
-            let (sums, _) = names.find(cell, true)?;
-            Some((place, column, sums))
-        })?;
+        let others = texts_of(at).enumerate().skip(1);
+        let mut others = others.filter_map(|(place, (column, cell))| {
+            let (sums, is_whole) = names.find(cell, false)?;
+            Some((place, column, cell, sums, is_whole))
+        });
+        // `Total` says more than `Total Station` before it.
+        let first = others.next()?;
+        let whole = Some(first).filter(|own| own.4);
+        let whole = whole.or_else(|| others.find(|own| own.4));
+        let (place, column, cell, sums, is_whole) = whole.unwrap_or(first);
         // `North | Subtotal` below other rows of the north. Elsewhere it can
         // be a way to pay.
         let mut begin = texts_of(at).take(place);
         let is_group = begin.all(|(i, cell)| before.get(&i) == Some(&cell));
-        if sums == Sums::Average && !is_group && self.is_followed(at) {
+        // `North | North Subtotal`, or `Summe Nord`.
+        let has_name = || {
+            let own = format!(" {} ", words::of(cell));
+            let mut names = texts_of(at).take(place).map(|(_, name)| words::of(name));
+            names.any(|name| !name.is_empty() && own.contains(&format!(" {name} ")))
+        };
+        let is_of_group = is_group && (is_whole || has_name());
+        let is_last = !self.is_followed(at);
+        if !is_group && !is_last && (!is_whole || sums == Sums::Average) {
             return None;
         }
         Some(Label {
             sums,
-            is_all: is_group,
-            is_name: is_group && sums == Sums::Total,
-            least: match (sums, is_group) {
-                (Sums::Total, true) => 1,
+            is_all: is_group && is_whole,
+            // `All | Grand Total` at the end is no way to pay either.
+            is_name: (is_group || is_last) && sums == Sums::Total,
+            least: match sums {
+                Sums::Total if is_of_group => 1,
                 _ => 2,
             },
             column,

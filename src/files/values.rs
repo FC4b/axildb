@@ -85,8 +85,9 @@ pub(super) fn is_code(text: &str) -> bool {
     is_long && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Whether `cell` shows the number `n` as the name of something, with more than
-/// its digits: `01067`, `A-0007` or `555-0134`.
+/// Whether `cell`, which has the number `n` and no unit, shows it as the name of
+/// something, with more than its digits: `01067`, `A-1234`, `2025-0007` or
+/// `555-0134`.
 pub(super) fn is_name_of(cell: &str, n: f64) -> bool {
     if is_code(cell) {
         return true;
@@ -95,15 +96,26 @@ pub(super) fn is_name_of(cell: &str, n: f64) -> bool {
     let (Some(first), Some(last)) = (cell.find(is_digit), cell.rfind(is_digit)) else {
         return false;
     };
-    let own = &cell[first..=last];
-    let has_more =
-        own.len() > 1 && own.starts_with('0') || !own.bytes().all(|b| b.is_ascii_digit());
-    let is_all = || {
-        let digits: String = own.chars().filter(|c| is_digit(*c)).collect();
-        digits.parse() == Ok(n)
-    };
-    let is_number = |decimals| number(cell, decimals).is_some();
-    has_more && is_all() && !is_number(Decimals::Point) && !is_number(Decimals::Comma)
+    let (before, own, after) = (&cell[..first], &cell[first..=last], &cell[last + 1..]);
+    if n.fract() != 0.0 || own.contains(['.', ',', '\'']) {
+        return false;
+    }
+    let has_words = |part: &str| part.contains(char::is_alphanumeric);
+    // `1234 567` is a number with blanks.
+    let is_plain = own.chars().all(|c| c.is_ascii_digit() || c.is_whitespace());
+    let has_more = !is_plain
+        || (own.len() > 1 && own.starts_with('0'))
+        || has_words(before)
+        || before.ends_with('-')
+        || has_words(after);
+    if !has_more {
+        return false;
+    }
+    let digits: String = own.chars().filter(|c| is_digit(*c)).collect();
+    // `2025-0007` has more before its number.
+    let is_all = digits.parse() == Ok(n) || digits.ends_with(&n.to_string());
+    let is_it = |decimals| number(cell, decimals).is_some_and(|own| own.value == n);
+    is_all && !is_it(Decimals::Point) && !is_it(Decimals::Comma)
 }
 
 /// The number `text` is.
@@ -901,6 +913,14 @@ mod tests {
             ("00000", 0.0),
             ("A-0007", 7.0),
             ("555-0134", 5_550_134.0),
+            ("A-1234", 1234.0),
+            ("1234-B", 1234.0),
+            ("2025-0007", 7.0),
+            ("K1234", 1234.0),
+            ("Nr. 7", 7.0),
+            // Shown so by a format for telephones.
+            ("-1234", 1234.0),
+            ("01 23 45 67 89", 123_456_789.0),
             ("1234567890123456", 1_234_567_890_123_456.0),
         ] {
             assert!(is_name_of(cell, n), "{cell}");
@@ -912,6 +932,10 @@ mod tests {
             ("0.5", 0.5),
             ("1,067", 1067.0),
             ("1 067.50", 1067.5),
+            ("1234 567", 1_234_567.0),
+            ("\u{25B2} 5", 5.0),
+            ("(5)", -5.0),
+            ("5 kg", 5.0),
             ("$1.5M", 1.5e6),
             ("5.\u{2013}", 5.0),
             ("A-0007", 8.0),

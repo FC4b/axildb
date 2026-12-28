@@ -602,7 +602,9 @@ impl Condition {
         let order = match (value, &self.number, &self.date) {
             _ if self.op == Op::Contains => return Some(fold(cell).contains(&self.text)),
             // `01067` is not 1067, but who asks for that can mean it.
-            (Value::Number(n, _), wanted, _) if is_equality && is_name_of(cell, *n) => {
+            (Value::Number(n, unit), wanted, _)
+                if is_equality && column.units[*unit].is_empty() && is_name_of(cell, *n) =>
+            {
                 match fold(cell) == self.text {
                     true => Equal,
                     false if *wanted == Some(*n) => return None,
@@ -1056,7 +1058,9 @@ impl<'a> Run<'a> {
                     (String::new(), Json::Null)
                 }
                 // `01067`, which a sheet has as 1067.
-                (Value::Number(n, _), None) if is_name_of(shown, *n) => {
+                (Value::Number(n, unit), None)
+                    if table.columns[*column].units[*unit].is_empty() && is_name_of(shown, *n) =>
+                {
                     (fold(shown), Json::from(shown))
                 }
                 (Value::Number(n, unit), None) => {
