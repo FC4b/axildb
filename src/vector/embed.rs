@@ -191,19 +191,22 @@ impl Embedder {
     pub fn new_with_pool(model: EmbeddingModel, pool_size: usize) -> Result<Self, String> {
         let pool_size = pool_size.max(1);
 
-        let (model_file, tokenizer_file) = if let EmbeddingModel::Custom { ref path, .. } = model {
-            let dir = path.parent().ok_or_else(|| {
-                format!(
-                    "cannot determine directory for custom model: {}",
-                    path.display()
-                )
-            })?;
-            (path.clone(), dir.join("tokenizer.json"))
-        } else {
-            let dir = model
-                .model_dir()
-                .ok_or_else(|| "cannot resolve model directory".to_string())?;
-            (dir.join("model.onnx"), dir.join("tokenizer.json"))
+        let (model_file, tokenizer_file) = match &model {
+            EmbeddingModel::Custom { path, .. } if model.is_custom() => {
+                let dir = path.parent().ok_or_else(|| {
+                    format!(
+                        "cannot determine directory for custom model: {}",
+                        path.display()
+                    )
+                })?;
+                (path.clone(), dir.join("tokenizer.json"))
+            }
+            _ => {
+                let dir = model
+                    .model_dir()
+                    .ok_or_else(|| "cannot resolve model directory".to_string())?;
+                (dir.join("model.onnx"), dir.join("tokenizer.json"))
+            }
         };
 
         if !model_file.exists() {

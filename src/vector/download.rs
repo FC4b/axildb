@@ -238,8 +238,8 @@ pub fn pinned_model(model: &EmbeddingModel) -> Option<&'static PinnedModel> {
         EmbeddingModel::BgeM3 => Some(&BGE_M3),
         EmbeddingModel::GteModernbertBase => Some(&GTE_MODERNBERT_BASE),
         EmbeddingModel::GraniteSmallR2 => Some(&GRANITE_SMALL_R2),
-        EmbeddingModel::BekkoA25m => Some(&BEKKO_A25M),
-        EmbeddingModel::Custom { .. } => None,
+        EmbeddingModel::Custom { .. } if model.is_custom() => None,
+        EmbeddingModel::Custom { .. } => Some(&BEKKO_A25M),
     }
 }
 
@@ -573,7 +573,7 @@ fn sidecar_path(path: &Path) -> PathBuf {
 /// Only works for built-in models (BgeSmall, BgeBase, Nomic).
 /// Rejects Custom models to prevent deleting unrelated directories.
 pub fn remove_model(model: &EmbeddingModel) -> Result<(), String> {
-    if matches!(model, EmbeddingModel::Custom { .. }) {
+    if model.is_custom() {
         return Err("cannot auto-remove custom models — delete the files manually".into());
     }
 
@@ -593,11 +593,11 @@ pub fn remove_model(model: &EmbeddingModel) -> Result<(), String> {
 /// List all downloaded models with their sizes.
 pub fn list_models() -> Vec<(EmbeddingModel, PathBuf, u64)> {
     let mut result = Vec::new();
-    for model in EmbeddingModel::BUILT_IN {
-        if is_model_available(model) {
+    for model in EmbeddingModel::built_in() {
+        if is_model_available(&model) {
             if let Some(dir) = model.model_dir() {
                 let size = dir_size(&dir);
-                result.push((model.clone(), dir, size));
+                result.push((model, dir, size));
             }
         }
     }
@@ -620,8 +620,6 @@ fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const REGISTERED: &[EmbeddingModel] = EmbeddingModel::BUILT_IN;
 
     /// A pinned file for `bytes`, as the tests' download payload.
     fn pinned(local: &'static str, bytes: &[u8]) -> ModelFile {
@@ -660,7 +658,7 @@ mod tests {
 
     #[test]
     fn every_registered_model_is_pinned_to_a_commit() {
-        for model in REGISTERED {
+        for model in &EmbeddingModel::built_in() {
             let pinned = pinned_model(model).unwrap_or_else(|| panic!("{model} has no pin"));
             assert_eq!(pinned.revision.len(), 40, "{model}: {}", pinned.revision);
             assert!(pinned.revision.chars().all(|c| c.is_ascii_hexdigit()));

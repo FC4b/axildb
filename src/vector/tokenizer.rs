@@ -160,7 +160,7 @@ mod tests {
     /// Every model that is installed here; in CI there may be none.
     #[test]
     fn installed_models_are_loaded_the_same() {
-        for model in EmbeddingModel::BUILT_IN {
+        for model in EmbeddingModel::built_in() {
             let Some(path) = model.model_dir().map(|dir| dir.join("tokenizer.json")) else {
                 continue;
             };

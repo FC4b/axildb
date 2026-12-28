@@ -698,9 +698,7 @@ impl TextEmbedder for VectorEngine {
 
 /// `model`, its files downloaded if they aren't there.
 fn with_files(model: EmbeddingModel) -> Result<Embedder, String> {
-    if !matches!(model, EmbeddingModel::Custom { .. })
-        && !crate::vector::download::is_model_available(&model)
-    {
+    if !model.is_custom() && !crate::vector::download::is_model_available(&model) {
         crate::diagln!(
             "Model {} is not installed or does not match its pinned files — downloading ({})...",
             model.name(),

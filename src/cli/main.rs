@@ -9661,7 +9661,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             if db.has_vector_index() {
                 use axildb::diagnostics::{CheckResult, Severity};
                 use axildb::vector::models::EmbeddingModel;
-                for model in EmbeddingModel::BUILT_IN {
+                for model in &EmbeddingModel::built_in() {
                     // A model with no directory was never installed.
                     if !model.model_dir().is_some_and(|d| d.exists()) {
                         continue;
@@ -13425,7 +13425,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             } else {
                 // Benchmark all available built-in models
                 let mut available = Vec::new();
-                for model in EmbeddingModel::BUILT_IN {
+                for model in &EmbeddingModel::built_in() {
                     if axildb::vector::download::is_model_available(model) {
                         available.push(model.name().to_string());
                     }
