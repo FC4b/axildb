@@ -13,7 +13,7 @@ use axildb::files::{Answers, Failure, Library, Limits, Question, Report};
 use axildb::fts::FtsEngine;
 use axildb::plugin::{TextEmbedder, VectorIndex};
 use axildb::vector::VectorEngine;
-use axildb::{Axil, AxilError, RecordId};
+use axildb::{Axil, AxilError, Record, RecordId};
 
 const WIDTH: usize = 64;
 
@@ -1147,9 +1147,70 @@ fn a_copy_of_an_unread_document_takes_no_text_away() {
     }
 }
 
+/// The files of a run come in no order, and all of these are one document in
+/// the end, with what was read in one of them.
+#[test]
+fn files_that_become_one_document_at_once_are_one() {
+    let room = with_pictures();
+    let draft = fixture("tides-no-printing.pdf");
+    fs::copy(&draft, room.path("draft.pdf")).unwrap();
+    room.sync();
+    for (file, text) in [("tides.pdf", LOG), ("pier.pdf", "Moorings for nine.")] {
+        let id = room.job(file);
+        room.library.finish_job(&id, text, true, None).unwrap();
+    }
+    room.embed();
+    for file in ["tides.pdf", "pier.pdf", "a copy.pdf", "z copy.pdf"] {
+        fs::copy(&draft, room.path(file)).unwrap();
+    }
+    let report = room.sync();
+    assert_eq!(names(&report.changed), ["pier.pdf", "tides.pdf"]);
+    assert_eq!(names(&report.copies), ["a copy.pdf", "z copy.pdf"]);
+    let list = room.library.list().unwrap();
+    assert_eq!((list.len(), list[0].files.len()), (1, 5), "{list:?}");
+    assert_eq!((room.waiting(), room.having("Kormoran").len()), (0, 1));
+    // No passage is there twice, and no vector is left of one that is gone.
+    let [docs, passages, vectors] = room.counts();
+    assert_eq!((docs, passages, room.embed()), (1, vectors, 0));
+    assert_eq!(room.sync().unchanged, 5);
+}
+
+/// An update was stopped when it had read a copy and not the file itself, and
+/// then somebody read a picture of that one.
+#[test]
+fn what_was_read_before_an_update_is_kept_beside_a_newer_copy() {
+    let room = with_pictures();
+    let docs = || {
+        let db = open(room.library.path()).unwrap();
+        db.list("_files_docs").unwrap()
+    };
+    fs::copy(room.path("tides.pdf"), room.path("copy.pdf")).unwrap();
+    let is_tides = |record: &Record| record.data["name"] == "tides.pdf";
+    let mut copy = docs().into_iter().find(is_tides).unwrap();
+    copy.id = RecordId::new();
+    copy.data["name"] = "copy.pdf".into();
+    let path = copy.data["files"][0]["path"].as_str().unwrap();
+    copy.data["files"][0]["path"] = path.replace("tides.pdf", "copy.pdf").into();
+    copy.data["passages"] = serde_json::json!([]);
+    let id = room.job("tides.pdf");
+    room.library.finish_job(&id, LOG, true, None).unwrap();
+    read_by_an_older_version(&room);
+    let db = open(room.library.path()).unwrap();
+    db.replace_internal_batch(&[copy]).unwrap();
+    drop(db);
+    assert_eq!((docs().len(), room.waiting()), (3, 2));
+
+    let report = room.sync();
+    assert_eq!((report.unchanged, report.changed.len()), (3, 0));
+    assert_eq!((docs().len(), room.waiting()), (2, 1));
+    assert_eq!(room.having("Kormoran").len(), 1);
+}
+
 #[test]
 fn a_page_is_asked_for_by_the_whole_path_if_need_be() {
     let room = with_pictures();
+    // Its path has that of the other file in it.
+    room.write("tides.pdf.md", "Notes on the tides.");
     fs::create_dir(room.path("papers")).unwrap();
     fs::copy(
         fixture("tides-no-printing.pdf"),

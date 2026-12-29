@@ -514,23 +514,22 @@ impl Library {
                 continue;
             }
             let before = shelf.by_path.get(&path).copied();
+            let is_new = before.is_none();
+            let is_touched = before.is_some_and(|at| shelf.docs[at].1.hash == hash);
             // What somebody has read of the file as it was is kept, if the page
-            // is still there. That can have happened since this run began, and
-            // then it isn't known how the pages look.
-            let has_looks = matches!(&what, What::Read(read) if read.looks.is_some());
-            let is_read = !matches!(what, What::Failed(_));
-            let old = before.map(|at| &shelf.docs[at].1);
-            let is_late = old.is_some_and(|old| old.hash != hash) && !has_looks;
-            if is_late && is_read && shelf.lacks_what(known, before) {
+            // is still there: in the same content it is, in another one the
+            // looks of the pages say so. Somebody can have read it since this
+            // run began, and then the file has to be read for that.
+            let can_carry = matches!(&what, What::Read(read) if is_touched || read.looks.is_some());
+            let is_readable = !matches!(what, What::Failed(_));
+            if is_readable && !can_carry && shelf.lacks_what(known, before) {
                 again.push(file);
                 continue;
             }
             // The document that has this content already, and nothing that was
             // read in its pictures, makes room for one that has.
-            let replaced = known.take_if(|at| has_looks && shelf.lacks_what(Some(*at), before));
+            let replaced = known.take_if(|at| can_carry && shelf.lacks_what(Some(*at), before));
             shelf.take(&path);
-            let is_new = before.is_none();
-            let is_touched = before.is_some_and(|at| shelf.docs[at].1.hash == hash);
             if let Some(at) = known {
                 let others = &shelf.docs[at].1.files;
                 let is_moved = others.iter().any(|other| gone.contains(&other.path));
@@ -585,7 +584,7 @@ impl Library {
                         .collect();
                     let mut embedded = HashMap::new();
                     if let Some(at) = replaced {
-                        doc.files.append(&mut shelf.change(at).files);
+                        doc.files.append(&mut shelf.clear(at));
                         let (_, old) = &shelf.docs[at];
                         for (part, stored) in parts_of(&db, old)? {
                             embedded.insert(with_context(&old.name, &stored.passage), part);
@@ -604,7 +603,6 @@ impl Library {
                             embedded.insert(with_context(&old.name, &stored.passage), part);
                         }
                     }
-                    report.passages += all.len();
                     report.warnings.extend(doc.warnings().map(|why| Failure {
                         path: path.clone(),
                         why,
@@ -649,6 +647,13 @@ impl Library {
                 shelf.take(path);
             }
         }
+
+        // A document made above can have made room for another one since.
+        let without = shelf.docs.iter().filter(|(_, doc)| doc.files.is_empty());
+        let dead: HashSet<&RecordId> = without.flat_map(|(_, doc)| &doc.passages).collect();
+        new.retain(|(record, _)| !dead.contains(&record.id));
+        vectors.retain(|(id, _)| !dead.contains(id));
+        report.passages += new.len();
 
         // Words first: stopped here, the index has words of passages that are
         // nowhere, which no search returns. The other way round it would lack
@@ -897,6 +902,17 @@ impl Shelf {
     pub(super) fn change(&mut self, at: usize) -> &mut Doc {
         self.changed.insert(at);
         &mut self.docs[at].1
+    }
+
+    /// Take all files from the document at `at`, for another one with the same
+    /// content. It isn't found by that any more.
+    fn clear(&mut self, at: usize) -> Vec<Copy> {
+        let doc = &mut self.docs[at].1;
+        if let Some(same) = self.by_hash.get_mut(&doc.hash) {
+            same.retain(|own| *own != at);
+        }
+        self.changed.insert(at);
+        std::mem::take(&mut doc.files)
     }
 
     fn put(&mut self, at: usize, file: Copy) {
