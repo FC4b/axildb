@@ -281,7 +281,10 @@ fn read_return_type<'a>(source: &'a str, code: &str, from: usize) -> Option<&'a 
             wants_type = match &code[word_at..at] {
                 "is" | "extends" | "keyof" | "readonly" | "infer" | "asserts" => true,
                 // The next statement of a file without semicolons.
-                "function" | "export" | "async" | "const" => return None,
+                "function" | "export" | "async" | "const" | "let" | "var" | "class"
+                | "interface" | "type" | "enum" | "namespace" | "declare" => return None,
+                // But `import("./a").A` is a type.
+                "import" if c != '(' => return None,
                 _ => false,
             };
         }
@@ -512,6 +515,23 @@ export async function validateToken(token: string): Promise<Claims> {
         }
         let overloads = "export function get(a: string): Promise<{ ok: boolean }>;\nexport function get(a: number): string\nexport function get(a: any): any {\n}\n";
         assert_eq!(parse(overloads, false).symbols.len(), 1);
+        let next = "export function get(a: string): string\ninterface Shape {\n}\n";
+        let names: Vec<String> = parse(next, true)
+            .symbols
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, ["Shape"]);
+        let imported = "export function get(): import(\"./a\").A {\n}\n";
+        assert_eq!(parse(imported, false).symbols.len(), 1);
+        // What a template and a regular expression hold hides nothing below.
+        let quotes = "export const has = (s: string) => /[/*]/.test(s);\nexport function a(x: string) {\n    return `${x.replace(/'/g, \"&apos;\")}`;\n}\nexport function b() {\n    return `ok`;\n}\n";
+        let names: Vec<String> = parse(quotes, false)
+            .symbols
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(names.contains(&"a".to_string()) && names.contains(&"b".to_string()));
         let typed = "const format: (n: number) => string = (n) => `${n}`;\n";
         assert_eq!(parse(typed, true).symbols.len(), 1);
         let text = "/*\nfunction old() {\n}\n*/\nconst page = `\nfunction shown() {\n}\n`;\n";

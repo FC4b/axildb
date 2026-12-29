@@ -280,6 +280,17 @@ fn functions_with_the_same_name_in_one_file_each_keep_their_entry() {
     write(root.path(), "src/label.rs", TWO);
     index(&db, root.path());
     assert_eq!(lines(), [Some(3), Some(9)]);
+
+    // The same, for two that lose their vectors with this change.
+    let labels = proxies(&db);
+    let mut labels = labels.iter().filter(|r| r.data["symbol"] == "label");
+    let (first, second) = (labels.next().unwrap(), labels.next().unwrap());
+    let mut data = second.data.clone();
+    data["proxy_id"] = first.data["proxy_id"].clone();
+    db.update(&second.id, data).unwrap();
+    write(root.path(), "src/label.rs", &TWO.replace("pub fn", "fn"));
+    index(&db, root.path());
+    assert_eq!(lines(), [Some(3), Some(9)]);
 }
 
 /// Stops a run after its longest part.
@@ -380,7 +391,15 @@ fn a_name_with_its_type_or_module_puts_that_one_first() {
     );
     write(root.path(), "src/stock.rs", "fn refill() {}\n");
     write(root.path(), "src/shelf.rs", "fn refill() {}\n");
+    // Public and about both words, so without its module it comes first.
+    write(
+        root.path(),
+        "src/stock_shelf.rs",
+        "/// Refill the stock shelf.\npub fn refill() {}\n",
+    );
     index(&db, root.path());
+    let first = &search_code(&db, "stock refill", 5).unwrap().hits[0];
+    assert_eq!(first.path.as_deref(), Some("src/stock_shelf.rs"));
 
     for (query, symbol, path) in [
         ("Order.total", "Order.total", "app/order.py"),
@@ -393,6 +412,9 @@ fn a_name_with_its_type_or_module_puts_that_one_first() {
         let first = &found.hits[0];
         assert_eq!(first.symbol.as_deref(), Some(symbol), "{query}");
         assert_eq!(first.path.as_deref(), Some(path), "{query}");
-        assert_eq!(found.hits.len(), 2, "{query}");
+    }
+    // A file is no method of a type.
+    for file in ["AuthService.java", "Program.cs", "App.VUE"] {
+        assert!(!search_code(&db, file, 5).unwrap().unknown_name, "{file}");
     }
 }

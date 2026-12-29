@@ -109,10 +109,19 @@ pub(super) fn brace_match_body(source: &str, from: usize) -> Option<&str> {
 /// there don't count. Offsets, line breaks and the quotes themselves stay.
 pub(super) fn blank_text(source: &str, language: Language) -> String {
     let is_rust = language == Language::Rust;
+    // A backtick in the text of a page opens no template. One then seems to
+    // go on to the end of the file, which is read without templates instead.
+    blank_text_of(source, is_rust, !is_rust)
+        .or_else(|| blank_text_of(source, is_rust, false))
+        .unwrap_or_else(|| source.to_string())
+}
+
+/// `None` if a template literal never ends.
+fn blank_text_of(source: &str, is_rust: bool, has_templates: bool) -> Option<String> {
     let mut out = source.as_bytes().to_vec();
     let bytes = source.as_bytes();
     let mut blank = |from: usize, to: usize| {
-        for byte in &mut out[from..to.min(bytes.len())] {
+        for byte in &mut out[from..to] {
             if *byte != b'\n' {
                 *byte = b' ';
             }
@@ -122,8 +131,40 @@ pub(super) fn blank_text(source: &str, language: Language) -> String {
     // The last byte of code, and the word it ends, tell a regular expression
     // from a division.
     let mut last_code = 0;
+    // The braces open in each `${…}` around this place. All in them is text of
+    // the outermost template.
+    let mut expressions: Vec<usize> = Vec::new();
     while at < bytes.len() {
         let rest = &bytes[at..];
+        let was_in_text = !expressions.is_empty();
+        let to_template_text = match (rest[0], expressions.last_mut()) {
+            (b'`', _) => has_templates,
+            (b'}', Some(0)) => {
+                expressions.pop();
+                true
+            }
+            (b'}', Some(open)) => {
+                *open -= 1;
+                false
+            }
+            (b'{', Some(open)) => {
+                *open += 1;
+                false
+            }
+            _ => false,
+        };
+        if to_template_text {
+            let (end, opens_expression) = end_of_template_text(bytes, at + 1)?;
+            if opens_expression {
+                expressions.push(0);
+            }
+            let from = if was_in_text { at } else { at + 1 };
+            let is_in_text = !expressions.is_empty();
+            blank(from, if is_in_text { end } else { end - 1 });
+            at = end;
+            last_code = at;
+            continue;
+        }
         let end = match rest[0] {
             b'/' if rest.starts_with(b"//") => {
                 let end = at + rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
@@ -143,12 +184,21 @@ pub(super) fn blank_text(source: &str, language: Language) -> String {
             },
             b'\'' if is_rust => end_of_char(source, at),
             b'"' | b'\'' if !is_rust => end_of_quoted(bytes, at, false),
-            b'`' if !is_rust => end_of_template(bytes, at),
-            b'/' if !is_rust && regex_may_start(&source[..last_code]) => end_of_regex(bytes, at),
+            // `/>` ends a tag.
+            b'/' if !is_rust
+                && !rest.starts_with(b"/>")
+                && regex_may_start(&source[..last_code]) =>
+            {
+                end_of_regex(bytes, at)
+            }
             _ => at + 1,
         };
-        if end > at + 1 {
-            blank(at + 1, end - 1);
+        if was_in_text {
+            blank(at, end);
+        } else if end > at + 1 {
+            // A string that the end of the file cuts off has no quote there.
+            let has_quote = source.is_char_boundary(end - 1);
+            blank(at + 1, if has_quote { end - 1 } else { end });
         }
         at = end;
         if !rest[0].is_ascii_whitespace() {
@@ -156,7 +206,8 @@ pub(super) fn blank_text(source: &str, language: Language) -> String {
         }
     }
     // Whole characters were replaced, byte by byte.
-    String::from_utf8(out).unwrap_or_else(|_| source.to_string())
+    let is_whole = expressions.is_empty();
+    is_whole.then(|| String::from_utf8(out).ok()).flatten()
 }
 
 /// Rust's block comments nest.
@@ -179,20 +230,26 @@ fn end_of_block_comment(bytes: &[u8], from: usize, nests: bool) -> usize {
     bytes.len()
 }
 
-/// The end of a string with escapes. One that may not span lines ends with its
-/// line: the quote was then something else, such as an apostrophe in JSX.
+/// The end of a string with escapes. One that may not span lines and doesn't
+/// close on its line is no string, but for example an apostrophe in JSX: the
+/// end is then that of the quote alone.
 fn end_of_quoted(bytes: &[u8], from: usize, spans_lines: bool) -> usize {
     let mut at = from + 1;
     while at < bytes.len() {
         match bytes[at] {
+            b'\\' if bytes[at + 1..].starts_with(b"\r\n") => at += 2,
             b'\\' => at += 1,
-            b'\n' if !spans_lines => return at,
+            b'\n' if !spans_lines => return from + 1,
             b if b == bytes[from] => return at + 1,
             _ => {}
         }
         at += 1;
     }
-    bytes.len()
+    if spans_lines {
+        bytes.len()
+    } else {
+        from + 1
+    }
 }
 
 /// For a quote that opens a raw string (`r"`, `br##"`): how many `#` it has.
@@ -244,55 +301,27 @@ fn end_of_char(source: &str, from: usize) -> usize {
     }
 }
 
-/// The end of a template literal, whose `${…}` can hold further ones. One that
-/// never ends is no template.
-fn end_of_template(bytes: &[u8], from: usize) -> usize {
-    let mut at = from + 1;
-    // The braces open in each expression around this place.
-    let mut expressions: Vec<usize> = Vec::new();
-    let mut in_text = true;
-    let mut outer_text = 0;
+/// The end of a template literal's text from `from`, and whether a `${` ends
+/// it rather than the closing backtick. `None` if neither comes.
+fn end_of_template_text(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
+    let mut at = from;
     while at < bytes.len() {
-        match (in_text, bytes[at]) {
-            (true, b'\\') => at += 1,
-            (true, b'`') => {
-                if outer_text == 0 {
-                    return at + 1;
-                }
-                outer_text -= 1;
-                in_text = false;
-            }
-            (true, b'$') if bytes.get(at + 1) == Some(&b'{') => {
-                expressions.push(0);
-                in_text = false;
-                at += 1;
-            }
-            (false, b'`') => {
-                outer_text += 1;
-                in_text = true;
-            }
-            (false, b'"' | b'\'') => at = end_of_quoted(bytes, at, false) - 1,
-            (false, b'{') => {
-                if let Some(open) = expressions.last_mut() {
-                    *open += 1;
-                }
-            }
-            (false, b'}') => match expressions.last_mut() {
-                Some(0) | None => {
-                    expressions.pop();
-                    in_text = true;
-                }
-                Some(open) => *open -= 1,
-            },
+        match bytes[at] {
+            b'\\' => at += 1,
+            b'`' => return Some((at + 1, false)),
+            b'$' if bytes.get(at + 1) == Some(&b'{') => return Some((at + 2, true)),
             _ => {}
         }
         at += 1;
     }
-    from + 1
+    None
 }
 
 /// Whether a slash after `code` opens a regular expression.
 fn regex_may_start(code: &str) -> bool {
+    if code.ends_with("=>") {
+        return true;
+    }
     let word = code
         .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
         .next()
@@ -300,7 +329,21 @@ fn regex_may_start(code: &str) -> bool {
     match code.chars().next_back() {
         None => true,
         Some(c) if "(,=:[!&|?{};+-*%~^".contains(c) => true,
-        Some(_) => matches!(word, "return" | "typeof" | "case" | "in" | "of"),
+        Some(_) => matches!(
+            word,
+            "return"
+                | "typeof"
+                | "case"
+                | "in"
+                | "of"
+                | "else"
+                | "do"
+                | "throw"
+                | "await"
+                | "yield"
+                | "void"
+                | "delete"
+        ),
     }
 }
 
@@ -565,6 +608,7 @@ mod tests {
             ("fn f<'a>(s: &'a str) -> 'a", "fn f<'a>(s: &'a str) -> 'a"),
             ("r#\"say \"hi\"\"# + r#type", "r#\" \"# + r#type"),
             ("let é = \"é}\"; '…'; z", "let é = \" \"; ' '; z"),
+            ("/* a */ let s = \"café", "let s = \""),
         ] {
             assert_eq!(blanked(source, Language::Rust), code, "{source}");
         }
@@ -574,8 +618,19 @@ mod tests {
                 "s.replace(/[/'\"`]/g, '') / 2 / n",
                 "s.replace(/ /g, '') / 2 / n",
             ),
-            ("<p>Don't</p>\nnext()", "<p>Don' >\nnext()"),
-            ("a ` b", "a ` b"),
+            ("<p>Don't</p>\nnext()", "<p>Don't</p>\nnext()"),
+            ("/* x */ <p>It's café\n</p>", "<p>It's café\n</p>"),
+            ("<A b={x} /><B c={y} />", "<A b={x} /><B c={y} />"),
+            ("'a\\\r\nb' + c", "' ' + c"),
+            ("a ` b /* c */ + 'd'", "a ` b + ' '"),
+            ("`${x.replace(/'/g, \"\")}`; f(`y`)", "` `; f(` `)"),
+            ("`${/* don't } */ x}`; y", "` `; y"),
+            ("`${{ a: `}` }.a}`; y", "` `; y"),
+            ("(s) => /[/*`]/.test(s); y", "(s) => / /.test(s); y"),
+            (
+                "if (a) b(); else /'/.exec(s); y",
+                "if (a) b(); else / /.exec(s); y",
+            ),
         ] {
             let code = code.replace('\n', " ");
             assert_eq!(blanked(source, Language::TypeScript), code, "{source}");

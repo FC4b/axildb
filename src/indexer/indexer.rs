@@ -223,6 +223,7 @@ impl<'a> ProjectIndexer<'a> {
 
     /// Run a full index of the project at `root`.
     pub fn index_full(&self, root: &Path) -> crate::Result<IndexResult> {
+        self.texts.lock().clear();
         // Detect project
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
@@ -407,6 +408,8 @@ impl<'a> ProjectIndexer<'a> {
     /// Only changed files are re-parsed and their records updated.
     /// Parent modules and the project overview are regenerated.
     pub fn index_incremental(&self, root: &Path) -> crate::Result<IndexResult> {
+        // What a run that failed left behind.
+        self.texts.lock().clear();
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
 
@@ -611,7 +614,7 @@ impl<'a> ProjectIndexer<'a> {
             let repeated = dedup
                 .existing
                 .get(pid)
-                .is_some_and(|kept| kept.record_id != row.id);
+                .is_none_or(|kept| kept.record_id != row.id);
             if path_dropped || (path_changed && (untouched || repeated)) {
                 outdated.push(row.id.clone());
             }
@@ -897,11 +900,11 @@ impl<'a> ProjectIndexer<'a> {
         if let Some(cache) = dedup {
             cache.touched.insert(proxy.proxy_id.clone());
             // One that loses its vector starts as a new row: only deleting the
-            // old one removes the vector.
+            // old one removes the vector, which the end of the run does.
             if words_only {
                 if let Entry::Occupied(old) = cache.existing.entry(proxy.proxy_id.clone()) {
                     if !old.get().words_only {
-                        self.db.delete(&old.remove().record_id)?;
+                        old.remove();
                     }
                 }
             }

@@ -766,7 +766,8 @@ pub fn search_code(db: &Axil, query: &str, top_k: usize) -> crate::Result<CodeHi
     };
     // Full text takes `Pool::get` for a search in a field named `Pool`.
     let parts = query.trim().trim_end_matches("()");
-    let parts: Vec<&str> = parts.split(NAME_SEPARATORS).collect();
+    let parts = parts.split(NAME_SEPARATORS);
+    let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
     let mut hits = proxies(&parts.join(" "))?;
     let words = identifier_word_set(name);
     if !hits.iter().any(named) {
@@ -812,7 +813,9 @@ fn lone_name(query: &str) -> Option<&str> {
         let owner = last_name_part(owner);
         owner.starts_with(char::is_uppercase)
             && owner.contains(char::is_lowercase)
-            && !FILE_EXTENSIONS.contains(&name)
+            && !FILE_EXTENSIONS
+                .iter()
+                .any(|extension| extension.eq_ignore_ascii_case(name))
     });
     let has_path = query.contains("::") || query.contains('#') || of_a_type;
     let words = identifier_word_set(name);
@@ -830,8 +833,10 @@ const NAME_SEPARATORS: [char; 3] = [':', '.', '#'];
 
 /// What follows the dot of a file rather than of a type.
 const FILE_EXTENSIONS: &[&str] = &[
-    "cfg", "conf", "css", "csv", "html", "ini", "js", "json", "jsx", "lock", "md", "mdx", "mod",
-    "py", "rs", "sh", "sum", "svg", "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml",
+    "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "csv", "dart", "go", "h", "hpp", "html",
+    "ini", "java", "js", "json", "jsx", "kt", "lock", "lua", "md", "mdx", "mjs", "mod", "php",
+    "proto", "py", "pyi", "rb", "rs", "scala", "sh", "sql", "sum", "svelte", "svg", "swift",
+    "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml",
 ];
 
 /// The last part of a qualified name: `Class.method`, `Type::method`.

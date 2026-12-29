@@ -130,7 +130,9 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
     for cap in RE_FN.captures_iter(code) {
         let (start, name) = (cap.get(0).unwrap().start(), cap[2].to_string());
         let public = cap.get(1).is_some();
-        if !wanted(public, start) || (!public && STANDARD_METHODS.contains(&name.as_str())) {
+        let is_method = code[start..].starts_with([' ', '\t']);
+        let is_standard = is_method && !public && STANDARD_METHODS.contains(&name.as_str());
+        if !wanted(public, start) || is_standard {
             continue;
         }
         let Some((params, ret)) = read_fn_head(source, code, cap.get(0).unwrap().end()) else {
@@ -497,6 +499,10 @@ pub fn validate_token(token: &str, secret: &[u8]) -> Result<Claims, AuthError> {
         let file = parse(src, true);
         assert_eq!(file.exports, ["shared", "outer"]);
         assert!(file.key_types.is_empty());
+        // Of a trait that nearly every type has, but not a function so named.
+        let index = "impl Index<u8> for A {\n    fn index(&self, i: u8) -> &u8 {\n        &self.0\n    }\n}\n";
+        assert!(names(index, true).is_empty());
+        assert_eq!(names("fn index() {}\n", true), ["index"]);
     }
 
     #[test]

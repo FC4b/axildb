@@ -670,8 +670,7 @@ impl FtsIndex {
     /// Commit any pending writes to disk. When that fails they are lost, and
     /// the error says so; the index takes new ones.
     pub fn commit(&self) -> crate::Result<()> {
-        self.commit_deferred(&mut self.writer.lock())?;
-        self.reload_reader()
+        self.commit_deferred(&mut self.writer.lock())
     }
 
     fn commit_deferred(&self, slot: &mut WriterSlot) -> crate::Result<()> {
@@ -681,13 +680,12 @@ impl FtsIndex {
         let Some(mut writer) = slot.writer.take() else {
             return Ok(());
         };
-        let committed = Self::commit_writer(&mut writer);
-        if committed.is_ok() {
-            slot.writer = Some(writer);
-        } else {
+        if let Err(error) = Self::commit_writer(&mut writer) {
             let _ = Self::close_writer(writer);
+            return Err(error);
         }
-        committed
+        slot.writer = Some(writer);
+        self.reload_reader()
     }
 
     /// Commit pending writes, then wait until no segment merge is running.
@@ -698,12 +696,13 @@ impl FtsIndex {
     /// copies the index directory once this index is closed calls this first:
     /// otherwise a file it lists can be deleted before it is copied, or the
     /// copied `meta.json` can name segments the copy lacks. Waiting consumes
-    /// the writer, so a new one takes its place.
+    /// the writer, so a new one takes its place: now, or with the next write if
+    /// another handle has the index at this moment.
     pub fn wait_for_merges(&self) -> crate::Result<()> {
         let mut slot = self.writer.lock();
         self.commit_deferred(&mut slot)?;
         let waited = slot.writer.take().map_or(Ok(()), Self::close_writer);
-        slot.writer = Some(Self::open_writer(&self.index)?);
+        slot.writer = Self::open_writer(&self.index).ok();
         waited?;
         // Merges replaced segments; read the index as it now stands.
         self.reload_reader()
