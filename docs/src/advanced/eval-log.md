@@ -81,7 +81,7 @@ Workload: `s` variant (500 questions × 30–40 sessions), top-k=5. Hit rate / r
 
 ### Feature-parity matrix (no measurement, just positioning)
 
-The full table — Axil vs Memvid / HelixDB / SurrealDB / Mem0 / Hindsight / MemPalace — lives in [`CLAUDE.md`](../../../CLAUDE.md) under "Competitive Position". When a competitor ships a feature we don't have (or vice-versa), update that table and add a row to the relevant section above with the head-to-head numbers if the workload is comparable.
+The full table — Axil vs Memvid / HelixDB / SurrealDB / Mem0 / Hindsight / MemPalace — lives in [`docs/agent-guides/background.md`](../../agent-guides/background.md) under "Competitive Position". When a competitor ships a feature we don't have (or vice-versa), update that table and add a row to the relevant section above with the head-to-head numbers if the workload is comparable.
 
 ### Adding a new competitor row
 

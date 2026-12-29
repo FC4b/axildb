@@ -26,6 +26,8 @@ fix the pointer.
 | Adding or changing an MCP tool | [MCP server reference](../src/agents/mcp.md) | Keep CLI/MCP parity — see the parity test below |
 | Surfacing any savings / speed-up / % figure | [Numbers integrity policy](../src/advanced/context-economics.md#numbers-integrity-policy) | Every number must trace to a baseline, an estimate (named heuristic), or a committed benchmark |
 | Touching recall ranking / quality | [Retrieval pipeline](../src/advanced/retrieval-pipeline.md) · the recall gates below | Re-run the relevant gate; re-baseline only if a snapshot pins exact order |
+| Looking for the reasons behind the design, or comparing with other products | [Background](background.md) | The code wins where it differs from a sketch |
+| Working on a part an earlier phase built | [What each phase built](phases.md) | Check what was left out, or is there but not wired |
 | Fuzzing the untrusted parse surface | [`fuzz/`](#fuzzing) | `cargo +nightly fuzz run ql_parse` |
 
 ## Verification gates (run the one your change touches)
