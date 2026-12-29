@@ -84,6 +84,10 @@ its API counted them. `axil economics` reads these files on your computer:
   repository (2,728 requests, December 2026) it was 760M of 773M tokens, about
   278,000 for each request, and Axil's part was ~1.9 %. So a new session with
   `axil checkpoint` before it does more than shorter answers from Axil.
+- Most of the input isn't most of the cost: a re-read token is billed at a small
+  part of the price of a new one. In nine sessions (9,403 requests) re-reading was
+  ~44 % of the cost, an estimate from the counted tokens and the list prices of
+  Claude Opus 5.6 in December 2026.
 - Nothing is stored, and no text of a session is shown. Claude Code deletes old
   session files by itself, so old sessions disappear from the report.
 - Only the sessions of Claude Code are read so far. `--sessions-dir` names another
