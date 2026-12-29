@@ -209,7 +209,7 @@ opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"], optional = true
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["download-binaries", "std"], optional = true }
 # `legacy-crypto`: PDFs encrypted before 2006 are still everywhere, most of them
 # with an empty password.
-pdf_oxide = { version = "0.3.82", default-features = false, features = ["legacy-crypto"], optional = true }
+pdf_oxide = { version = "0.3.82", default-features = false, features = ["legacy-crypto", "rendering"], optional = true }
 prost = { version = "0.13", optional = true }
 quick-xml = { version = "0.42", optional = true }
 rustyline = { version = "15", optional = true }

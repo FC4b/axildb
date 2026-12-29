@@ -273,6 +273,9 @@ fn tables_named(names: &[String], memory: impl Fn() -> Result<PathBuf>) -> Resul
     Ok(found)
 }
 
+#[cfg(all(feature = "fts", feature = "vector"))]
+pub(crate) use library::{existing as library_of, NAMED};
+
 /// The commands on the documents that were added.
 #[cfg(all(feature = "fts", feature = "vector"))]
 mod library {
@@ -286,6 +289,10 @@ mod library {
 
     use crate::{cli_io, Output, OutputFormat};
 
+    /// The most files that are named in a report. An agent reads all of it, and
+    /// a folder of scans has a warning for each.
+    pub(crate) const NAMED: usize = 20;
+
     /// How often a run that nobody watches says how far it is.
     const SAY: Duration = Duration::from_secs(30);
 
@@ -293,7 +300,7 @@ mod library {
         document_library(&memory)
     }
 
-    pub(super) fn existing(memory: PathBuf) -> Result<Library> {
+    pub(crate) fn existing(memory: PathBuf) -> Result<Library> {
         let library = of(memory);
         if !library.exists() {
             bail!("no documents yet: `axil files add <folder>` reads those in a folder");
@@ -328,14 +335,25 @@ mod library {
             }
             summary["embedded"] = json!(embedded);
         }
-        if !report.failed.is_empty() {
-            summary["failed"] = json!(report.failed);
-        }
-        if !report.warnings.is_empty() {
-            summary["warnings"] = json!(report.warnings);
+        for (name, list) in [("failed", &report.failed), ("warnings", &report.warnings)] {
+            if !list.is_empty() {
+                summary[name] = json!(list[..list.len().min(NAMED)]);
+            }
+            if list.len() > NAMED {
+                summary[format!("more_{name}")] = json!(list.len() - NAMED);
+                out.status(&format!("all {name} are in `axil files list`"));
+            }
         }
         if !report.other_kinds.is_empty() {
             summary["other_kinds"] = json!(report.other_kinds);
+        }
+        let jobs = library.jobs(None)?.waiting;
+        if jobs > 0 {
+            summary["jobs"] = json!(jobs);
+            out.status(&format!(
+                "{jobs} pages have pictures Axil can't read, and the AI you work with can: \
+                 `axil jobs`"
+            ));
         }
         out.print(&summary);
         Ok(())
@@ -386,6 +404,7 @@ mod library {
             "read_in_part": sum(|doc| !doc.warnings.is_empty() as usize),
             "passages": sum(|doc| doc.passages),
             "embedded": sum(|doc| doc.embedded),
+            "jobs": library.jobs(None)?.waiting,
         }));
         Ok(())
     }
