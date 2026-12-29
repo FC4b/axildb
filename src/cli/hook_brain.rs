@@ -2491,7 +2491,7 @@ impl HookCtx {
 /// Shown only when a task completes with nothing narrative stored in the
 /// last hour, so it asks for the store that is missing rather than one per
 /// task.
-const STORE_REMINDER: &str = "A task was marked completed and nothing was stored in Axil in the last hour. If it settled a decision, hit a gotcha or fixed an error, store that now (axil store decisions|errors|context '{...}'), or write an axil checkpoint if the work is wrapping up.";
+pub(crate) const STORE_REMINDER: &str = "A task was marked completed and nothing was stored in Axil in the last hour. If it settled a decision, hit a gotcha or fixed an error, store that now (axil store decisions|errors|context '{...}'), or write an axil checkpoint if the work is wrapping up.";
 
 /// True when this project's Claude Code settings route SessionEnd to the
 /// brain, which `axil install` does from this version on.

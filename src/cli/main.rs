@@ -4568,18 +4568,6 @@ fn classify_session_problems(problems: &[SessionProblem]) -> SessionProblemSumma
     s
 }
 
-/// Tells the names of Axil's commands from other words.
-fn is_subcommand() -> impl Fn(&str) -> bool {
-    use clap::CommandFactory;
-    let names = Cli::command();
-    let names = names.get_subcommands().flat_map(|command| {
-        let names = command.get_name_and_visible_aliases().into_iter();
-        names.map(str::to_owned).collect::<Vec<_>>()
-    });
-    let names: std::collections::HashSet<String> = names.collect();
-    move |word| names.contains(word)
-}
-
 /// Resolution order:
 /// 1. Explicit `--db` flag or `AXIL_DB` env var
 /// 2. Auto-detect `.axil/memory.axil` walking up from cwd
@@ -12036,7 +12024,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             sessions_dir,
         } => {
             let db = || require_db(&db_opt);
-            economics::run(db, sessions_dir, sessions, &is_subcommand(), out)?;
+            economics::run(db, sessions_dir, sessions, out)?;
             Ok(EXIT_OK)
         }
 
@@ -13904,12 +13892,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_with_all_detected(&db_path)?;
             let mut result =
                 axildb::indexer::get_analytics(&db, days).map_err(|e| anyhow::anyhow!("{e}"))?;
+            // Reading the sessions can take seconds, and others wait for it.
+            drop(db);
             // Most commands don't log themselves: a search would have to wait
             // for the write lock. What agents ran is in their session files.
             let since = chrono::Utc::now() - chrono::Duration::days(days as i64);
-            if let Some((sessions, runs)) =
-                economics::runs_since(&db_path, since, &is_subcommand())
-            {
+            if let Some((sessions, runs)) = economics::runs_since(&db_path, since) {
                 result["agent_commands"] = json!(economics::counts(&runs));
                 result["agent_sessions"] = json!(sessions);
                 result["agent_commands_basis"] =

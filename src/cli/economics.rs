@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{bail, Context, Result};
+use axildb::entity::AXIL_COMMANDS;
 use axildb::token::{TokenEstimator, DEFAULT_TOKEN_ESTIMATOR};
 use regex::Regex;
 use serde_json::{json, Value};
 
-use crate::{Output, OutputFormat};
+use crate::{is_axil_hook_command, Output, OutputFormat};
 
 const TOKENS_BASIS: &str = "measured: the counts Claude Code recorded for each request";
 
@@ -157,9 +158,8 @@ pub(crate) fn counts(runs: &[Run]) -> BTreeMap<&str, usize> {
     counts
 }
 
-/// The commands of Axil in a command line of a shell. `is_command` knows their
-/// names.
-fn axil_commands(line: &str, is_command: &dyn Fn(&str) -> bool) -> Vec<String> {
+/// The commands of Axil in a command line of a shell.
+fn axil_commands(line: &str) -> Vec<String> {
     static AXIL: OnceLock<Regex> = OnceLock::new();
     // Where a program can stand, after variables that are set for it. In
     // `git commit -m "axil jobs: …"` it is a word.
@@ -173,7 +173,8 @@ fn axil_commands(line: &str, is_command: &dyn Fn(&str) -> bool) -> Vec<String> {
         .filter_map(|found| {
             // Options such as `--db PATH` can come first.
             let mut words = found[1].split_whitespace();
-            words.find(|word| is_command(word)).map(str::to_owned)
+            let is_command = |word: &&str| AXIL_COMMANDS.binary_search(word).is_ok();
+            words.find(is_command).map(str::to_owned)
         })
         .collect()
 }
@@ -199,9 +200,16 @@ fn hook_text(attachment: &Value) -> Option<String> {
         None => said.to_owned(),
         Some(context) => context,
     };
-    // Some versions of Claude Code don't write the command down.
-    let starts = ["<context source=\"axil\">", "📎 AXIL", "⚠️ AXIL"];
-    let is_axils = text("command").contains("axil hook")
+    // Some versions of Claude Code don't write the command down. These are the
+    // starts of all that Axil's hooks say, also in older versions.
+    let starts = [
+        "<context source=\"axil\">",
+        "📎 AXIL",
+        "⚠️ AXIL",
+        "=== Axil Boot Context ===",
+        "A task was marked completed and nothing was stored in Axil",
+    ];
+    let is_axils = is_axil_hook_command(text("command"))
         || starts.iter().any(|start| context.starts_with(start));
     (is_axils && !context.trim().is_empty()).then_some(context)
 }
@@ -217,9 +225,28 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-/// Read the session file at `path`. Lines that can't be read are left out: the
-/// last one can be half written.
-fn read(path: &Path, is_command: &dyn Fn(&str) -> bool) -> Result<Session> {
+/// Whether a line of a session file is of use here. Most are not, and some are
+/// megabytes.
+fn counts_for_tokens(line: &str) -> bool {
+    let kinds = [
+        "\"assistant\"",
+        "\"tool_result\"",
+        "\"hook_success\"",
+        "\"hook_cancelled\"",
+        "\"compact_boundary\"",
+    ];
+    kinds.iter().any(|kind| line.contains(kind))
+}
+
+/// The same if only the commands of Axil are wanted.
+#[cfg(feature = "indexer")]
+fn can_run_axil(line: &str) -> bool {
+    line.contains("\"tool_use\"") && line.contains("axil")
+}
+
+/// Read the lines of the session file at `path` that `is_wanted`. Those that
+/// can't be read are left out: the last one can be half written.
+fn read(path: &Path, is_wanted: fn(&str) -> bool) -> Result<Session> {
     let file = std::fs::File::open(path).with_context(|| format!("read {}", path.display()))?;
     let id = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut session = Session {
@@ -242,7 +269,10 @@ fn read(path: &Path, is_command: &dyn Fn(&str) -> bool) -> Result<Session> {
         if lines.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
+        let wanted = std::str::from_utf8(&line)
+            .ok()
+            .filter(|line| is_wanted(line));
+        let Some(Ok(entry)) = wanted.map(serde_json::from_str::<Value>) else {
             continue;
         };
         let at = entry["timestamp"].as_str().unwrap_or_default();
@@ -264,7 +294,7 @@ fn read(path: &Path, is_command: &dyn Fn(&str) -> bool) -> Result<Session> {
                         Some(tool) => vec![format!("mcp {tool}")],
                         None => {
                             let line = part["input"]["command"].as_str().unwrap_or_default();
-                            axil_commands(line, is_command)
+                            axil_commands(line)
                         }
                     };
                     if commands.is_empty() {
@@ -304,7 +334,7 @@ fn read(path: &Path, is_command: &dyn Fn(&str) -> bool) -> Result<Session> {
                     }
                     "hook_cancelled" => {
                         let command = attachment["command"].as_str().unwrap_or_default();
-                        session.late_hooks += usize::from(command.contains("axil hook"));
+                        session.late_hooks += usize::from(is_axil_hook_command(command));
                     }
                     _ => {}
                 }
@@ -330,11 +360,11 @@ fn read(path: &Path, is_command: &dyn Fn(&str) -> bool) -> Result<Session> {
 }
 
 /// The session at `path`, with its subagents.
-fn read_all(path: &Path, is_command: &dyn Fn(&str) -> bool) -> Result<Session> {
-    let mut session = read(path, is_command)?;
+fn read_all(path: &Path, is_wanted: fn(&str) -> bool) -> Result<Session> {
+    let mut session = read(path, is_wanted)?;
     let folder = path.with_extension("").join("subagents");
     for file in session_files(&folder) {
-        let subagent = read(&file, is_command)?;
+        let subagent = read(&file, is_wanted)?;
         session.subagents += 1;
         session.subagent_tokens.add(subagent.tokens());
         session.runs.extend(subagent.runs);
@@ -380,7 +410,7 @@ fn folder_in(projects: &Path, project: &Path) -> Option<PathBuf> {
     let mut folders = entries.map(|entry| entry.path());
     folders.find(|path| {
         let own = path.file_name().unwrap_or_default().to_string_lossy();
-        cfg!(windows) && own.eq_ignore_ascii_case(&name)
+        cfg!(windows) && own.eq_ignore_ascii_case(&name) && path.is_dir()
     })
 }
 
@@ -401,7 +431,6 @@ fn project_of(db: &Path) -> PathBuf {
 pub(crate) fn runs_since(
     db: &Path,
     since: chrono::DateTime<chrono::Utc>,
-    is_command: &dyn Fn(&str) -> bool,
 ) -> Option<(usize, Vec<Run>)> {
     let folder = folder_of(&project_of(db))?;
     let is_recent = |path: &PathBuf| {
@@ -414,7 +443,7 @@ pub(crate) fn runs_since(
         .collect();
     let sessions = files
         .iter()
-        .filter_map(|file| read_all(file, is_command).ok());
+        .filter_map(|file| read_all(file, can_run_axil).ok());
     let runs = sessions.flat_map(|session| session.runs);
     let is_since = |run: &Run| {
         let at = chrono::DateTime::parse_from_rfc3339(&run.at);
@@ -429,7 +458,6 @@ pub(crate) fn run(
     db: impl FnOnce() -> Result<PathBuf>,
     folder: Option<PathBuf>,
     most: usize,
-    is_command: &dyn Fn(&str) -> bool,
     out: &Output,
 ) -> Result<()> {
     let folder = match folder {
@@ -457,7 +485,7 @@ pub(crate) fn run(
         if sessions.len() == most {
             break;
         }
-        let session = read_all(file, is_command)?;
+        let session = read_all(file, counts_for_tokens)?;
         // One that was opened and left has nothing to tell.
         if session.requests > 0 {
             sessions.push(session);
@@ -577,13 +605,7 @@ fn table(sessions: &[Session], of: usize) -> String {
 mod tests {
     use super::*;
 
-    fn is_command(word: &str) -> bool {
-        ["recall", "store", "jobs", "code-search"].contains(&word)
-    }
-
-    fn commands(line: &str) -> Vec<String> {
-        axil_commands(line, &is_command)
-    }
+    use super::axil_commands as commands;
 
     #[test]
     fn commands_are_found_where_a_program_can_stand() {
@@ -637,7 +659,7 @@ mod tests {
                 {"type": "tool_result", "tool_use_id": id, "content": text}
             ]}}))
         };
-        let axil = "axil hook run --dialect claude";
+        let axil = r#""C:\Users\a b\axil.exe" hook run --dialect claude"#;
         let context = json!({"hookSpecificOutput": {"additionalContext": "b".repeat(80)}});
         let session = [
             // 10 tokens, in the requests 1, 2 and 3.
@@ -693,7 +715,8 @@ mod tests {
     #[test]
     fn a_session_is_counted_as_by_hand() {
         let dir = folder();
-        let session = read_all(&dir.path().join("s1.jsonl"), &is_command).unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let session = read_all(&path, counts_for_tokens).unwrap();
         let tokens = Tokens {
             input: 20,
             cache_write: 280,
@@ -718,12 +741,14 @@ mod tests {
         let runs: Vec<(&str, usize)> = runs.into_iter().collect();
         assert_eq!(runs, [("mcp recall", 1), ("recall", 1), ("store", 1)]);
         assert_eq!(session.last_used, "2026-12-29T01:00:01.000Z");
+        #[cfg(feature = "indexer")]
+        assert_eq!(read_all(&path, can_run_axil).unwrap().runs, session.runs);
     }
 
     #[test]
     fn a_report_names_its_basis_and_no_text_of_the_session() {
         let dir = folder();
-        let sessions = [read_all(&dir.path().join("s1.jsonl"), &is_command).unwrap()];
+        let sessions = [read_all(&dir.path().join("s1.jsonl"), counts_for_tokens).unwrap()];
         let json = report(&sessions, 3);
         assert_eq!(json["total"]["tokens"]["new_input"], 300);
         assert_eq!(json["total"]["axil_share_of_input_percent"], 29.1);
@@ -743,6 +768,18 @@ mod tests {
     }
 
     #[test]
+    fn a_text_of_axils_hooks_is_known_without_the_command() {
+        let said = |command: &str, stdout: &str| {
+            hook_text(&json!({"command": command, "stdout": stdout})).is_some()
+        };
+        assert!(said("command hook", crate::BOOT_NARRATIVE_HEADER));
+        assert!(said("command hook", crate::hook_brain::STORE_REMINDER));
+        assert!(said("axil hook run", "anything"));
+        assert!(!said("command hook", "notes on AXIL and its hooks"));
+        assert!(!said("axil hook run", " "));
+    }
+
+    #[test]
     fn the_folder_of_a_project_is_named_by_its_path() {
         let projects = tempfile::tempdir().unwrap();
         let own = projects.path().join("d--github-my-app");
@@ -750,7 +787,9 @@ mod tests {
         let found = |path: &str| folder_in(projects.path(), Path::new(path));
         assert_eq!(found(r"d:\github\my.app").as_ref(), Some(&own));
         assert_eq!(found(r"\\?\d:\github\my.app").as_ref(), Some(&own));
-        assert_eq!(found(r"D:\github\my.app").is_some(), cfg!(windows));
+        // On a Mac too, names often don't tell large from small letters.
+        let is_same = cfg!(windows) || projects.path().join("D--github-my-app").is_dir();
+        assert_eq!(found(r"D:\github\my.app").is_some(), is_same);
         assert_eq!(found(r"d:\github\other"), None);
         let db = Path::new("/w/app/.axil/memory.axil");
         assert!(project_of(db).ends_with("w/app"));
