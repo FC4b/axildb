@@ -27,6 +27,7 @@ axil [OPTIONS] <COMMAND> [ARGS]
 | **Memory** | `know`, `about`, `session`, `believe`, `checkpoint` | Agent memory |
 | **Rules** | `rule set/get/list/delete`, `rule extract`, `rule distill` | Agent directives & conventions. `extract` reads them *from* `CLAUDE.md` into memory; `distill` distills recurring failures *back out* into corrective directives (`rules` is an accepted alias) |
 | **Diagnostics** | `doctor`, `health-report`, `snapshot`, `trends`, `detect`, `stats` | *Watch* the DB — never change memories (opening it may still repair the file or convert its table index; see [Builds from before the keyed table index](../getting-started/installation.md#builds-from-before-the-keyed-table-index)) |
+| **Tokens** | `economics`, `context-savings` | [What your Claude Code sessions took, and how much of it is Axil's](../advanced/context-economics.md#what-your-sessions-really-took-axil-economics) |
 | **Memory lifecycle** | `compact`, `heal`, `worker`, `decay` | *Change or forget* memories (reclaim / consolidate / downsample) |
 | **Automation** | `maintain` | Run the additive diagnostics on a cadence |
 | **Branch** | `branch create/list/delete/diff/switch/merge` | Database branching |

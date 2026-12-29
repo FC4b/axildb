@@ -58,6 +58,39 @@ The biggest lever is the last one: without memory, *every* session re-pays
 the discovery cost. With Axil, session 2+ pays a few hundred tokens for
 `axil recall "topic"` instead of tens of thousands re-reading files.
 
+## What your sessions really took: `axil economics`
+
+```bash
+axil economics --format table        # the last 10 Claude Code sessions of this project
+axil economics --sessions 3          # the same as JSON, with models and commands
+```
+
+Claude Code keeps a file for each session, with the tokens of every request as
+its API counted them. `axil economics` reads these files on your computer:
+
+| Column | Meaning |
+|---|---|
+| New input | What the model read for the first time (`input_tokens` and `cache_creation_input_tokens`). Measured |
+| Re-read | The conversation so far, which is sent again with every request (`cache_read_input_tokens`). Measured |
+| Output | What the model wrote. Measured |
+| Axil's part | How much of the input is text from Axil: what its hooks added and what its commands printed, counted again for each later request until the conversation is compacted. An estimate, ~4 chars/token |
+| Late hooks | Axil's hooks that Claude Code stopped because they took too long, so their text never arrived |
+
+- **It doesn't say what Axil saved.** Nobody knows what the agent would have read
+  without it. The experiment below is for that.
+- Axil's part is rather too high: when a command line runs `axil` and other
+  programs, all of its output is counted.
+- Re-reading is usually most of the input. In one long session of Axil's own
+  repository (2,728 requests, December 2026) it was 760M of 773M tokens, about
+  278,000 for each request, and Axil's part was ~1.9 %. So a new session with
+  `axil checkpoint` before it does more than shorter answers from Axil.
+- Nothing is stored, and no text of a session is shown. Claude Code deletes old
+  session files by itself, so old sessions disappear from the report.
+- Only the sessions of Claude Code are read so far. `--sessions-dir` names another
+  folder with its files.
+
+`axil analytics` counts Axil's commands from the same files, as `agent_commands`.
+
 ## Two ways to measure — and why they disagree
 
 There is a quick *estimate* and a real *experiment*. They give very

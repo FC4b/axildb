@@ -327,6 +327,7 @@ pub const AXIL_COMMANDS: &[&str] = &[
     "diff",
     "doctor",
     "doubt",
+    "economics",
     "edges",
     "embed",
     "entity-alias",
