@@ -8,12 +8,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use axildb::files::{Answers, Failure, Library, Question, Report};
+use axildb::files::{Answers, Failure, Library, Limits, Question, Report};
 use axildb::fts::FtsEngine;
 use axildb::plugin::{TextEmbedder, VectorIndex};
 use axildb::vector::VectorEngine;
-use axildb::{Axil, AxilError, RecordId};
+use axildb::{Axil, AxilError, Record, RecordId};
 
 const WIDTH: usize = 64;
 
@@ -784,4 +785,492 @@ fn many_languages_are_found_by_their_words() {
             "{question:?} {found:?}"
         );
     }
+}
+
+fn fixture(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    folder.join("tests/fixtures/files").join(name)
+}
+
+/// A room with a scan on page 3 of `tides.pdf` and a map beside the text of
+/// page 1 of `pier.pdf`.
+fn with_pictures() -> Room {
+    let room = Room::new();
+    fs::copy(fixture("tides.pdf"), room.path("tides.pdf")).unwrap();
+    fs::copy(fixture("pier-map.pdf"), room.path("pier.pdf")).unwrap();
+    room.library.add(&[room.path("")]).unwrap();
+    assert_eq!(room.sync().warnings.len(), 2);
+    room.embed();
+    room
+}
+
+const LOG: &str = "# Diver's log\n\nThe anchor of the Kormoran lies nine metres deep.\n\n\
+                   | Dive | Depth |\n|---|---|\n| First | 9 |\n| Second | 11 |";
+
+impl Room {
+    /// The sources of the hits for `text`.
+    fn sources(&self, text: &str) -> Vec<String> {
+        let hits = self.ask(text).hits.into_iter();
+        hits.map(|hit| hit.source).collect()
+    }
+
+    fn waiting(&self) -> usize {
+        self.library.jobs(None).unwrap().waiting
+    }
+
+    /// The id of the next job of `file`.
+    fn job(&self, file: &str) -> String {
+        let lot = self.library.next_jobs(Some(file), 1).unwrap();
+        lot.jobs[0].job.id.clone()
+    }
+}
+
+#[test]
+fn a_picture_waits_until_somebody_read_it() {
+    let room = with_pictures();
+    let waiting = room.library.jobs(None).unwrap();
+    let pages: Vec<&str> = waiting.files.iter().map(|file| &file.pages[..]).collect();
+    assert_eq!((waiting.waiting, pages), (2, vec!["page 1", "page 3"]));
+
+    let lot = room.library.next_jobs(None, 5).unwrap();
+    assert_eq!((lot.waiting, lot.failed.len()), (2, 0));
+    let [map, scan] = &lot.jobs[..] else {
+        panic!("{lot:?}")
+    };
+    assert_eq!(map.job.source, "pier.pdf, page 1");
+    assert!(map.job.shows.contains("pictures of a page"));
+    assert_eq!(scan.job.source, "tides.pdf, page 3");
+    // The whole page is as long as a model takes it, and the map is a part.
+    assert_eq!(scan.height, 1568);
+    assert!(map.width < 1568 && map.height < 1568, "{map:?}");
+    for shown in &lot.jobs {
+        let jpeg = fs::read(&shown.picture).unwrap();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8, 0xFF]));
+    }
+
+    let (id, picture) = (&scan.job.id, &scan.picture);
+    let embedder = Words::default();
+    let [docs, passages, vectors] = room.counts();
+    let stored = room.library.finish_job(id, LOG, true, Some(&embedder));
+    let stored = stored.unwrap();
+    assert_eq!(stored.source, "tides.pdf, page 3 (picture read by AI)");
+    assert_eq!((stored.passages, stored.waiting), (1, 1));
+    assert_eq!(room.counts(), [docs, passages + 1, vectors + 1]);
+    assert!(!picture.exists());
+    let answers = room.ask("Kormoran anchor: nine metres deep?");
+    let source = "tides.pdf, page 3 (picture read by AI)";
+    assert!(answers.hits[0].source.starts_with(source), "{answers:?}");
+    assert!(answers.hits[0].text.contains("Second | 11"));
+    // What is in the file as text has no such mark.
+    let others = room.sources("the harbour master closed the low quay");
+    assert_eq!(others[0], "tides.pdf, page 1");
+
+    let list = room.library.list().unwrap();
+    assert_eq!((list[0].warnings.len(), list[1].warnings.len()), (1, 0));
+    assert_eq!(room.library.skip_jobs(&[map.job.id.clone()]).unwrap(), 0);
+    assert!(room.library.list().unwrap()[0].warnings.is_empty());
+    assert!(!map.picture.exists());
+    // It is read once: neither comes again.
+    assert_eq!((room.sync().unchanged, room.waiting()), (2, 0));
+    assert!(room.library.next_jobs(None, 5).unwrap().jobs.is_empty());
+}
+
+#[test]
+fn what_was_read_stays_while_the_page_looks_the_same() {
+    let room = with_pictures();
+    let done = |file: &str, text: &str| {
+        let id = room.job(file);
+        room.library.finish_job(&id, text, false, None).unwrap()
+    };
+    assert!(done("tides", LOG).source.ends_with("AI, unsure)"));
+    done("pier", "Depth at berth two: 7 metres.");
+    room.embed();
+    let anchor = "Kormoran anchor: nine metres deep?";
+    let unsure = "tides.pdf, page 3 (picture read by AI, unsure)";
+    assert!(room.sources(anchor)[0].starts_with(unsure));
+
+    // Another file with the same pages: nothing has to be read or embedded
+    // again.
+    let counts = room.counts();
+    fs::copy(fixture("tides-no-printing.pdf"), room.path("tides.pdf")).unwrap();
+    let report = room.sync();
+    assert_eq!(names(&report.changed), ["tides.pdf"]);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!((room.waiting(), room.counts()), (0, counts));
+    assert_eq!(room.embed(), 0);
+    assert!(room.sources(anchor)[0].starts_with(unsure));
+
+    // Another name: it is found by that, and what was read stays.
+    fs::rename(room.path("tides.pdf"), room.path("log.pdf")).unwrap();
+    room.sync();
+    assert!(room.sources(anchor)[0].starts_with("log.pdf, page 3 (picture"));
+    assert_eq!(room.waiting(), 0);
+
+    // Another page in its place takes the text with it.
+    fs::copy(fixture("pier-map.pdf"), room.path("log.pdf")).unwrap();
+    room.sync();
+    assert_eq!(room.having("Kormoran").len(), 0);
+    fs::remove_file(room.path("log.pdf")).unwrap();
+    fs::remove_file(room.path("pier.pdf")).unwrap();
+    room.sync();
+    assert_eq!(room.counts(), [0, 0, 0]);
+}
+
+#[test]
+fn a_page_can_be_read_again_and_any_page_can_be_asked_for() {
+    let room = with_pictures();
+    let library = &room.library;
+    let id = room.job("tides");
+    library
+        .finish_job(&id, "Nine metres of chain.", true, None)
+        .unwrap();
+    let again = library.show_page("tides", 3).unwrap();
+    assert_eq!((&again.jobs[0].job.id, again.waiting), (&id, 1));
+    library
+        .finish_job(&id, "Ten metres of rope.", true, None)
+        .unwrap();
+    assert_eq!(
+        (room.having("chain").len(), room.having("rope").len()),
+        (0, 1)
+    );
+
+    // Skipped after all: the text goes.
+    let counts = room.counts();
+    assert_eq!(library.skip_jobs(std::slice::from_ref(&id)).unwrap(), 1);
+    assert_eq!(room.having("rope").len(), 0);
+    assert_eq!(room.counts()[1], counts[1] - 1);
+
+    // Page 2 has text, and nothing said that it has to be looked at.
+    let second = format!("{}2", id.strip_suffix('3').unwrap());
+    let early = library.finish_job(&second, "Rust", true, None);
+    assert!(early.unwrap_err().to_string().contains("there is no job"));
+    let asked = library.show_page("tides", 2).unwrap();
+    assert_eq!(asked.jobs[0].job.id, second);
+    library
+        .finish_job(&second, "Rust at the pump.", true, None)
+        .unwrap();
+    assert_eq!(room.having("rust").len(), 1);
+    assert_eq!(room.waiting(), 1);
+
+    let wrong = |file: &str, page| {
+        let shown = library.show_page(file, page);
+        shown.map(|lot| lot.failed).map_err(|e| e.to_string())
+    };
+    assert!(wrong("pdf", 1).unwrap_err().contains("in several paths"));
+    // With a wrong id among them, none is skipped and no text goes.
+    let both = [second.clone(), "x-1".to_owned()];
+    assert!(library.skip_jobs(&both).is_err());
+    assert_eq!(room.having("rust").len(), 1);
+    fs::write(room.path("old tides.pdf"), "no PDF").unwrap();
+    room.sync();
+    for file in ["tides.pdf", "papers/tides", "PAPERS\\tides.pdf"] {
+        assert_eq!(wrong(file, 3), Ok(Vec::new()), "{file}");
+    }
+    assert!(wrong("old tides", 1).unwrap_err().contains("can't be read"));
+    fs::remove_file(room.path("old tides.pdf")).unwrap();
+    room.sync();
+    assert!(wrong("sails", 1).unwrap_err().contains("no document"));
+    assert!(wrong("tides", 0).unwrap_err().contains("page 1"));
+    let none = &wrong("tides", 99).unwrap()[0];
+    assert!(none.why.contains("can't be shown") && !none.why.contains("failed"));
+
+    // A page that was read before, and now can't be drawn in time.
+    let hasty = Limits {
+        time: std::time::Duration::ZERO,
+        ..Limits::default()
+    };
+    let hasty = Library::new(library.path().to_owned(), Box::new(open)).with_limits(hasty);
+    let lot = hasty.show_page("tides", 2).unwrap();
+    assert_eq!((lot.jobs.len(), lot.failed.len(), lot.waiting), (0, 1, 1));
+    let list = library.list().unwrap();
+    assert!(list[1].warnings.is_empty(), "{:?}", list[1].warnings);
+    // One that waits is not asked for again.
+    let lot = hasty.show_page("pier", 1).unwrap();
+    assert_eq!((lot.failed.len(), lot.waiting, room.waiting()), (1, 0, 0));
+    assert_eq!(library.list().unwrap()[0].warnings.len(), 1);
+}
+
+#[test]
+fn what_is_no_text_of_a_picture_is_refused() {
+    let room = with_pictures();
+    let id = room.job("tides");
+    let why = |id: &str, text: &str| {
+        let done = room.library.finish_job(id, text, true, None);
+        done.unwrap_err().to_string()
+    };
+    assert!(why(&id, " \u{feff}\n").contains("no text"));
+    assert!(why(&id, "???? ?? 12 ?????? 7").contains("letters were lost"));
+    assert!(why(&id, &"a".repeat(300_000)).contains("more than one page"));
+    let doc = id.strip_suffix("-3").unwrap();
+    for other in ["", "3", "../../tides-3", "é-1", "-", doc] {
+        assert!(why(other, "x").contains("there is no job"), "{other:?}");
+    }
+    for page in ["-03", "-+3", "-3/../x", "-4"] {
+        assert!(why(&format!("{doc}{page}"), "x").contains("there is no job"));
+    }
+    assert_eq!(room.waiting(), 2);
+    // Some of it can't be read, and that is no reason to refuse it.
+    let text = "The [?] of the pier: why was it closed?";
+    room.library.finish_job(&id, text, true, None).unwrap();
+
+    // A file that is not what was read is not shown.
+    fs::write(room.path("pier.pdf"), "other").unwrap();
+    let lot = room.library.next_jobs(None, 5).unwrap();
+    assert_eq!((lot.jobs.len(), lot.failed.len()), (0, 1));
+    assert!(lot.failed[0].why.contains("axil files sync"));
+}
+
+/// Make the documents look as if an older version had read them.
+fn read_by_an_older_version(room: &Room) {
+    let db = open(room.library.path()).unwrap();
+    for mut record in db.list("_files_docs").unwrap() {
+        record.data["reader"] = 1.into();
+        db.replace_internal_batch(&[record]).unwrap();
+    }
+}
+
+#[test]
+fn a_new_version_reads_all_again_and_loses_nothing() {
+    let room = with_pictures();
+    let id = room.job("tides");
+    room.library.finish_job(&id, LOG, true, None).unwrap();
+    room.embed();
+    let counts = room.counts();
+    read_by_an_older_version(&room);
+    let report = room.sync();
+    assert_eq!((report.unchanged, report.changed.len()), (2, 0));
+    assert_eq!((room.waiting(), room.counts()), (1, counts));
+
+    // Moved at the same time.
+    read_by_an_older_version(&room);
+    fs::create_dir(room.path("old")).unwrap();
+    fs::rename(room.path("tides.pdf"), room.path("old/tides.pdf")).unwrap();
+    room.sync();
+    assert_eq!((room.waiting(), room.counts()), (1, counts));
+    let sources = room.sources("Kormoran anchor: nine metres deep?");
+    assert!(sources[0].starts_with("tides.pdf, page 3 (picture read by AI)"));
+}
+
+/// The same bytes as a PDF and under a name that promises another kind are two
+/// documents, each with its own pages.
+#[test]
+fn what_was_read_goes_to_its_own_document() {
+    let room = with_pictures();
+    fs::copy(fixture("tides.pdf"), room.path("a.docx")).unwrap();
+    room.sync();
+    assert_eq!(room.waiting(), 3);
+    let (word, pdf) = (room.job("a.docx"), room.job("tides.pdf"));
+    assert_ne!(word, pdf);
+    let done = room
+        .library
+        .finish_job(&pdf, "Nine metres of chain.", true, None);
+    assert!(done.unwrap().source.starts_with("tides.pdf, page 3"));
+    let done = room
+        .library
+        .finish_job(&word, "Ten metres of rope.", true, None);
+    let done = done.unwrap();
+    assert_eq!((&done.source[..6], done.waiting), ("a.docx", 1));
+
+    let both = |room: &Room| {
+        let mut both = [room.sources("chain"), room.sources("rope")];
+        both.iter_mut().for_each(|sources| sources.truncate(1));
+        both.concat()
+    };
+    let read = [
+        "tides.pdf, page 3 (picture read by AI)",
+        "a.docx, page 3 (picture read by AI)",
+    ];
+    assert_eq!(both(&room), read);
+    read_by_an_older_version(&room);
+    room.sync();
+    assert_eq!(
+        (both(&room), room.waiting()),
+        (read.map(str::to_owned).to_vec(), 1)
+    );
+
+    // The other becomes what one is that nobody has read, in each order.
+    fs::copy(fixture("tides-no-printing.pdf"), room.path("a.docx")).unwrap();
+    room.sync();
+    fs::copy(fixture("tides-no-printing.pdf"), room.path("tides.pdf")).unwrap();
+    room.sync();
+    assert_eq!(
+        (both(&room), room.waiting()),
+        (read.map(str::to_owned).to_vec(), 1)
+    );
+}
+
+/// An agent stores a text while a run has read the changed file already, and
+/// not stored it.
+#[test]
+fn what_is_read_during_a_run_is_not_lost() {
+    let room = with_pictures();
+    let id = room.job("tides");
+    fs::copy(fixture("tides-no-printing.pdf"), room.path("tides.pdf")).unwrap();
+    let mut is_done = false;
+    let mut meanwhile = |_: axildb::files::Progress| {
+        if !std::mem::replace(&mut is_done, true) {
+            room.library.finish_job(&id, LOG, true, None).unwrap();
+        }
+    };
+    let report = room.library.sync(&mut meanwhile).unwrap();
+    assert!(is_done);
+    assert_eq!(names(&report.changed), ["tides.pdf"]);
+    assert_eq!((room.waiting(), room.having("Kormoran").len()), (1, 1));
+}
+
+/// A file is replaced by a copy of another document, whose pictures nobody has
+/// read.
+#[test]
+fn a_copy_of_an_unread_document_takes_no_text_away() {
+    for draft in ["a draft.pdf", "z draft.pdf"] {
+        let room = with_pictures();
+        fs::copy(fixture("tides-no-printing.pdf"), room.path(draft)).unwrap();
+        room.sync();
+        room.embed();
+        let id = room.job("tides.pdf");
+        assert_eq!(room.waiting(), 3);
+        room.library.finish_job(&id, LOG, true, None).unwrap();
+        room.embed();
+        fs::copy(room.path(draft), room.path("tides.pdf")).unwrap();
+        let report = room.sync();
+        assert_eq!(names(&report.changed), ["tides.pdf"]);
+        assert_eq!((report.unchanged, report.gone.len()), (2, 0));
+        // It is one document with two files now, and its picture is read.
+        assert_eq!((room.waiting(), room.having("Kormoran").len()), (1, 1));
+        assert_eq!((room.counts()[0], room.embed()), (2, 0));
+        let list = room.library.list().unwrap();
+        assert_eq!(list.iter().map(|doc| doc.files.len()).sum::<usize>(), 3);
+        assert_eq!(room.sync().unchanged, 3);
+        // The other way round nothing is lost either.
+        fs::copy(fixture("tides.pdf"), room.path("new.pdf")).unwrap();
+        room.sync();
+        assert_eq!((room.waiting(), room.having("Kormoran").len()), (2, 1));
+    }
+}
+
+/// The files of a run come in no order, and all of these are one document in
+/// the end, with what was read in one of them.
+#[test]
+fn files_that_become_one_document_at_once_are_one() {
+    let room = with_pictures();
+    let draft = fixture("tides-no-printing.pdf");
+    fs::copy(&draft, room.path("draft.pdf")).unwrap();
+    // More than a run has threads, and all before `tides.pdf`: one of them is
+    // stored first for sure, and makes a document nobody has read again.
+    let piers = (1..=7).map(|n| format!("pier {n}.pdf"));
+    let piers: Vec<String> = piers.collect();
+    for pier in &piers {
+        fs::copy(room.path("pier.pdf"), room.path(pier)).unwrap();
+    }
+    room.sync();
+    for (file, text) in [("tides.pdf", LOG), ("pier", "Moorings for nine.")] {
+        let id = room.job(file);
+        room.library.finish_job(&id, text, true, None).unwrap();
+    }
+    room.embed();
+    let others = ["tides.pdf", "pier.pdf", "a copy.pdf", "z copy.pdf"];
+    for file in others.into_iter().chain(piers.iter().map(|pier| &pier[..])) {
+        fs::copy(&draft, room.path(file)).unwrap();
+    }
+    let begun = Instant::now();
+    let report = room.sync();
+    let is_stored_at_once = begun.elapsed() < Duration::from_secs(10);
+    let mut changed = piers.clone();
+    changed.extend(["pier.pdf".into(), "tides.pdf".into()]);
+    assert_eq!(names(&report.changed), changed);
+    assert_eq!(names(&report.copies), ["a copy.pdf", "z copy.pdf"]);
+    let list = room.library.list().unwrap();
+    assert_eq!((list.len(), list[0].files.len()), (1, 12), "{list:?}");
+    assert_eq!((room.waiting(), room.having("Kormoran").len()), (0, 1));
+    // No passage is there twice, and no vector is left of one that is gone.
+    let [docs, passages, vectors] = room.counts();
+    assert_eq!((docs, passages, room.embed()), (1, vectors, 0));
+    // Nor does the report tell of what was replaced before it was stored. A
+    // slow run stores some of it on the way.
+    if is_stored_at_once {
+        assert_eq!((report.passages, report.warnings.len()), (passages, 0));
+    }
+    assert_eq!(room.sync().unchanged, 12);
+}
+
+/// An update was stopped when it had read a copy and not the file itself, and
+/// then somebody read a picture of that one.
+#[test]
+fn what_was_read_before_an_update_is_kept_beside_a_newer_copy() {
+    let room = with_pictures();
+    let docs = || {
+        let db = open(room.library.path()).unwrap();
+        db.list("_files_docs").unwrap()
+    };
+    fs::copy(room.path("tides.pdf"), room.path("copy.pdf")).unwrap();
+    let is_tides = |record: &Record| record.data["name"] == "tides.pdf";
+    let mut copy = docs().into_iter().find(is_tides).unwrap();
+    copy.id = RecordId::new();
+    copy.data["name"] = "copy.pdf".into();
+    let path = copy.data["files"][0]["path"].as_str().unwrap();
+    copy.data["files"][0]["path"] = path.replace("tides.pdf", "copy.pdf").into();
+    copy.data["passages"] = serde_json::json!([]);
+    let id = room.job("tides.pdf");
+    room.library.finish_job(&id, LOG, true, None).unwrap();
+    read_by_an_older_version(&room);
+    let db = open(room.library.path()).unwrap();
+    db.replace_internal_batch(&[copy]).unwrap();
+    drop(db);
+    assert_eq!((docs().len(), room.waiting()), (3, 2));
+
+    let report = room.sync();
+    assert_eq!((report.unchanged, report.changed.len()), (3, 0));
+    assert_eq!((docs().len(), room.waiting()), (2, 1));
+    assert_eq!(room.having("Kormoran").len(), 1);
+}
+
+#[test]
+fn a_page_is_asked_for_by_the_whole_path_if_need_be() {
+    let room = with_pictures();
+    // Its path has that of the other file in it.
+    room.write("tides.pdf.md", "Notes on the tides.");
+    fs::create_dir(room.path("papers")).unwrap();
+    fs::copy(
+        fixture("tides-no-printing.pdf"),
+        room.path("papers/tides.pdf"),
+    )
+    .unwrap();
+    room.sync();
+    let shown = |file: &str| {
+        let lot = room.library.show_page(file, 3).map_err(|e| e.to_string());
+        lot.map(|lot| lot.jobs[0].job.path.clone())
+    };
+    assert!(shown("tides.pdf").unwrap_err().contains("in several paths"));
+    let paths = room
+        .library
+        .list()
+        .unwrap()
+        .into_iter()
+        .flat_map(|doc| doc.files);
+    for path in paths.filter(|path| path.ends_with("tides.pdf")) {
+        assert_eq!(shown(&path).unwrap(), path);
+    }
+}
+
+#[test]
+fn only_what_is_new_in_a_changed_file_is_embedded() {
+    let room = Room::new();
+    let pages = |last: &str| {
+        let page = |n| {
+            format!(
+                "# Part {n}\n\n{}\n\n",
+                format!("Boat {n} sails. ").repeat(60)
+            )
+        };
+        (1..=5).map(page).collect::<String>() + last
+    };
+    room.write("a.md", &pages("# End\n\nThe quay opens at seven."));
+    room.library.add(&[room.path("")]).unwrap();
+    room.sync();
+    let all = room.embed();
+    assert!(all > 4);
+    room.write("a.md", &pages("# End\n\nThe quay is closed for good."));
+    assert_eq!(room.sync().changed.len(), 1);
+    assert_eq!(room.embed(), 1);
+    assert_eq!(room.counts(), [1, all, all]);
 }

@@ -1,5 +1,6 @@
 //! MCP protocol types — JSON-RPC 2.0 message structures and MCP-specific types.
 
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -119,12 +120,29 @@ pub struct ToolsListResult {
     pub tools: Vec<ToolDefinition>,
 }
 
-/// A content block in a tool call result.
-#[derive(Debug, Serialize)]
+/// A content block in a tool call result: a text, or a picture.
+#[derive(Debug)]
 pub struct ContentBlock {
-    #[serde(rename = "type")]
+    /// `text`, or the kind of a picture, as `image/jpeg`.
     pub content_type: String,
+    /// The text, or the picture in base64.
     pub text: String,
+}
+
+impl Serialize for ContentBlock {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let is_picture = self.content_type.starts_with("image/");
+        let mut block = to.serialize_struct("ContentBlock", if is_picture { 3 } else { 2 })?;
+        if is_picture {
+            block.serialize_field("type", "image")?;
+            block.serialize_field("data", &self.text)?;
+            block.serialize_field("mimeType", &self.content_type)?;
+        } else {
+            block.serialize_field("type", &self.content_type)?;
+            block.serialize_field("text", &self.text)?;
+        }
+        block.end()
+    }
 }
 
 /// MCP tools/call response.
@@ -163,6 +181,15 @@ impl ToolCallResult {
         self
     }
 
+    /// Append a picture of the kind `mime`, as `image/jpeg`.
+    pub fn with_picture(mut self, mime: impl Into<String>, bytes: &[u8]) -> Self {
+        self.content.push(ContentBlock {
+            content_type: mime.into(),
+            text: base64(bytes),
+        });
+        self
+    }
+
     /// Build an error result.
     pub fn error(message: impl Into<String>) -> Self {
         Self {
@@ -172,5 +199,47 @@ impl ToolCallResult {
             }],
             is_error: Some(true),
         }
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let bits = (0..3).fold(0u32, |bits, at| {
+            bits << 8 | u32::from(three.get(at).copied().unwrap_or(0))
+        });
+        for at in 0..4 {
+            let sign = SIGNS[(bits >> (18 - 6 * at)) as usize & 63];
+            out.push(if at <= three.len() { sign as char } else { '=' });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_picture_is_an_image_block() {
+        for (bytes, told) in [
+            (&b""[..], ""),
+            (b"M", "TQ=="),
+            (b"Ma", "TWE="),
+            (b"Man", "TWFu"),
+            (&[0xFF, 0xD8, 0xFF, 0xE0], "/9j/4A=="),
+        ] {
+            assert_eq!(base64(bytes), told);
+        }
+        let result = ToolCallResult::text("a map").with_picture("image/jpeg", b"Man");
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({ "content": [
+                { "type": "text", "text": "a map" },
+                { "type": "image", "data": "TWFu", "mimeType": "image/jpeg" },
+            ]})
+        );
     }
 }

@@ -15,6 +15,7 @@
 mod calculate;
 mod cut;
 mod html;
+mod jobs;
 mod library;
 mod odf;
 mod office;
@@ -35,6 +36,7 @@ pub use calculate::{
     Outcome,
 };
 pub use cut::Passage;
+pub use jobs::{Job, Lot, Shown, Stored, Waiting, WaitingFile, TASK};
 pub use library::{Entry, Failure, Library, Opener, Progress, Report};
 pub use search::{Answers, Hit, Question};
 
@@ -261,6 +263,16 @@ pub enum ReadError {
 /// On a timeout the reading thread can't be stopped: it goes on in the
 /// background until it finishes or the program ends.
 pub fn read(path: &Path, limits: &Limits) -> Result<Document, ReadError> {
+    let (mut document, unread) = read_what_can_be(path, limits)?;
+    document.warnings.extend(pdf::warnings(unread.iter()));
+    Ok(document)
+}
+
+/// Read the file at `path`, and tell apart what of it has to be looked at.
+fn read_what_can_be(
+    path: &Path,
+    limits: &Limits,
+) -> Result<(Document, Vec<pdf::Unread>), ReadError> {
     let named = FileKind::of(path).ok_or_else(|| {
         let ext = path.extension().unwrap_or_default().to_string_lossy();
         ReadError::UnknownKind(match ext.is_empty() {
@@ -279,12 +291,13 @@ pub fn read(path: &Path, limits: &Limits) -> Result<Document, ReadError> {
         });
     }
     if meta.len() == 0 {
-        return Ok(Document {
+        let empty = Document {
             kind: named,
             title: None,
             blocks: Vec::new(),
             warnings: vec!["the file is empty".into()],
-        });
+        };
+        return Ok((empty, Vec::new()));
     }
 
     let (path, own) = (path.to_owned(), *limits);
@@ -326,7 +339,11 @@ fn guarded<T: Send + 'static>(
     }
 }
 
-fn read_as(path: &Path, named: FileKind, limits: &Limits) -> Result<self::Document, ReadError> {
+fn read_as(
+    path: &Path,
+    named: FileKind,
+    limits: &Limits,
+) -> Result<(self::Document, Vec<pdf::Unread>), ReadError> {
     use FileKind::{Csv, Document, Html, Markdown, Pdf, Slides, Spreadsheet, Text};
     let mut out = Collector::new(limits);
     let holds = binary_kind(path, named)?;
@@ -371,15 +388,16 @@ fn read_as(path: &Path, named: FileKind, limits: &Limits) -> Result<self::Docume
             None
         }
     };
-    if out.blocks.is_empty() && out.warnings.is_empty() {
+    if out.blocks.is_empty() && out.warnings.is_empty() && out.unread.is_empty() {
         out.warnings.push("there is no text in it".into());
     }
-    Ok(self::Document {
+    let document = self::Document {
         kind,
         title: title.map(|t| tidy(&t)).filter(|t| !t.is_empty()),
         blocks: out.blocks,
         warnings: out.warnings,
-    })
+    };
+    Ok((document, out.unread))
 }
 
 #[derive(PartialEq)]
@@ -453,6 +471,8 @@ const CELL: usize = std::mem::size_of::<Cell>();
 struct Collector {
     blocks: Vec<Block>,
     warnings: Vec<String>,
+    /// What only an eye can read.
+    unread: Vec<pdf::Unread>,
     /// Bytes of text that may still be taken.
     left: usize,
     limit: usize,
@@ -464,6 +484,7 @@ impl Collector {
         Self {
             blocks: Vec::new(),
             warnings: Vec::new(),
+            unread: Vec::new(),
             left: limits.text_bytes,
             limit: limits.text_bytes,
             full: false,

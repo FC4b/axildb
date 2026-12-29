@@ -31,6 +31,8 @@ mod hook_brain;
 #[cfg(feature = "indexer")]
 mod ingest;
 mod install_wizard;
+#[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+mod jobs;
 #[cfg(feature = "scip")]
 mod scip_detect;
 mod workspace;
@@ -913,6 +915,21 @@ enum Command {
     #[cfg(feature = "files")]
     #[command(subcommand)]
     Files(files::FilesCommand),
+
+    /// What Axil can't do alone, for the AI you work with: read the pictures
+    /// in the PDFs that were added.
+    ///
+    /// Without a command, how many wait, and in which files. Axil itself sends
+    /// nothing anywhere; the AI that reads a picture gets to see it.
+    #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+    #[command(args_conflicts_with_subcommands = true)]
+    Jobs {
+        /// Only in files with this in their path.
+        #[arg(long)]
+        file: Option<String>,
+        #[command(subcommand)]
+        command: Option<jobs::JobsCommand>,
+    },
 
     /// Resolve the name of a symbol (`name` or `Type::name`) to its canonical
     /// id, with the other symbols it could mean under `candidates`. Distinct
@@ -14716,6 +14733,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         #[cfg(feature = "files")]
         Command::Files(command) => {
             files::run(command, || require_db(&db_opt), out)?;
+            Ok(EXIT_OK)
+        }
+
+        #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+        Command::Jobs { file, command } => {
+            let library = files::library_of(require_db(&db_opt)?)?;
+            jobs::run(&library, file, command, out)?;
             Ok(EXIT_OK)
         }
 
