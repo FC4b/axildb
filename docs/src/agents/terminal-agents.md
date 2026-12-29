@@ -23,7 +23,6 @@ between that agent's hook JSON and one shared cognitive loop:
 
 ```
 session start  → axil boot injected as context
-before search  → axil-first gate (code-search / fts before rg/grep)
 before edit    → recall-for-file surfaces past memories,
                  those about the edited function first
 after edit     → file manifest captured

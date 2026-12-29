@@ -1,0 +1,420 @@
+//! What the code index holds, and what a search in it answers: private
+//! functions by their words, no data files, and an honest "no such name".
+
+#![cfg(all(
+    feature = "fts",
+    feature = "graph",
+    feature = "indexer",
+    feature = "vector"
+))]
+
+use std::fs;
+use std::path::Path;
+
+use axildb::fts::AxilBuilderFtsExt;
+use axildb::graph::AxilBuilderGraphExt;
+use axildb::indexer::recall::{search_code, CodeHits};
+use axildb::indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES};
+use axildb::{Axil, Record};
+use serde_json::json;
+
+struct OneVector;
+
+impl axildb::TextEmbedder for OneVector {
+    fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
+        Ok(vec![1.0, text.len() as f32 / 1000.0, 0.0, 1.0])
+    }
+}
+
+fn temp_db() -> (Axil, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.axil");
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
+    let db = Axil::open(&path)
+        .with_vector_index(Box::new(vector))
+        .with_embedder(Box::new(OneVector))
+        .with_graph_engine()
+        .unwrap()
+        .with_fts_engine()
+        .unwrap()
+        .build()
+        .unwrap();
+    (db, dir)
+}
+
+const LIB: &str = "//! Orders.
+
+/// Take an order.
+pub fn accept_order(id: u64) -> bool {
+    check_stock_level(id, |n| n > 0)
+}
+
+/// Whether the shelf still has enough.
+fn check_stock_level(id: u64, enough: impl Fn(u64) -> bool) -> bool {
+    enough(id)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shelf_runs_empty() {}
+}
+";
+
+fn project() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    );
+    write(root.path(), "src/lib.rs", LIB);
+    root
+}
+
+fn write(root: &Path, name: &str, text: &str) {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn index(db: &Axil, root: &Path) {
+    ProjectIndexer::new(db, IndexConfig::default())
+        .index_incremental(root)
+        .unwrap();
+}
+
+fn proxies(db: &Axil) -> Vec<Record> {
+    db.list(TABLE_CODE_PROXIES).unwrap()
+}
+
+fn proxy(db: &Axil, symbol: &str) -> Record {
+    let of_symbol = |r: &Record| r.data.get("symbol") == Some(&json!(symbol));
+    proxies(db)
+        .into_iter()
+        .find(of_symbol)
+        .unwrap_or_else(|| panic!("no proxy for {symbol}"))
+}
+
+fn symbols(found: &CodeHits) -> Vec<&str> {
+    found
+        .hits
+        .iter()
+        .filter_map(|r| r.symbol.as_deref())
+        .collect()
+}
+
+#[test]
+fn a_private_function_is_found_by_name_and_has_no_vector() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+
+    let found = search_code(&db, "check_stock_level", 5).unwrap();
+    assert!(!found.unknown_name);
+    assert_eq!(symbols(&found)[0], "check_stock_level");
+    let found = search_code(&db, "shelf still has enough", 5).unwrap();
+    assert!(symbols(&found).contains(&"check_stock_level"));
+
+    let has_vector = |symbol| db.get_vector(&proxy(&db, symbol).id).unwrap().is_some();
+    assert!(has_vector("accept_order"));
+    assert!(!has_vector("check_stock_level"));
+    // The tests of the crate are not part of it.
+    let test = |r: &Record| r.data.get("symbol") == Some(&json!("shelf_runs_empty"));
+    assert!(!proxies(&db).iter().any(test));
+}
+
+#[test]
+fn many_private_functions_all_get_their_full_text() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    let name = |i: usize| {
+        format!(
+            "shelf_{}",
+            ["ab", "cd", "ef", "gh"][i % 4].repeat(1 + i / 4)
+        )
+    };
+    let source: String = (0..80)
+        .map(|i| format!("fn {}() {{}}\n", name(i)))
+        .collect();
+    write(root.path(), "src/shelves.rs", &source);
+    index(&db, root.path());
+
+    let lost: Vec<String> = (0..80)
+        .map(name)
+        .filter(|name| search_code(&db, name, 5).unwrap().unknown_name)
+        .collect();
+    assert_eq!(lost, Vec::<String>::new());
+}
+
+#[test]
+fn a_missing_vector_of_a_private_function_is_not_a_problem_to_heal() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+    assert_eq!(db.reembed_missing_internal().unwrap().0, 0);
+    let id = proxy(&db, "check_stock_level").id;
+    assert!(db.get_vector(&id).unwrap().is_none());
+}
+
+#[test]
+fn a_function_gets_its_vector_when_it_becomes_public_and_loses_it_again() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+    let has_vector = || {
+        let id = proxy(&db, "check_stock_level").id;
+        db.get_vector(&id).unwrap().is_some()
+    };
+    assert!(!has_vector());
+
+    let public = LIB.replace("\nfn check_stock_level", "\npub fn check_stock_level");
+    write(root.path(), "src/lib.rs", &public);
+    index(&db, root.path());
+    assert!(has_vector());
+
+    write(root.path(), "src/lib.rs", LIB);
+    index(&db, root.path());
+    assert!(!has_vector());
+}
+
+#[test]
+fn an_index_of_an_older_version_is_built_again() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+
+    // What an older version left: no format, and no private function.
+    db.delete(&proxy(&db, "check_stock_level").id).unwrap();
+    let project = db.list("_idx_project").unwrap().remove(0);
+    let mut data = project.data.clone();
+    data.as_object_mut().unwrap().remove("index_format");
+    db.update(&project.id, data).unwrap();
+
+    index(&db, root.path());
+    proxy(&db, "check_stock_level");
+    assert_eq!(db.list("_idx_project").unwrap().len(), 1);
+}
+
+#[test]
+fn a_run_after_one_that_lost_texts_brings_them_back() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+    // As 4.2.0 left most entries: the row is there, its text isn't.
+    let rows = proxies(&db);
+    let lost: Vec<_> = rows.iter().map(|r| (&r.id, "")).collect();
+    for field in [
+        "proxy_text",
+        "path",
+        "symbol",
+        "signature",
+        "breadcrumb",
+        "canonical_id",
+    ] {
+        db.index_text_batch(field, &lost).unwrap();
+    }
+    assert!(
+        search_code(&db, "check_stock_level", 5)
+            .unwrap()
+            .unknown_name
+    );
+    // Unchanged files are left alone, as long as the last run finished.
+    index(&db, root.path());
+    assert!(
+        search_code(&db, "check_stock_level", 5)
+            .unwrap()
+            .unknown_name
+    );
+
+    let project = db.list("_idx_project").unwrap().remove(0);
+    let mut data = project.data.clone();
+    data.as_object_mut().unwrap().remove("index_format");
+    db.update(&project.id, data).unwrap();
+    index(&db, root.path());
+    assert!(
+        !search_code(&db, "check_stock_level", 5)
+            .unwrap()
+            .unknown_name
+    );
+    // Those of files and sections, whose rows didn't change at all, as well.
+    for row in &rows {
+        let path = row.data["path"].as_str().unwrap();
+        let found = db.search_text(&format!("\"{path}\""), 50).unwrap();
+        assert!(found.iter().any(|(r, _)| r.id == row.id), "{path}");
+    }
+    // And only what is meant to be searched: not the id a changed row holds.
+    let hidden = proxy(&db, "check_stock_level").data["proxy_id"].clone();
+    let found = db.search_text(hidden.as_str().unwrap(), 5).unwrap();
+    assert!(found.is_empty());
+    let ids = |rows: &[Record]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&proxies(&db)), ids(&rows), "unchanged rows stay");
+}
+
+#[test]
+fn functions_with_the_same_name_in_one_file_each_keep_their_entry() {
+    const TWO: &str = "pub struct Shelf;\nimpl Shelf {\n    pub fn label(&self) -> u8 {\n        1\n    }\n}\npub struct Box;\nimpl Box {\n    pub fn label(&self) -> u8 {\n        2\n    }\n}\n";
+    let (db, _dir) = temp_db();
+    let root = project();
+    write(root.path(), "src/label.rs", TWO);
+    index(&db, root.path());
+    let lines = || {
+        let labels = proxies(&db);
+        let labels = labels.iter().filter(|r| r.data["symbol"] == "label");
+        let mut lines: Vec<_> = labels.map(|r| r.data["line_start"].as_u64()).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(lines(), [Some(3), Some(9)]);
+    write(root.path(), "src/label.rs", &format!("//! Labels.\n{TWO}"));
+    index(&db, root.path());
+    assert_eq!(lines(), [Some(4), Some(10)]);
+
+    // An older version gave both the same id, and kept only one up to date.
+    let labels = proxies(&db);
+    let mut labels = labels.iter().filter(|r| r.data["symbol"] == "label");
+    let (first, second) = (labels.next().unwrap(), labels.next().unwrap());
+    let mut data = second.data.clone();
+    data["proxy_id"] = first.data["proxy_id"].clone();
+    db.update(&second.id, data).unwrap();
+    write(root.path(), "src/label.rs", TWO);
+    index(&db, root.path());
+    assert_eq!(lines(), [Some(3), Some(9)]);
+
+    // The same, for two that lose their vectors with this change.
+    let labels = proxies(&db);
+    let mut labels = labels.iter().filter(|r| r.data["symbol"] == "label");
+    let (first, second) = (labels.next().unwrap(), labels.next().unwrap());
+    let mut data = second.data.clone();
+    data["proxy_id"] = first.data["proxy_id"].clone();
+    db.update(&second.id, data).unwrap();
+    write(root.path(), "src/label.rs", &TWO.replace("pub fn", "fn"));
+    index(&db, root.path());
+    assert_eq!(lines(), [Some(3), Some(9)]);
+}
+
+/// Stops a run after its longest part.
+struct Interrupted;
+
+impl axildb::indexer::IndexProgress for Interrupted {
+    fn phase(&self, name: &str) {
+        if name == "dependencies" {
+            panic!("interrupted");
+        }
+    }
+}
+
+#[test]
+fn a_first_run_that_was_cut_short_is_gone_on_with() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    let indexer = ProjectIndexer::new(&db, IndexConfig::default());
+    let indexer = indexer.with_progress(Box::new(Interrupted));
+    let run = std::panic::AssertUnwindSafe(|| indexer.index_full(root.path()));
+    assert!(std::panic::catch_unwind(run).is_err());
+    let done = proxies(&db);
+    assert!(!done.is_empty());
+
+    let config = IndexConfig::default();
+    let state = || axildb::indexer::check_freshness(&db, root.path(), &config).status;
+    assert_eq!(state(), axildb::indexer::FreshnessStatus::Stale);
+    assert!(ProjectIndexer::new(&db, IndexConfig::default()).has_index());
+    index(&db, root.path());
+    assert_eq!(state(), axildb::indexer::FreshnessStatus::Fresh);
+    let ids = |rows: &[Record]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&proxies(&db)), ids(&done), "nothing is embedded again");
+}
+
+#[test]
+fn data_files_stay_out_and_settings_stay_in() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    let results = r#"{"recall_effect": {"mean": 0.7, "runs": 5}, "latency": {"p50": 3}}"#;
+    write(root.path(), "benchmarks/results/run.json", results);
+    write(
+        root.path(),
+        "web/tsconfig.json",
+        r#"{"compilerOptions": {"strict": true}}"#,
+    );
+    write(
+        root.path(),
+        "settings.json",
+        r#"{"editor": {"tabSize": 4}}"#,
+    );
+    write(root.path(), "package-lock.json", r#"{"packages": {}}"#);
+    index(&db, root.path());
+
+    let rows = proxies(&db);
+    let in_index = |name: &str| {
+        rows.iter()
+            .any(|r| r.data.get("path").and_then(|p| p.as_str()) == Some(name))
+    };
+    assert!(!in_index("benchmarks/results/run.json"));
+    assert!(!in_index("package-lock.json"));
+    assert!(in_index("web/tsconfig.json") && in_index("settings.json"));
+}
+
+#[test]
+fn a_name_that_is_not_indexed_is_reported_and_brings_no_unrelated_hits() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+
+    let found = search_code(&db, "REFUND_LIMIT", 5).unwrap();
+    assert!(found.unknown_name);
+    assert!(found.hits.is_empty(), "{:?}", found.hits);
+
+    // Two of its three words are in a name that exists.
+    let found = search_code(&db, "check_stock_limit", 5).unwrap();
+    assert!(found.unknown_name);
+    assert_eq!(symbols(&found), ["check_stock_level"]);
+    assert_eq!(found.hits.len(), 1);
+
+    // Words are a topic, not a name.
+    let found = search_code(&db, "refund limit of an order", 5).unwrap();
+    assert!(!found.unknown_name && !found.hits.is_empty());
+}
+
+#[test]
+fn a_name_with_its_type_or_module_puts_that_one_first() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    write(
+        root.path(),
+        "app/cart.py",
+        "class Cart:\n    def total(self):\n        pass\n",
+    );
+    write(
+        root.path(),
+        "app/order.py",
+        "class Order:\n    def total(self):\n        pass\n",
+    );
+    write(root.path(), "src/stock.rs", "fn refill() {}\n");
+    write(root.path(), "src/shelf.rs", "fn refill() {}\n");
+    // Public and about both words, so without its module it comes first.
+    write(
+        root.path(),
+        "src/stock_shelf.rs",
+        "/// Refill the stock shelf.\npub fn refill() {}\n",
+    );
+    index(&db, root.path());
+    let first = &search_code(&db, "stock refill", 5).unwrap().hits[0];
+    assert_eq!(first.path.as_deref(), Some("src/stock_shelf.rs"));
+
+    for (query, symbol, path) in [
+        ("Order.total", "Order.total", "app/order.py"),
+        ("Cart::total", "Cart.total", "app/cart.py"),
+        ("stock::refill", "refill", "src/stock.rs"),
+        ("shelf::refill()", "refill", "src/shelf.rs"),
+    ] {
+        let found = search_code(&db, query, 5).unwrap();
+        assert!(!found.unknown_name, "{query}");
+        let first = &found.hits[0];
+        assert_eq!(first.symbol.as_deref(), Some(symbol), "{query}");
+        assert_eq!(first.path.as_deref(), Some(path), "{query}");
+    }
+    // A file is no method of a type.
+    for file in ["AuthService.java", "Program.cs", "App.VUE"] {
+        assert!(!search_code(&db, file, 5).unwrap().unknown_name, "{file}");
+    }
+}

@@ -728,6 +728,122 @@ pub fn recall(db: &Axil, query: &str, top_k: usize) -> crate::Result<Vec<RecallR
     Ok(text_match)
 }
 
+/// What [`search_code`] found.
+#[derive(Debug, Clone)]
+pub struct CodeHits {
+    /// Pointers into the code, best first.
+    pub hits: Vec<RecallResult>,
+    /// The query was one name, and nothing in the index has it: `hits` holds
+    /// what has a similar name, if anything does.
+    pub unknown_name: bool,
+}
+
+/// Search the code proxies only, for at most `top_k` pointers.
+///
+/// A query that is one name (`parse_config`, `URLResolver`, `Pool::get`) asks
+/// where that name is, so hits that only have a related meaning are left out:
+/// each is a wrong place the reader would open.
+pub fn search_code(db: &Axil, query: &str, top_k: usize) -> crate::Result<CodeHits> {
+    // A larger pool, so that project and file records can't crowd proxies out
+    // before the filter.
+    let pool = top_k.saturating_mul(5).max(15);
+    let proxies = |query: &str| -> crate::Result<Vec<RecallResult>> {
+        let mut hits = recall(db, query, pool)?;
+        hits.retain(|r| r.source == "proxy");
+        Ok(hits)
+    };
+    let Some(name) = lone_name(query) else {
+        let mut hits = proxies(query)?;
+        hits.truncate(top_k);
+        return Ok(CodeHits {
+            hits,
+            unknown_name: false,
+        });
+    };
+    let named = |r: &RecallResult| {
+        let symbol = r.symbol.as_deref().unwrap_or("");
+        last_name_part(symbol).eq_ignore_ascii_case(name)
+    };
+    // Full text takes `Pool::get` for a search in a field named `Pool`.
+    let parts = query.trim().trim_end_matches("()");
+    let parts = parts.split(NAME_SEPARATORS);
+    let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+    let mut hits = proxies(&parts.join(" "))?;
+    let words = identifier_word_set(name);
+    if !hits.iter().any(named) {
+        // It also takes a name for a phrase; its words find similar ones.
+        hits.extend(proxies(&words.join(" "))?);
+        let mut seen = std::collections::HashSet::new();
+        hits.retain(|r| seen.insert(r.id.clone()));
+    }
+    hits.retain(|r| {
+        let own = identifier_word_set(r.symbol.as_deref().unwrap_or(""));
+        let shared = words.iter().filter(|w| own.contains(w)).count();
+        named(r) || shared * 2 > words.len()
+    });
+    // What stands before the name says which of several is meant: a type is in
+    // the symbol, a module in the path.
+    let owner = parts.iter().rev().nth(1).copied().unwrap_or("");
+    let owned = |r: &RecallResult| {
+        let symbol = r.symbol.as_deref().unwrap_or("");
+        let path = r.path.as_deref().unwrap_or("");
+        let mut of = symbol
+            .split(NAME_SEPARATORS)
+            .chain(path.split(['/', '\\', '.']));
+        of.any(|part| part.eq_ignore_ascii_case(owner))
+    };
+    // Stable, so each group keeps its order.
+    hits.sort_by_key(|r| (!named(r), !owner.is_empty() && !owned(r)));
+    let unknown_name = !hits.first().is_some_and(named);
+    hits.truncate(top_k);
+    Ok(CodeHits { hits, unknown_name })
+}
+
+/// The name a query consists of, without its path (`Pool::get` → `get`), or
+/// `None` for words. A plain word (`login`, `sha256`) may be a topic, so it
+/// isn't one.
+fn lone_name(query: &str) -> Option<&str> {
+    let query = query.trim().trim_end_matches("()");
+    let is_name = query
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '#'));
+    let name = last_name_part(query);
+    // `Flask.run`, but not `config.rs`, `Cargo.toml` or `v1.2`.
+    let of_a_type = query.rsplit_once('.').is_some_and(|(owner, _)| {
+        let owner = last_name_part(owner);
+        owner.starts_with(char::is_uppercase)
+            && owner.contains(char::is_lowercase)
+            && !FILE_EXTENSIONS
+                .iter()
+                .any(|extension| extension.eq_ignore_ascii_case(name))
+    });
+    let has_path = query.contains("::") || query.contains('#') || of_a_type;
+    let words = identifier_word_set(name);
+    let several_words = name.contains('_')
+        || words
+            .iter()
+            .filter(|w| w.contains(char::is_alphabetic))
+            .count()
+            > 1;
+    let starts_right = name.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    (is_name && starts_right && (has_path || several_words)).then_some(name)
+}
+
+const NAME_SEPARATORS: [char; 3] = [':', '.', '#'];
+
+/// What follows the dot of a file rather than of a type.
+const FILE_EXTENSIONS: &[&str] = &[
+    "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "csv", "dart", "go", "h", "hpp", "html",
+    "ini", "java", "js", "json", "jsx", "kt", "lock", "lua", "md", "mdx", "mjs", "mod", "php",
+    "proto", "py", "pyi", "rb", "rs", "scala", "sh", "sql", "sum", "svelte", "svg", "swift",
+    "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml",
+];
+
+/// The last part of a qualified name: `Class.method`, `Type::method`.
+fn last_name_part(name: &str) -> &str {
+    name.rsplit(NAME_SEPARATORS).next().unwrap_or(name)
+}
+
 /// Clone a recall result with its score zeroed. The fused score must be
 /// **pure reciprocal-rank fusion** (+ the identity boost) — seeding it with
 /// the backend's raw similarity (cosine ~0.7 vs BM25 ~0.9–15, different
@@ -1790,6 +1906,38 @@ mod tests {
         assert_eq!(adaptive_context_budget(1_000_000), 4000);
         // Capped well under a ~6K-token (~25K-char) MCP inline limit.
         assert!(adaptive_context_budget(usize::MAX) <= 4000);
+    }
+
+    #[test]
+    fn a_query_is_a_name_or_words() {
+        for (query, name) in [
+            ("parse_config", "parse_config"),
+            ("URLResolver", "URLResolver"),
+            ("Pool::get", "get"),
+            ("Flask.make_response", "make_response"),
+            (" read_fn_head() ", "read_fn_head"),
+            ("_private_one", "_private_one"),
+            ("Flask.run", "run"),
+            ("URLResolver.resolve", "resolve"),
+        ] {
+            assert_eq!(lone_name(query), Some(name), "{query}");
+        }
+        for words in [
+            "login",
+            "url resolver",
+            "src/config.rs",
+            "config.rs",
+            "v1.2",
+            "Cargo.toml",
+            "README.md",
+            "sha256",
+            "utf8",
+            "",
+            "a-b",
+            "::",
+        ] {
+            assert_eq!(lone_name(words), None, "{words}");
+        }
     }
 
     #[test]

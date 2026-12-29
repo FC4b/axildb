@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::Axil;
 
-use crate::indexer::indexer::{TABLE_FILES, TABLE_PROJECT};
+use crate::indexer::indexer::{is_current_format, TABLE_FILES, TABLE_PROJECT};
 use crate::indexer::proxy::TABLE_CODE_PROXIES;
 use crate::indexer::scanner;
 
@@ -125,7 +125,13 @@ pub fn check_freshness(
     };
 
     // Determine status and recommendation
-    let (status, recommendation) = if total_drift == 0 {
+    let (status, recommendation) = if total_drift == 0 && !is_current_format(&projects, config) {
+        (
+            FreshnessStatus::Stale,
+            "The index is from an older version of Axil or an unfinished run. Run `axil index .` to complete it."
+                .to_string(),
+        )
+    } else if total_drift == 0 {
         (
             FreshnessStatus::Fresh,
             "Index is up-to-date. No action needed.".to_string(),

@@ -5,12 +5,13 @@
 //! and incremental re-indexing.
 
 use std::collections::hash_map::{DefaultHasher, Entry};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::Utc;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -39,6 +40,14 @@ fn recorded_root(root: &Path) -> String {
 }
 
 pub const TABLE_PROJECT: &str = "_idx_project";
+
+/// The field of a proxy that is found by its words alone and has no vector.
+pub(crate) const WORDS_ONLY: &str = "words_only";
+
+/// What an index holds of a file. Raise it with every change to what is taken
+/// from a source file: an index of another format is made anew on the next run,
+/// and not only for the files that changed since.
+const INDEX_FORMAT: u64 = 3;
 pub const TABLE_FILES: &str = "_idx_files";
 pub const TABLE_MODULES: &str = "_idx_modules";
 pub const TABLE_SYMBOLS: &str = "_idx_symbols";
@@ -86,6 +95,62 @@ struct ExistingProxy {
     line_start: Option<u64>,
     line_end: Option<u64>,
     source_record: Option<String>,
+    words_only: bool,
+}
+
+/// Whether an index, going by its rows in [`TABLE_PROJECT`], holds what this
+/// version, with these settings, takes from a source file. One that an older
+/// version made doesn't, nor does one whose last run was cut short.
+pub(crate) fn is_current_format(projects: &[Record], config: &IndexConfig) -> bool {
+    projects.iter().any(|project| {
+        project.data.get("index_format") == Some(&json!(INDEX_FORMAT))
+            && project.data.get("index_private") == Some(&json!(config.index_private))
+    })
+}
+
+/// Whether a JSON file holds settings, whose sections people look for. Others
+/// hold data (results, fixtures, translations): their numbers match many
+/// questions and answer none.
+fn is_settings_json(rel_path: &str) -> bool {
+    let path = rel_path.replace('\\', "/");
+    let (is_top_level, name) = match path.rsplit_once('/') {
+        Some((_, name)) => (false, name),
+        None => (true, path.as_str()),
+    };
+    // Written by package managers, for themselves.
+    if matches!(name, "package-lock.json" | "npm-shrinkwrap.json") {
+        return false;
+    }
+    const NAMES: &[&str] = &[
+        "package.json",
+        "composer.json",
+        "jsconfig.json",
+        "deno.json",
+        "manifest.json",
+        "app.json",
+        "settings.json",
+        "launch.json",
+        "tasks.json",
+        "project.json",
+        "openapi.json",
+        "swagger.json",
+    ];
+    is_top_level
+        || NAMES.contains(&name)
+        || name.starts_with("tsconfig")
+        || name.ends_with(".config.json")
+        || name.ends_with(".schema.json")
+}
+
+/// Tell apart proxies of one file that have the same id, such as the `new` or
+/// `name` of several types: the second and later ones get their number.
+/// Otherwise a later run would keep only one of them up to date.
+fn number_repeated_id(proxy: &mut CodeProxy, ids_in_file: &mut HashMap<String, usize>) {
+    let seen = ids_in_file.entry(proxy.proxy_id.clone()).or_insert(0);
+    *seen += 1;
+    if *seen > 1 {
+        proxy.proxy_id = format!("{}#{seen}", proxy.proxy_id);
+    }
 }
 
 /// Cache of existing `_idx_code_proxies` rows keyed by `proxy_id`, plus a
@@ -101,6 +166,9 @@ struct ExistingProxy {
 struct ProxyDedupCache {
     existing: HashMap<String, ExistingProxy>,
     touched: std::collections::HashSet<String>,
+    /// Give unchanged rows their full text again: the run that stored them
+    /// was of an older version, which could lose it, or didn't finish.
+    write_texts_again: bool,
 }
 
 /// A row of [`TABLE_FILES`].
@@ -131,6 +199,8 @@ pub struct ProjectIndexer<'a> {
     db: &'a Axil,
     config: IndexConfig,
     progress: Box<dyn IndexProgress>,
+    /// Texts of proxies that wait for [`Self::flush_texts`].
+    texts: Mutex<Vec<(RecordId, &'static str, String)>>,
 }
 
 impl<'a> ProjectIndexer<'a> {
@@ -139,6 +209,7 @@ impl<'a> ProjectIndexer<'a> {
             db,
             config,
             progress: Box::new(NoopProgress),
+            texts: Mutex::default(),
         }
     }
 
@@ -152,6 +223,7 @@ impl<'a> ProjectIndexer<'a> {
 
     /// Run a full index of the project at `root`.
     pub fn index_full(&self, root: &Path) -> crate::Result<IndexResult> {
+        self.texts.lock().clear();
         // Detect project
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
@@ -166,6 +238,16 @@ impl<'a> ProjectIndexer<'a> {
         // Clear existing index tables
         let stored = self.stored_files()?;
         self.clear_index_tables()?;
+        // Without a format it marks a run that isn't through: the next one goes
+        // on from here, and doesn't embed again what this one gets done.
+        self.db.insert(
+            TABLE_PROJECT,
+            json!({
+                "name": &project_name,
+                "root": recorded_root(root),
+                "summary": format!("{project_name} — the last index run did not finish"),
+            }),
+        )?;
 
         // Parse and index each file
         let mut file_records = Vec::new();
@@ -215,7 +297,7 @@ impl<'a> ProjectIndexer<'a> {
             .filter(|id| !current.contains(id))
             .cloned()
             .collect();
-        let _ = self.db.delete_internal_batch(&outdated);
+        self.db.delete_internal_batch(&outdated)?;
 
         // Index modules (group by directory)
         self.progress.phase("modules");
@@ -247,7 +329,7 @@ impl<'a> ProjectIndexer<'a> {
             let syms = symbols_by_file.get(&scanned.rel_path).unwrap_or(&empty);
             // Full index already wiped `_idx_code_proxies` via clear_index_tables,
             // so no dedup cache is useful here — every proxy is new.
-            let _ = self.create_file_proxies(
+            self.create_file_proxies(
                 scanned,
                 parsed,
                 source,
@@ -256,8 +338,9 @@ impl<'a> ProjectIndexer<'a> {
                 &project_name,
                 &scip_defs,
                 None,
-            );
+            )?;
         }
+        self.flush_texts()?;
 
         // Index dependencies
         self.progress.phase("dependencies");
@@ -265,6 +348,9 @@ impl<'a> ProjectIndexer<'a> {
 
         // Generate and store project overview
         self.progress.phase("project overview");
+        for unfinished in self.db.list(TABLE_PROJECT)? {
+            self.db.delete(&unfinished.id)?;
+        }
         self.index_project_overview(
             root,
             &skipped_large,
@@ -322,6 +408,8 @@ impl<'a> ProjectIndexer<'a> {
     /// Only changed files are re-parsed and their records updated.
     /// Parent modules and the project overview are regenerated.
     pub fn index_incremental(&self, root: &Path) -> crate::Result<IndexResult> {
+        // What a run that failed left behind.
+        self.texts.lock().clear();
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
 
@@ -333,6 +421,7 @@ impl<'a> ProjectIndexer<'a> {
         self.progress.start(current_files.len());
 
         let stored = self.stored_files()?;
+        let format_is_current = self.stored_format_is_current()?;
 
         // Determine which files changed
         let mut changed_count = 0usize;
@@ -351,7 +440,8 @@ impl<'a> ProjectIndexer<'a> {
             let current_hash = hash_content(&source);
 
             let row = stored.by_path.get(&scanned.rel_path);
-            if row.is_some_and(|row| row.content_hash.as_ref() == Some(&current_hash)) {
+            let same = row.is_some_and(|row| row.content_hash.as_ref() == Some(&current_hash));
+            if same && format_is_current {
                 unchanged_count += 1;
                 self.progress.file_indexed(i + 1, &scanned.rel_path);
                 continue;
@@ -398,17 +488,21 @@ impl<'a> ProjectIndexer<'a> {
             .map(|(s, _)| s.rel_path.as_str())
             .collect();
 
-        let _ = self.db.delete_internal_batch(&outdated);
+        self.mark_unfinished()?;
+        self.db.delete_internal_batch(&outdated)?;
 
         // Delete old symbols for changed/deleted files
-        let symbols = self.db.list(TABLE_SYMBOLS)?;
-        for sym in &symbols {
-            if let Some(file_path) = sym.data.get("file").and_then(|v| v.as_str()) {
-                if !current_paths.contains(file_path) || changed_paths.contains(file_path) {
-                    let _ = self.db.delete(&sym.id);
-                }
-            }
-        }
+        let outdated: Vec<RecordId> = self
+            .db
+            .list(TABLE_SYMBOLS)?
+            .into_iter()
+            .filter(|sym| {
+                let file = sym.data.get("file").and_then(|v| v.as_str());
+                file.is_some_and(|f| !current_paths.contains(f) || changed_paths.contains(f))
+            })
+            .map(|sym| sym.id)
+            .collect();
+        self.db.delete_internal_batch(&outdated)?;
 
         // Snapshot proxies before regenerating so the dedup cache (below)
         // can skip insert+embed for unchanged proxies. The post-pass prune
@@ -455,36 +549,39 @@ impl<'a> ProjectIndexer<'a> {
                 .push((sym, sym_record));
         }
         let scip_defs = self.build_scip_def_map();
-        let mut dedup = ProxyDedupCache::default();
+        let mut dedup = ProxyDedupCache {
+            write_texts_again: !format_is_current,
+            ..Default::default()
+        };
         for row in &proxies_before_pass {
             let pid = match row.data.get("proxy_id").and_then(|v| v.as_str()) {
                 Some(s) => s.to_string(),
                 None => continue,
             };
-            dedup.existing.insert(
-                pid,
-                ExistingProxy {
-                    record_id: row.id.clone(),
-                    proxy_text: row
-                        .data
-                        .get("proxy_text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    line_start: row.data.get("line_start").and_then(|v| v.as_u64()),
-                    line_end: row.data.get("line_end").and_then(|v| v.as_u64()),
-                    source_record: row
-                        .data
-                        .get("source_record")
-                        .and_then(|v| v.as_str())
-                        .map(String::from),
-                },
-            );
+            // The first of several, which older versions made of functions with
+            // the same name and signature; the others go below.
+            dedup.existing.entry(pid).or_insert_with(|| ExistingProxy {
+                record_id: row.id.clone(),
+                proxy_text: row
+                    .data
+                    .get("proxy_text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                line_start: row.data.get("line_start").and_then(|v| v.as_u64()),
+                line_end: row.data.get("line_end").and_then(|v| v.as_u64()),
+                source_record: row
+                    .data
+                    .get("source_record")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                words_only: row.data.get(WORDS_ONLY) == Some(&json!(true)),
+            });
         }
         for (scanned, parsed, source, file_record) in &changed_meta {
             let empty: Vec<(parser::ParsedSymbol, RecordId)> = Vec::new();
             let syms = symbols_by_file.get(&scanned.rel_path).unwrap_or(&empty);
-            let _ = self.create_file_proxies(
+            self.create_file_proxies(
                 scanned,
                 parsed,
                 source,
@@ -493,12 +590,14 @@ impl<'a> ProjectIndexer<'a> {
                 &project_name,
                 &scip_defs,
                 Some(&mut dedup),
-            );
+            )?;
         }
+        self.flush_texts()?;
         // Prune proxies whose symbol/section was removed from a changed
         // file, plus all proxies owned by deleted files. Untouched proxies
         // belonging to unchanged files survive — that's the win: we
         // didn't re-embed them, and we don't drop them either.
+        let mut outdated: Vec<RecordId> = Vec::new();
         for row in &proxies_before_pass {
             let path = match row.data.get("path").and_then(|v| v.as_str()) {
                 Some(p) => p,
@@ -512,10 +611,15 @@ impl<'a> ProjectIndexer<'a> {
             let path_dropped = !current_paths.contains(path);
             let path_changed = changed_paths.contains(path);
             let untouched = !dedup.touched.contains(pid);
-            if path_dropped || (path_changed && untouched) {
-                let _ = self.db.delete(&row.id);
+            let repeated = dedup
+                .existing
+                .get(pid)
+                .is_none_or(|kept| kept.record_id != row.id);
+            if path_dropped || (path_changed && (untouched || repeated)) {
+                outdated.push(row.id.clone());
             }
         }
+        self.db.delete_internal_batch(&outdated)?;
 
         // Clear old graph edges for index tables
         self.clear_graph_edges()?;
@@ -557,7 +661,7 @@ impl<'a> ProjectIndexer<'a> {
 
         let old_projects = self.db.list(TABLE_PROJECT)?;
         for p in &old_projects {
-            let _ = self.db.delete(&p.id);
+            self.db.delete(&p.id)?;
         }
 
         // Compute totals from stored records (no file re-reads)
@@ -649,6 +753,27 @@ impl<'a> ProjectIndexer<'a> {
         Ok(())
     }
 
+    /// Take the format off the stored index until the run is through. The files
+    /// of a run that is cut short count as indexed, so without this the next
+    /// one would not look at what they still lack.
+    fn mark_unfinished(&self) -> crate::Result<()> {
+        for project in self.db.list(TABLE_PROJECT)? {
+            let mut data = project.data;
+            if let Some(fields) = data.as_object_mut() {
+                fields.remove("index_format");
+                self.db.update(&project.id, data)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stored_format_is_current(&self) -> crate::Result<bool> {
+        Ok(is_current_format(
+            &self.db.list(TABLE_PROJECT)?,
+            &self.config,
+        ))
+    }
+
     /// Remove the rows of an earlier index, but for those of files: see
     /// [`ProjectIndexer::store_files`].
     fn clear_index_tables(&self) -> crate::Result<()> {
@@ -661,7 +786,7 @@ impl<'a> ProjectIndexer<'a> {
         ] {
             let records = self.db.list(table)?;
             let ids: Vec<RecordId> = records.into_iter().map(|r| r.id).collect();
-            let _ = self.db.delete_internal_batch(&ids);
+            self.db.delete_internal_batch(&ids)?;
         }
         Ok(())
     }
@@ -741,29 +866,60 @@ impl<'a> ProjectIndexer<'a> {
     /// existing `RecordId` is returned and both insert and embed are
     /// skipped — the dominant cost on incremental re-index. The cache's
     /// `touched` set records the id either way so the caller can prune
-    /// removed symbols afterwards. Failures inside embed/index calls are
-    /// silently ignored (matches existing `embed_field` style elsewhere
-    /// in this file).
+    /// removed symbols afterwards. A failure to embed is silently ignored
+    /// (matches existing `embed_field` style elsewhere in this file); the
+    /// texts are written later, by [`Self::flush_texts`].
     ///
     /// An unchanged proxy with no stored vector (written while the vector
     /// store was unavailable) is deliberately left without one: restoring
     /// code-index vectors changes code-search rankings, so only
     /// `axil heal --embed-internal` adds them, on request.
+    ///
+    /// `words_only` keeps the proxy out of the vector index: it is found by its
+    /// names and words. There can be more private functions than public ones,
+    /// embedding is nearly all of the time an index takes, and their vectors
+    /// would push public ones out of a search's candidates.
     fn store_proxy_with_dedupe(
         &self,
         proxy: &CodeProxy,
+        words_only: bool,
         dedup: Option<&mut ProxyDedupCache>,
     ) -> crate::Result<RecordId> {
+        let to_row = || {
+            let mut data = proxy_to_record(proxy);
+            if words_only {
+                data[WORDS_ONLY] = json!(true);
+            }
+            data
+        };
+        let embed = |id: &RecordId| {
+            if !words_only {
+                let _ = self.db.embed_text(id, &proxy.proxy_text);
+            }
+        };
         if let Some(cache) = dedup {
             cache.touched.insert(proxy.proxy_id.clone());
+            // One that loses its vector starts as a new row: only deleting the
+            // old one removes the vector, which the end of the run does.
+            if words_only {
+                if let Entry::Occupied(old) = cache.existing.entry(proxy.proxy_id.clone()) {
+                    if !old.get().words_only {
+                        old.remove();
+                    }
+                }
+            }
             if let Some(existing) = cache.existing.get(&proxy.proxy_id) {
                 let id = existing.record_id.clone();
                 let text_matches = existing.proxy_text == proxy.proxy_text;
                 let nav_matches = existing.line_start == proxy.line_start.map(|n| n as u64)
                     && existing.line_end == proxy.line_end.map(|n| n as u64)
                     && existing.source_record.as_deref() == proxy.source_record.as_deref();
+                let text_matches = text_matches && existing.words_only == words_only;
 
                 if text_matches && nav_matches {
+                    if cache.write_texts_again {
+                        self.fts_index_proxy(&id, proxy);
+                    }
                     return Ok(id);
                 }
 
@@ -772,10 +928,11 @@ impl<'a> ProjectIndexer<'a> {
                 // (line_start/line_end/source_record) shifted, e.g. on a
                 // pure line move or after the underlying _idx_files /
                 // _idx_symbols row got a new RecordId.
-                let data = proxy_to_record(proxy);
-                self.db.update(&id, data)?;
+                self.db.update(&id, to_row())?;
                 if !text_matches {
-                    let _ = self.db.embed_text(&id, &proxy.proxy_text);
+                    embed(&id);
+                }
+                if !text_matches || cache.write_texts_again {
                     self.fts_index_proxy(&id, proxy);
                 }
                 cache.existing.insert(
@@ -786,31 +943,49 @@ impl<'a> ProjectIndexer<'a> {
                         line_start: proxy.line_start.map(|n| n as u64),
                         line_end: proxy.line_end.map(|n| n as u64),
                         source_record: proxy.source_record.clone(),
+                        words_only,
                     },
                 );
                 return Ok(id);
             }
         }
-        let data = proxy_to_record(proxy);
-        let record = self.db.insert(TABLE_CODE_PROXIES, data)?;
-        let _ = self.db.embed_text(&record.id, &proxy.proxy_text);
+        let record = self.db.insert(TABLE_CODE_PROXIES, to_row())?;
+        embed(&record.id);
         self.fts_index_proxy(&record.id, proxy);
         Ok(record.id)
     }
 
     fn fts_index_proxy(&self, id: &RecordId, proxy: &CodeProxy) {
-        let _ = self.db.index_text(id, "proxy_text", &proxy.proxy_text);
-        let _ = self.db.index_text(id, "path", &proxy.path);
-        if let Some(sym) = &proxy.symbol {
-            let _ = self.db.index_text(id, "symbol", sym);
+        let fields = [
+            ("proxy_text", Some(&proxy.proxy_text)),
+            ("path", Some(&proxy.path)),
+            ("symbol", proxy.symbol.as_ref()),
+            ("signature", proxy.signature.as_ref()),
+            ("breadcrumb", Some(&proxy.breadcrumb)),
+            ("canonical_id", proxy.canonical_id.as_ref()),
+        ];
+        let texts = fields
+            .into_iter()
+            .filter_map(|(field, text)| Some((id.clone(), field, text?.clone())));
+        self.texts.lock().extend(texts);
+    }
+
+    /// Write the texts collected so far to the full-text index: one commit per
+    /// field, where a commit per text would be most of the time of a run.
+    fn flush_texts(&self) -> crate::Result<()> {
+        let texts = std::mem::take(&mut *self.texts.lock());
+        // Older versions also wrote the other fields of a changed row.
+        let rows: HashSet<&RecordId> = texts.iter().map(|(id, _, _)| id).collect();
+        self.db
+            .remove_texts(&rows.into_iter().cloned().collect::<Vec<_>>())?;
+        let mut by_field: BTreeMap<&str, Vec<(&RecordId, &str)>> = BTreeMap::new();
+        for (id, field, text) in &texts {
+            by_field.entry(field).or_default().push((id, text));
         }
-        if let Some(sig) = &proxy.signature {
-            let _ = self.db.index_text(id, "signature", sig);
+        for (field, entries) in by_field {
+            self.db.index_text_batch(field, &entries)?;
         }
-        let _ = self.db.index_text(id, "breadcrumb", &proxy.breadcrumb);
-        if let Some(c) = &proxy.canonical_id {
-            let _ = self.db.index_text(id, "canonical_id", c);
-        }
+        Ok(())
     }
 
     /// Build a `(path, symbol_name) -> ScipDefHit` lookup table from
@@ -886,6 +1061,9 @@ impl<'a> ProjectIndexer<'a> {
         scip_defs: &ScipDefMap,
         dedup: Option<&mut ProxyDedupCache>,
     ) -> crate::Result<usize> {
+        if scanned.language == Language::Json && !is_settings_json(&scanned.rel_path) {
+            return Ok(0);
+        }
         let mut count = 0usize;
         let module = std::path::Path::new(&scanned.rel_path)
             .parent()
@@ -897,7 +1075,10 @@ impl<'a> ProjectIndexer<'a> {
 
         // Inserted proxy ids for this file — used by the same_file/tests
         // edge pass after all per-file proxies are in.
-        let mut symbol_proxy_ids: Vec<(String, RecordId)> = Vec::new(); // (symbol_name, proxy_id)
+        // (symbol_name, proxy_id)
+        let mut symbol_proxy_ids: Vec<(String, RecordId)> = Vec::new();
+        // Private ones hang on the file alone, not on each other.
+        let mut private_proxy_ids: Vec<RecordId> = Vec::new();
 
         // ── File proxy ───────────────────────────────────────────────
         let file_proxy = build_proxy(ProxyInput {
@@ -928,7 +1109,9 @@ impl<'a> ProjectIndexer<'a> {
         // borrow without giving up the outer Option. Needed because
         // `Option<&mut T>` doesn't implement Copy.
         let mut dedup = dedup;
-        let file_proxy_id = self.store_proxy_with_dedupe(&file_proxy, dedup.as_deref_mut())?;
+        let mut ids_in_file: HashMap<String, usize> = HashMap::new();
+        let file_proxy_id =
+            self.store_proxy_with_dedupe(&file_proxy, false, dedup.as_deref_mut())?;
         count += 1;
 
         // ── Symbol proxies ───────────────────────────────────────────
@@ -937,7 +1120,7 @@ impl<'a> ProjectIndexer<'a> {
             let canonical = scip_hit.map(|h| h.canonical_id.as_str());
             let line_start = scip_hit.and_then(|h| h.line_start).unwrap_or(sym.line);
             let line_end = scip_hit.and_then(|h| h.line_end);
-            let proxy = build_proxy(ProxyInput {
+            let mut proxy = build_proxy(ProxyInput {
                 kind: ProxyKind::Symbol,
                 project: Some(project_name),
                 module: if module.is_empty() {
@@ -961,8 +1144,14 @@ impl<'a> ProjectIndexer<'a> {
                 source_record: Some(&sym_record.to_string()),
                 token_budget: 0,
             });
-            let pid = self.store_proxy_with_dedupe(&proxy, dedup.as_deref_mut())?;
-            symbol_proxy_ids.push((sym.name.clone(), pid));
+            number_repeated_id(&mut proxy, &mut ids_in_file);
+            let private = parser::is_private(sym, parsed, scanned.language);
+            let pid = self.store_proxy_with_dedupe(&proxy, private, dedup.as_deref_mut())?;
+            if private {
+                private_proxy_ids.push(pid);
+            } else {
+                symbol_proxy_ids.push((sym.name.clone(), pid));
+            }
             count += 1;
         }
 
@@ -977,7 +1166,7 @@ impl<'a> ProjectIndexer<'a> {
         };
         for section in &sections {
             let canonical = section_canonical_id(&scanned.rel_path, &section.heading_path);
-            let proxy = build_proxy(ProxyInput {
+            let mut proxy = build_proxy(ProxyInput {
                 kind: ProxyKind::Section,
                 project: Some(project_name),
                 module: if module.is_empty() {
@@ -1001,7 +1190,8 @@ impl<'a> ProjectIndexer<'a> {
                 source_record: Some(&file_record.to_string()),
                 token_budget: 0,
             });
-            let _ = self.store_proxy_with_dedupe(&proxy, dedup.as_deref_mut())?;
+            number_repeated_id(&mut proxy, &mut ids_in_file);
+            self.store_proxy_with_dedupe(&proxy, false, dedup.as_deref_mut())?;
             count += 1;
         }
 
@@ -1013,7 +1203,8 @@ impl<'a> ProjectIndexer<'a> {
         // file-proxy hub keeps the graph still useful (one extra hop).
         const MAX_PAIR_SYMBOLS_PER_FILE: usize = 32; // ≈ 496 pair edges max
         if self.db.has_graph_index() {
-            for (_sym_name, pid) in &symbol_proxy_ids {
+            let public = symbol_proxy_ids.iter().map(|(_, pid)| pid);
+            for pid in public.chain(&private_proxy_ids) {
                 let _ = self.db.relate(&file_proxy_id, "same_file", pid, None);
             }
             if symbol_proxy_ids.len() <= MAX_PAIR_SYMBOLS_PER_FILE {
@@ -1391,6 +1582,8 @@ impl<'a> ProjectIndexer<'a> {
             "total_source_tokens": total_source_tokens,
             "conventions": Value::Object(conventions),
             "indexed_at": Utc::now().to_rfc3339(),
+            "index_format": INDEX_FORMAT,
+            "index_private": self.config.index_private,
             "tokens": token::estimate_tokens(&format!(
                 "{name} {type} {tech}",
                 name = name,

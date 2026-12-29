@@ -1,8 +1,8 @@
 //! Rust source file parser.
 //!
-//! Extracts pub fn, pub struct, pub enum, pub trait, mod, use statements,
-//! doc comments (/// and //!), and detects patterns like error types,
-//! trait impls, and derive macros.
+//! Extracts functions, structs, enums and traits (the private ones on request),
+//! mod, use statements, doc comments (/// and //!), and detects patterns like
+//! error types, trait impls, and derive macros.
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -11,18 +11,62 @@ use super::{ParsedFile, ParsedSymbol, SymbolKind};
 
 static RE_MODULE_DOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^//! (.+)$").unwrap());
 
-static RE_PUB_FN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*pub(?:\(crate\))?\s+(?:async\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)(?:\s*->\s*([^\{]+))?\s*\{").unwrap()
+/// A function up to its name (group 2); group 1 is its visibility, if any. What
+/// follows the name nests, so [`read_params`] reads it.
+static RE_FN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?m)^[ \t]*(pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+(\w+)"#,
+    )
+    .unwrap()
 });
 
-static RE_PUB_STRUCT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*pub\s+struct\s+(\w+)").unwrap());
+static RE_STRUCT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*(pub(?:\([^)]*\))?\s+)?struct\s+(\w+)").unwrap());
 
-static RE_PUB_ENUM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*pub\s+enum\s+(\w+)").unwrap());
+static RE_ENUM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*(pub(?:\([^)]*\))?\s+)?enum\s+(\w+)").unwrap());
 
-static RE_PUB_TRAIT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*pub\s+trait\s+(\w+)").unwrap());
+static RE_TRAIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^[ \t]*(pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(\w+)").unwrap()
+});
+
+/// The head of a module of unit tests; group 1 is its condition.
+static RE_TEST_MOD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^[ \t]*#\[cfg\((test|all\([^\]]*\btest\b[^\]]*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{",
+    )
+    .unwrap()
+});
+
+/// Methods that nearly every type gets from a standard trait. Nobody looks one
+/// up by its name, and each would be an entry per type.
+const STANDARD_METHODS: &[&str] = &[
+    "fmt",
+    "from",
+    "try_from",
+    "from_str",
+    "into",
+    "default",
+    "drop",
+    "next",
+    "eq",
+    "ne",
+    "hash",
+    "clone",
+    "deref",
+    "deref_mut",
+    "cmp",
+    "partial_cmp",
+    "into_iter",
+    "source",
+    "as_ref",
+    "as_mut",
+    "borrow",
+    "index",
+    "index_mut",
+    "serialize",
+    "deserialize",
+];
 
 static RE_PUB_TYPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[ \t]*pub\s+type\s+(\w+)").unwrap());
@@ -37,10 +81,6 @@ static RE_IMPL_TRAIT: LazyLock<Regex> =
 
 static RE_DERIVE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"#\[derive\(([^)]+)\)\]").unwrap());
-
-static RE_PRIV_FN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*(?:async\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)(?:\s*->\s*([^\{]+))?\s*\{").unwrap()
-});
 
 /// Matches an `impl` header, capturing the Self type (group 1) — the type
 /// after `for` for a trait impl, otherwise the inherent-impl type. Generics
@@ -75,59 +115,56 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
     // resolve, as_sql) are the concept terms conceptual queries actually use.
     let impl_methods = build_impl_method_map(source);
 
-    // Public functions
-    for cap in RE_PUB_FN.captures_iter(source) {
-        let name = cap[1].to_string();
-        let params = cap[2].trim().to_string();
-        let ret = cap.get(3).map(|m| m.as_str().trim().to_string());
-        let line = find_line(source, cap.get(0).unwrap().start());
+    // Items are looked for in the code alone; what they say is read from the
+    // source at the same offsets.
+    let code = &blank_text(source, Language::Rust);
+    let tests = test_modules(code);
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    // Nothing of the unit tests counts, and a private item only when asked for.
+    let wanted = |public: bool, at: usize| {
+        (public || include_private) && !tests.iter().any(|range| range.contains(&at))
+    };
 
-        let sig = format_fn_sig(&name, &params, ret.as_deref());
-        let doc = doc_map.get(&line).cloned();
-
-        file.exports.push(name.clone());
+    for cap in RE_FN.captures_iter(code) {
+        let (start, name) = (cap.get(0).unwrap().start(), cap[2].to_string());
+        let public = cap.get(1).is_some();
+        let is_method = code[start..].starts_with([' ', '\t']);
+        let is_standard = is_method && !public && STANDARD_METHODS.contains(&name.as_str());
+        if !wanted(public, start) || is_standard {
+            continue;
+        }
+        let Some((params, ret)) = read_fn_head(source, code, cap.get(0).unwrap().end()) else {
+            continue;
+        };
+        let line = line_starts.partition_point(|&at| at <= start);
+        if public {
+            file.exports.push(name.clone());
+        }
         file.symbols.push(ParsedSymbol {
+            signature: format_fn_sig(&name, params, ret),
             name,
             kind: SymbolKind::Function,
             line,
-            signature: sig,
-            doc,
+            doc: doc_map.get(&line).cloned(),
         });
     }
 
-    // Private functions (if requested)
-    if include_private {
-        for cap in RE_PRIV_FN.captures_iter(source) {
-            let full_match = cap.get(0).unwrap().as_str();
-            // Skip if it's actually a pub fn (already captured above)
-            if full_match.trim_start().starts_with("pub") {
-                continue;
-            }
-            let name = cap[1].to_string();
-            let params = cap[2].trim().to_string();
-            let ret = cap.get(3).map(|m| m.as_str().trim().to_string());
-            let line = find_line(source, cap.get(0).unwrap().start());
-            let sig = format_fn_sig(&name, &params, ret.as_deref());
-            let doc = doc_map.get(&line).cloned();
-
-            file.symbols.push(ParsedSymbol {
-                name,
-                kind: SymbolKind::Function,
-                line,
-                signature: sig,
-                doc,
-            });
-        }
-    }
-
     // Structs
-    for cap in RE_PUB_STRUCT.captures_iter(source) {
-        let name = cap[1].to_string();
+    for cap in RE_STRUCT.captures_iter(code) {
+        let public = cap.get(1).is_some();
+        if !wanted(public, cap.get(0).unwrap().start()) {
+            continue;
+        }
+        let name = cap[2].to_string();
         let line = find_line(source, cap.get(0).unwrap().start());
         let doc = doc_map.get(&line).cloned();
         let signature = type_signature("struct", &name, impl_methods.get(&name));
-        file.exports.push(name.clone());
-        file.key_types.push(format!("{name} struct"));
+        if public {
+            file.exports.push(name.clone());
+            file.key_types.push(format!("{name} struct"));
+        }
         file.symbols.push(ParsedSymbol {
             name,
             kind: SymbolKind::Struct,
@@ -138,13 +175,19 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
     }
 
     // Enums
-    for cap in RE_PUB_ENUM.captures_iter(source) {
-        let name = cap[1].to_string();
+    for cap in RE_ENUM.captures_iter(code) {
+        let public = cap.get(1).is_some();
+        if !wanted(public, cap.get(0).unwrap().start()) {
+            continue;
+        }
+        let name = cap[2].to_string();
         let line = find_line(source, cap.get(0).unwrap().start());
         let doc = doc_map.get(&line).cloned();
         let signature = type_signature("enum", &name, impl_methods.get(&name));
-        file.exports.push(name.clone());
-        file.key_types.push(format!("{name} enum"));
+        if public {
+            file.exports.push(name.clone());
+            file.key_types.push(format!("{name} enum"));
+        }
         file.symbols.push(ParsedSymbol {
             name,
             kind: SymbolKind::Enum,
@@ -155,15 +198,21 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
     }
 
     // Traits — harvest the method digest from the trait body itself.
-    for cap in RE_PUB_TRAIT.captures_iter(source) {
-        let name = cap[1].to_string();
+    for cap in RE_TRAIT.captures_iter(code) {
+        let public = cap.get(1).is_some();
+        if !wanted(public, cap.get(0).unwrap().start()) {
+            continue;
+        }
+        let name = cap[2].to_string();
         let m0 = cap.get(0).unwrap();
         let line = find_line(source, m0.start());
         let doc = doc_map.get(&line).cloned();
         let trait_methods = brace_match_body(source, m0.start()).map(collect_fn_names);
         let signature = type_signature("trait", &name, trait_methods.as_ref());
-        file.exports.push(name.clone());
-        file.key_types.push(format!("{name} trait"));
+        if public {
+            file.exports.push(name.clone());
+            file.key_types.push(format!("{name} trait"));
+        }
         file.symbols.push(ParsedSymbol {
             name,
             kind: SymbolKind::Trait,
@@ -174,14 +223,20 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
     }
 
     // Type aliases
-    for cap in RE_PUB_TYPE.captures_iter(source) {
+    for cap in RE_PUB_TYPE.captures_iter(code) {
+        if !wanted(true, cap.get(0).unwrap().start()) {
+            continue;
+        }
         let name = cap[1].to_string();
         file.exports.push(name.clone());
         file.key_types.push(format!("{name} type"));
     }
 
     // Constants
-    for cap in RE_PUB_CONST.captures_iter(source) {
+    for cap in RE_PUB_CONST.captures_iter(code) {
+        if !wanted(true, cap.get(0).unwrap().start()) {
+            continue;
+        }
         let name = cap[1].to_string();
         file.exports.push(name);
     }
@@ -206,6 +261,46 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
     (file.summary, file.summary_low_confidence) = generate_summary(&file, &lines);
 
     file
+}
+
+/// The byte ranges of the unit tests in `code`, which has no comments and
+/// strings. A module that never closes goes on to the end of the file.
+fn test_modules(code: &str) -> Vec<std::ops::Range<usize>> {
+    RE_TEST_MOD
+        .captures_iter(code)
+        .filter(|head| !head[1].contains("not(test"))
+        .map(|head| {
+            let head = head.get(0).unwrap();
+            let open = head.end() - 1;
+            let body = brace_match_body(code, open);
+            head.start()..body.map_or(code.len(), |body| open + body.len() + 2)
+        })
+        .collect()
+}
+
+/// The parameters and the return type (with any `where` clause) of a function
+/// whose name ends at `from`. `None` for a declaration without a body. `code`
+/// is `source` without its comments and strings.
+fn read_fn_head<'a>(
+    source: &'a str,
+    code: &str,
+    from: usize,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let (params, end) = read_params(code, from)?;
+    let mut brackets = 0i32;
+    let body = code[end..].char_indices().find_map(|(at, c)| {
+        match c {
+            '[' => brackets += 1,
+            ']' => brackets -= 1,
+            '{' => return Some(Some(end + at)),
+            // Not the one of an array type, `[u8; 4]`.
+            ';' if brackets == 0 => return Some(None),
+            _ => {}
+        }
+        None
+    })??;
+    let ret = source[end..body].trim().strip_prefix("->").map(str::trim);
+    Some((source[end - 1 - params.len()..end - 1].trim(), ret))
 }
 
 fn format_fn_sig(name: &str, params: &str, ret: Option<&str>) -> String {
@@ -243,7 +338,8 @@ fn build_doc_map(lines: &[&str]) -> std::collections::HashMap<usize, String> {
     map
 }
 
-use super::{brace_match_body, find_line};
+use super::{blank_text, brace_match_body, find_line, read_params};
+use crate::indexer::scanner::Language;
 
 /// Build a type signature enriched with a method-name digest. When the type has
 /// no associated methods the bare `kind name` head is used (still richer than
@@ -387,6 +483,63 @@ pub fn validate_token(token: &str, secret: &[u8]) -> Result<Claims, AuthError> {
         assert_eq!(result.symbols.len(), 1);
         assert_eq!(result.symbols[0].kind, SymbolKind::Function);
         assert!(result.symbols[0].doc.as_ref().unwrap().contains("JWT"));
+    }
+
+    fn names(src: &str, include_private: bool) -> Vec<String> {
+        let symbols = parse(src, include_private).symbols;
+        symbols.into_iter().map(|s| s.name).collect()
+    }
+
+    #[test]
+    fn private_items_follow_the_flag_and_are_no_exports() {
+        let src = "fn inner() {}\npub(super) fn shared() {}\nstruct State {\n    n: u8,\n}\npub fn outer() {}\n";
+        assert_eq!(names(src, false), ["shared", "outer"]);
+        let all = names(src, true);
+        assert_eq!(all.len(), 4, "{all:?}");
+        let file = parse(src, true);
+        assert_eq!(file.exports, ["shared", "outer"]);
+        assert!(file.key_types.is_empty());
+        // Of a trait that nearly every type has, but not a function so named.
+        let index = "impl Index<u8> for A {\n    fn index(&self, i: u8) -> &u8 {\n        &self.0\n    }\n}\n";
+        assert!(names(index, true).is_empty());
+        assert_eq!(names("fn index() {}\n", true), ["index"]);
+    }
+
+    #[test]
+    fn only_the_unit_tests_of_a_file_are_left_out() {
+        let tests_with_a_string = "#[cfg(test)]\nmod tests {\n    const SRC: &str = r#\"\npub fn in_text() {\n}\n\"#;\n    pub fn helper() {}\n}\nfn after() {}\n";
+        let on_one_line = "#[cfg(test)]\nmod tests { fn smoke() {} }\n\nfn after() {}\n";
+        let with_a_feature = "    #[cfg(all(test, feature = \"x\"))]\n    // Slow.\n    mod slow {\n        fn smoke() {}\n    }\nfn after() {}\n";
+        for src in [tests_with_a_string, on_one_line, with_a_feature] {
+            assert_eq!(names(src, true), ["after"], "{src}");
+        }
+        let other = "#[cfg(all(not(test), unix))]\nmod imp {\n    fn real() {}\n}\n";
+        assert_eq!(names(other, true), ["real"]);
+    }
+
+    #[test]
+    fn comments_and_strings_hold_no_items_and_hide_none() {
+        let src = "/*\nfn old() {}\n*/\nconst HELP: &str = \"\nfn shown() {}\n\";\nfn real(\n    // 1) the first\n    a: u8,\n) -> u8\nwhere\n    // Needed; see below {\n    u8: Copy,\n{\n    a\n}\n";
+        let file = parse(src, true);
+        assert_eq!(names(src, true), ["real"]);
+        assert!(file.symbols[0].signature.contains("a: u8"));
+    }
+
+    #[test]
+    fn unit_tests_and_standard_methods_are_left_out() {
+        let src = "impl Drop for Guard {\n    fn drop(&mut self) {}\n}\n\n#[cfg(test)]\nmod tests {\n    fn helper() {}\n\n    #[test]\n    fn works() {}\n}\n\nfn after() {}\n";
+        assert_eq!(names(src, true), ["after"]);
+    }
+
+    #[test]
+    fn parameters_may_hold_parentheses_and_generics() {
+        let src = "pub fn each<F: Fn(u8) -> bool>(items: &[(u8, u8)], keep: F) -> [u8; 4]\nwhere\n    F: Send,\n{\n}\n";
+        let file = parse(src, false);
+        assert_eq!(file.symbols.len(), 1);
+        let signature = &file.symbols[0].signature;
+        assert!(signature.contains("items: &[(u8, u8)]"), "{signature}");
+        assert!(signature.contains("[u8; 4]"), "{signature}");
+        assert_eq!(file.symbols[0].line, 1);
     }
 
     #[test]

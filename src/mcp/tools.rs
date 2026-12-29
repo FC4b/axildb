@@ -420,7 +420,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         // ─── Structural code recall ─────────────────────────────────
         ToolDefinition {
             name: "code_search".into(),
-            description: "Search structural code proxies and return compact pointers (path, line, symbol, breadcrumb, canonical_id). Smaller and more actionable than `recall` for code-shaped queries because raw source is never returned.".into(),
+            description: "Search structural code proxies and return compact pointers (path, line, symbol, breadcrumb, canonical_id). Smaller and more actionable than `recall` for code-shaped queries because raw source is never returned. For one exact name, only functions and types with that or a similar name are returned; `[]` means none is indexed (constants, fields and variables never are), so search the text.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -603,18 +603,9 @@ fn handle_code_search(db: &Axil, args: &Value) -> ToolCallResult {
         None => return ToolCallResult::error("missing required parameter: query"),
     };
     let top_k = args.get("top_k").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
-    // Fetch a larger pool so non-proxy hits (project/file index records)
-    // can't crowd proxies out before we filter. Mirrors the CLI
-    // `code-search` behavior so MCP and CLI return the same N proxies.
-    let pool = top_k.saturating_mul(5).max(15);
-    match crate::indexer::recall::recall(db, query, pool) {
-        Ok(results) => {
-            let proxies: Vec<&crate::indexer::recall::RecallResult> = results
-                .iter()
-                .filter(|r| r.source == "proxy")
-                .take(top_k)
-                .collect();
-            let v = serde_json::to_value(&proxies).unwrap_or(json!([]));
+    match crate::indexer::recall::search_code(db, query, top_k) {
+        Ok(found) => {
+            let v = serde_json::to_value(&found.hits).unwrap_or(json!([]));
             ToolCallResult::json(&v)
         }
         Err(e) => ToolCallResult::error(format!("code_search failed: {e}")),

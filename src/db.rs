@@ -1370,6 +1370,10 @@ impl Axil {
     /// embedded nothing).
     fn writer_text(record: &Record) -> Option<(&'static EmbeddedTable, String)> {
         let entry = EMBEDDED_TABLES.iter().find(|e| e.table == record.table)?;
+        // A code proxy its writer keeps to full text alone: no vector is missing.
+        if record.data.get("words_only") == Some(&Value::Bool(true)) {
+            return None;
+        }
         let field = |name: &str| record.data.get(name).and_then(Value::as_str);
         let text = match entry.text {
             EmbeddedText::Field(name) => field(name)?.to_string(),
@@ -2459,18 +2463,27 @@ impl Axil {
         // Made from its old text, they must not take the place of newer ones.
         self.new_piece_vectors.lock().remove(id);
 
-        for plugin in &self.plugins {
-            if let Err(_e) = plugin.on_record_update(&record) {
-                // Storage already committed — same rationale as insert.
+        // The same rows as in `run_insert_hooks`: what an insert keeps out of
+        // an engine must not get there with the first change.
+        let internal = record.table.starts_with('_');
+        if !internal {
+            for plugin in &self.plugins {
+                if let Err(_e) = plugin.on_record_update(&record) {
+                    // Storage already committed — same rationale as insert.
+                }
             }
         }
 
-        if let Some(ref tsi) = self.timeseries_index {
-            tsi.on_record_update(&record)?;
+        if !internal || record.table == "_summaries" {
+            if let Some(ref tsi) = self.timeseries_index {
+                tsi.on_record_update(&record)?;
+            }
         }
 
-        if let Some(ref fi) = self.fts_index {
-            fi.on_record_update(&record)?;
+        if !internal {
+            if let Some(ref fi) = self.fts_index {
+                fi.on_record_update(&record)?;
+            }
         }
 
         // Auto re-embed: if text changed and embedder is available, update the vector.
@@ -2649,6 +2662,15 @@ impl Axil {
             vi.add_batch(&batch)?;
         }
         Ok(())
+    }
+
+    /// Take everything the full-text index holds of these records out of it.
+    #[cfg(feature = "indexer")]
+    pub(crate) fn remove_texts(&self, ids: &[RecordId]) -> Result<()> {
+        match self.fts_index {
+            Some(ref fi) => fi.on_records_delete(ids),
+            None => Ok(()),
+        }
     }
 
     /// FTS-index the same named field across many records in one commit.

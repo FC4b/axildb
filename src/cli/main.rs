@@ -6305,7 +6305,7 @@ In the {project_name} project, axil (`.axil/memory.axil`) is the persistent brai
 **Why:** Batching axil writes at session end defeats the point — future sessions miss decisions/architecture that happened mid-session. Project-level `.claude/CLAUDE.md` instructions get skipped sometimes, so this rule lives in two places: this auto-memory entry (loaded every conversation) and a pinned `rules` row in the project DB (`_seed: "axil_first_v1"`, surfaced by `axil boot`).
 
 **How to apply:**
-- Run `axil boot` or `axil recall "<topic>" --top-k 5` BEFORE broad repo exploration. Honor the AXIL search gate hook on first Bash use.
+- Run `axil boot` or `axil recall "<topic>" --top-k 5` BEFORE broad repo exploration.
 - After every concrete unit of work, store *before* responding to the user:
   - `axil store decisions ...` after a design choice
   - `axil store errors ...` after a bug/gotcha/fix
@@ -11815,10 +11815,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         } => {
             let db_path = require_db(&db_opt)?;
             let db = cli_io::hot_db(&db_path, &needs, || open_read_command(&db_path))?;
-            // Fetch a larger pool so non-proxy hits (project/file index)
-            // don't crowd proxies out before we filter.
-            let pool = top_k.saturating_mul(5).max(15);
+            let mut unknown_name = false;
             let mut proxies: Vec<axildb::indexer::recall::RecallResult> = if trace_graph {
+                // A larger pool, so that project and file records don't crowd
+                // proxies out before the filter.
+                let pool = top_k.saturating_mul(5).max(15);
                 let rwr = axildb::indexer::recall::recall_with_related(&db, &query, pool, top_k)
                     .context("code-search failed")?;
                 let mut all: Vec<axildb::indexer::recall::RecallResult> = rwr
@@ -11829,11 +11830,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 all.extend(rwr.graph_neighbors);
                 all
             } else {
-                axildb::indexer::recall::recall(&db, &query, pool)
-                    .context("code-search failed")?
-                    .into_iter()
-                    .filter(|r| r.source == "proxy")
-                    .collect()
+                let found = axildb::indexer::recall::search_code(&db, &query, top_k)
+                    .context("code-search failed")?;
+                unknown_name = found.unknown_name;
+                found.hits
             };
             // Cap final list at top_k to keep output compact.
             if proxies.len() > top_k {
@@ -11842,11 +11842,22 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             if json {
                 let v = serde_json::to_value(&proxies).unwrap_or(json!([]));
                 out.print(&v);
-            } else if proxies.is_empty() {
+            } else if proxies.is_empty() && !unknown_name {
                 outln!(
                     "(no code proxies matched — run `axil index .` if you have not indexed yet)"
                 );
             } else {
+                if unknown_name {
+                    let similar = if proxies.is_empty() {
+                        ""
+                    } else {
+                        " Similar names:"
+                    };
+                    outln!(
+                        "(no function or type named '{}' is indexed; constants, fields and variables never are, so search the text for it.{similar})",
+                        query.trim()
+                    );
+                }
                 for r in &proxies {
                     let line = code_hit_line(
                         r.path.as_deref(),

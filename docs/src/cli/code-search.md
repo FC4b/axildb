@@ -100,6 +100,38 @@ axil code-search "WriteBuffer" --top-k 3 --trace-graph
 axil code-search "RRF fusion" --json
 ```
 
+### What is in the index
+
+- Files, and the functions and types in them (Rust, TypeScript, JavaScript,
+  Python; other languages have their files only). Each has its name,
+  signature and description, but not its code.
+- Private functions and types too. They are found by their names and words;
+  no vector is made for them, so they cost little time and public ones rank
+  first. `index_private = false` under `[index]` leaves them out.
+- The sections of Markdown and of settings files (TOML, YAML, and JSON such as
+  `package.json`, `tsconfig.json`, `*.config.json` or any in the root folder).
+  Other JSON files hold data, and are left out.
+- Not constants, fields, variables, or the unit tests inside a Rust file.
+
+An update of Axil that changes this list builds the index again on the next
+`axil index`.
+
+### Searching for one name
+
+A query that is one name (`parse_config`, `URLResolver`, `Pool::get`) asks where
+that name is. The answer holds what has this name, then similar names, and
+nothing that is only related in meaning. For `Pool::get` or `Pool.get`, the `get`
+of `Pool` comes before any other `get`. When nothing has the name, the first line
+says so:
+
+```
+(no function or type named 'parse_config_file' is indexed; constants, fields and variables never are, so search the text for it. Similar names:)
+src/config.rs:88 parse_config — matched via full-text proxy
+```
+
+With `--json` and in the MCP tool, an unknown name gives the similar names, or
+`[]`. `--trace-graph` doesn't filter by name.
+
 ### Flags
 
 | Flag | Default | Effect |

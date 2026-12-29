@@ -22,7 +22,6 @@
 //!                      (installs without a session-start event emulate it
 //!                      on the first pre-tool call via a sentinel)
 //!   pre file-edit    — recall-for-file + store nudge
-//!   pre shell        — axil-first search gate / paired search
 //!   post file-edit   — manifest + snippet accumulation
 //!   post shell       — heartbeat, commit capture, error capture
 //!   post file-read   — fallback capture after empty recalls
@@ -1096,8 +1095,8 @@ impl SessionFiles {
             .unwrap_or_default()
     }
 
-    /// Sweep every per-session temp file, including the one-per-file/query
-    /// sentinel files (`.recalled-<hash>`, `.searched-<hash>`, …).
+    /// Sweep every per-session temp file, including the one-per-file sentinel
+    /// files (`.recalled-<hash>`, …).
     fn cleanup(&self) {
         for path in self.own() {
             let _ = std::fs::remove_file(path);
@@ -1353,8 +1352,7 @@ impl HookCtx {
     }
 
     /// Forget everything this session injected: the record ids, and the
-    /// per-file and per-search sentinels that let a file's memories or a
-    /// search's hits be injected only once.
+    /// per-file sentinels that let a file's memories be injected only once.
     fn forget_injections(&self) {
         self.with_injected_lock(|| {
             let _ = std::fs::remove_file(self.sfile("injected"));
@@ -1365,7 +1363,7 @@ impl HookCtx {
             let suffix = name
                 .as_deref()
                 .and_then(|n| n.strip_prefix(prefix.as_str()));
-            if suffix.is_some_and(|s| s.starts_with("recalled-") || s.starts_with("searched-")) {
+            if suffix.is_some_and(|s| s.starts_with("recalled-")) {
                 let _ = std::fs::remove_file(path);
             }
         }
@@ -1816,7 +1814,6 @@ impl HookCtx {
             Some(ToolAction::FileEdit { path, replaced, .. }) => {
                 self.pre_edit_context(path, replaced)
             }
-            Some(ToolAction::Shell { command, .. }) => self.pre_shell_search_gate(command),
             _ => Ok(()),
         }
     }
@@ -2034,78 +2031,6 @@ impl HookCtx {
         if !ctx.is_empty() {
             self.emit_context(&ctx);
             self.note_injected(&pending_ids);
-        }
-        Ok(())
-    }
-
-    /// Pair broad repo search with Axil's own index: run code-search/fts
-    /// first and inject the compact result; when no query is extractable
-    /// and the session hasn't recalled yet, inject the gate reminder.
-    fn pre_shell_search_gate(&self, cmd: &str) -> Result<()> {
-        let (is_repo_search, mut query) = detect_repo_search(cmd);
-        if !is_repo_search {
-            return Ok(());
-        }
-        if query.chars().count() < 3 {
-            query = String::new();
-        }
-
-        if query.is_empty() {
-            if self.read_count("recalls") == 0 {
-                let ctx = "⚠️ AXIL search gate — this session has not used Axil recall yet. Before broad repo discovery, run one of:\n  axil recall \"<what you need>\" --top-k 5\n  axil code-search \"<symbol/module/API>\" --top-k 5\n  axil fts \"<exact term>\" --limit 5\n\nThen open the files Axil returns and verify current code.";
-                self.emit_context(ctx);
-            }
-            return Ok(());
-        }
-        if self.db.is_none() {
-            return Ok(());
-        }
-
-        let mode = if is_code_like_query(&query) {
-            "code-search"
-        } else {
-            "fts"
-        };
-        // One paired search per (mode, query) per session.
-        let sentinel = self.sfile(&format!("searched-{}", fnv1a(&format!("{mode}:{query}"))));
-        if sentinel.exists() {
-            return Ok(());
-        }
-
-        let hits = if mode == "code-search" {
-            self.axil_db_out(&[
-                "code-search",
-                &query,
-                "--top-k",
-                "3",
-                "--json",
-                "--format",
-                "json",
-            ])
-        } else {
-            self.axil_db_out(&["fts", &query, "--limit", "3", "--format", "table"])
-        };
-        // A search that ran is done for the session, hits or not; a failed one
-        // (say, a busy database) is retried the next time.
-        let Some(hits) = hits else {
-            return Ok(());
-        };
-        let _ = std::fs::write(&sentinel, "");
-        if is_empty_axil_output(&hits) {
-            return Ok(());
-        }
-        let seen = self.injected_ids();
-        let unseen = if mode == "code-search" {
-            unseen_code_hits(&hits, &seen)
-        } else {
-            unseen_table_rows(&hits, &seen)
-        };
-        if let Some((hits, fresh)) = unseen {
-            let ctx = format!(
-                "📎 AXIL {mode}('{query}') — check this before spending tokens on repo-wide search:\n{hits}\n\nFor broad repo lookups, prefer 'axil {mode} <query>' first; use rg/grep after Axil points you at files or when verifying current text."
-            );
-            self.emit_context(&ctx);
-            self.note_injected(&fresh);
         }
         Ok(())
     }
@@ -4066,175 +3991,6 @@ fn is_skipped_path(path: &str) -> bool {
         || p.contains("/.git/")
 }
 
-/// Detect a broad repo search and extract what it is looking for.
-/// Returns (is_repo_search, query).
-///
-/// Only a command in its own right counts: the first command of a pipeline,
-/// or one joined by `&&`, `||`, `;` or `&`. A `grep` that filters another
-/// command's output is not repo discovery, and heredoc bodies are ignored.
-/// The query is the search tool's own pattern argument, never whatever
-/// string happens to be quoted first in the command. `ls` and `tree` count
-/// as discovery but carry no query.
-fn detect_repo_search(cmd: &str) -> (bool, String) {
-    let mut discovery = false;
-    for words in primary_commands(&strip_heredoc_bodies(cmd)) {
-        let words = skip_wrappers(&words);
-        let Some(first) = words.first() else {
-            continue;
-        };
-        let tool = first.rsplit('/').next().unwrap_or(first);
-        let args = &words[1..];
-        let query = match tool {
-            "git" if args.first().map(String::as_str) == Some("grep") => {
-                grep_pattern(&args[1..], GREP_VALUE_FLAGS)
-            }
-            "grep" | "egrep" | "fgrep" => grep_pattern(args, GREP_VALUE_FLAGS),
-            "rg" => grep_pattern(args, RG_VALUE_FLAGS),
-            "fd" | "fdfind" => args.iter().find(|a| !a.starts_with('-')).cloned(),
-            "find" => find_name(args),
-            "ls" | "tree" => {
-                discovery = true;
-                continue;
-            }
-            _ => continue,
-        };
-        let query = query.map(|p| pattern_to_query(&p)).unwrap_or_default();
-        return (true, query);
-    }
-    (discovery, String::new())
-}
-
-/// Options that take a separate value argument, per search tool. A value
-/// is never the pattern (`grep -A 3 foo` searches for `foo`).
-const GREP_VALUE_FLAGS: &[&str] = &[
-    "-e",
-    "-f",
-    "-m",
-    "-A",
-    "-B",
-    "-C",
-    "-d",
-    "-D",
-    "--regexp",
-    "--file",
-    "--max-count",
-    "--context",
-    "--after-context",
-    "--before-context",
-    "--include",
-    "--exclude",
-    "--exclude-dir",
-    "--label",
-];
-const RG_VALUE_FLAGS: &[&str] = &[
-    "-e",
-    "-f",
-    "-g",
-    "-t",
-    "-T",
-    "-A",
-    "-B",
-    "-C",
-    "-m",
-    "-M",
-    "-j",
-    "-r",
-    "-E",
-    "-d",
-    "--regexp",
-    "--file",
-    "--glob",
-    "--iglob",
-    "--type",
-    "--type-not",
-    "--type-add",
-    "--max-count",
-    "--max-columns",
-    "--threads",
-    "--replace",
-    "--encoding",
-    "--sort",
-    "--sortr",
-    "--colors",
-    "--context",
-    "--after-context",
-    "--before-context",
-    "--max-depth",
-];
-
-/// The pattern of a grep-like command: an explicit `-e`/`--regexp`, or else
-/// the first argument that is neither an option nor an option's value.
-fn grep_pattern(args: &[String], value_flags: &[&str]) -> Option<String> {
-    let mut iter = args.iter();
-    let mut first_positional = None;
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            return first_positional.or_else(|| iter.next().cloned());
-        }
-        if arg == "-e" || arg == "--regexp" {
-            return iter.next().cloned();
-        }
-        if let Some(p) = arg.strip_prefix("--regexp=") {
-            return Some(p.to_string());
-        }
-        if arg.starts_with('-') && arg.len() > 1 {
-            if value_flags.contains(&arg.as_str()) {
-                iter.next();
-            }
-            continue;
-        }
-        first_positional.get_or_insert_with(|| arg.clone());
-    }
-    first_positional
-}
-
-/// `find -name <glob>` (or `-iname`/`-path`), when the glob names something
-/// more specific than a file extension.
-fn find_name(args: &[String]) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if matches!(arg.as_str(), "-name" | "-iname" | "-path" | "-ipath") {
-            let name = iter.next()?.replace(['*', '?'], " ");
-            let name = name.trim();
-            return (!name.is_empty() && !name.starts_with('.')).then(|| name.to_string());
-        }
-    }
-    None
-}
-
-/// Turn a search pattern into search words: alternatives (`a\|b`, `a|b`)
-/// become separate words, regex syntax becomes spaces, and at most three
-/// alternatives are kept.
-fn pattern_to_query(pattern: &str) -> String {
-    let alternatives = pattern.split("\\|").flat_map(|a| a.split('|'));
-    let words: Vec<String> = alternatives
-        .map(|alt| {
-            let mut out = String::new();
-            let mut chars = alt.chars().peekable();
-            while let Some(c) = chars.next() {
-                match c {
-                    // An escape: `\b`, `\w`, `\(` and friends are regex syntax,
-                    // but an escaped `.`, `_`, `-`, `/` or `:` is part of a name.
-                    '\\' => match chars.next() {
-                        Some(e @ ('.' | '_' | '-' | '/' | ':')) => out.push(e),
-                        Some(_) => out.push(' '),
-                        None => {}
-                    },
-                    '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' => {
-                        out.push(' ')
-                    }
-                    '.' if matches!(chars.peek(), Some('*' | '+' | '?')) => out.push(' '),
-                    _ => out.push(c),
-                }
-            }
-            out.split_whitespace().collect::<Vec<_>>().join(" ")
-        })
-        .filter(|w| !w.is_empty())
-        .take(3)
-        .collect();
-    words.join(" ")
-}
-
 /// Cut heredoc bodies: everything after the line holding the `<<` belongs
 /// to that command's stdin, not to the shell command line.
 fn strip_heredoc_bodies(cmd: &str) -> String {
@@ -4356,24 +4112,6 @@ fn first_quoted_arg(cmd: &str) -> Option<String> {
     None
 }
 
-/// Queries that look like code (identifiers, paths, Rust keywords) route to
-/// the structural index; natural language goes to full-text search.
-fn is_code_like_query(q: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "fn ", "impl ", "struct ", "trait ", "pub ", "async ", "mod ", "use ",
-    ];
-    if PREFIXES.iter().any(|p| q.starts_with(p)) {
-        return true;
-    }
-    if q.contains('_') || q.contains("::") {
-        return true;
-    }
-    // camelCase / mixedCase: a lowercase letter immediately followed by uppercase.
-    q.as_bytes()
-        .windows(2)
-        .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
-}
-
 /// Empty-result sniffer for axil read commands: blank stdout, a JSON empty
 /// array, or the textual sentinels axil prints.
 fn is_empty_axil_output(out: &str) -> bool {
@@ -4382,6 +4120,8 @@ fn is_empty_axil_output(out: &str) -> bool {
         || t == "[]"
         || t == "(no results)"
         || t.starts_with("(no code proxies matched")
+        // Without one of the similar names that may follow.
+        || (t.starts_with("(no function or type named ") && !t.contains('\n'))
         || t.starts_with("(no matches)")
 }
 
@@ -4448,70 +4188,6 @@ fn unseen_context_block(block: &str, seen: &HashSet<String>) -> Option<(String, 
         text.push('\n');
     }
     Some((text, fresh))
-}
-
-/// An `axil fts --format table` listing without the rows whose record is in
-/// `seen`; the header and its rule stay. A row's record id is its last
-/// id-shaped word: the `id` column follows `data`, and `score` and `table`
-/// never look like one. Returns the listing and the ids it still shows, or
-/// `None` when no row is left.
-fn unseen_table_rows(table: &str, seen: &HashSet<String>) -> Option<(String, Vec<String>)> {
-    let mut lines = table.lines();
-    let header: Vec<&str> = lines.by_ref().take(2).collect();
-    let mut rows = Vec::new();
-    let mut fresh = Vec::new();
-    for row in lines.filter(|l| !l.trim().is_empty()) {
-        let id = row.split_whitespace().filter(|w| is_record_id(w)).last();
-        if let Some(id) = id {
-            if seen.contains(id) {
-                continue;
-            }
-            fresh.push(id.to_string());
-        }
-        rows.push(row);
-    }
-    if rows.is_empty() {
-        return None;
-    }
-    Some(([header, rows].concat().join("\n"), fresh))
-}
-
-/// `axil code-search --json` hits rendered the way the plain output prints
-/// them, one `path:line symbol — why` line each with its record id added
-/// (`(id=…)`, for `axil get`), leaving out the hits whose record is in
-/// `seen`. Returns the lines and their ids, or `None` when no
-/// hit is left.
-fn unseen_code_hits(json: &str, seen: &HashSet<String>) -> Option<(String, Vec<String>)> {
-    let hits: Vec<Value> = serde_json::from_str(json.trim()).ok()?;
-    let mut lines = Vec::new();
-    let mut fresh = Vec::new();
-    for hit in &hits {
-        let id = hit.get("id").and_then(Value::as_str).unwrap_or("");
-        if seen.contains(id) {
-            continue;
-        }
-        let path = hit.get("path").and_then(Value::as_str);
-        let line = crate::code_hit_line(
-            path,
-            hit.get("line_start").and_then(Value::as_u64),
-            hit.get("symbol").and_then(Value::as_str),
-            id,
-            hit.get("why").and_then(Value::as_str),
-        );
-        // Without a path the pointer already is the id.
-        lines.push(if path.is_some() && !id.is_empty() {
-            format!("{line} (id={id})")
-        } else {
-            line
-        });
-        if !id.is_empty() {
-            fresh.push(id.to_string());
-        }
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    Some((lines.join("\n"), fresh))
 }
 
 /// One `recall-for-file` result as a pre-edit bullet. A memory hit brings
@@ -4636,7 +4312,7 @@ const STORE_SUBCOMMANDS: &[&str] = &[
     "resolve",
     "know",
 ];
-/// Subcommands that read memory; any of them satisfies the search gate.
+/// Subcommands that read memory.
 const RECALL_SUBCOMMANDS: &[&str] = &[
     "recall",
     "boot",
@@ -5044,62 +4720,6 @@ mod tests {
     }
 
     #[test]
-    fn repo_search_detection_and_query_extraction() {
-        let search = |cmd: &str| detect_repo_search(cmd);
-        assert_eq!(
-            search(r#"rg "hnsw recall" src/"#),
-            (true, "hnsw recall".into())
-        );
-        assert_eq!(
-            search("grep -r 'adaptive_ef' crates/"),
-            (true, "adaptive_ef".into())
-        );
-        assert_eq!(
-            search("git grep install_agent_integrations"),
-            (true, "install_agent_integrations".into())
-        );
-        assert_eq!(search("ls -la src/"), (true, String::new()));
-        assert!(!search("cargo test --workspace").0);
-        // Token-aware: substrings of other words must not trigger.
-        assert!(!search("cargo run --example energy").0);
-        assert!(!search("pgrep axil").0);
-    }
-
-    /// The query is the search tool's own pattern, never the first quoted
-    /// string anywhere in the command.
-    #[test]
-    fn repo_search_query_is_the_tools_pattern() {
-        let query = |cmd: &str| detect_repo_search(cmd).1;
-        // A label echoed before the search.
-        assert_eq!(
-            query(r#"echo "== BGE prefix" && rg -n "embed_query" crates/"#),
-            "embed_query"
-        );
-        // Option values are not the pattern.
-        assert_eq!(query("grep -A 3 -m 5 fn_name src/lib.rs"), "fn_name");
-        assert_eq!(query("rg -g '*.rs' -t rust HookCtx"), "HookCtx");
-        assert_eq!(query("grep -e needle -r ."), "needle");
-        // Wrappers and absolute paths.
-        assert_eq!(
-            query(r#"rtk proxy grep -n "record_slow_query" crates/"#),
-            "record_slow_query"
-        );
-        assert_eq!(query("/usr/bin/grep -rn open_err crates/"), "open_err");
-        // Alternations become words; regex syntax is dropped.
-        assert_eq!(
-            query(r#"grep -n "fn attach_detected_engines\|fn open_with_all_detected" main.rs"#),
-            "fn attach_detected_engines fn open_with_all_detected"
-        );
-        assert_eq!(query(r#"rg "^pub fn \w+_probe\(" src"#), "pub fn _probe");
-        // find: a specific name counts; an extension glob does not.
-        assert_eq!(query("find . -name '*hook_brain*'"), "hook_brain");
-        assert_eq!(
-            detect_repo_search("find . -name '*.rs'"),
-            (true, String::new())
-        );
-    }
-
-    #[test]
     fn git_commit_is_detected_only_as_a_command() {
         assert!(runs_git_commit("git commit -m 'fix'"));
         assert!(runs_git_commit("git add a && git commit -q -F -"));
@@ -5108,41 +4728,6 @@ mod tests {
         assert!(!runs_git_commit(r#"echo "run git commit next""#));
         assert!(!runs_git_commit("cat <<'EOF'\ngit commit -m x\nEOF"));
         assert!(!runs_git_commit("grep -n 'git commit' notes.md"));
-    }
-
-    #[test]
-    fn repo_search_ignores_filters_and_heredocs() {
-        // grep filtering another command's output is not repo discovery.
-        assert!(!detect_repo_search("cargo test 2>&1 | grep FAILED").0);
-        assert!(!detect_repo_search("git log --oneline | head -5").0);
-        // A heredoc body can hold anything; only the command line counts.
-        let heredoc = "python3 - <<'EOF'\np = \"crates/axil-core/src/db.rs\"\nrg foo\nEOF";
-        assert!(!detect_repo_search(heredoc).0);
-        // A search after `&&` or `;` is still a command of its own.
-        assert_eq!(
-            detect_repo_search("cd crates && rg -l Busy"),
-            (true, "Busy".into())
-        );
-        assert_eq!(
-            detect_repo_search("cargo check; grep -rn DrainLock src"),
-            (true, "DrainLock".into())
-        );
-    }
-
-    #[test]
-    fn code_like_query_routing() {
-        for q in [
-            "fn adaptive_ef",
-            "install_agent_integrations",
-            "axil_core::boot",
-            "HookCtx",
-            "camelCaseName",
-        ] {
-            assert!(is_code_like_query(q), "{q} should be code-like");
-        }
-        for q in ["hnsw recall quality", "release workflow macos"] {
-            assert!(!is_code_like_query(q), "{q} should be prose");
-        }
     }
 
     const ID_A: &str = "01M42C1J287BWJQYJDZH24733S";
@@ -5204,42 +4789,6 @@ mod tests {
             unseen_context_block(warning, &seen(&[ID_A])),
             Some((warning.to_string(), Vec::new()))
         );
-    }
-
-    #[test]
-    fn fts_table_drops_injected_rows() {
-        let table = format!(
-            "created_at  data  id  score  table\n----------  ----  --  -----  -----\n2026-10-04T02:31:45Z  {{\"ref\":\"{ID_B}\"}}  {ID_A}  0.99  decisions\n2026-10-04T02:31:44Z  {{\"summary\":\"x\"}}  {ID_B}  0.86  decisions\n"
-        );
-        // The first row mentions ID_B in its data, but its record is ID_A.
-        let (rows, fresh) = unseen_table_rows(&table, &seen(&[ID_B])).unwrap();
-        assert_eq!(fresh, vec![ID_A.to_string()]);
-        assert_eq!(rows.lines().count(), 3, "{rows}");
-        assert!(rows.starts_with("created_at"));
-        assert_eq!(unseen_table_rows(&table, &seen(&[ID_A, ID_B])), None);
-    }
-
-    #[test]
-    fn code_hits_render_like_plain_code_search_and_drop_injected() {
-        let json = format!(
-            r#"[{{"id":"{ID_A}","path":"src/a.rs","line_start":3,"symbol":"run","why":"matched via vector proxy"}},{{"id":"{ID_B}","path":"docs/x.md"}}]"#
-        );
-        let (lines, fresh) = unseen_code_hits(&json, &seen(&[ID_B])).unwrap();
-        assert_eq!(
-            lines,
-            format!("src/a.rs:3 run — matched via vector proxy (id={ID_A})")
-        );
-        assert_eq!(fresh, vec![ID_A.to_string()]);
-        let (lines, _) = unseen_code_hits(&json, &HashSet::new()).unwrap();
-        assert_eq!(
-            lines.lines().nth(1),
-            Some(format!("docs/x.md — matched code proxy (id={ID_B})").as_str())
-        );
-        // A hit without a path shows its id as the pointer, once.
-        let bare = format!(r#"[{{"id":"{ID_C}","why":"matched code proxy"}}]"#);
-        let (line, _) = unseen_code_hits(&bare, &HashSet::new()).unwrap();
-        assert_eq!(line, format!("{ID_C} — matched code proxy"));
-        assert_eq!(unseen_code_hits(&json, &seen(&[ID_A, ID_B])), None);
     }
 
     /// Each dialect says in its own words what an edit replaces.
@@ -5346,18 +4895,17 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_injections_reopens_files_and_searches() {
+    fn forgetting_injections_reopens_files() {
         let project = tempfile::tempdir().unwrap();
         let session = tempfile::tempdir().unwrap();
         let ctx = edit_ctx(project.path(), session.path());
         ctx.note_injected(&[ID_A.to_string()]);
-        for sentinel in ["recalled-abc", "searched-def", "booted", "manifest"] {
+        for sentinel in ["recalled-abc", "booted", "manifest"] {
             std::fs::write(ctx.sfile(sentinel), "").unwrap();
         }
         ctx.forget_injections();
         assert!(ctx.injected_ids().is_empty());
         assert!(!ctx.sfile("recalled-abc").exists());
-        assert!(!ctx.sfile("searched-def").exists());
         // Session state that is not about injections stays.
         assert!(ctx.sfile("booted").exists() && ctx.sfile("manifest").exists());
     }
@@ -5401,6 +4949,10 @@ mod tests {
             assert!(is_empty_axil_output(out), "{out:?} should read as empty");
         }
         assert!(is_empty_axil_output("(no code proxies matched 'q')"));
+        let unknown = "(no function or type named 'q' is indexed; search the text for it.";
+        assert!(is_empty_axil_output(&format!("{unknown})")));
+        let similar = format!("{unknown} Similar names:)\nsrc/a.rs:1 q_all");
+        assert!(!is_empty_axil_output(&similar));
         assert!(!is_empty_axil_output("[{\"id\":\"x\"}]"));
         assert!(!is_empty_axil_output("hit: src/main.rs:42"));
     }
