@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0](https://github.com/FC4b/axildb/compare/axildb-v4.1.0...axildb-v4.2.0) - 2026-12-29
+
+### Added
+
+- say how to correct a reading, and when to doubt one
+- keep the lists of axil jobs and axil files add short
+- the AI you work with reads the pictures in PDFs
+
+### Fixed
+
+- don't warn of a page that was read in the same run
+- files that become one document at once are one
+- keep what was read when a file becomes a copy of an unread one
+- what the second review of axil jobs found
+- what the review of axil jobs found
+
+### Other
+
+- let the last five unit tests pass on Windows
+
 ## [4.1.0](https://github.com/FC4b/axildb/compare/axildb-v4.0.0...axildb-v4.1.0) - 2026-12-28
 
 **New: questions about your own files.** `axil files add ./reports` reads a folder, `axil files search "..."` finds the passages that answer a question, and `axil files table` calculates with tables. It all runs on your computer. The guide is [Questions About Your Files](https://github.com/FC4b/axildb/blob/main/docs/src/cli/files.md).
