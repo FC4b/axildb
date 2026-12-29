@@ -1152,6 +1152,10 @@ mod tests {
         ),
         ("CLAUDE_PROJECT_DIR", "hook commands"),
         (
+            "CLAUDE_CONFIG_DIR",
+            "`economics` and `analytics`, finding the sessions of Claude Code",
+        ),
+        (
             "AXIL_DEBUG_BUSY_WAIT_MS",
             "debug builds only: how long a queued step run in a process of its own waits for a busy database",
         ),

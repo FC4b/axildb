@@ -22,6 +22,7 @@ mod contradictions;
 #[cfg(unix)]
 mod daemon;
 mod detach;
+mod economics;
 mod features;
 #[cfg(any(feature = "indexer", feature = "scip"))]
 mod file_lookup;
@@ -1525,6 +1526,20 @@ enum Command {
         /// >10% context-token bloat for the structural-proxies strategy.
         #[arg(long = "regression-gate")]
         regression_gate: Option<String>,
+    },
+
+    /// Show the tokens the Claude Code sessions of this project took, and how
+    /// much of the text in them is Axil's.
+    ///
+    /// Reads the session files Claude Code keeps on this computer, and nothing
+    /// else: no text of them is stored or shown. `--format table` is for people.
+    Economics {
+        /// How many sessions, from the one used last.
+        #[arg(long, default_value = "10")]
+        sessions: usize,
+        /// Folder with the session files (`*.jsonl`), instead of this project's.
+        #[arg(long, value_name = "DIR")]
+        sessions_dir: Option<PathBuf>,
     },
 
     /// Report how many context tokens Axil saves vs reading files directly.
@@ -12004,6 +12019,15 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             Ok(EXIT_OK)
         }
 
+        Command::Economics {
+            sessions,
+            sessions_dir,
+        } => {
+            let db = || require_db(&db_opt);
+            economics::run(db, sessions_dir, sessions, out)?;
+            Ok(EXIT_OK)
+        }
+
         #[cfg(feature = "indexer")]
         Command::ContextSavings {
             task,
@@ -13866,8 +13890,19 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         Command::Analytics { days } => {
             let db_path = require_db(&db_opt)?;
             let db = open_with_all_detected(&db_path)?;
-            let result =
+            let mut result =
                 axildb::indexer::get_analytics(&db, days).map_err(|e| anyhow::anyhow!("{e}"))?;
+            // Reading the sessions can take seconds, and others wait for it.
+            drop(db);
+            // Most commands don't log themselves: a search would have to wait
+            // for the write lock. What agents ran is in their session files.
+            let since = chrono::Utc::now() - chrono::Duration::days(days as i64);
+            if let Some((sessions, runs)) = economics::runs_since(&db_path, since) {
+                result["agent_commands"] = json!(economics::counts(&runs));
+                result["agent_sessions"] = json!(sessions);
+                result["agent_commands_basis"] =
+                    json!("the axil commands in the session files of Claude Code for this project");
+            }
             out.print(&result);
             Ok(EXIT_OK)
         }
