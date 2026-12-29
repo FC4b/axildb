@@ -965,7 +965,7 @@ enum Command {
     /// Update agent integration files (hooks, skills, instructions) to latest version.
     ///
     /// Use after upgrading axil to get the latest hook scripts, CLAUDE.md template,
-    /// and skill files. Only updates agent files — does not modify the database.
+    /// and skill files. In the database it only touches Axil's own pinned rule.
     #[command(name = "sync", visible_alias = "refresh")]
     UpdateProject {
         /// Update Claude Code integration.
@@ -3612,9 +3612,10 @@ enum ReportCommand {
 
 #[derive(Subcommand)]
 enum SkillCommand {
-    /// Install all skills to ~/.claude/skills/.
+    /// Install the skills for projects that use Axil to ~/.claude/skills/.
     Install {
-        /// Install only a specific skill: memory, report, diagnose, optimize.
+        /// Install only one skill (`axil skill list` names them). The only way
+        /// to get report, diagnose and optimize, which are for work on Axil.
         #[arg(long)]
         only: Option<String>,
     },
@@ -5275,11 +5276,7 @@ fn mcp_register_soft(cwd: &Path, target: &str) -> Value {
 fn install_codex_full(cwd: &Path) -> Result<Value> {
     let hooks_written = install_codex_hooks(cwd)?;
     let skills_root = cwd.join(".agents").join("skills");
-    let mut skills = Vec::new();
-    for skill in ALL_SKILLS {
-        write_skill(&skills_root, skill)?;
-        skills.push(skill.name);
-    }
+    let skills = write_project_skills(&skills_root)?;
     Ok(json!({
         "hooks": cwd.join(".codex").join("hooks.json").display().to_string(),
         "hooks_written": hooks_written,
@@ -5412,15 +5409,11 @@ fn install_antigravity_full(cwd: &Path, db_path: &Path) -> Result<Value> {
     // persistent prompt-level guidance.
     let rules_dir = cwd.join(".agents").join("rules");
     std::fs::create_dir_all(&rules_dir)?;
-    std::fs::write(rules_dir.join("axil.md"), agent_instructions_cursor(db_path))?;
+    std::fs::write(rules_dir.join("axil.md"), agent_instructions(db_path))?;
 
     // Same skills layout Codex reads (.agents/skills/<name>/SKILL.md).
     let skills_root = cwd.join(".agents").join("skills");
-    let mut skills = Vec::new();
-    for skill in ALL_SKILLS {
-        write_skill(&skills_root, skill)?;
-        skills.push(skill.name);
-    }
+    let skills = write_project_skills(&skills_root)?;
 
     let (plugin_dir, registered) = install_antigravity_plugin(cwd)?;
     let note = if registered {
@@ -5811,7 +5804,7 @@ fn dry_run_install_plan(
         } else {
             skills_dir()?
         };
-        for skill in ALL_SKILLS {
+        for skill in project_skills() {
             files.push(
                 skills_target
                     .join(skill.dir_name())
@@ -5820,20 +5813,11 @@ fn dry_run_install_plan(
                     .to_string(),
             );
         }
-        if let Some(mem_dir) = claude_auto_memory_dir(cwd) {
-            files.push(
-                mem_dir
-                    .join(AXIL_FIRST_FEEDBACK_FILENAME)
-                    .display()
-                    .to_string(),
-            );
-            files.push(mem_dir.join("MEMORY.md").display().to_string() + " (appended)");
-        }
     }
     if codex || all {
         files.push(cwd.join(".codex").join("hooks.json").display().to_string() + " (merged)");
         files.push(cwd.join(".codex").join("config.toml").display().to_string() + " (MCP entry)");
-        for skill in ALL_SKILLS {
+        for skill in project_skills() {
             files.push(
                 cwd.join(".agents")
                     .join("skills")
@@ -5872,7 +5856,7 @@ fn dry_run_install_plan(
                 .to_string()
                 + " (MCP entry)",
         );
-        for skill in ALL_SKILLS {
+        for skill in project_skills() {
             files.push(
                 cwd.join(".agents")
                     .join("skills")
@@ -5930,18 +5914,16 @@ fn dry_run_install_plan(
 /// file (AGENTS.md / CONVENTIONS.md). Deletes the file if nothing but the
 /// block remains. Returns true if anything changed.
 fn remove_axil_block(path: &Path, dry_run: bool) -> bool {
-    const BEGIN: &str = "<!-- AXIL:BEGIN -->";
-    const END: &str = "<!-- AXIL:END -->";
     let Ok(existing) = std::fs::read_to_string(path) else {
         return false;
     };
-    let Some(start) = existing.find(BEGIN) else {
+    let Some(start) = existing.find(AXIL_BLOCK_BEGIN) else {
         return false;
     };
-    let Some(end_rel) = existing[start..].find(END) else {
+    let Some(end_rel) = existing[start..].find(AXIL_BLOCK_END) else {
         return false;
     };
-    let end = start + end_rel + END.len();
+    let end = start + end_rel + AXIL_BLOCK_END.len();
     let head = existing[..start].trim_end();
     let tail = existing[end..].trim_start();
     let remainder = if head.is_empty() {
@@ -6202,6 +6184,8 @@ fn uninstall_claude_code_files(cwd: &Path, dry_run: bool) -> Result<Value> {
         }
     }
 
+    removed.extend(remove_old_auto_memory(cwd, dry_run));
+
     // 3. Settings.json — remove Axil hook entries only; keep everything else.
     let settings_path = claude_dir.join("settings.json");
     if settings_path.exists() {
@@ -6268,87 +6252,61 @@ fn uninstall_claude_code_files(cwd: &Path, dry_run: bool) -> Result<Value> {
     }))
 }
 
-// ── Axil-first lock-in (rule + auto-memory) ──────────────────────────────────
-// `.claude/CLAUDE.md` instructions get skipped by Claude Code in some projects.
-// To make the "use Axil first / store immediately" rule actually stick, install
-// also writes it in two harness-loaded surfaces: (1) the Axil DB itself, as a
-// pinned `rules` row that the boot Constraints section never drops; (2) the
-// per-project Claude auto-memory at `~/.claude/projects/<slug>/memory/`, whose
-// `MEMORY.md` index is loaded into every conversation. Both writes are
-// idempotent: re-running install/update detects existing seeds and skips.
+// ── The pinned rule ──────────────────────────────────────────────────────────
+// Claude Code skips `.claude/CLAUDE.md` in some projects, so install also puts
+// one line about Axil in the DB itself, as a pinned `rules` row that boot
+// never drops. Every session reads it, so it is kept to a line.
 
 const AXIL_FIRST_SEED_MARKER: &str = "axil_first_v1";
 
-const AXIL_FIRST_RULE_TEXT: &str = "Always consult Axil first. Before any \
-repo-discovery (rg/grep/find/fd/ls/tree) or 'where/what/how/what changed' \
-question, run `axil boot`, `axil recall`, `axil code-search`, `axil fts`, or \
-`axil recall-for-file`, then verify against current files. After every \
-completed unit of work (decision, fix, summary, gotcha), run `axil store …` \
-immediately — never batch at the end. The .claude/CLAUDE.md guidance is \
-mandatory, not optional.";
+const AXIL_FIRST_RULE_TEXT: &str = "Axil has this project's decisions and past \
+errors (`axil recall`) and an index of its code (`axil code-search`). Use it \
+where it saves a search. Store decisions and fixed bugs, not answers to \
+questions.";
+
+/// How the rule began that installs up to 4.2.0 wrote. It ordered an Axil
+/// command before every search and a record after every piece of work, which
+/// cost more tokens than it saved.
+const AXIL_FIRST_OLD_RULE_START: &str = "Always consult Axil first. Before any repo-discovery";
+
+/// Write the pinned rule into the `rules` table, or bring the one an older
+/// version wrote up to date. A rule the user has rewritten stays.
+/// Returns `true` when it wrote something.
+fn seed_axil_first_rule(db: &Axil) -> Result<bool> {
+    let rules = db.list("rules").unwrap_or_default();
+    let seeded = rules
+        .into_iter()
+        .find(|r| r.data["_seed"].as_str() == Some(AXIL_FIRST_SEED_MARKER));
+    let Some(mut seeded) = seeded else {
+        db.insert(
+            "rules",
+            json!({
+                "rule": AXIL_FIRST_RULE_TEXT,
+                "_importance": 1.0,
+                "_importance_pinned": true,
+                "_seed": AXIL_FIRST_SEED_MARKER,
+            }),
+        )?;
+        return Ok(true);
+    };
+    let is_old = seeded.data["rule"]
+        .as_str()
+        .is_some_and(|rule| rule.starts_with(AXIL_FIRST_OLD_RULE_START));
+    if is_old {
+        seeded.data["rule"] = json!(AXIL_FIRST_RULE_TEXT);
+        db.update(&seeded.id, seeded.data)?;
+    }
+    Ok(is_old)
+}
+
+// ── The note older installs left in Claude Code's auto-memory ────────────────
 
 const AXIL_FIRST_FEEDBACK_FILENAME: &str = "feedback_axil_proactive.md";
 
-/// Render the feedback file body using the actual project name so the
-/// frontmatter `name`/`description` and the lead sentence read naturally
-/// in any repo. Mirrors the wording the user landed on in their working
-/// project so future sessions see the same phrasing they already validated.
-fn render_axil_first_feedback_body(project_name: &str) -> String {
-    format!(
-        r#"---
-name: Use axil proactively in {project_name}
-description: This project enforces immediate (not batched) axil writes after each unit of work, plus axil recall before broad exploration
-type: feedback
----
-In the {project_name} project, axil (`.axil/memory.axil`) is the persistent brain. The project's `.claude/CLAUDE.md` is explicit: store **immediately**, not in batches; recall **before** broad discovery.
-
-**Why:** Batching axil writes at session end defeats the point — future sessions miss decisions/architecture that happened mid-session. Project-level `.claude/CLAUDE.md` instructions get skipped sometimes, so this rule lives in two places: this auto-memory entry (loaded every conversation) and a pinned `rules` row in the project DB (`_seed: "axil_first_v1"`, surfaced by `axil boot`).
-
-**How to apply:**
-- Run `axil boot` or `axil recall "<topic>" --top-k 5` BEFORE broad repo exploration.
-- After every concrete unit of work, store *before* responding to the user:
-  - `axil store decisions ...` after a design choice
-  - `axil store errors ...` after a bug/gotcha/fix
-  - `axil store context '{{"type":"architecture",...}}'` after learning how something works
-  - `axil checkpoint '{{"state":"<where things stand>","next_steps":["<remaining work>"]}}'` after finishing a task
-- Don't wait for the user to say "update axil memory" — that means I already missed the moment.
-- Keep the split: apart from this pointer to axil, project knowledge (architecture, gotchas, file/symbol-anchored facts, errors with cause and fix, decisions with reason, the code graph) goes to axil, and notes about how the user wants me to work stay in this auto-memory. Neither is mirrored into the other.
-"#
-    )
-}
-
-const AXIL_FIRST_MEMORY_INDEX_LINE: &str =
-    "- [Use axil proactively](feedback_axil_proactive.md) — store axil records immediately, not batched at session end; recall before broad exploration";
-
-/// Insert a pinned "use Axil first / store immediately" rule into the `rules`
-/// table so the boot Constraints section surfaces it on every session start.
-/// Idempotent — checks for `_seed: AXIL_FIRST_SEED_MARKER` before writing.
-/// Returns `true` when newly inserted, `false` when already present.
-fn seed_axil_first_rule(db: &Axil) -> Result<bool> {
-    if let Ok(existing) = db.list("rules") {
-        if existing
-            .iter()
-            .any(|r| r.data.get("_seed").and_then(|v| v.as_str()) == Some(AXIL_FIRST_SEED_MARKER))
-        {
-            return Ok(false);
-        }
-    }
-    db.insert(
-        "rules",
-        json!({
-            "rule": AXIL_FIRST_RULE_TEXT,
-            "_importance": 1.0,
-            "_importance_pinned": true,
-            "_seed": AXIL_FIRST_SEED_MARKER,
-        }),
-    )?;
-    Ok(true)
-}
-
-/// Compute the Claude Code per-project auto-memory directory:
-/// `~/.claude/projects/<absolute-path-with-slashes-replaced-by-dashes>/memory`.
-/// Returns `None` when `HOME` isn't set.
-fn claude_auto_memory_dir(project: &Path) -> Option<PathBuf> {
+/// The auto-memory folder that installs up to 4.2.0 wrote to. The name they
+/// gave it is kept, wrong or not, to find their note again: on Windows it came
+/// out as a `memory` folder in the project.
+fn old_auto_memory_dir(project: &Path) -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     let canonical = project
         .canonicalize()
@@ -6363,66 +6321,97 @@ fn claude_auto_memory_dir(project: &Path) -> Option<PathBuf> {
     )
 }
 
-/// Write the Axil-first feedback file into Claude's per-project auto-memory
-/// and ensure `MEMORY.md` indexes it. Both operations are idempotent — the
-/// feedback file is only written when missing, and the index pointer is
-/// appended only when not already present (matched by filename).
-fn install_claude_auto_memory(cwd: &Path) -> Result<Value> {
-    let Some(mem_dir) = claude_auto_memory_dir(cwd) else {
-        return Ok(json!({"skipped": "HOME not set"}));
+/// Take the note of an older install out of Claude Code's auto-memory. That
+/// memory is the user's: nothing but Axil's own file and its line in the index
+/// is touched. Returns what was removed.
+fn remove_old_auto_memory(project: &Path, dry_run: bool) -> Vec<String> {
+    let Some(dir) = old_auto_memory_dir(project) else {
+        return Vec::new();
     };
-    std::fs::create_dir_all(&mem_dir)
-        .with_context(|| format!("failed to create {}", mem_dir.display()))?;
-
-    let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let project_name = canonical_cwd
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("this project");
-
-    let feedback_file = mem_dir.join(AXIL_FIRST_FEEDBACK_FILENAME);
-    let feedback_written = if !feedback_file.exists() {
-        std::fs::write(
-            &feedback_file,
-            render_axil_first_feedback_body(project_name),
-        )?;
-        true
-    } else {
-        false
-    };
-
-    let memory_index = mem_dir.join("MEMORY.md");
-    let existing = std::fs::read_to_string(&memory_index).unwrap_or_default();
-    let index_updated = if !existing.contains(AXIL_FIRST_FEEDBACK_FILENAME) {
-        let mut content = existing.clone();
-        if !content.is_empty() && !content.ends_with('\n') {
-            content.push('\n');
+    let note = dir.join(AXIL_FIRST_FEEDBACK_FILENAME);
+    let is_ours = std::fs::read_to_string(&note)
+        .is_ok_and(|text| text.contains(AXIL_FIRST_SEED_MARKER));
+    if !is_ours {
+        return Vec::new();
+    }
+    if !dry_run {
+        if let Err(e) = std::fs::remove_file(&note) {
+            errln!("[install] warn: failed to remove {}: {e}", note.display());
+            return Vec::new();
         }
-        content.push_str(AXIL_FIRST_MEMORY_INDEX_LINE);
-        content.push('\n');
-        std::fs::write(&memory_index, content)?;
-        true
-    } else {
-        false
-    };
+        let index = dir.join("MEMORY.md");
+        if let Ok(text) = std::fs::read_to_string(&index) {
+            let rest: String = text
+                .split_inclusive('\n')
+                .filter(|line| !line.contains(AXIL_FIRST_FEEDBACK_FILENAME))
+                .collect();
+            let _ = match rest.trim().is_empty() {
+                true => std::fs::remove_file(&index),
+                false if rest != text => std::fs::write(&index, rest),
+                false => Ok(()),
+            };
+        }
+        // Only an empty folder goes.
+        let _ = std::fs::remove_dir(&dir);
+    }
+    vec![note.display().to_string()]
+}
 
-    Ok(json!({
-        "memory_dir": mem_dir.display().to_string(),
-        "feedback_file": feedback_file.display().to_string(),
-        "feedback_written": feedback_written,
-        "memory_index": memory_index.display().to_string(),
-        "memory_index_updated": index_updated,
-    }))
+/// The heading of Axil's part in `.claude/CLAUDE.md`.
+const CLAUDE_MD_HEADING: &str = "## Axil Agent Brain";
+
+/// Put Axil's part into a project's `.claude/CLAUDE.md` and leave the rest of
+/// the file alone. A part that is there is only replaced if `refresh` is set.
+/// Returns whether the file changed.
+fn write_claude_instructions(path: &Path, refresh: bool) -> Result<bool> {
+    let existing = read_or_empty(path)?;
+    if let Some(old) = section_range(&existing, CLAUDE_MD_HEADING) {
+        if !refresh {
+            return Ok(false);
+        }
+        // Installs up to 4.2.0 wrote the part without the block's markers.
+        if !existing.contains(AXIL_BLOCK_BEGIN) {
+            let (before, after) = (&existing[..old.start], &existing[old.end..]);
+            let line_end = line_end_of(&existing);
+            let gap = if after.is_empty() { "" } else { line_end };
+            let block = format!("{AXIL_BLOCK_BEGIN}{AXIL_BLOCK_END}{line_end}{gap}");
+            std::fs::write(path, format!("{before}{block}{after}"))?;
+            merge_axil_block(path, CLAUDE_MD_TEMPLATE)?;
+            return Ok(true);
+        }
+    }
+    merge_axil_block(path, CLAUDE_MD_TEMPLATE)
+}
+
+/// Where the section under `heading` is in a markdown text: up to the next
+/// heading of level 1 or 2 that isn't inside a code block.
+fn section_range(text: &str, heading: &str) -> Option<std::ops::Range<usize>> {
+    let mut at = 0;
+    let mut start = None;
+    let mut in_code = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+        } else if !in_code {
+            if start.is_none() && line.trim_end() == heading {
+                start = Some(at);
+            } else if start.is_some() && (line.starts_with("# ") || line.starts_with("## ")) {
+                return start.map(|start| start..at);
+            }
+        }
+        at += line.len();
+    }
+    start.map(|start| start..text.len())
 }
 
 /// Install/update Claude Code integration files (hook, CLAUDE.md, skills, settings.json).
-/// When `force_claude_md` is true, always overwrites CLAUDE.md (update behavior).
-/// When false, only writes if missing or doesn't contain Axil header (install behavior).
+/// When `refresh_claude_md` is true, Axil's part of CLAUDE.md is written again
+/// (update behavior); when false, only if there is none (install behavior).
 /// When `local_skills` is true, skills install to `<project>/.claude/skills/` instead
 /// of `~/.claude/skills/` — fully self-contained per-project install.
 fn install_claude_code_files(
     cwd: &Path,
-    force_claude_md: bool,
+    refresh_claude_md: bool,
     local_skills: bool,
 ) -> Result<Value> {
     let claude_dir = cwd.join(".claude");
@@ -6441,17 +6430,7 @@ fn install_claude_code_files(
 
     // CLAUDE.md
     let project_claude_md = cwd.join(".claude").join("CLAUDE.md");
-    let instructions_written = if force_claude_md
-        || !project_claude_md.exists()
-        || !std::fs::read_to_string(&project_claude_md)
-            .unwrap_or_default()
-            .contains("Axil Agent Brain")
-    {
-        std::fs::write(&project_claude_md, CLAUDE_MD_TEMPLATE)?;
-        true
-    } else {
-        false
-    };
+    let instructions_written = write_claude_instructions(&project_claude_md, refresh_claude_md)?;
 
     // Skills — local (project-scoped) or global (user-level home dir).
     let skills_dir_path = if local_skills {
@@ -6460,20 +6439,13 @@ fn install_claude_code_files(
         skills_dir()?
     };
     std::fs::create_dir_all(&skills_dir_path)?;
-    let mut installed_skills = Vec::new();
-    for skill in ALL_SKILLS {
-        write_skill(&skills_dir_path, skill)?;
-        installed_skills.push(skill.name);
-    }
+    let installed_skills = write_project_skills(&skills_dir_path)?;
 
     // Settings.json hooks
     let settings_path = cwd.join(".claude").join("settings.json");
     let hooks_configured = install_hooks_to_settings(&settings_path)?;
 
-    // Per-project Claude auto-memory lock-in: writes feedback_axil_proactive.md
-    // and updates MEMORY.md so the rule survives Claude ignoring CLAUDE.md.
-    let auto_memory =
-        install_claude_auto_memory(cwd).unwrap_or_else(|e| json!({"error": format!("{e}")}));
+    let old_notes_removed = remove_old_auto_memory(cwd, false);
 
     Ok(json!({
         "skills_installed": installed_skills,
@@ -6482,7 +6454,7 @@ fn install_claude_code_files(
         "instructions_written": instructions_written,
         "hook_command": hook_run_command(),
         "hooks_configured": hooks_configured,
-        "auto_memory": auto_memory,
+        "old_notes_removed": old_notes_removed,
     }))
 }
 
@@ -6522,7 +6494,7 @@ fn install_agent_integrations(
             std::fs::create_dir_all(&rules_dir)?;
             let body = format!(
                 "---\ndescription: Axil agent memory rules\nalwaysApply: true\n---\n\n{}",
-                agent_instructions_cursor(db_path)
+                agent_instructions(db_path)
             );
             std::fs::write(rules_dir.join("axil.mdc"), body)?;
             installed.push("cursor");
@@ -6532,7 +6504,7 @@ fn install_agent_integrations(
     if windsurf {
         std::fs::write(
             cwd.join(".windsurfrules"),
-            agent_instructions_windsurf(db_path),
+            agent_instructions(db_path),
         )?;
         installed.push("windsurf");
     }
@@ -9189,13 +9161,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     cc_result["project_claude_md"].as_str().unwrap_or("?")
                 ));
                 out.status(&format!("  DB: {}", db_path.display()));
-                if let Some(am) = cc_result.get("auto_memory") {
-                    if let Some(file) = am.get("feedback_file").and_then(|v| v.as_str()) {
-                        out.status(&format!("  Auto-memory: {}", file));
-                    }
-                }
                 if rule_seeded {
-                    out.status("  Boot rule: pinned Axil-first row seeded in `rules` table");
+                    out.status("  Boot rule: one pinned row in the `rules` table");
                 }
             }
 
@@ -9449,7 +9416,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             let mut updated: Vec<&str> = Vec::new();
 
-            // Claude Code (force_claude_md=true so update always refreshes).
+            // Claude Code (its part of CLAUDE.md is always refreshed).
             // Auto-detect whether the original install used --local by checking
             // for the canonical project-scoped memory skill; otherwise refresh
             // the global skills dir at ~/.claude/skills/.
@@ -9466,19 +9433,18 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     || cwd.join(".claude/skills/axil.md").exists();
                 install_claude_code_files(&cwd, true, local_skills)?;
 
-                // Backfill the Axil-first pinned rule into older DBs that were
-                // installed before the seed existed. Idempotent; opens the DB
-                // briefly and closes it — no impact when already seeded.
+                // Older DBs have no pinned rule, or the long one. Opens the DB
+                // briefly and closes it; nothing happens when it's up to date.
                 if db_path.exists() {
                     let seed_attempt =
                         open_with_all_detected(&db_path).and_then(|db| seed_axil_first_rule(&db));
                     if let Ok(true) = seed_attempt {
-                        out.status("Backfilled: pinned Axil-first rule in DB");
+                        out.status("Updated: pinned Axil rule in the DB");
                     }
                 }
 
                 updated.push("claude-code");
-                out.status("Updated: hook, CLAUDE.md, skills, settings.json, auto-memory");
+                out.status("Updated: hook, CLAUDE.md, skills, settings.json");
             }
 
             // Other agents: auto-detect by checking if their config exists
@@ -21917,7 +21883,7 @@ fn cut_narrative_to_budget(narrative: String, max_tokens: usize) -> String {
 }
 
 /// The fixed opening of a narrative boot; never cut by the budget.
-const BOOT_NARRATIVE_HEADER: &str = "=== Axil Boot Context ===\nINSTRUCTION: This database is your memory. Use `axil recall \"<topic>\"` for project questions. Do NOT read files or grep for status — query the DB first.\nRows read `id · age · status · summary`; `axil get <id>` expands one.\n\n";
+const BOOT_NARRATIVE_HEADER: &str = "=== Axil Boot Context ===\nRecords of earlier sessions. `axil recall \"<topic>\"` finds more.\nRows read `id · age · status · summary`; `axil get <id>` expands one.\n\n";
 
 /// The sections a narrative boot renders, each with its heading, in
 /// [`BOOT_FILL_ORDER`]. The flat JSON carries more (beliefs, project,
@@ -22071,84 +22037,54 @@ fn compact_boot_json(data: &Value) -> Value {
 
 // ─── Multi-agent instructions ──────────────────────────────────────
 
-/// Core Axil commands shared across all agent instruction templates.
-const AXIL_COMMANDS: &str = r#"- `axil boot` — load previous session context
-- `axil recall "<query>" --top-k 5` — find relevant memories
-- `axil code-search "<query>" --top-k 5` — find symbols/modules before `rg`/`grep`
-- `axil fts "<term>" --limit 5` — exact text search before broad scans
-- `axil store decisions '{"summary":"<what>","reason":"<why>"}'` — save decisions
-- `axil store errors '{"error":"<what>","fix":"<how>"}'` — save gotchas
-- `axil checkpoint '{"state":"<where things stand>","next_steps":["<remaining work>"]}'` — write a resume-able checkpoint at end of work"#;
-
-/// What Axil keeps and what it leaves to the harness's own user memory,
-/// shared by every agent instruction template so installs for different
-/// agents from one build say the same thing. Worded for any harness: some
-/// keep their own notes about the user (Claude Code's auto-memory, for one),
-/// and a note kept in both places drifts.
-/// How to store dated events and facts so time questions find them, shared
-/// by the agent instruction templates.
-const AXIL_DATED_FACTS: &str = "When a record is about something that happened at a known time other than now (a release, a meeting, an incident), give it an `event_time` (a date or RFC 3339), e.g. `axil store context '{\"summary\":\"Shipped v2.3\",\"event_time\":\"2026-03-12\"}'`: time questions read it before the time the record was stored. Store one fact per record.";
-
-const AXIL_MEMORY_SPLIT: &str = "Axil holds project knowledge: architecture, gotchas, file- and symbol-anchored facts, errors with their cause and fix, decisions with their reason, and the code graph. Notes about how the user likes you to work belong to your harness's own memory where it has one (such as Claude Code's auto-memory); don't mirror them into Axil.";
-
-fn agent_instructions_cursor(db_path: &Path) -> String {
-    format!("# Axil Agent Memory\n\nThis project uses Axil for persistent agent memory at `{db}`.\n\n## Commands\n{cmds}\n\n## Search/Query Gate\nBefore `rg`, `grep`, `git grep`, `find`, `fd`, `ls`, `tree`, or any broad project query, run `axil recall`, `axil code-search`, or `axil fts` first. Then open the files Axil returns and verify current code.\n\n## Workflow\n1. Start: run `axil boot`\n2. Work: store decisions and errors as you go\n3. End: write a checkpoint (run `axil checkpoint`)\n\n{dated}\n\n{split}\n",
-        db = db_path.display(), cmds = AXIL_COMMANDS, dated = AXIL_DATED_FACTS, split = AXIL_MEMORY_SPLIT)
-}
-
-fn agent_instructions_windsurf(db_path: &Path) -> String {
-    agent_instructions_cursor(db_path) // same markdown format
-}
-
-fn agent_instructions_codex(db_path: &Path) -> String {
+/// Axil's part of the rule files of agents other than Claude Code: the same
+/// text, with where the database is and how to load what a hook may not have
+/// put in front of the agent.
+fn agent_instructions(db_path: &Path) -> String {
+    let body = CLAUDE_MD_TEMPLATE.replace("\r\n", "\n");
+    let body = body.trim_start_matches(CLAUDE_MD_HEADING).trim();
     format!(
-        r#"# Axil Agent Memory
-
-This repo uses Axil as persistent agent memory at `{db}`.
-
-## Axil-First Rules
-
-Use Axil before broad repo exploration. Aim for almost every project-context lookup to start with Axil, then open the cited files directly.
-
-- Search/query gate: before any repo-discovery command (`rg`, `grep`, `git grep`, `find`, `fd`, `ls`, `tree`) or any "where/how/what changed" question, run the most relevant Axil command first.
-- Start work with `axil recall "<user request>" --top-k 5`; use `axil boot` for status/history questions.
-- For symbols, APIs, modules, or "where is X?", run `axil code-search "<query>" --top-k 5` before `rg` or `grep`.
-- For exact text in docs/configs, run `axil fts "<term>" --limit 5` before a broad text scan.
-- For recent work, decisions, or gotchas, run `axil since 7d --limit 20` or `axil recall "<topic>" --top-k 5`.
-- After Axil points to files or symbols, read/edit files normally to verify current code.
-
-Bypass Axil only for a user-named exact file/line, a command/test output you just produced, or a tiny local edit where no project context is needed.
-
-## Write-Back Rules
-
-- Store design choices immediately: `axil store decisions '{{"summary":"<what>","reason":"<why>","files":["<path>"]}}'`
-- Store bugs/gotchas immediately: `axil store errors '{{"error":"<what>","root_cause":"<why>","fix":"<how>"}}'`
-- Close an error once it is fixed: `axil resolve <error-id> --by <fix-record-id>`
-- Store architecture learned while reading: `axil store context '{{"type":"architecture","summary":"<what you learned>","files":["<path>"]}}'`
-- {dated}
-- Before a final response after substantive work, write a checkpoint: `axil checkpoint '{{"state":"<where things stand>","next_steps":["<remaining work>"],"references":[{{"kind":"file","ref":"<path>"}}]}}'`
-- {split}
-"#,
-        db = db_path.display(),
-        dated = AXIL_DATED_FACTS,
-        split = AXIL_MEMORY_SPLIT
+        "# Axil Agent Memory\n\nThis repo uses Axil as persistent agent memory at `{}`.\n\n{body}\n\nTo go on with earlier work, `axil boot` shows where the last session stopped, if its text isn't in front of you already.\n",
+        db_path.display()
     )
+}
+
+const AXIL_BLOCK_BEGIN: &str = "<!-- AXIL:BEGIN -->";
+const AXIL_BLOCK_END: &str = "<!-- AXIL:END -->";
+
+/// A file's text, empty if there is no file. One that is there but can't be
+/// read as text is an error, or the caller would write over it.
+fn read_or_empty(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.with_context(|| format!("failed to read {}", path.display())),
+    }
+}
+
+fn line_end_of(text: &str) -> &'static str {
+    match text.contains("\r\n") {
+        true => "\r\n",
+        false => "\n",
+    }
 }
 
 /// Idempotently merge the Axil-managed `<!-- AXIL:BEGIN/END -->` block into
 /// a markdown file: replace an existing block in place, otherwise append —
 /// user content around the markers is never touched.
 fn merge_axil_block(path: &Path, inner: &str) -> Result<bool> {
-    const BEGIN: &str = "<!-- AXIL:BEGIN -->";
-    const END: &str = "<!-- AXIL:END -->";
+    let existing = read_or_empty(path)?;
+    // In the line ends of the file, or a second run would change it again.
+    let line_end = line_end_of(&existing);
+    let inner = inner.trim().replace("\r\n", "\n").replace('\n', line_end);
+    let block =
+        format!("{AXIL_BLOCK_BEGIN}{line_end}{inner}{line_end}{AXIL_BLOCK_END}{line_end}");
 
-    let block = format!("{BEGIN}\n{}\n{END}\n", inner.trim());
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
-
-    let next = if let Some(start) = existing.find(BEGIN) {
-        if let Some(end_rel) = existing[start..].find(END) {
-            let end = start + end_rel + END.len();
-            format!("{}{}{}", &existing[..start], block, &existing[end..])
+    let next = if let Some(start) = existing.find(AXIL_BLOCK_BEGIN) {
+        if let Some(end_rel) = existing[start..].find(AXIL_BLOCK_END) {
+            let end = start + end_rel + AXIL_BLOCK_END.len();
+            let after = &existing[end..];
+            let after = after.strip_prefix(line_end).unwrap_or(after);
+            format!("{}{}{}", &existing[..start], block, after)
         } else if existing.trim().is_empty() {
             block
         } else {
@@ -22168,7 +22104,7 @@ fn merge_axil_block(path: &Path, inner: &str) -> Result<bool> {
 }
 
 fn install_codex_agents_md(cwd: &Path, db_path: &Path) -> Result<bool> {
-    merge_axil_block(&cwd.join("AGENTS.md"), &agent_instructions_codex(db_path))
+    merge_axil_block(&cwd.join("AGENTS.md"), &agent_instructions(db_path))
 }
 
 /// Aider integration: the memory contract goes in `CONVENTIONS.md` (the
@@ -22176,7 +22112,7 @@ fn install_codex_agents_md(cwd: &Path, db_path: &Path) -> Result<bool> {
 /// key in `.aider.conf.yml` — aider has no `conventions:` config option,
 /// and earlier installs that wrote one could make aider reject its config.
 fn install_aider_files(cwd: &Path, db_path: &Path) -> Result<()> {
-    merge_axil_block(&cwd.join("CONVENTIONS.md"), &agent_instructions_cursor(db_path))?;
+    merge_axil_block(&cwd.join("CONVENTIONS.md"), &agent_instructions(db_path))?;
 
     let conf_path = cwd.join(".aider.conf.yml");
     if !conf_path.exists() {
@@ -22470,6 +22406,9 @@ struct SkillInfo {
     name: &'static str,
     filename: &'static str,
     content: &'static str,
+    /// For work on Axil itself. Not part of an install: an agent reads the
+    /// description of every installed skill with every request.
+    is_for_axil_developers: bool,
 }
 
 impl SkillInfo {
@@ -22502,54 +22441,96 @@ const ALL_SKILLS: &[SkillInfo] = &[
         name: "memory",
         filename: "axil.md",
         content: SKILL_AXIL,
+        is_for_axil_developers: false,
     },
     SkillInfo {
         name: "report",
         filename: "axil-report.md",
         content: SKILL_REPORT,
+        is_for_axil_developers: true,
     },
     SkillInfo {
         name: "diagnose",
         filename: "axil-diagnose.md",
         content: SKILL_DIAGNOSE,
+        is_for_axil_developers: true,
     },
     SkillInfo {
         name: "optimize",
         filename: "axil-optimize.md",
         content: SKILL_OPTIMIZE,
+        is_for_axil_developers: true,
     },
     SkillInfo {
         name: "autoagent",
         filename: "axil-autoagent.md",
         content: SKILL_AUTOAGENT,
+        is_for_axil_developers: false,
     },
     SkillInfo {
         name: "learn",
         filename: "axil-learn.md",
         content: SKILL_LEARN,
+        is_for_axil_developers: false,
     },
     SkillInfo {
         name: "retro",
         filename: "axil-retro.md",
         content: SKILL_RETRO,
+        is_for_axil_developers: false,
     },
     SkillInfo {
         name: "brief",
         filename: "axil-brief.md",
         content: SKILL_BRIEF,
+        is_for_axil_developers: false,
     },
     SkillInfo {
         name: "checkpoint",
         filename: "axil-checkpoint.md",
         content: SKILL_CHECKPOINT,
+        is_for_axil_developers: false,
     },
     #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
     SkillInfo {
         name: "files",
         filename: "axil-files.md",
         content: SKILL_FILES,
+        is_for_axil_developers: false,
     },
 ];
+
+/// The skills an install brings.
+fn project_skills() -> impl Iterator<Item = &'static SkillInfo> {
+    ALL_SKILLS
+        .iter()
+        .filter(|skill| !skill.is_for_axil_developers)
+}
+
+/// Write the skills an install brings. Returns their names.
+fn write_project_skills(skills_root: &Path) -> Result<Vec<&'static str>> {
+    remove_old_developer_skills(skills_root)?;
+    project_skills()
+        .map(|skill| write_skill(skills_root, skill).map(|_| skill.name))
+        .collect()
+}
+
+/// Take out the skills for Axil's own developers if an older version installed
+/// them. It always wrote all of them, so a single one was asked for and stays.
+fn remove_old_developer_skills(skills_root: &Path) -> Result<()> {
+    let old: Vec<PathBuf> = ALL_SKILLS
+        .iter()
+        .filter(|skill| skill.is_for_axil_developers)
+        .map(|skill| skills_root.join(skill.dir_name()))
+        .collect();
+    if old.iter().all(|dir| dir.join("SKILL.md").is_file()) {
+        for dir in old {
+            std::fs::remove_dir_all(&dir)
+                .with_context(|| format!("failed to remove {}", dir.display()))?;
+        }
+    }
+    Ok(())
+}
 
 fn skills_dir() -> Result<PathBuf> {
     axildb::home_dir()
@@ -22577,9 +22558,12 @@ fn run_skill(cmd: SkillCommand, out: &Output) -> Result<i32> {
                     })?;
                 vec![s]
             } else {
-                skills.iter().collect()
+                project_skills().collect()
             };
 
+            if only.is_none() {
+                remove_old_developer_skills(&dir)?;
+            }
             let mut installed = Vec::new();
             for skill in &to_install {
                 let path = write_skill(&dir, skill)?;
@@ -22749,7 +22733,7 @@ mod agents_md_drift {
     }
 
     // The committed root AGENTS.md is a *generated* artifact: its AXIL:BEGIN/END
-    // block is emitted by agent_instructions_codex(). If the generator changes
+    // block is emitted by agent_instructions(). If the generator changes
     // and AGENTS.md isn't regenerated, Codex / VS Code agents read stale memory
     // rules with no error. This pins the committed copy to its generator (db
     // path aside) so the drift fails CI instead of silently shipping.
@@ -22765,33 +22749,79 @@ mod agents_md_drift {
 
         let generated = format!(
             "{BEGIN}\n{}\n{END}",
-            agent_instructions_codex(Path::new("/PLACEHOLDER")).trim()
+            agent_instructions(Path::new("/PLACEHOLDER")).trim()
         );
 
         assert_eq!(
             normalize(committed_block),
             normalize(&generated),
-            "AGENTS.md AXIL block drifted from agent_instructions_codex(); \
+            "AGENTS.md AXIL block drifted from agent_instructions(); \
              regenerate AGENTS.md (re-run the Codex integration installer) and commit it."
         );
     }
 
-    // Cursor, Windsurf, Aider and Antigravity get agent_instructions_cursor;
-    // Codex and AGENTS.md readers get agent_instructions_codex. Two installs
-    // from one build must not disagree on what belongs in Axil.
+    // Every agent reads this text with every request, so it must stay short.
+    // Longer and stricter instructions made a session cost more tokens than
+    // Axil's searches saved.
     #[test]
-    fn every_instruction_template_states_the_memory_split() {
-        let db = Path::new("/PLACEHOLDER");
-        for (name, body) in [
-            ("cursor", agent_instructions_cursor(db)),
-            ("windsurf", agent_instructions_windsurf(db)),
-            ("codex", agent_instructions_codex(db)),
-        ] {
-            assert!(
-                body.contains(AXIL_MEMORY_SPLIT),
-                "{name} instructions lack the Axil / harness-memory split"
-            );
-        }
+    fn the_installed_instructions_are_short_and_the_same_for_all() {
+        let ours = CLAUDE_MD_TEMPLATE.replace("\r\n", "\n");
+        assert!(ours.starts_with(CLAUDE_MD_HEADING));
+        assert!(ours.chars().count() <= 1_800, "{}", ours.chars().count());
+        let (_, body) = ours.split_once("\n\n").unwrap();
+        let others = agent_instructions(Path::new("/PLACEHOLDER"));
+        assert!(others.contains(body.trim()));
+    }
+}
+
+#[cfg(test)]
+mod claude_md_part {
+    use super::*;
+
+    fn written(before: &str, refresh: bool) -> (bool, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("CLAUDE.md");
+        std::fs::write(&path, before).unwrap();
+        let changed = write_claude_instructions(&path, refresh).unwrap();
+        (changed, std::fs::read_to_string(&path).unwrap())
+    }
+
+    #[test]
+    fn the_users_own_text_stays() {
+        let (changed, text) = written("# My project\n\nUse tabs.\n", false);
+        assert!(changed && text.starts_with("# My project\n\nUse tabs.\n"));
+        assert!(text.contains(CLAUDE_MD_HEADING));
+        assert_eq!(written(&text, true), (false, text));
+    }
+
+    #[test]
+    fn a_file_that_is_no_utf8_text_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("CLAUDE.md");
+        let utf16 = [0xff, 0xfe, b'U', 0, b's', 0, b'e', 0];
+        std::fs::write(&path, utf16).unwrap();
+        assert!(write_claude_instructions(&path, true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), utf16);
+    }
+
+    #[test]
+    fn an_update_replaces_only_the_part_of_an_older_version() {
+        let old = "# Mine\n\n## Axil Agent Brain\n\nMANDATORY.\n\n### Rules\n\n\
+                   ```bash\n# a comment, no heading\n```\n\n## Also mine\n\nText.\n";
+        assert_eq!(written(old, false), (false, old.to_string()));
+        let (changed, text) = written(old, true);
+        assert!(changed && !text.contains("MANDATORY") && !text.contains("a comment"));
+        assert!(text.starts_with("# Mine\n\n<!-- AXIL:BEGIN -->\n## Axil Agent Brain"));
+        assert!(text.ends_with("<!-- AXIL:END -->\n\n## Also mine\n\nText.\n"));
+        assert_eq!(text.matches(CLAUDE_MD_HEADING).count(), 1);
+        assert_eq!(written(&text, true), (false, text));
+
+        // The same in a file with Windows line ends.
+        let (_, text) = written(&old.replace('\n', "\r\n"), true);
+        assert!(!text.contains("MANDATORY"));
+        assert!(text.ends_with("<!-- AXIL:END -->\r\n\r\n## Also mine\r\n\r\nText.\r\n"));
+        assert!(!text.replace("\r\n", "").contains('\n'));
+        assert_eq!(written(&text, true), (false, text));
     }
 }
 

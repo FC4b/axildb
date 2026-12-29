@@ -1,6 +1,6 @@
 ---
 name: axil-brief
-description: "Daily brief — morning summary of recent memory, open threads, and what to work on next"
+description: "Daily brief: recent work, open threads and what to do next"
 trigger: when user says "good morning", "/axil-brief", "what's the state", or starts a new session after an absence
 ---
 

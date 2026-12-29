@@ -387,13 +387,15 @@ fn test_skill_install_and_uninstall() {
     assert_eq!(code, 0, "skill install should succeed");
 
     let json = parse_json(&stdout);
-    assert_eq!(json["installed"], 10);
+    assert_eq!(json["installed"], 7);
 
     // Verify files exist (skills/<name>/SKILL.md directory layout)
     assert!(skills_dir.join("axil").join("SKILL.md").exists());
-    assert!(skills_dir.join("axil-report").join("SKILL.md").exists());
-    assert!(skills_dir.join("axil-diagnose").join("SKILL.md").exists());
-    assert!(skills_dir.join("axil-optimize").join("SKILL.md").exists());
+    // Skills for work on Axil itself only come when asked for.
+    let developer_skills = ["report", "diagnose", "optimize"];
+    for name in developer_skills {
+        assert!(!skills_dir.join(format!("axil-{name}")).exists());
+    }
     assert!(skills_dir.join("axil-autoagent").join("SKILL.md").exists());
     assert!(skills_dir.join("axil-checkpoint").join("SKILL.md").exists());
 
@@ -406,7 +408,8 @@ fn test_skill_install_and_uninstall() {
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let json: Value = serde_json::from_str(stdout.trim()).unwrap();
     for skill in json.as_array().unwrap() {
-        assert_eq!(skill["installed"], true, "all skills should be installed");
+        let is_for_developers = developer_skills.iter().any(|name| skill["name"] == *name);
+        assert_eq!(skill["installed"], !is_for_developers, "{skill}");
     }
 
     // Uninstall
@@ -420,7 +423,7 @@ fn test_skill_install_and_uninstall() {
     assert_eq!(code, 0, "skill uninstall should succeed");
 
     let json = parse_json(&stdout);
-    assert_eq!(json["removed"], 10);
+    assert_eq!(json["removed"], 7);
 
     // Verify skill directories removed
     assert!(!skills_dir.join("axil").exists());
@@ -446,6 +449,36 @@ fn test_skill_install_only_one() {
 
     assert!(skills_dir.join("axil").join("SKILL.md").exists());
     assert!(!skills_dir.join("axil-report").exists());
+}
+
+/// Older versions installed all skills. The next install takes the three for
+/// Axil's developers away, but not one that somebody asked for.
+#[test]
+fn an_install_removes_developer_skills_of_an_older_one() {
+    let home = tempfile::TempDir::new().unwrap();
+    let skills_dir = home.path().join(".claude").join("skills");
+    let install = |only: &[&str]| {
+        let args = [&["skill", "install"], only].concat();
+        let output = Command::new(axil_bin())
+            .env("HOME", home.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    };
+    let is_there = |name: &str| skills_dir.join(name).join("SKILL.md").exists();
+
+    install(&["--only", "report"]);
+    install(&[]);
+    assert!(is_there("axil-report") && is_there("axil"));
+
+    install(&["--only", "diagnose"]);
+    install(&["--only", "optimize"]);
+    install(&[]);
+    for name in ["axil-report", "axil-diagnose", "axil-optimize"] {
+        assert!(!is_there(name), "{name}");
+    }
+    assert!(is_there("axil"));
 }
 
 #[test]

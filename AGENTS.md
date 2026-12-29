@@ -3,28 +3,27 @@
 
 This repo uses Axil as persistent agent memory at `/Users/sek/Documents/GitHub/axil-project/axildb/.axil/memory.axil`.
 
-## Axil-First Rules
+**Axil** is this project's memory and code index (`.axil/memory.axil`, found on its own). Call it in the shell where it saves you a search or a guess. It isn't a step to take before everything else.
 
-Use Axil before broad repo exploration. Aim for almost every project-context lookup to start with Axil, then open the cited files directly.
+- **Where is it in the code?** `axil code-search "<name or question>" --top-k 5` gives file, line and signature; then read only those places. One search is enough, Axil's or your own.
+- **Why is it so, what broke before, what is still open?** `axil recall "<topic>" --top-k 5`
+- Lines marked `source="axil"` and Axil's text at the session start are records that may fit. `axil get <id>` opens one.
 
-- Search/query gate: before any repo-discovery command (`rg`, `grep`, `git grep`, `find`, `fd`, `ls`, `tree`) or any "where/how/what changed" question, run the most relevant Axil command first.
-- Start work with `axil recall "<user request>" --top-k 5`; use `axil boot` for status/history questions.
-- For symbols, APIs, modules, or "where is X?", run `axil code-search "<query>" --top-k 5` before `rg` or `grep`.
-- For exact text in docs/configs, run `axil fts "<term>" --limit 5` before a broad text scan.
-- For recent work, decisions, or gotchas, run `axil since 7d --limit 20` or `axil recall "<topic>" --top-k 5`.
-- After Axil points to files or symbols, read/edit files normally to verify current code.
+### What to store
 
-Bypass Axil only for a user-named exact file/line, a command/test output you just produced, or a tiny local edit where no project context is needed.
+Only what the next session would have to find out again: a decision with its reason, a bug with its cause and fix, a trap. Answering a question needs no record, and neither does a small edit.
 
-## Write-Back Rules
+```bash
+axil store decisions '{"summary":"…","reason":"…","files":["…"]}'
+axil store errors '{"error":"…","root_cause":"…","fix":"…"}'
+axil store context '{"type":"gotcha","summary":"…"}'
+axil resolve <error-id> --by <id>   # an open error that is fixed now
+axil checkpoint '{"state":"…","next_steps":["…"]}'   # work that goes on later
+```
 
-- Store design choices immediately: `axil store decisions '{"summary":"<what>","reason":"<why>","files":["<path>"]}'`
-- Store bugs/gotchas immediately: `axil store errors '{"error":"<what>","root_cause":"<why>","fix":"<how>"}'`
-- Close an error once it is fixed: `axil resolve <error-id> --by <fix-record-id>`
-- Store architecture learned while reading: `axil store context '{"type":"architecture","summary":"<what you learned>","files":["<path>"]}'`
-- When a record is about something that happened at a known time other than now (a release, a meeting, an incident), give it an `event_time` (a date or RFC 3339), e.g. `axil store context '{"summary":"Shipped v2.3","event_time":"2026-03-12"}'`: time questions read it before the time the record was stored. Store one fact per record.
-- Before a final response after substantive work, write a checkpoint: `axil checkpoint '{"state":"<where things stand>","next_steps":["<remaining work>"],"references":[{"kind":"file","ref":"<path>"}]}'`
-- Axil holds project knowledge: architecture, gotchas, file- and symbol-anchored facts, errors with their cause and fix, decisions with their reason, and the code graph. Notes about how the user likes you to work belong to your harness's own memory where it has one (such as Claude Code's auto-memory); don't mirror them into Axil.
+One fact per record; the table names its kind, not its topic. If it happened on another day, add `"event_time":"2026-03-12"`. Notes on how the user likes you to work go in your own memory, not in Axil.
+
+To go on with earlier work, `axil boot` shows where the last session stopped, if its text isn't in front of you already.
 <!-- AXIL:END -->
 
 

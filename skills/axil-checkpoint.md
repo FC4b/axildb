@@ -1,6 +1,6 @@
 ---
 name: axil-checkpoint
-description: "Write a structured checkpoint so the next agent (or your next session) resumes instead of re-discovering. Replaces the free-text session_summary pattern."
+description: "Write a checkpoint so the next session or agent goes on where this one stopped"
 trigger: when user says "wrap up", "checkpoint", "/axil-checkpoint", "we're switching sessions", or context is getting full and you want to snapshot a resume point
 ---
 
