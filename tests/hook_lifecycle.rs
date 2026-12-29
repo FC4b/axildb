@@ -67,6 +67,9 @@ impl Project {
             .args(["hook", "run", "--dialect", "claude"])
             .env("CLAUDE_PROJECT_DIR", self.path())
             .env("TMPDIR", self.tmp.path())
+            // What Windows reads instead.
+            .env("TMP", self.tmp.path())
+            .env("TEMP", self.tmp.path())
             .current_dir(self.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -353,13 +356,13 @@ fn drain_never_retries_an_interrupted_job() {
     assert!(log.contains("not retried"), "{log}");
 }
 
-/// A paired search or a pre-edit lookup injects a record once per session: a
-/// later search that finds it again leaves it out, a search with nothing new
-/// injects nothing, a second edit of a file stays quiet, and a session start
-/// (a compaction, `/clear`) makes the same search and the same file inject
-/// again.
+/// A pre-edit lookup injects a record once per session: another file that the
+/// record names too leaves it out, a second edit of a file stays quiet, and a
+/// session start (a compaction, `/clear`) makes the same file inject again. A
+/// search in the project is left alone: hints would reach the agent only
+/// together with the result of the search they are meant to replace.
 #[test]
-fn paired_search_injects_each_record_once_per_session() {
+fn an_edit_injects_each_record_once_per_session_and_a_search_nothing() {
     let p = Project::new(true);
     // Rebuild the database with its search engines, so `fts` has an index.
     std::fs::remove_dir_all(p.db.parent().unwrap()).unwrap();
@@ -380,34 +383,25 @@ fn paired_search_injects_each_record_once_per_session() {
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
     };
     axil(&["init"]);
-    let pool = axil(&[
-        "store",
-        "decisions",
-        r#"{"summary":"kafka broker pool size is 32"}"#,
-    ]);
-    let retry = axil(&[
-        "store",
-        "decisions",
-        r#"{"summary":"the kafka broker retries on timeout"}"#,
-    ]);
-    let ledger = axil(&[
-        "store",
-        "decisions",
-        r#"{"summary":"ledger.rs rounds every amount to cents"}"#,
-    ]);
-    let (pool, retry) = (pool["id"].as_str().unwrap(), retry["id"].as_str().unwrap());
-    let ledger = ledger["id"].as_str().unwrap();
+    let store = |summary: &str| -> String {
+        let row = json!({ "summary": summary }).to_string();
+        let stored = axil(&["store", "decisions", &row]);
+        stored["id"].as_str().unwrap().to_string()
+    };
+    let both = store("ledger.rs and rates.rs round every amount to cents");
     std::fs::create_dir_all(p.path().join("src")).unwrap();
-    std::fs::write(p.path().join("src/ledger.rs"), "fn round() {}\n").unwrap();
+    for file in ["src/ledger.rs", "src/rates.rs"] {
+        std::fs::write(p.path().join(file), "fn round() {}\n").unwrap();
+    }
 
     let sid = "s-dedup";
     p.booted(sid);
-    let search = |pattern: &str| -> String {
+    let before = |tool: &str, input: Value| -> String {
         let out = p.hook(json!({
             "hook_event_name": "PreToolUse",
             "session_id": sid,
-            "tool_name": "Bash",
-            "tool_input": {"command": format!("grep -rn '{pattern}' .")},
+            "tool_name": tool,
+            "tool_input": input,
         }));
         if out.trim().is_empty() {
             return String::new();
@@ -418,60 +412,39 @@ fn paired_search_injects_each_record_once_per_session() {
             .unwrap_or_default()
             .to_string()
     };
-
-    let edit = || -> String {
-        let out = p.hook(json!({
-            "hook_event_name": "PreToolUse",
-            "session_id": sid,
-            "tool_name": "Edit",
-            "tool_input": {
-                "file_path": p.path().join("src/ledger.rs").to_string_lossy(),
-                "old_string": "fn round() {}",
-                "new_string": "fn round_cents() {}",
-            },
-        }));
-        if out.trim().is_empty() {
-            return String::new();
-        }
-        let v: Value = serde_json::from_str(out.trim()).expect(&out);
-        v["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
+    let edit = |file: &str| {
+        let input = json!({
+            "file_path": p.path().join(file).to_string_lossy(),
+            "old_string": "fn round() {}",
+            "new_string": "fn round_cents() {}",
+        });
+        before("Edit", input)
     };
 
-    let first = search("pool size");
+    for command in ["grep -rn 'round every amount' .", "rg rates.rs", "ls src"] {
+        let hint = before("Bash", json!({ "command": command }));
+        assert_eq!(hint, "", "{command}");
+    }
+    let edited = edit("src/ledger.rs");
     assert!(
-        first.contains(pool),
-        "the first search injects the pool record: {first}"
-    );
-    let second = search("kafka broker");
-    assert!(second.contains(retry), "a new record is injected: {second}");
-    assert!(
-        !second.contains(pool),
-        "an injected record is left out: {second}"
-    );
-    assert_eq!(search("broker"), "", "nothing new, nothing injected");
-    let edited = edit();
-    assert!(
-        edited.contains(&format!("(id={ledger})")),
+        edited.contains(&format!("(id={both})")),
         "the pre-edit memory carries its id: {edited}"
     );
-    assert_eq!(edit(), "", "a second edit of the file stays quiet");
+    assert_eq!(edit("src/ledger.rs"), "", "a second edit stays quiet");
+    // Only stored now: the first edit could have found it as a similar one.
+    let rates = store("rates.rs asks the bank once a day");
+    let edited = edit("src/rates.rs");
+    assert!(edited.contains(&rates), "a new record: {edited}");
+    assert!(!edited.contains(&both), "an injected one: {edited}");
 
     p.hook(json!({
         "hook_event_name": "SessionStart",
         "session_id": sid,
         "source": "compact",
     }));
-    let again = search("pool size");
+    let edited = edit("src/ledger.rs");
     assert!(
-        again.contains(pool),
-        "the same search injects again after a session start: {again}"
-    );
-    let edited = edit();
-    assert!(
-        edited.contains(ledger),
+        edited.contains(&both),
         "the same file injects again after a session start: {edited}"
     );
 }
