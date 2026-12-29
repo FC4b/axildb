@@ -1918,16 +1918,15 @@ mod tests {
         }
     }
 
-    /// A store as a killed writer leaves it: the file is copied while its
-    /// engine still holds it open, so it carries committed data but was never
-    /// closed cleanly. Returns the db path whose `.vec` is the dirty copy.
+    /// A store as a killed writer leaves it: it carries committed data but was
+    /// never closed cleanly. Returns the db path whose `.vec` it is.
     fn needs_repair_store(dir: &Path, id: &RecordId) -> PathBuf {
         let live = dir.join("live.axil");
         let dirty = dir.join("dirty.axil");
         let plugin = VectorEngine::open(&live, 3).unwrap();
         plugin.add(id.clone(), &[1.0, 0.0, 0.0]).unwrap();
-        std::fs::copy(vector_db_path(&live), vector_db_path(&dirty)).unwrap();
         drop(plugin);
+        crate::storage::leave_open(&vector_db_path(&live), &vector_db_path(&dirty), |_| {});
         dirty
     }
 

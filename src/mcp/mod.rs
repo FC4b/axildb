@@ -1260,8 +1260,8 @@ mod vector_store_health_tests {
     use crate::VectorIndex;
     use serde_json::json;
 
-    /// A core DB with one record whose vector sits in a `.vec` copied while its
-    /// engine was still open: the state a killed writer leaves behind.
+    /// A core DB with one record whose vector sits in a `.vec` that was never
+    /// closed: the state a killed writer leaves behind.
     fn db_with_needs_repair_vectors(dir: &Path) -> (std::path::PathBuf, crate::RecordId) {
         let path = dir.join("m.axil");
         let id = Axil::open(&path)
@@ -1273,12 +1273,12 @@ mod vector_store_health_tests {
         let live = dir.join("live.axil");
         let engine = crate::vector::VectorEngine::open(&live, 4).unwrap();
         engine.add(id.clone(), &[1.0, 0.0, 0.0, 0.0]).unwrap();
-        std::fs::copy(
-            crate::vector::vector_db_path(&live),
-            crate::vector::vector_db_path(&path),
-        )
-        .unwrap();
         drop(engine);
+        crate::storage::leave_open(
+            &crate::vector::vector_db_path(&live),
+            &crate::vector::vector_db_path(&path),
+            |_| {},
+        );
         (path, id)
     }
 

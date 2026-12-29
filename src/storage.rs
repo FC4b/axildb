@@ -3208,6 +3208,51 @@ impl Storage {
     }
 }
 
+/// Write the redb file `from` to `to` the way a writer leaves it that is killed
+/// after the commit of `write`: with what it committed, and never closed. It is
+/// held in memory for that, because on Windows nobody else can read a file that
+/// redb has open.
+#[cfg(test)]
+pub(crate) fn leave_open(from: &Path, to: &Path, write: impl FnOnce(&redb::WriteTransaction)) {
+    use redb::StorageBackend;
+    use std::io::Result;
+
+    #[derive(Debug, Clone)]
+    struct Shared(std::sync::Arc<redb::backends::InMemoryBackend>);
+
+    impl StorageBackend for Shared {
+        fn len(&self) -> Result<u64> {
+            self.0.len()
+        }
+        fn read(&self, offset: u64, out: &mut [u8]) -> Result<()> {
+            self.0.read(offset, out)
+        }
+        fn set_len(&self, len: u64) -> Result<()> {
+            self.0.set_len(len)
+        }
+        fn sync_data(&self) -> Result<()> {
+            self.0.sync_data()
+        }
+        fn write(&self, offset: u64, data: &[u8]) -> Result<()> {
+            self.0.write(offset, data)
+        }
+    }
+
+    let bytes = std::fs::read(from).unwrap();
+    let file = Shared(std::sync::Arc::new(redb::backends::InMemoryBackend::new()));
+    file.set_len(bytes.len() as u64).unwrap();
+    file.write(0, &bytes).unwrap();
+    let held = redb::Builder::new()
+        .create_with_backend(file.clone())
+        .unwrap();
+    let txn = held.begin_write().unwrap();
+    write(&txn);
+    txn.commit().unwrap();
+    let mut left = vec![0; file.len().unwrap() as usize];
+    file.read(0, &mut left).unwrap();
+    std::fs::write(to, left).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5015,19 +5060,13 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("legacy.axil");
             sample_legacy(&path);
-            // A writer of the legacy layout, as an older binary is, holds the
-            // file after a commit; a copy of it then is what a kill leaves.
-            let held = Database::create(&path).unwrap();
-            let txn = held.begin_write().unwrap();
-            {
+            // A writer of the legacy layout, as an older binary is.
+            let left = dir.path().join("left.axil");
+            leave_open(&path, &left, |txn| {
                 let mut index = txn.open_table(LEGACY_TABLE_INDEX).unwrap();
                 let list = index.get("decisions").unwrap().unwrap().value().to_vec();
                 index.insert("decisions", list.as_slice()).unwrap();
-            }
-            txn.commit().unwrap();
-            let left = dir.path().join("left.axil");
-            std::fs::copy(&path, &left).unwrap();
-            drop(held);
+            });
 
             assert_eq!(
                 Storage::table_index_state(&left).unwrap(),
@@ -5060,16 +5099,13 @@ mod tests {
                 .insert(&Record::new("notes", json!({ "n": 1 })))
                 .unwrap();
             drop(storage);
-            let held = Database::create(&path).unwrap();
-            let txn = held.begin_write().unwrap();
-            txn.open_table(TableDefinition::<&str, &str>::new("older_writer"))
-                .unwrap()
-                .insert("wrote", "this")
-                .unwrap();
-            txn.commit().unwrap();
             let left = dir.path().join("left.axil");
-            std::fs::copy(&path, &left).unwrap();
-            drop(held);
+            leave_open(&path, &left, |txn| {
+                txn.open_table(TableDefinition::<&str, &str>::new("older_writer"))
+                    .unwrap()
+                    .insert("wrote", "this")
+                    .unwrap();
+            });
             assert_eq!(
                 Storage::table_index_state(&left).unwrap(),
                 TableIndexState::Unclean
