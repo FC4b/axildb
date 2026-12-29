@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axildb::files::{Answers, Failure, Library, Limits, Question, Report};
 use axildb::fts::FtsEngine;
@@ -1154,25 +1155,42 @@ fn files_that_become_one_document_at_once_are_one() {
     let room = with_pictures();
     let draft = fixture("tides-no-printing.pdf");
     fs::copy(&draft, room.path("draft.pdf")).unwrap();
+    // More than a run has threads, and all before `tides.pdf`: one of them is
+    // stored first for sure, and makes a document nobody has read again.
+    let piers = (1..=7).map(|n| format!("pier {n}.pdf"));
+    let piers: Vec<String> = piers.collect();
+    for pier in &piers {
+        fs::copy(room.path("pier.pdf"), room.path(pier)).unwrap();
+    }
     room.sync();
-    for (file, text) in [("tides.pdf", LOG), ("pier.pdf", "Moorings for nine.")] {
+    for (file, text) in [("tides.pdf", LOG), ("pier", "Moorings for nine.")] {
         let id = room.job(file);
         room.library.finish_job(&id, text, true, None).unwrap();
     }
     room.embed();
-    for file in ["tides.pdf", "pier.pdf", "a copy.pdf", "z copy.pdf"] {
+    let others = ["tides.pdf", "pier.pdf", "a copy.pdf", "z copy.pdf"];
+    for file in others.into_iter().chain(piers.iter().map(|pier| &pier[..])) {
         fs::copy(&draft, room.path(file)).unwrap();
     }
+    let begun = Instant::now();
     let report = room.sync();
-    assert_eq!(names(&report.changed), ["pier.pdf", "tides.pdf"]);
+    let is_stored_at_once = begun.elapsed() < Duration::from_secs(10);
+    let mut changed = piers.clone();
+    changed.extend(["pier.pdf".into(), "tides.pdf".into()]);
+    assert_eq!(names(&report.changed), changed);
     assert_eq!(names(&report.copies), ["a copy.pdf", "z copy.pdf"]);
     let list = room.library.list().unwrap();
-    assert_eq!((list.len(), list[0].files.len()), (1, 5), "{list:?}");
+    assert_eq!((list.len(), list[0].files.len()), (1, 12), "{list:?}");
     assert_eq!((room.waiting(), room.having("Kormoran").len()), (0, 1));
     // No passage is there twice, and no vector is left of one that is gone.
     let [docs, passages, vectors] = room.counts();
     assert_eq!((docs, passages, room.embed()), (1, vectors, 0));
-    assert_eq!(room.sync().unchanged, 5);
+    // Nor does the report tell of what was replaced before it was stored. A
+    // slow run stores some of it on the way.
+    if is_stored_at_once {
+        assert_eq!((report.passages, report.warnings.len()), (passages, 0));
+    }
+    assert_eq!(room.sync().unchanged, 12);
 }
 
 /// An update was stopped when it had read a copy and not the file itself, and

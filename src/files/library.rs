@@ -484,6 +484,7 @@ impl Library {
         let sources = rows::<Source>(&db, SOURCES)?;
         let sources: Vec<String> = sources.into_iter().map(|(_, s)| s.path).collect();
         let mut shelf = Shelf::of(&db)?;
+        let stored_before = shelf.docs.len();
         let (mut new, mut again) = (Vec::new(), Vec::new());
         let mut vectors: Vec<(RecordId, Vec<f32>)> = Vec::new();
         for Change { file, hash, what } in batch {
@@ -603,10 +604,6 @@ impl Library {
                             embedded.insert(with_context(&old.name, &stored.passage), part);
                         }
                     }
-                    report.warnings.extend(doc.warnings().map(|why| Failure {
-                        path: path.clone(),
-                        why,
-                    }));
                     for stored in all {
                         let (record, words) = stored.record(&doc.name)?;
                         // A passage that stayed as it was keeps its vector.
@@ -654,6 +651,15 @@ impl Library {
         new.retain(|(record, _)| !dead.contains(&record.id));
         vectors.retain(|(id, _)| !dead.contains(id));
         report.passages += new.len();
+        for (_, doc) in &shelf.docs[stored_before..] {
+            // The first file is the one it was read from.
+            if let Some(file) = doc.files.first() {
+                report.warnings.extend(doc.warnings().map(|why| Failure {
+                    path: file.path.clone(),
+                    why,
+                }));
+            }
+        }
 
         // Words first: stopped here, the index has words of passages that are
         // nowhere, which no search returns. The other way round it would lack
