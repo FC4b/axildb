@@ -36,7 +36,7 @@ This creates:
 2. **Auto-capture**: Hooks detect file changes and store them automatically
 3. **Manual store**: The agent stores decisions and fixed errors via `axil store`. An answer to a question is not stored
 4. **Recall**: `axil recall` retrieves relevant context using vector + graph + recency scoring
-5. **Injected context**: each prompt gets a `<context>` block of related memories, and a broad repo search or a file edit gets the memories about it. A record is injected once per session: later injections leave out the records already shown (every injected line carries its `id`, which `axil get` expands)
+5. **Injected context**: each prompt gets a `<context>` block of related memories, and a broad repo search or a file edit gets the memories about it. A record is injected once per session: later injections leave out the records already shown. A memory carries its `id`, which `axil get` expands; a code hit is `path:line name`
 
 ## Compaction
 

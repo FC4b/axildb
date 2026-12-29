@@ -1866,6 +1866,7 @@ impl HookCtx {
             // it so the model (not just the terminal) sees the boot.
             if self.event.kind == EventKind::SessionStart {
                 self.emit_context(&boot);
+                self.note_injected(&boot_rule_ids(&boot));
             } else {
                 eprintln!("{boot}");
             }
@@ -1882,6 +1883,7 @@ impl HookCtx {
         if !booted.exists() {
             let _ = std::fs::write(&booted, "");
             if let Some(boot) = self.boot_context_text() {
+                self.note_injected(&boot_rule_ids(&boot));
                 chunks.push(boot);
             }
             // No boot without lookups: the next model call tries again.
@@ -4134,11 +4136,29 @@ fn is_record_id(token: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (c.is_ascii_uppercase() && !"ILOU".contains(c)))
 }
 
-/// The record id a `<context>` block line ends with (`… (id=01K…)`).
+/// What a `<context>` block line shows: the record id it ends with
+/// (`… (id=01K…)`), or the place of a code hit (`[code] src/a.rs:3 run`).
 fn context_line_id(line: &str) -> Option<&str> {
-    let rest = line.trim_end().strip_suffix(')')?;
-    let id = &rest[rest.rfind("(id=")? + 4..];
+    let line = line.trim();
+    if let Some(place) = line.strip_prefix("[code] ") {
+        return Some(place);
+    }
+    let (_, id) = line.strip_suffix(')')?.rsplit_once("(id=")?;
     is_record_id(id).then_some(id)
+}
+
+/// The ids of the pinned rules that a narrative boot shows in full, so a
+/// prompt needn't bring them again. A row that was cut ends in `…`.
+fn boot_rule_ids(boot: &str) -> Vec<String> {
+    boot.lines()
+        .skip_while(|line| !line.starts_with("## Rules (pinned"))
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .filter(|line| !line.ends_with('…'))
+        .filter_map(|line| line.strip_prefix("- ")?.split(' ').next())
+        .filter(|id| is_record_id(id))
+        .map(str::to_string)
+        .collect()
 }
 
 /// A recall `<context>` block without the memory lines whose record is in
@@ -4740,21 +4760,33 @@ mod tests {
 
     fn block() -> String {
         format!(
-            "<context source=\"axil\">\n  # Relevant code\n  [code] src/a.rs:3 run — matched code proxy (id={ID_C})\n  # Related memories\n  [decisions] pool size is 32 (id={ID_A})\n  [errors] broker timed out → retry (id={ID_B})\n  # Tools (Bash): axil store [table] '{{...}}' | axil recall \"[query]\" | axil boot\n</context>\n"
+            "<context source=\"axil\">\n  # Relevant code\n  [code] src/a.rs:3 run\n  # Related memories\n  [decisions] pool size is 32 (id={ID_A})\n  [errors] broker timed out → retry (id={ID_B})\n</context>\n"
         )
+    }
+
+    /// How a code hit is remembered: it has a place instead of an id.
+    const PLACE: &str = "src/a.rs:3 run";
+
+    #[test]
+    fn the_rules_a_boot_showed_are_known() {
+        let boot = format!(
+            "=== Axil Boot Context ===\n\n## Rules (pinned — always apply)\n- {ID_A} · 3h · pinned · No floats.\n- {ID_B} · 1d · pinned · Use tabs.\n- {ID_C} · 1d · pinned · Never…\n\n## Open Errors\n- {ID_C} · 1d · open · broker\n"
+        );
+        assert_eq!(boot_rule_ids(&boot), [ID_A, ID_B]);
+        assert!(boot_rule_ids("## Decisions\n- none\n").is_empty());
     }
 
     #[test]
     fn context_block_drops_injected_records_and_empty_headings() {
-        let (text, fresh) = unseen_context_block(&block(), &seen(&[ID_A, ID_C])).unwrap();
+        let (text, fresh) = unseen_context_block(&block(), &seen(&[ID_A, PLACE])).unwrap();
         assert_eq!(fresh, vec![ID_B.to_string()]);
-        assert!(text.contains(ID_B) && !text.contains(ID_A) && !text.contains(ID_C));
+        assert!(text.contains(ID_B) && !text.contains(ID_A) && !text.contains(PLACE));
         assert!(!text.contains("# Relevant code"), "{text}");
-        assert!(text.contains("# Related memories") && text.contains("# Tools"));
+        assert!(text.contains("# Related memories"), "{text}");
         assert!(text.starts_with("<context") && text.ends_with("</context>\n"));
 
         assert_eq!(
-            unseen_context_block(&block(), &seen(&[ID_A, ID_B, ID_C])),
+            unseen_context_block(&block(), &seen(&[ID_A, ID_B, PLACE])),
             None
         );
         let (all, fresh) = unseen_context_block(&block(), &HashSet::new()).unwrap();
@@ -4769,13 +4801,13 @@ mod tests {
             "<context source=\"axil\">\n  # Warning: vector engine unavailable\n",
             1,
         );
-        let (text, fresh) = unseen_context_block(&warned, &seen(&[ID_A, ID_B, ID_C])).unwrap();
+        let (text, fresh) = unseen_context_block(&warned, &seen(&[ID_A, ID_B, PLACE])).unwrap();
         assert!(fresh.is_empty());
         assert!(
             text.contains("# Warning: vector engine unavailable"),
             "{text}"
         );
-        for gone in [ID_A, ID_B, ID_C, "# Relevant code", "# Related memories"] {
+        for gone in [ID_A, ID_B, PLACE, "# Relevant code", "# Related memories"] {
             assert!(!text.contains(gone), "{gone} should be gone: {text}");
         }
         assert!(text.starts_with("<context") && text.ends_with("</context>\n"));

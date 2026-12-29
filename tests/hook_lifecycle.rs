@@ -61,6 +61,31 @@ impl Project {
         self.dir.path()
     }
 
+    /// With the search engines, so that a recall finds something.
+    fn searchable() -> Self {
+        let p = Self::new(true);
+        std::fs::remove_dir_all(p.db.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+        p.axil(&["init"]);
+        p
+    }
+
+    fn axil(&self, args: &[&str]) -> Value {
+        let out = Command::new(axil_bin())
+            .arg("--db")
+            .arg(&self.db)
+            .args(args)
+            .env_remove("AXIL_DB")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+    }
+
     /// Run one hook event; returns stdout.
     fn hook(&self, payload: Value) -> String {
         let mut child = Command::new(axil_bin())
@@ -326,6 +351,35 @@ fn session_start_injects_boot_and_closes_stale_sessions() {
     );
 }
 
+/// The session start shows the pinned rules, so a prompt leaves them out.
+#[test]
+fn a_prompt_does_not_repeat_the_rules_of_the_session_start() {
+    let p = Project::searchable();
+    let rule = "Round money to whole cents before a ledger write";
+    let row = json!({ "rule": rule, "_importance": 1.0, "_importance_pinned": true });
+    p.axil(&["store", "rules", &row.to_string()]);
+    let prompt = |sid: &str| {
+        p.hook(json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": sid,
+            "prompt": "How do I round money to whole cents before a ledger write?",
+        }))
+    };
+
+    let boot = p.hook(json!({
+        "hook_event_name": "SessionStart",
+        "session_id": "s-rules",
+        "source": "startup",
+    }));
+    assert!(boot.contains(rule), "{boot}");
+    let shown = prompt("s-rules");
+    assert!(!shown.contains(rule), "{shown}");
+
+    // Without that session start the prompt brings the rule.
+    let shown = prompt("s-other");
+    assert!(shown.contains(rule), "{shown}");
+}
+
 #[test]
 fn drain_never_retries_an_interrupted_job() {
     let p = Project::new(true);
@@ -363,26 +417,8 @@ fn drain_never_retries_an_interrupted_job() {
 /// together with the result of the search they are meant to replace.
 #[test]
 fn an_edit_injects_each_record_once_per_session_and_a_search_nothing() {
-    let p = Project::new(true);
-    // Rebuild the database with its search engines, so `fts` has an index.
-    std::fs::remove_dir_all(p.db.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
-    let axil = |args: &[&str]| -> Value {
-        let out = Command::new(axil_bin())
-            .arg("--db")
-            .arg(&p.db)
-            .args(args)
-            .env_remove("AXIL_DB")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
-    };
-    axil(&["init"]);
+    let p = Project::searchable();
+    let axil = |args: &[&str]| p.axil(args);
     let store = |summary: &str| -> String {
         let row = json!({ "summary": summary }).to_string();
         let stored = axil(&["store", "decisions", &row]);

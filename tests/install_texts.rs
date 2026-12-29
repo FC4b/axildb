@@ -136,6 +136,17 @@ fn sync_replaces_the_long_texts_of_an_older_version() {
     assert_eq!(project.rules().len(), 1);
 }
 
+/// Every agent reads the pinned rule, not only Claude Code.
+#[test]
+fn sync_replaces_the_old_rule_for_other_agents_too() {
+    let project = Project::new();
+    project.axil(&["install", "--codex"]);
+    project.rewrite_rule("Always consult Axil first. Before any repo-discovery run `axil boot`.");
+    project.axil(&["sync", "--codex"]);
+    let rule = &project.rules()[0]["data"]["rule"];
+    assert!(rule.as_str().unwrap().starts_with("Axil has"), "{rule}");
+}
+
 #[test]
 fn a_rule_the_user_has_rewritten_stays() {
     let project = Project::new();

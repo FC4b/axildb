@@ -5917,15 +5917,11 @@ fn remove_axil_block(path: &Path, dry_run: bool) -> bool {
     let Ok(existing) = std::fs::read_to_string(path) else {
         return false;
     };
-    let Some(start) = existing.find(AXIL_BLOCK_BEGIN) else {
+    let Some(block) = axil_block_range(&existing) else {
         return false;
     };
-    let Some(end_rel) = existing[start..].find(AXIL_BLOCK_END) else {
-        return false;
-    };
-    let end = start + end_rel + AXIL_BLOCK_END.len();
-    let head = existing[..start].trim_end();
-    let tail = existing[end..].trim_start();
+    let head = existing[..block.start].trim_end();
+    let tail = existing[block.end..].trim_start();
     let remainder = if head.is_empty() {
         tail.to_string()
     } else if tail.is_empty() {
@@ -6307,14 +6303,13 @@ const AXIL_FIRST_FEEDBACK_FILENAME: &str = "feedback_axil_proactive.md";
 /// gave it is kept, wrong or not, to find their note again: on Windows it came
 /// out as a `memory` folder in the project.
 fn old_auto_memory_dir(project: &Path) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
+    let home = axildb::home_dir()?;
     let canonical = project
         .canonicalize()
         .unwrap_or_else(|_| project.to_path_buf());
     let slug = canonical.to_string_lossy().replace('/', "-");
     Some(
-        PathBuf::from(home)
-            .join(".claude")
+        home.join(".claude")
             .join("projects")
             .join(slug)
             .join("memory"),
@@ -6365,43 +6360,57 @@ const CLAUDE_MD_HEADING: &str = "## Axil Agent Brain";
 /// Returns whether the file changed.
 fn write_claude_instructions(path: &Path, refresh: bool) -> Result<bool> {
     let existing = read_or_empty(path)?;
-    if let Some(old) = section_range(&existing, CLAUDE_MD_HEADING) {
-        if !refresh {
-            return Ok(false);
-        }
-        // Installs up to 4.2.0 wrote the part without the block's markers.
-        if !existing.contains(AXIL_BLOCK_BEGIN) {
-            let (before, after) = (&existing[..old.start], &existing[old.end..]);
-            let line_end = line_end_of(&existing);
-            let gap = if after.is_empty() { "" } else { line_end };
-            let block = format!("{AXIL_BLOCK_BEGIN}{AXIL_BLOCK_END}{line_end}{gap}");
-            std::fs::write(path, format!("{before}{block}{after}"))?;
-            merge_axil_block(path, CLAUDE_MD_TEMPLATE)?;
-            return Ok(true);
-        }
+    // Installs up to 4.2.0 wrote the part without the block's markers.
+    let old =
+        axil_block_range(&existing).or_else(|| section_range(&existing, CLAUDE_MD_HEADING));
+    if old.is_some() && !refresh {
+        return Ok(false);
     }
-    merge_axil_block(path, CLAUDE_MD_TEMPLATE)
+    write_axil_block(path, &existing, old, CLAUDE_MD_TEMPLATE)
 }
 
-/// Where the section under `heading` is in a markdown text: up to the next
-/// heading of level 1 or 2 that isn't inside a code block.
+/// Where the section under `heading` is in a markdown text: up to the last
+/// line with text before the next heading of level 1 or 2. A line in a code
+/// block is no heading.
 fn section_range(text: &str, heading: &str) -> Option<std::ops::Range<usize>> {
+    let mut range: Option<std::ops::Range<usize>> = None;
+    let mut fence: Option<&str> = None;
     let mut at = 0;
-    let mut start = None;
-    let mut in_code = false;
     for line in text.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            in_code = !in_code;
-        } else if !in_code {
-            if start.is_none() && line.trim_end() == heading {
-                start = Some(at);
-            } else if start.is_some() && (line.starts_with("# ") || line.starts_with("## ")) {
-                return start.map(|start| start..at);
-            }
-        }
+        let start = at;
         at += line.len();
+        // A file may start with a byte order mark.
+        let shown = line.trim_start_matches('\u{feff}');
+        let start = start + line.len() - shown.len();
+        let mark = code_fence(shown);
+        match (fence, mark) {
+            // Closed by the same characters, at least as many, and no more.
+            (Some(open), Some((close, "")) ) if close.starts_with(open) => fence = None,
+            (None, Some((open, _))) => fence = Some(open),
+            (None, None) if range.is_none() => {
+                if shown.trim_end() == heading {
+                    range = Some(start..at);
+                }
+            }
+            (None, None) if shown.starts_with("# ") || shown.starts_with("## ") => return range,
+            _ => {}
+        }
+        if let Some(range) = range.as_mut().filter(|_| !shown.trim().is_empty()) {
+            range.end = at;
+        }
     }
-    start.map(|start| start..text.len())
+    range
+}
+
+/// The characters a line opens or closes a code block with, and what follows.
+fn code_fence(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = line.trim_start_matches(mark);
+    let fence = &line[..line.len() - rest.len()];
+    // "```code```" in one line is no block.
+    let is_fence = fence.len() >= 3 && !(mark == '`' && rest.contains('`'));
+    is_fence.then_some((fence, rest))
 }
 
 /// Install/update Claude Code integration files (hook, CLAUDE.md, skills, settings.json).
@@ -9432,17 +9441,6 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 let local_skills = cwd.join(".claude/skills/axil/SKILL.md").exists()
                     || cwd.join(".claude/skills/axil.md").exists();
                 install_claude_code_files(&cwd, true, local_skills)?;
-
-                // Older DBs have no pinned rule, or the long one. Opens the DB
-                // briefly and closes it; nothing happens when it's up to date.
-                if db_path.exists() {
-                    let seed_attempt =
-                        open_with_all_detected(&db_path).and_then(|db| seed_axil_first_rule(&db));
-                    if let Ok(true) = seed_attempt {
-                        out.status("Updated: pinned Axil rule in the DB");
-                    }
-                }
-
                 updated.push("claude-code");
                 out.status("Updated: hook, CLAUDE.md, skills, settings.json");
             }
@@ -9521,6 +9519,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 out.status("Nothing to update. No agent integrations detected.");
                 out.status("Run `axil install --claude-code` (or --all) to set up first.");
             } else {
+                // Older DBs have no pinned rule, or the long one. Every agent
+                // reads it. Opens the DB briefly and closes it; nothing
+                // happens when it's up to date.
+                if db_path.exists() {
+                    let seed_attempt =
+                        open_with_all_detected(&db_path).and_then(|db| seed_axil_first_rule(&db));
+                    if let Ok(true) = seed_attempt {
+                        out.status("Updated: pinned Axil rule in the DB");
+                    }
+                }
                 std::fs::write(&version_file, current_version)?;
                 out.status(&format!(
                     "Updated {} integration(s) to v{}",
@@ -11704,8 +11712,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // The block is a self-contained `<context>…</context>` element
                     // that the UserPromptSubmit hook injects verbatim every turn, so
                     // nothing may be printed after it (a trailing line would land
-                    // outside the wrapper). Each line already carries `(id=…)`, so the
-                    // expand path is discoverable without an extra footer here.
+                    // outside the wrapper).
                     let block = format_context_block(&values, budget, &degraded_warnings(&db));
                     if !block.is_empty() {
                         outp!("{block}");
@@ -21083,8 +21090,9 @@ ExecStart=/bin/sh -lc '{command}'
 ///   [errors] What broke → fix (root cause) (id=01KP...)
 /// </context>
 /// ```
-/// Each memory line is [`context_line`]. Returns an empty string when there
-/// are no results so hooks can stay silent.
+/// Each memory line is [`context_line`]; a code hit is `[code] path:line
+/// symbol`. Returns an empty string when there are no results so hooks can
+/// stay silent.
 ///
 /// Escapes XML-special characters (`<`, `>`, `&`) in recalled text so a stored
 /// memory containing `</context>` or XML-like instructions cannot break out of
@@ -21097,8 +21105,8 @@ fn format_context_block(values: &[Value], budget: Option<usize>, warnings: &[Str
     if values.is_empty() && warnings.is_empty() {
         return String::new();
     }
-    // Split proxy hits into a "Relevant code" section so the pointer-first
-    // format (`path:line symbol — why`) is visually distinct from memory hits.
+    // Split proxy hits into a "Relevant code" section so the pointers
+    // (`path:line symbol`) are visually distinct from memory hits.
     #[cfg_attr(not(feature = "indexer"), allow(unused_mut))]
     let mut code_lines: Vec<String> = Vec::new();
     let mut other_lines: Vec<String> = Vec::with_capacity(values.len());
@@ -21177,14 +21185,6 @@ fn format_context_block(values: &[Value], budget: Option<usize>, warnings: &[Str
         out.push_str(line);
         out.push('\n');
     }
-    // Write-side reminder. Agents that only read the context block can
-    // miss that Axil is bidirectional; surfacing the three core writes
-    // here re-anchors them on every prompt without re-loading CLAUDE.md.
-    // Square brackets (not angle brackets) so the wrapper stays valid XML.
-    // Cost: ~25 tokens, negligible vs the memory entries above.
-    out.push_str(
-        "  # Tools (Bash): axil store [table] '{...}' | axil recall \"[query]\" | axil boot\n",
-    );
     out.push_str("</context>\n");
     out
 }
@@ -21285,58 +21285,25 @@ fn proxy_to_code_ref(record: &axildb::Record) -> Value {
     Value::Object(obj)
 }
 
-/// Format a `_idx_code_proxies` hit as `path:line symbol — why`.
+/// Format a `_idx_code_proxies` hit as `path:line symbol`, which is all an
+/// agent needs to open it: the block comes with every prompt.
 ///
 /// All user-derived strings are XML-escaped — the same rules that protect
-/// the existing `<context>` wrapper apply because a stored `proxy_text`
+/// the existing `<context>` wrapper apply because a stored path or symbol
 /// could in theory contain `</context>`-like fragments.
 #[cfg(feature = "indexer")]
 fn format_code_proxy_line(v: &Value) -> String {
-    let data = v.get("data");
-    let path = data
-        .and_then(|d| d.get("path"))
-        .and_then(|s| s.as_str())
-        .unwrap_or("?");
-    let line = data
-        .and_then(|d| d.get("line_start"))
-        .and_then(|n| n.as_u64());
-    let symbol = data.and_then(|d| d.get("symbol")).and_then(|s| s.as_str());
-    let breadcrumb = data
-        .and_then(|d| d.get("breadcrumb"))
-        .and_then(|s| s.as_str())
-        .unwrap_or("");
-    let kind = data
-        .and_then(|d| d.get("kind"))
-        .and_then(|s| s.as_str())
-        .unwrap_or("");
-    let why = data
-        .and_then(|d| d.get("why"))
-        .and_then(|s| s.as_str())
-        .unwrap_or(if kind == axildb::indexer::ProxyKind::Section.as_str() {
-            "matched markdown section"
-        } else {
-            "matched code proxy"
-        });
-    let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("?");
-
-    let pointer = match (line, symbol) {
-        (Some(l), Some(s)) => format!("{path}:{l} {s}"),
-        (Some(l), None) => format!("{path}:{l}"),
-        (None, Some(s)) => format!("{path} {s}"),
-        (None, None) => path.to_string(),
-    };
-    let bc = if !breadcrumb.is_empty() {
-        format!(" [{}]", xml_escape_for_context(breadcrumb))
-    } else {
-        String::new()
-    };
-    format!(
-        "  [code] {} — {}{} (id={})",
-        xml_escape_for_context(&pointer),
-        xml_escape_for_context(why),
-        bc,
-        xml_escape_for_context(id),
-    )
+    let data = &v["data"];
+    let mut pointer = data["path"].as_str().unwrap_or("?").to_string();
+    if let Some(line) = data["line_start"].as_u64() {
+        pointer.push_str(&format!(":{line}"));
+    }
+    if let Some(symbol) = data["symbol"].as_str() {
+        pointer.push_str(&format!(" {symbol}"));
+    }
+    // One line whatever a file is called: the next one could pass for Axil's.
+    let pointer = collapse_whitespace(&pointer);
+    format!("  [code] {}", xml_escape_for_context(&pointer))
 }
 
 /// One code-search hit as `axil code-search` prints it:
@@ -21978,13 +21945,18 @@ fn render_boot_narrative(
 /// [`axildb::boot::fill_by_priority`] in strict [`BOOT_FILL_ORDER`],
 /// and a closing note names the sections that lost rows.
 fn boot_to_narrative(data: &Value, warnings: &[String], budget_tokens: usize) -> String {
-    let shown: serde_json::Map<String, Value> = data
+    let mut shown: serde_json::Map<String, Value> = data
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(k, _)| BOOT_NARRATIVE_SECTIONS.iter().any(|(s, _)| s == k))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    // A missing call graph is for the user to repair, and `axil doctor` says
+    // how. An agent that reads it at every session start only loses time.
+    if let Some(Value::Array(blocks)) = shown.get_mut("extension_blocks") {
+        blocks.retain(|block| block["id"] != "code_graph");
+    }
     let (kinds, slots) = boot_slots(&shown);
     let limit = budget_tokens.saturating_mul(4);
     let sel = axildb::boot::fill_by_priority(&slots, |sel| {
@@ -22068,34 +22040,52 @@ fn line_end_of(text: &str) -> &'static str {
     }
 }
 
-/// Idempotently merge the Axil-managed `<!-- AXIL:BEGIN/END -->` block into
-/// a markdown file: replace an existing block in place, otherwise append —
-/// user content around the markers is never touched.
+/// Where the Axil-managed `<!-- AXIL:BEGIN/END -->` block is, from the line of
+/// one marker to that of the other. The user may write about the markers, or
+/// have deleted one: only a pair that has a line each counts.
+fn axil_block_range(text: &str) -> Option<std::ops::Range<usize>> {
+    let mut start = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let shown = line.trim_start_matches('\u{feff}');
+        match shown.trim() {
+            AXIL_BLOCK_BEGIN => start = Some(at + line.len() - shown.len()),
+            AXIL_BLOCK_END if start.is_some() => {
+                return start.map(|start| start..at + line.len());
+            }
+            _ => {}
+        }
+        at += line.len();
+    }
+    None
+}
+
+/// Idempotently merge the Axil-managed block into a markdown file: replace an
+/// existing block in place, otherwise append — user content around the markers
+/// is never touched. Returns whether the file changed.
 fn merge_axil_block(path: &Path, inner: &str) -> Result<bool> {
     let existing = read_or_empty(path)?;
+    write_axil_block(path, &existing, axil_block_range(&existing), inner)
+}
+
+/// Write `existing`, the text of the file `path`, with the block `inner`
+/// instead of what is at `old`, or behind it all.
+fn write_axil_block(
+    path: &Path,
+    existing: &str,
+    old: Option<std::ops::Range<usize>>,
+    inner: &str,
+) -> Result<bool> {
     // In the line ends of the file, or a second run would change it again.
-    let line_end = line_end_of(&existing);
+    let line_end = line_end_of(existing);
     let inner = inner.trim().replace("\r\n", "\n").replace('\n', line_end);
     let block =
         format!("{AXIL_BLOCK_BEGIN}{line_end}{inner}{line_end}{AXIL_BLOCK_END}{line_end}");
-
-    let next = if let Some(start) = existing.find(AXIL_BLOCK_BEGIN) {
-        if let Some(end_rel) = existing[start..].find(AXIL_BLOCK_END) {
-            let end = start + end_rel + AXIL_BLOCK_END.len();
-            let after = &existing[end..];
-            let after = after.strip_prefix(line_end).unwrap_or(after);
-            format!("{}{}{}", &existing[..start], block, after)
-        } else if existing.trim().is_empty() {
-            block
-        } else {
-            format!("{}\n\n{}", existing.trim_end(), block)
-        }
-    } else if existing.trim().is_empty() {
-        block
-    } else {
-        format!("{}\n\n{}", existing.trim_end(), block)
+    let next = match old {
+        Some(old) => format!("{}{block}{}", &existing[..old.start], &existing[old.end..]),
+        None if existing.trim().is_empty() => block,
+        None => format!("{}{line_end}{line_end}{block}", existing.trim_end()),
     };
-
     let changed = existing != next;
     if changed {
         std::fs::write(path, next)?;
@@ -22529,6 +22519,10 @@ fn remove_old_developer_skills(skills_root: &Path) -> Result<()> {
                 .with_context(|| format!("failed to remove {}", dir.display()))?;
         }
     }
+    // Older still are single files, which no agent loads any more.
+    for skill in ALL_SKILLS.iter().filter(|s| s.is_for_axil_developers) {
+        let _ = std::fs::remove_file(skills_root.join(skill.filename));
+    }
     Ok(())
 }
 
@@ -22794,6 +22788,17 @@ mod claude_md_part {
         assert_eq!(written(&text, true), (false, text));
     }
 
+    /// A marker in the user's own text is no block of ours.
+    #[test]
+    fn a_marker_the_user_writes_about_costs_no_text() {
+        let own = "Axil writes between `<!-- AXIL:BEGIN -->` and `<!-- AXIL:END -->`.\r\n\r\n\
+                   <!-- AXIL:BEGIN -->\r\n\r\n## Rules\r\n\r\nNever drop tables.\r\n";
+        let (changed, text) = written(own, true);
+        assert!(changed && text.starts_with(own), "{text}");
+        assert!(!text.replace("\r\n", "").contains('\n'), "{text}");
+        assert_eq!(written(&text, true), (false, text));
+    }
+
     #[test]
     fn a_file_that_is_no_utf8_text_is_not_written_over() {
         let dir = tempfile::tempdir().unwrap();
@@ -22815,6 +22820,14 @@ mod claude_md_part {
         assert!(text.ends_with("<!-- AXIL:END -->\n\n## Also mine\n\nText.\n"));
         assert_eq!(text.matches(CLAUDE_MD_HEADING).count(), 1);
         assert_eq!(written(&text, true), (false, text));
+
+        // Neither a code block in another one nor a byte order mark hides
+        // where the part begins and ends.
+        let nested = "\u{feff}## Axil Agent Brain\n\n````\n```bash\n````\n~~~\n```\n~~~\n\
+                      ```x``` MANDATORY\n\n## Mine\n";
+        let (_, text) = written(nested, true);
+        assert!(text.starts_with("\u{feff}<!-- AXIL:BEGIN -->\n## Axil Agent Brain"));
+        assert!(!text.contains("MANDATORY") && text.ends_with("AXIL:END -->\n\n## Mine\n"));
 
         // The same in a file with Windows line ends.
         let (_, text) = written(&old.replace('\n', "\r\n"), true);
@@ -23555,13 +23568,9 @@ mod recall_summary_tests {
 
         // Room for the memories heading but not for its hit: neither prints.
         let code_only = format_context_block(&hits[..1], None, &[]);
-        let tools = code_only
-            .lines()
-            .find(|l| l.starts_with("  # Tools"))
-            .map_or(0, |l| l.len() + 1);
-        let budget = (code_only.len() - tools + "  # Related memories\n".len()).div_ceil(4);
+        let budget = (code_only.len() + "  # Related memories\n".len()).div_ceil(4);
         let block = format_context_block(&hits, Some(budget), &[]);
-        assert!(block.contains("(id=C)"), "{block}");
+        assert!(block.contains("[code] src/auth.rs:42 login\n"), "{block}");
         assert!(!block.contains("Related memories"), "{block}");
 
         // With room for both, both sections print.
