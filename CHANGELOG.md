@@ -9,23 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.2.0](https://github.com/FC4b/axildb/compare/axildb-v4.1.0...axildb-v4.2.0) - 2026-12-29
 
+**New: the AI you work with reads the pictures in your PDFs.** Axil finds no text in scans, charts and photographed tables. Add your files with `axil files add ./reports`, then tell Claude Code, Codex or another agent that can see pictures: *"Read the pictures in lease-2019.pdf with axil jobs."* After that, `axil files search "..."` finds those pages too, and says that an AI read them. The guide is [Pictures in PDFs](https://github.com/FC4b/axildb/blob/main/docs/src/cli/files.md#pictures-in-pdfs).
+
+- It only runs when you ask for it. Axil itself sends nothing, but the agent sends the pictures to the company whose AI it is.
+- `axil jobs` says before how many pages wait and about how many tokens they cost.
+- Take a large model for blurred or small print: a small one misread many letters there in our test, above all in Thai.
+
+Update as usual: your databases and the other commands stay the same.
+
 ### Added
 
-- say how to correct a reading, and when to doubt one
-- keep the lists of axil jobs and axil files add short
-- the AI you work with reads the pictures in PDFs
+- *(files)* `axil jobs` lists the pages of your PDFs that are pictures or have pictures beside the text. `jobs next` draws them for the agent, `jobs done` stores the text it read, and `jobs skip` leaves a page out.
+- *(files)* a hit from a picture says so in its source: `(picture read by AI)`, or `(picture read by AI, unsure)`.
+- *(files)* what was read stays when a file is changed, moved or copied, as long as the page looks the same.
+- *(mcp)* the tools `file_pictures` and `file_picture_done`, offered while pictures wait.
 
-### Fixed
+### Changed
 
-- don't warn of a page that was read in the same run
-- files that become one document at once are one
-- keep what was read when a file becomes a copy of an unread one
-- what the second review of axil jobs found
-- what the review of axil jobs found
-
-### Other
-
-- let the last five unit tests pass on Windows
+- *(files)* text that stays the same in a changed file isn't embedded again.
+- *(files)* `axil files add` keeps its list of warnings short for folders with many scans.
+- the program is about 8 MB bigger, for the part that draws PDF pages. A build without the feature `files` leaves it out.
 
 ## [4.1.0](https://github.com/FC4b/axildb/compare/axildb-v4.0.0...axildb-v4.1.0) - 2026-12-28
 
