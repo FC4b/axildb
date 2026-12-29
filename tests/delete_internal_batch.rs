@@ -35,12 +35,10 @@ fn fill(db: &Axil) -> (Vec<RecordId>, RecordId) {
         .id;
     let rows: Vec<RecordId> = (0..6)
         .map(|i| {
-            let row = db
-                .insert("_derived", json!({"text": format!("zebra row {i}")}))
-                .unwrap();
-            // Through an update, so that the text index holds it whatever an
-            // insert does with an internal row.
-            db.update(&row.id, row.data).unwrap();
+            let text = format!("zebra row {i}");
+            let row = db.insert("_derived", json!({"text": text})).unwrap();
+            // An insert leaves the text of an internal row out.
+            db.index_text(&row.id, "text", &text).unwrap();
             row.id
         })
         .collect();
@@ -166,7 +164,9 @@ fn a_replaced_row_keeps_its_edges_and_nothing_else() {
     assert!(new.iter().all(stored));
     let found = db.search_text("zebra", 50).unwrap();
     assert_eq!(found.len(), 5, "four rows and the note");
-    // An insert does not index an internal row's text, nor does this.
+    // An insert does not index an internal row's text, nor does this, nor an
+    // update.
+    db.update(&new[0].id, new[0].data.clone()).unwrap();
     assert_eq!(db.search_text("lion", 50).unwrap().len(), 0);
     assert_eq!(db.vector_count(), Some(5));
     assert_eq!(db.vector_spaces().unwrap()[0].count, 5);

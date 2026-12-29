@@ -159,26 +159,20 @@ impl SearchIndex for FtsEngine {
         !Self::extract_text_fields(&record.data).is_empty()
     }
 
-    /// Buffers every document with `add_document_deferred`, then commits once.
+    /// One commit for all of them.
     fn index_records_batch(&self, records: &[Record]) -> Result<()> {
-        for record in records {
-            if record.table.starts_with('_') {
-                continue;
-            }
-            let fields = Self::extract_text_fields(&record.data);
-            if !fields.is_empty() {
-                self.index.add_document_deferred(&record.id, &fields)?;
-            }
-        }
-        self.index.commit()
+        let documents: Vec<_> = records
+            .iter()
+            .filter(|record| !record.table.starts_with('_'))
+            .map(|record| (&record.id, Self::extract_text_fields(&record.data)))
+            .filter(|(_, fields)| !fields.is_empty())
+            .collect();
+        self.index.add_documents(&documents)
     }
 
-    /// Buffers every field with `index_field_deferred`, then commits once.
+    /// One commit for all of them.
     fn index_field_batch(&self, field: &str, entries: &[(&RecordId, &str)]) -> Result<()> {
-        for &(id, text) in entries {
-            self.index.index_field_deferred(id, field, text)?;
-        }
-        self.index.commit()
+        self.index.index_field_of(field, entries)
     }
 
     fn search_text(&self, query: &str, limit: usize) -> Result<Vec<(RecordId, f32)>> {

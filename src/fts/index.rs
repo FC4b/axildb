@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use tantivy::collector::TopDocs;
@@ -68,6 +69,22 @@ const SCHEMA_VERSION: &str = "3";
 /// Memory budget for the tantivy writer, shared by its indexing threads.
 const WRITER_HEAP_BYTES: usize = 15_000_000;
 
+/// How long to wait before a failed write is done again, each time.
+const WRITE_RETRY_WAITS: [Duration; 4] = [
+    Duration::from_millis(10),
+    Duration::from_millis(50),
+    Duration::from_millis(200),
+    Duration::from_millis(1000),
+];
+
+#[derive(Default)]
+struct WriterSlot {
+    /// `None` only after a failure; the next write opens a new one.
+    writer: Option<IndexWriter>,
+    /// Whether the writer holds texts that wait for [`FtsIndex::commit`].
+    has_deferred: bool,
+}
+
 /// Low-level full-text search index backed by tantivy.
 ///
 /// Each record field is indexed as a separate tantivy document with:
@@ -81,8 +98,7 @@ pub struct FtsIndex {
     field_name_field: Field,
     body_field: Field,
     index: Index,
-    /// `None` only if [`Self::wait_for_merges`] failed to open a new writer.
-    writer: Mutex<Option<IndexWriter>>,
+    writer: Mutex<WriterSlot>,
     reader: IndexReader,
     /// True if the index was rebuilt during open (schema migration).
     rebuilt: bool,
@@ -148,7 +164,10 @@ impl FtsIndex {
             field_name_field,
             body_field,
             index,
-            writer: Mutex::new(Some(writer)),
+            writer: Mutex::new(WriterSlot {
+                writer: Some(writer),
+                has_deferred: false,
+            }),
             reader,
             rebuilt: needs_rebuild,
         })
@@ -164,11 +183,64 @@ impl FtsIndex {
         })
     }
 
-    /// The writer, locked.
-    fn writer(&self) -> crate::Result<MappedMutexGuard<'_, IndexWriter>> {
-        MutexGuard::try_map(self.writer.lock(), Option::as_mut).map_err(|_| {
-            AxilError::plugin("FTS writer unavailable: reopening it after a merge wait failed")
-        })
+    /// The writer, for texts that wait for [`Self::commit`].
+    fn writer_for_deferred(&self) -> crate::Result<MappedMutexGuard<'_, IndexWriter>> {
+        let mut slot = self.writer.lock();
+        if slot.writer.is_none() {
+            slot.writer = Some(Self::open_writer(&self.index)?);
+        }
+        slot.has_deferred = true;
+        MutexGuard::try_map(slot, |slot| slot.writer.as_mut())
+            .map_err(|_| AxilError::plugin("the FTS index has no writer"))
+    }
+
+    /// Close `writer` once its merges are through.
+    ///
+    /// One that is merely dropped gives the lock of the index back while a
+    /// merge may still be ending. That merge then writes its list of segments
+    /// over that of the next writer and deletes files the next one counts on,
+    /// after which the index can't be opened any more.
+    fn close_writer(writer: IndexWriter) -> crate::Result<()> {
+        writer
+            .wait_merging_threads()
+            .map_err(|e| AxilError::plugin(format!("failed waiting for FTS merges: {e}")))
+    }
+
+    /// Run `fill` on the writer and commit what it wrote, as one step.
+    ///
+    /// A commit can fail for a moment: Windows denies access to a file of the
+    /// index now and then (seen in 3 of 1,333 commits), as when a virus
+    /// scanner has it open. The writer then loses most of what it is given
+    /// later, without an error, so the step is done again with a new one.
+    /// `fill` deletes what it replaces, so doing it twice is doing it once.
+    fn write(&self, fill: impl Fn(&mut IndexWriter) -> crate::Result<()>) -> crate::Result<()> {
+        let mut slot = self.writer.lock();
+        // They can't be done again, so they don't share a commit with `fill`.
+        self.commit_deferred(&mut slot)?;
+        let mut waits = WRITE_RETRY_WAITS.iter();
+        loop {
+            let written = match slot
+                .writer
+                .take()
+                .map_or_else(|| Self::open_writer(&self.index), Ok)
+            {
+                Ok(mut writer) => {
+                    let written = fill(&mut writer).and_then(|()| Self::commit_writer(&mut writer));
+                    if written.is_ok() {
+                        slot.writer = Some(writer);
+                    } else {
+                        let _ = Self::close_writer(writer);
+                    }
+                    written
+                }
+                Err(error) => Err(error),
+            };
+            match (written, waits.next()) {
+                (Ok(()), _) => return self.reload_reader(),
+                (Err(_), Some(wait)) => std::thread::sleep(*wait),
+                (Err(error), None) => return Err(error),
+            }
+        }
     }
 
     fn build_schema() -> (Schema, Field, Field, Field, Field) {
@@ -229,84 +301,106 @@ impl FtsIndex {
         id: &RecordId,
         fields: &HashMap<String, String>,
     ) -> crate::Result<()> {
-        self.add_document_impl(id, fields, true)
+        self.write(|writer| self.put_document(writer, id, fields))
     }
 
-    /// Index multiple fields without committing (for batch use).
-    /// Call `commit()` after the batch to flush changes.
+    /// [`Self::add_document`] for many records, with one commit.
+    pub fn add_documents(
+        &self,
+        documents: &[(&RecordId, HashMap<String, String>)],
+    ) -> crate::Result<()> {
+        if documents.is_empty() {
+            return Ok(());
+        }
+        self.write(|writer| {
+            for (id, fields) in documents {
+                self.put_document(writer, id, fields)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Index multiple fields without committing: [`Self::commit`] does, and
+    /// what it can't write is lost. [`Self::add_documents`] writes it again.
     pub fn add_document_deferred(
         &self,
         id: &RecordId,
         fields: &HashMap<String, String>,
     ) -> crate::Result<()> {
-        self.add_document_impl(id, fields, false)
+        self.put_document(&mut *self.writer_for_deferred()?, id, fields)
     }
 
-    fn add_document_impl(
+    fn put_document(
         &self,
+        writer: &mut IndexWriter,
         id: &RecordId,
         fields: &HashMap<String, String>,
-        do_commit: bool,
     ) -> crate::Result<()> {
-        let mut writer = self.writer()?;
-        let term = Term::from_field_text(self.id_field, id.as_str());
-        writer.delete_term(term);
-        for (field_name, text) in fields {
-            let truncated = truncate_utf8(text, MAX_INDEXED_TEXT_LEN);
-            let mut doc = TantivyDocument::default();
-            doc.add_text(self.id_field, id.as_str());
-            doc.add_text(self.doc_key_field, Self::doc_key(id, field_name));
-            doc.add_text(self.field_name_field, field_name);
-            doc.add_text(self.body_field, truncated);
-            writer
-                .add_document(doc)
-                .map_err(|e| AxilError::plugin(format!("failed to add FTS document: {e}")))?;
+        writer.delete_term(Term::from_field_text(self.id_field, id.as_str()));
+        for (field, text) in fields {
+            self.put_text(writer, id, field, text)?;
         }
-        if do_commit {
-            Self::commit_writer(&mut writer, &self.reader)?;
-        }
+        Ok(())
+    }
+
+    fn put_text(
+        &self,
+        writer: &mut IndexWriter,
+        id: &RecordId,
+        field: &str,
+        text: &str,
+    ) -> crate::Result<()> {
+        let mut doc = TantivyDocument::default();
+        doc.add_text(self.id_field, id.as_str());
+        doc.add_text(self.doc_key_field, Self::doc_key(id, field));
+        doc.add_text(self.field_name_field, field);
+        doc.add_text(self.body_field, truncate_utf8(text, MAX_INDEXED_TEXT_LEN));
+        writer
+            .add_document(doc)
+            .map_err(|e| AxilError::plugin(format!("failed to add FTS document: {e}")))?;
         Ok(())
     }
 
     /// Index a single field for a record (per-field upsert).
     pub fn index_field(&self, id: &RecordId, field: &str, text: &str) -> crate::Result<()> {
-        self.index_field_impl(id, field, text, true)
+        self.index_field_of(field, &[(id, text)])
     }
 
-    /// Index a single field without committing (for batch use).
+    /// [`Self::index_field`] for the same field of many records, with one
+    /// commit.
+    pub fn index_field_of(&self, field: &str, entries: &[(&RecordId, &str)]) -> crate::Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.write(|writer| {
+            for (id, text) in entries {
+                self.replace_text(writer, id, field, text)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Index a single field without committing: see
+    /// [`Self::add_document_deferred`]; [`Self::index_field_of`] is safer.
     pub fn index_field_deferred(
         &self,
         id: &RecordId,
         field: &str,
         text: &str,
     ) -> crate::Result<()> {
-        self.index_field_impl(id, field, text, false)
+        self.replace_text(&mut *self.writer_for_deferred()?, id, field, text)
     }
 
-    fn index_field_impl(
+    fn replace_text(
         &self,
+        writer: &mut IndexWriter,
         id: &RecordId,
         field: &str,
         text: &str,
-        do_commit: bool,
     ) -> crate::Result<()> {
-        let mut writer = self.writer()?;
         let key = Self::doc_key(id, field);
-        let key_term = Term::from_field_text(self.doc_key_field, &key);
-        writer.delete_term(key_term);
-        let truncated = truncate_utf8(text, MAX_INDEXED_TEXT_LEN);
-        let mut doc = TantivyDocument::default();
-        doc.add_text(self.id_field, id.as_str());
-        doc.add_text(self.doc_key_field, &key);
-        doc.add_text(self.field_name_field, field);
-        doc.add_text(self.body_field, truncated);
-        writer
-            .add_document(doc)
-            .map_err(|e| AxilError::plugin(format!("failed to add FTS document: {e}")))?;
-        if do_commit {
-            Self::commit_writer(&mut writer, &self.reader)?;
-        }
-        Ok(())
+        writer.delete_term(Term::from_field_text(self.doc_key_field, &key));
+        self.put_text(writer, id, field, text)
     }
 
     /// Remove all indexed documents for a record ID.
@@ -317,11 +411,12 @@ impl FtsIndex {
     /// Remove all indexed documents for each of these record IDs, with one
     /// commit.
     pub fn remove_documents(&self, ids: &[RecordId]) -> crate::Result<()> {
-        let mut writer = self.writer()?;
-        for id in ids {
-            writer.delete_term(Term::from_field_text(self.id_field, id.as_str()));
-        }
-        Self::commit_writer(&mut writer, &self.reader)
+        self.write(|writer| {
+            for id in ids {
+                writer.delete_term(Term::from_field_text(self.id_field, id.as_str()));
+            }
+            Ok(())
+        })
     }
 
     /// Search all fields, returning deduplicated ranked results.
@@ -572,10 +667,27 @@ impl FtsIndex {
         Ok(ids.into_iter().collect())
     }
 
-    /// Commit any pending writes to disk.
+    /// Commit any pending writes to disk. When that fails they are lost, and
+    /// the error says so; the index takes new ones.
     pub fn commit(&self) -> crate::Result<()> {
-        let mut writer = self.writer()?;
-        Self::commit_writer(&mut writer, &self.reader)
+        self.commit_deferred(&mut self.writer.lock())?;
+        self.reload_reader()
+    }
+
+    fn commit_deferred(&self, slot: &mut WriterSlot) -> crate::Result<()> {
+        if !std::mem::take(&mut slot.has_deferred) {
+            return Ok(());
+        }
+        let Some(mut writer) = slot.writer.take() else {
+            return Ok(());
+        };
+        let committed = Self::commit_writer(&mut writer);
+        if committed.is_ok() {
+            slot.writer = Some(writer);
+        } else {
+            let _ = Self::close_writer(writer);
+        }
+        committed
     }
 
     /// Commit pending writes, then wait until no segment merge is running.
@@ -589,32 +701,25 @@ impl FtsIndex {
     /// the writer, so a new one takes its place.
     pub fn wait_for_merges(&self) -> crate::Result<()> {
         let mut slot = self.writer.lock();
-        let Some(writer) = slot.as_mut() else {
-            return Err(AxilError::plugin(
-                "FTS writer unavailable: reopening it after a merge wait failed",
-            ));
-        };
-        Self::commit_writer(writer, &self.reader)?;
-        let writer = slot.take().expect("checked above");
-        let waited = writer
-            .wait_merging_threads()
-            .map_err(|e| AxilError::plugin(format!("failed waiting for FTS merges: {e}")));
-        *slot = Some(Self::open_writer(&self.index)?);
+        self.commit_deferred(&mut slot)?;
+        let waited = slot.writer.take().map_or(Ok(()), Self::close_writer);
+        slot.writer = Some(Self::open_writer(&self.index)?);
         waited?;
         // Merges replaced segments; read the index as it now stands.
-        self.reader
-            .reload()
-            .map_err(|e| AxilError::plugin(format!("failed to reload FTS reader: {e}")))
+        self.reload_reader()
     }
 
-    fn commit_writer(writer: &mut IndexWriter, reader: &IndexReader) -> crate::Result<()> {
+    fn commit_writer(writer: &mut IndexWriter) -> crate::Result<()> {
         writer
             .commit()
             .map_err(|e| AxilError::plugin(format!("failed to commit FTS index: {e}")))?;
-        reader
-            .reload()
-            .map_err(|e| AxilError::plugin(format!("failed to reload FTS reader: {e}")))?;
         Ok(())
+    }
+
+    fn reload_reader(&self) -> crate::Result<()> {
+        self.reader
+            .reload()
+            .map_err(|e| AxilError::plugin(format!("failed to reload FTS reader: {e}")))
     }
 }
 
@@ -630,6 +735,14 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+impl Drop for FtsIndex {
+    fn drop(&mut self) {
+        if let Some(writer) = self.writer.get_mut().writer.take() {
+            let _ = Self::close_writer(writer);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,6 +752,117 @@ mod tests {
         let idx_path = dir.path().join("fts");
         let index = FtsIndex::new(&idx_path).unwrap();
         (index, dir)
+    }
+
+    /// A writer that broke in the middle of a run takes nothing more. The
+    /// index gets a new one, and what the broken one refused is there.
+    #[test]
+    fn a_broken_writer_is_replaced_and_loses_nothing() {
+        let (index, _dir) = temp_index();
+        let ids = [RecordId::new(), RecordId::new(), RecordId::new()];
+        index.index_field(&ids[0], "text", "first shelf").unwrap();
+
+        // Only the first writer gets this one, so it is found if that writer
+        // is still the one that commits.
+        let stray = RecordId::new();
+        let broken = std::cell::Cell::new(false);
+        index
+            .write(|writer| {
+                index.replace_text(writer, &ids[1], "text", "second shelf")?;
+                if !broken.replace(true) {
+                    index.replace_text(writer, &stray, "text", "stray shelf")?;
+                    return Err(AxilError::plugin("a file was held open"));
+                }
+                Ok(())
+            })
+            .unwrap();
+        // No writer at all, as after a failed reopening.
+        drop(index.writer.lock().writer.take());
+        index
+            .index_field_of("text", &[(&ids[2], "third shelf")])
+            .unwrap();
+
+        let mut found: Vec<RecordId> = index
+            .search("shelf", 10)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        found.sort();
+        let mut expected = ids.to_vec();
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_write_that_keeps_failing_is_reported_and_blocks_no_later_one() {
+        let (index, _dir) = temp_index();
+        let refused = index.write(|_| Err(AxilError::plugin("no room")));
+        assert!(refused.unwrap_err().to_string().contains("no room"));
+        let id = RecordId::new();
+        index.index_field(&id, "text", "still works").unwrap();
+        assert_eq!(index.search("works", 5).unwrap().len(), 1);
+    }
+
+    /// Texts that wait for a commit can't be written again, so a later write
+    /// must not take them along: if that one failed they would be gone, and
+    /// its second try would say that all is well.
+    #[test]
+    fn deferred_texts_are_committed_before_a_later_write() {
+        let (index, _dir) = temp_index();
+        let (waiting, later) = (RecordId::new(), RecordId::new());
+        index
+            .index_field_deferred(&waiting, "text", "waiting shelf")
+            .unwrap();
+        let broken = std::cell::Cell::new(false);
+        index
+            .write(|writer| {
+                if !broken.replace(true) {
+                    return Err(AxilError::plugin("a file was held open"));
+                }
+                index.replace_text(writer, &later, "text", "later shelf")
+            })
+            .unwrap();
+        assert_eq!(index.search("shelf", 5).unwrap().len(), 2);
+    }
+
+    /// Windows refuses to replace a file that another program has open, as a
+    /// virus scanner does for a moment. A commit fails then. No text may be
+    /// lost, and the index must stay one that can be opened.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_commit_loses_no_text_and_leaves_the_index_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ: u32 = 1;
+        const HELD: Duration = Duration::from_millis(40);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fts");
+        let index = FtsIndex::new(&path).unwrap();
+        // More than the eight segments that start a merge.
+        const WRITES: usize = 20;
+        for _ in 0..WRITES {
+            let list_of_segments = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(SHARE_READ)
+                .open(path.join("meta.json"))
+                .unwrap();
+            let started = std::time::Instant::now();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    std::thread::sleep(HELD);
+                    drop(list_of_segments);
+                });
+                index
+                    .index_field(&RecordId::new(), "text", "shelf")
+                    .unwrap();
+            });
+            assert!(started.elapsed() >= HELD, "no commit was refused");
+        }
+        assert_eq!(index.search("shelf", 100).unwrap().len(), WRITES);
+        drop(index);
+        let index = FtsIndex::new(&path).unwrap();
+        assert_eq!(index.search("shelf", 100).unwrap().len(), WRITES);
     }
 
     /// Every per-record write commits, and enough commits start segment
