@@ -9,13 +9,16 @@
 #![cfg(feature = "cli")]
 #![cfg(feature = "embed")]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use axildb::plugin::VectorIndex;
-use axildb::RecordId;
 use axildb::vector::models::EmbeddingModel;
 use axildb::vector::VectorEngine;
+use axildb::RecordId;
+use common::when_free;
 use serde_json::Value;
 
 const DIMS: usize = 384;
@@ -77,7 +80,7 @@ fn lock_path(db: &Path) -> PathBuf {
 
 /// Each id's vector in the default store, read straight from the file.
 fn stored_vectors(db: &Path, ids: &[&RecordId]) -> Vec<Option<Vec<f32>>> {
-    let engine = VectorEngine::open(db, DIMS).unwrap();
+    let engine = when_free(|| VectorEngine::open(db, DIMS)).unwrap();
     ids.iter()
         .map(|id| engine.get_vector(id).unwrap())
         .collect()
@@ -240,7 +243,7 @@ fn unit(i: usize) -> Vec<f32> {
 
 /// A store with `vectors` in it, as the live store of `db`.
 fn live_store(db: &Path, vectors: &[(RecordId, Vec<f32>)]) {
-    let engine = VectorEngine::open(db, DIMS).unwrap();
+    let engine = when_free(|| VectorEngine::open(db, DIMS)).unwrap();
     for (id, v) in vectors {
         engine.add(id.clone(), v).unwrap();
     }
@@ -272,7 +275,7 @@ fn reembed_refuses_the_backup_an_earlier_version_left() {
         );
     }
     assert_eq!(stored_vectors(&db, &[&a]), vec![Some(unit(1))]);
-    let backup = VectorEngine::open_space_at(&backup_path(&db), None).unwrap();
+    let backup = when_free(|| VectorEngine::open_space_at(&backup_path(&db), None)).unwrap();
     assert_eq!(backup.get_vector(&a).unwrap(), Some(unit(0)));
 }
 

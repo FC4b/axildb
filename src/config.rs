@@ -1667,7 +1667,9 @@ full_retention_days = 7
         let up = Path::new("..").join(cwd.file_name().unwrap()).join("src");
         assert_eq!(absolute_path(&up), cwd.join("src"));
         assert_eq!(find_config_file(&up), find_config_file(&cwd.join("src")));
-        assert_eq!(absolute_path(Path::new("/..")), Path::new("/"));
+        // `/`, or on Windows that of the drive.
+        let root = cwd.ancestors().last().unwrap();
+        assert_eq!(absolute_path(Path::new("/..")), root);
     }
 
     #[test]

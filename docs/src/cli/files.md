@@ -148,10 +148,13 @@ A hit from a picture says so: `lease-2019.pdf, page 3 (picture read by AI)`, and
 - **Cost.** `estimated_tokens` counts 5,000 for each page. An agent with Claude
   Opus 5.6 took about 46,000 tokens for nine full pages: the pictures, the texts
   and its commands. Parts of a page take less, and other AIs differ.
-- **Mistakes.** An AI can misread. In our test with 24 made-up pages, among them
-  small and blurred ones, Opus 5.6 read every number right, and Haiku 5.5, a
-  small model, read one of 27 wrong on the hard pages. Compare what matters with
-  the page.
+- **Mistakes.** An AI can misread, and a small model does so much more on bad
+  scans. In our test with 24 made-up pages in seven languages, Opus 5.6 read
+  every number right and less than 0.1 % of the letters wrong. Haiku 5.5, a small
+  model, was as good on the 15 clean pages. On the nine with small, blurred or
+  stained print it read 6.2 % of the letters wrong (23.3 % in Thai) and one of 27
+  numbers. Take a large model for such scans, and compare what matters with the
+  page.
 - What was read stays when the file is changed, as long as the page looks the
   same, and is forgotten with the file.
 - The pictures are in `files.axil.jobs` beside the library, and are deleted when

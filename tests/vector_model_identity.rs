@@ -12,13 +12,16 @@
 #![cfg(feature = "cli")]
 #![cfg(feature = "embed")]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use axildb::plugin::VectorIndex;
-use axildb::{Axil, RecordId};
 use axildb::vector::models::EmbeddingModel;
 use axildb::vector::{open_store_for_model, read_stored_model, ModelStore, VectorEngine};
+use axildb::{Axil, RecordId};
+use common::when_free;
 use serde_json::Value;
 
 const BGE: &str = "bge-small-en-v1.5";
@@ -121,11 +124,13 @@ fn database_embedded_by(dir: &Path, model: &EmbeddingModel) -> (PathBuf, RecordI
 }
 
 fn stored_vectors(db: &Path) -> usize {
-    read_stored_model(db).unwrap().unwrap().vectors
+    let stored = when_free(|| read_stored_model(db)).unwrap();
+    stored.unwrap().vectors
 }
 
 fn stored_model(db: &Path) -> Option<String> {
-    read_stored_model(db).unwrap().unwrap().model
+    let stored = when_free(|| read_stored_model(db)).unwrap();
+    stored.unwrap().model
 }
 
 #[test]
@@ -433,7 +438,7 @@ fn a_scoped_reembed_refuses_a_store_of_another_model() {
     assert!(err.contains("cannot re-embed only one table"), "{err}");
     assert_eq!(stored_model(&db).as_deref(), Some(GRANITE));
     assert_eq!(
-        VectorEngine::open(&db, 384)
+        when_free(|| VectorEngine::open(&db, 384))
             .unwrap()
             .get_vector(&id)
             .unwrap(),
@@ -501,7 +506,7 @@ fn reembed_rebuilds_every_owner_under_the_configured_model() {
     // A code-index row with a vector, and a memory record stored while the
     // store was refused, with none.
     let (proxy, later) = {
-        let core = Axil::open(&db).build().unwrap();
+        let core = when_free(|| Axil::open(&db).build()).unwrap();
         let proxy = core
             .insert(
                 "_idx_code_proxies",
@@ -520,7 +525,7 @@ fn reembed_rebuilds_every_owner_under_the_configured_model() {
     };
     {
         let ModelStore::Open(engine) =
-            open_store_for_model(&db, &EmbeddingModel::GraniteSmallR2).unwrap()
+            when_free(|| open_store_for_model(&db, &EmbeddingModel::GraniteSmallR2)).unwrap()
         else {
             panic!("the store is granite's");
         };
@@ -543,7 +548,7 @@ fn reembed_rebuilds_every_owner_under_the_configured_model() {
     assert_eq!(report["reembedded"], 3, "{report}");
 
     assert_eq!(stored_model(&db).as_deref(), Some(BGE));
-    let engine = VectorEngine::open(&db, 384).unwrap();
+    let engine = when_free(|| VectorEngine::open(&db, 384)).unwrap();
     for id in [&decision, &proxy, &later] {
         let v = engine.get_vector(id).unwrap();
         assert!(
