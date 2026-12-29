@@ -104,6 +104,258 @@ pub(super) fn brace_match_body(source: &str, from: usize) -> Option<&str> {
     None
 }
 
+/// `source` with everything in comments and string literals turned to blanks,
+/// so that code written there isn't taken for code of the file, and brackets
+/// there don't count. Offsets, line breaks and the quotes themselves stay.
+pub(super) fn blank_text(source: &str, language: Language) -> String {
+    let is_rust = language == Language::Rust;
+    let mut out = source.as_bytes().to_vec();
+    let bytes = source.as_bytes();
+    let mut blank = |from: usize, to: usize| {
+        for byte in &mut out[from..to.min(bytes.len())] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    let mut at = 0;
+    // The last byte of code, and the word it ends, tell a regular expression
+    // from a division.
+    let mut last_code = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        let end = match rest[0] {
+            b'/' if rest.starts_with(b"//") => {
+                let end = at + rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+                blank(at, end);
+                at = end;
+                continue;
+            }
+            b'/' if rest.starts_with(b"/*") => {
+                let end = end_of_block_comment(bytes, at, is_rust);
+                blank(at, end);
+                at = end;
+                continue;
+            }
+            b'"' if is_rust => match raw_string_hashes(bytes, at) {
+                Some(hashes) => end_of_raw_string(bytes, at, hashes),
+                None => end_of_quoted(bytes, at, true),
+            },
+            b'\'' if is_rust => end_of_char(source, at),
+            b'"' | b'\'' if !is_rust => end_of_quoted(bytes, at, false),
+            b'`' if !is_rust => end_of_template(bytes, at),
+            b'/' if !is_rust && regex_may_start(&source[..last_code]) => end_of_regex(bytes, at),
+            _ => at + 1,
+        };
+        if end > at + 1 {
+            blank(at + 1, end - 1);
+        }
+        at = end;
+        if !rest[0].is_ascii_whitespace() {
+            last_code = at;
+        }
+    }
+    // Whole characters were replaced, byte by byte.
+    String::from_utf8(out).unwrap_or_else(|_| source.to_string())
+}
+
+/// Rust's block comments nest.
+fn end_of_block_comment(bytes: &[u8], from: usize, nests: bool) -> usize {
+    let (mut at, mut depth) = (from + 2, 1);
+    while at < bytes.len() {
+        if bytes[at..].starts_with(b"*/") {
+            at += 2;
+            depth -= 1;
+            if depth == 0 {
+                return at;
+            }
+        } else if nests && bytes[at..].starts_with(b"/*") {
+            at += 2;
+            depth += 1;
+        } else {
+            at += 1;
+        }
+    }
+    bytes.len()
+}
+
+/// The end of a string with escapes. One that may not span lines ends with its
+/// line: the quote was then something else, such as an apostrophe in JSX.
+fn end_of_quoted(bytes: &[u8], from: usize, spans_lines: bool) -> usize {
+    let mut at = from + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 1,
+            b'\n' if !spans_lines => return at,
+            b if b == bytes[from] => return at + 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    bytes.len()
+}
+
+/// For a quote that opens a raw string (`r"`, `br##"`): how many `#` it has.
+fn raw_string_hashes(bytes: &[u8], quote: usize) -> Option<usize> {
+    let hashes = bytes[..quote].iter().rev().take_while(|b| **b == b'#');
+    let hashes = hashes.count();
+    let prefix = &bytes[..quote - hashes];
+    let prefix = prefix.strip_suffix(b"r")?;
+    let prefix = prefix
+        .strip_suffix(b"b")
+        .or(prefix.strip_suffix(b"c"))
+        .unwrap_or(prefix);
+    let in_a_word = prefix
+        .last()
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    (!in_a_word).then_some(hashes)
+}
+
+fn end_of_raw_string(bytes: &[u8], from: usize, hashes: usize) -> usize {
+    let mut at = from + 1;
+    while at < bytes.len() {
+        let closing = bytes[at] == b'"'
+            && bytes[at + 1..].iter().take_while(|b| **b == b'#').count() >= hashes;
+        at += 1;
+        if closing {
+            return at;
+        }
+    }
+    bytes.len()
+}
+
+/// The end of a character literal, or of the quote alone for a lifetime.
+fn end_of_char(source: &str, from: usize) -> usize {
+    let mut rest = source[from + 1..].char_indices();
+    match rest.next() {
+        Some((_, '\\')) => {
+            // The escaped character may be a quote itself.
+            rest.next();
+            let close = rest
+                .find(|(_, c)| *c == '\'')
+                .map(|(i, _)| from + 1 + i + 1);
+            close.unwrap_or(from + 1)
+        }
+        Some(_) => match rest.next() {
+            Some((i, '\'')) => from + 1 + i + 1,
+            _ => from + 1,
+        },
+        None => from + 1,
+    }
+}
+
+/// The end of a template literal, whose `${…}` can hold further ones. One that
+/// never ends is no template.
+fn end_of_template(bytes: &[u8], from: usize) -> usize {
+    let mut at = from + 1;
+    // The braces open in each expression around this place.
+    let mut expressions: Vec<usize> = Vec::new();
+    let mut in_text = true;
+    let mut outer_text = 0;
+    while at < bytes.len() {
+        match (in_text, bytes[at]) {
+            (true, b'\\') => at += 1,
+            (true, b'`') => {
+                if outer_text == 0 {
+                    return at + 1;
+                }
+                outer_text -= 1;
+                in_text = false;
+            }
+            (true, b'$') if bytes.get(at + 1) == Some(&b'{') => {
+                expressions.push(0);
+                in_text = false;
+                at += 1;
+            }
+            (false, b'`') => {
+                outer_text += 1;
+                in_text = true;
+            }
+            (false, b'"' | b'\'') => at = end_of_quoted(bytes, at, false) - 1,
+            (false, b'{') => {
+                if let Some(open) = expressions.last_mut() {
+                    *open += 1;
+                }
+            }
+            (false, b'}') => match expressions.last_mut() {
+                Some(0) | None => {
+                    expressions.pop();
+                    in_text = true;
+                }
+                Some(open) => *open -= 1,
+            },
+            _ => {}
+        }
+        at += 1;
+    }
+    from + 1
+}
+
+/// Whether a slash after `code` opens a regular expression.
+fn regex_may_start(code: &str) -> bool {
+    let word = code
+        .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("");
+    match code.chars().next_back() {
+        None => true,
+        Some(c) if "(,=:[!&|?{};+-*%~^".contains(c) => true,
+        Some(_) => matches!(word, "return" | "typeof" | "case" | "in" | "of"),
+    }
+}
+
+/// The end of a regular expression, or of the slash alone if none closes on its
+/// line.
+fn end_of_regex(bytes: &[u8], from: usize) -> usize {
+    let (mut at, mut in_class) = (from + 1, false);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 1,
+            b'\n' => break,
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'/' if !in_class => return at + 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    from + 1
+}
+
+/// The parameter list that opens at or after `from`, and the offset just past
+/// its closing parenthesis. Generic parameters before it are stepped over, and
+/// parentheses inside it (`f: impl Fn(&str)`, `pairs: &[(A, B)]`) belong to it.
+/// `None` when anything else comes first or the list never closes.
+pub(super) fn read_params(source: &str, from: usize) -> Option<(&str, usize)> {
+    let mut open = None;
+    let (mut angles, mut parens) = (0usize, 0usize);
+    let mut before = ' ';
+    for (i, c) in source[from..].char_indices() {
+        let at = from + i;
+        match c {
+            '(' if angles == 0 => {
+                if parens == 0 {
+                    open = Some(at + 1);
+                }
+                parens += 1;
+            }
+            ')' if angles == 0 => {
+                parens = parens.checked_sub(1)?;
+                if parens == 0 {
+                    return Some((&source[open?..at], at + 1));
+                }
+            }
+            '<' if parens == 0 => angles += 1,
+            // The arrow of `F: Fn(A) -> B` or `F extends () => B` closes nothing.
+            '>' if parens == 0 && !matches!(before, '-' | '=') => angles = angles.checked_sub(1)?,
+            _ if parens == 0 && angles == 0 && !c.is_whitespace() => return None,
+            _ => {}
+        }
+        before = c;
+    }
+    None
+}
+
 /// Generate a summary from parsed file data with pattern-specific labels.
 ///
 /// Shared logic across all language parsers. Each parser provides its own
@@ -253,6 +505,18 @@ pub fn parse_file(source: &str, language: Language, include_private: bool) -> Pa
     }
 }
 
+/// Whether other files can't use `symbol`, going by what its language says of
+/// it: a leading underscore in Python, no `pub` or `export` elsewhere.
+pub(crate) fn is_private(symbol: &ParsedSymbol, file: &ParsedFile, language: Language) -> bool {
+    match language {
+        Language::Python => symbol
+            .name
+            .split('.')
+            .any(|part| part.starts_with('_') && !part.ends_with("__")),
+        _ => !file.exports.contains(&symbol.name),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +547,65 @@ mod tests {
         assert!(generic.summary_low_confidence, "{}", generic.summary);
         let generic_doc = generic::parse("// Package auth checks tokens.\npackage auth\n");
         assert!(!generic_doc.summary_low_confidence);
+    }
+
+    #[test]
+    fn comments_and_strings_become_blanks_at_the_same_offsets() {
+        let blanked = |source: &str, language| {
+            let code = blank_text(source, language);
+            assert_eq!(code.len(), source.len());
+            code.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        for (source, code) in [
+            ("a /* b /* c */ d */ e // f\ng", "a e g"),
+            (
+                r#"x("a \" b", 'c', '\'', '"', y)"#,
+                r#"x(" ", ' ', ' ', ' ', y)"#,
+            ),
+            ("fn f<'a>(s: &'a str) -> 'a", "fn f<'a>(s: &'a str) -> 'a"),
+            ("r#\"say \"hi\"\"# + r#type", "r#\" \"# + r#type"),
+            ("let é = \"é}\"; '…'; z", "let é = \" \"; ' '; z"),
+        ] {
+            assert_eq!(blanked(source, Language::Rust), code, "{source}");
+        }
+        for (source, code) in [
+            ("a = `x ${b + `y ${c}`} z`; d", "a = ` `; d"),
+            (
+                "s.replace(/[/'\"`]/g, '') / 2 / n",
+                "s.replace(/ /g, '') / 2 / n",
+            ),
+            ("<p>Don't</p>\nnext()", "<p>Don' >\nnext()"),
+            ("a ` b", "a ` b"),
+        ] {
+            let code = code.replace('\n', " ");
+            assert_eq!(blanked(source, Language::TypeScript), code, "{source}");
+        }
+    }
+
+    #[test]
+    fn private_symbols_are_told_apart() {
+        let private = |source: &str, language| -> Vec<(String, bool)> {
+            let file = parse_file(source, language, true);
+            file.symbols
+                .iter()
+                .map(|s| (s.name.clone(), is_private(s, &file, language)))
+                .collect()
+        };
+        let of = |name: &str, private| (name.to_string(), private);
+        assert_eq!(
+            private("fn a() {}\npub fn b() {}\n", Language::Rust),
+            [of("a", true), of("b", false)]
+        );
+        let python = "def _a():\n    pass\n\n\nclass B:\n    def __init__(self):\n        pass\n\n    def _c(self):\n        pass\n";
+        let mut found = private(python, Language::Python);
+        found.sort();
+        let expected = [
+            of("B", false),
+            of("B.__init__", false),
+            of("B._c", true),
+            of("_a", true),
+        ];
+        assert_eq!(found, expected);
     }
 
     #[test]

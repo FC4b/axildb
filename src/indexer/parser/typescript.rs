@@ -1,33 +1,45 @@
 //! TypeScript/JavaScript source file parser.
 //!
-//! Extracts export function, export class, export interface, export type,
-//! JSDoc comments, and detects patterns like React components, API routes,
-//! and middleware.
+//! Extracts functions, classes, interfaces and enums (the ones a file keeps to
+//! itself on request), exported types, JSDoc comments, and detects patterns
+//! like React components, API routes, and middleware.
 
 use regex::Regex;
 use std::sync::LazyLock;
 
 use super::{ParsedFile, ParsedSymbol, SymbolKind};
 
-static RE_EXPORT_FN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^export\s+(?:async\s+)?function\s+(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)(?:\s*:\s*([^\{]+))?\s*\{").unwrap()
+/// A function up to its name (group 2); group 1 says that it is exported. What
+/// follows the name nests, so [`read_params`] reads it.
+static RE_FN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(export\s+(?:default\s+)?)?(?:async\s+)?function\b\s*\*?\s*(\w+)").unwrap()
 });
 
 static RE_EXPORT_CONST_FN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^export\s+const\s+(\w+)\s*(?::\s*[^=]+)?\s*=\s*(?:async\s+)?\(?").unwrap()
 });
 
-static RE_EXPORT_CLASS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^export\s+(?:default\s+)?class\s+(\w+)").unwrap());
+/// A constant that a file keeps to itself and that holds a function. Other
+/// constants are left out: unlike exported ones, nobody looks them up.
+static RE_LOCAL_CONST_FN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^(?:const|let|var)\s+(\w+)\s*(?::(?:[^=\n]|=>)+)?=\s*(?:async\s*)?(?:function\b|\w+\s*=>|(?:<[^>\n]*>\s*)?\((?:[^()]|\([^()]*\))*\)\s*(?::[^=;\n]+)?=>|(?:React\.)?(?:memo|forwardRef|useCallback)\b)",
+    )
+    .unwrap()
+});
 
-static RE_EXPORT_INTERFACE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^export\s+(?:default\s+)?interface\s+(\w+)").unwrap());
+static RE_CLASS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+(\w+)").unwrap()
+});
+
+static RE_INTERFACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^(export\s+(?:default\s+)?)?interface\s+(\w+)").unwrap());
 
 static RE_EXPORT_TYPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^export\s+type\s+(\w+)").unwrap());
 
-static RE_EXPORT_ENUM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^export\s+(?:const\s+)?enum\s+(\w+)").unwrap());
+static RE_ENUM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^(export\s+)?(?:const\s+)?enum\s+(\w+)").unwrap());
 
 static RE_IMPORT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?m)^import\s+.*?\s+from\s+['"]([^'"]+)['"]"#).unwrap());
@@ -35,27 +47,42 @@ static RE_IMPORT: LazyLock<Regex> =
 static RE_JSDOC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/\*\*\s*\n([\s\S]*?)\*/").unwrap());
 
-pub fn parse(source: &str, _include_private: bool) -> ParsedFile {
+pub fn parse(source: &str, include_private: bool) -> ParsedFile {
     let mut file = ParsedFile::default();
     let lines: Vec<&str> = source.lines().collect();
 
     // JSDoc comments map: line → doc
     let doc_map = build_jsdoc_map(source);
 
-    // Export functions
-    for cap in RE_EXPORT_FN.captures_iter(source) {
-        let name = cap[1].to_string();
-        let params = cap[2].trim().to_string();
-        let ret = cap.get(3).map(|m| m.as_str().trim().to_string());
+    // Items are looked for in the code alone; what they say is read from the
+    // source at the same offsets.
+    let code = &blank_text(source, Language::TypeScript);
+
+    for cap in RE_FN.captures_iter(code) {
+        let exported = cap.get(1).is_some();
+        if !exported && !include_private {
+            continue;
+        }
+        let name = cap[2].to_string();
+        let Some((params, end)) = read_params(code, cap.get(0).unwrap().end()) else {
+            continue;
+        };
+        // Without a body it is one of the signatures of an overload.
+        let Some(ret) = read_return_type(source, code, end) else {
+            continue;
+        };
+        let params = source[end - 1 - params.len()..end - 1].trim();
         let line = find_line(source, cap.get(0).unwrap().start());
         let doc = find_doc(&doc_map, line);
 
         let sig = match ret {
-            Some(r) => format!("function {name}({params}): {r}"),
-            None => format!("function {name}({params})"),
+            "" => format!("function {name}({params})"),
+            ret => format!("function {name}({params}): {ret}"),
         };
 
-        file.exports.push(name.clone());
+        if exported {
+            file.exports.push(name.clone());
+        }
         file.symbols.push(ParsedSymbol {
             name,
             kind: SymbolKind::Function,
@@ -66,7 +93,7 @@ pub fn parse(source: &str, _include_private: bool) -> ParsedFile {
     }
 
     // Export const (arrow functions, etc.)
-    for cap in RE_EXPORT_CONST_FN.captures_iter(source) {
+    for cap in RE_EXPORT_CONST_FN.captures_iter(code) {
         let name = cap[1].to_string();
         if !file.exports.contains(&name) {
             let line = find_line(source, cap.get(0).unwrap().start());
@@ -82,14 +109,33 @@ pub fn parse(source: &str, _include_private: bool) -> ParsedFile {
         }
     }
 
+    if include_private {
+        for cap in RE_LOCAL_CONST_FN.captures_iter(code) {
+            let line = find_line(source, cap.get(0).unwrap().start());
+            file.symbols.push(ParsedSymbol {
+                name: cap[1].to_string(),
+                kind: SymbolKind::Function,
+                line,
+                signature: String::new(),
+                doc: find_doc(&doc_map, line),
+            });
+        }
+    }
+
     // Classes
-    for cap in RE_EXPORT_CLASS.captures_iter(source) {
-        let name = cap[1].to_string();
+    for cap in RE_CLASS.captures_iter(code) {
+        let exported = cap.get(1).is_some();
+        if !exported && !include_private {
+            continue;
+        }
+        let name = cap[2].to_string();
         let m0 = cap.get(0).unwrap();
         let line = find_line(source, m0.start());
         let doc = find_doc(&doc_map, line);
-        file.exports.push(name.clone());
-        file.key_types.push(format!("{name} class"));
+        if exported {
+            file.exports.push(name.clone());
+            file.key_types.push(format!("{name} class"));
+        }
         file.symbols.push(ParsedSymbol {
             name: name.clone(),
             kind: SymbolKind::Class,
@@ -100,13 +146,19 @@ pub fn parse(source: &str, _include_private: bool) -> ParsedFile {
     }
 
     // Interfaces
-    for cap in RE_EXPORT_INTERFACE.captures_iter(source) {
-        let name = cap[1].to_string();
+    for cap in RE_INTERFACE.captures_iter(code) {
+        let exported = cap.get(1).is_some();
+        if !exported && !include_private {
+            continue;
+        }
+        let name = cap[2].to_string();
         let m0 = cap.get(0).unwrap();
         let line = find_line(source, m0.start());
         let doc = find_doc(&doc_map, line);
-        file.exports.push(name.clone());
-        file.key_types.push(format!("{name} interface"));
+        if exported {
+            file.exports.push(name.clone());
+            file.key_types.push(format!("{name} interface"));
+        }
         file.symbols.push(ParsedSymbol {
             name: name.clone(),
             kind: SymbolKind::Interface,
@@ -117,19 +169,25 @@ pub fn parse(source: &str, _include_private: bool) -> ParsedFile {
     }
 
     // Type aliases
-    for cap in RE_EXPORT_TYPE.captures_iter(source) {
+    for cap in RE_EXPORT_TYPE.captures_iter(code) {
         let name = cap[1].to_string();
         file.exports.push(name.clone());
         file.key_types.push(format!("{name} type"));
     }
 
     // Enums
-    for cap in RE_EXPORT_ENUM.captures_iter(source) {
-        let name = cap[1].to_string();
+    for cap in RE_ENUM.captures_iter(code) {
+        let exported = cap.get(1).is_some();
+        if !exported && !include_private {
+            continue;
+        }
+        let name = cap[2].to_string();
         let line = find_line(source, cap.get(0).unwrap().start());
         let doc = find_doc(&doc_map, line);
-        file.exports.push(name.clone());
-        file.key_types.push(format!("{name} enum"));
+        if exported {
+            file.exports.push(name.clone());
+            file.key_types.push(format!("{name} enum"));
+        }
         file.symbols.push(ParsedSymbol {
             name,
             kind: SymbolKind::Enum,
@@ -200,7 +258,56 @@ fn find_doc(doc_map: &[(usize, String)], target_line: usize) -> Option<String> {
         .map(|(_, doc)| doc.clone())
 }
 
-use super::{brace_match_body, find_line};
+/// The return type of a function whose parameters end at `from`, empty if it
+/// names none. `None` without a body: it is then a signature of an overload.
+///
+/// A type can have braces itself, so the brace that opens the body is the
+/// first one where the type could already end.
+fn read_return_type<'a>(source: &'a str, code: &str, from: usize) -> Option<&'a str> {
+    let start = from + code[from..].find(|c: char| !c.is_whitespace())?;
+    if code[start..].starts_with('{') {
+        return Some("");
+    }
+    let start = start + code[start..].strip_prefix(':').map(|_| 1)?;
+    let (mut depth, mut wants_type) = (0i32, true);
+    let mut word_at = None;
+    for (i, c) in code[start..].char_indices() {
+        let at = start + i;
+        if c.is_alphanumeric() || c == '_' || c == '$' {
+            word_at.get_or_insert(at);
+            continue;
+        }
+        if let Some(word_at) = word_at.take().filter(|_| depth == 0) {
+            wants_type = match &code[word_at..at] {
+                "is" | "extends" | "keyof" | "readonly" | "infer" | "asserts" => true,
+                // The next statement of a file without semicolons.
+                "function" | "export" | "async" | "const" => return None,
+                _ => false,
+            };
+        }
+        match c {
+            '{' if depth == 0 && !wants_type => return Some(source[start..at].trim()),
+            '{' | '(' | '[' | '<' => depth += 1,
+            '>' if code[..at].ends_with('=') => wants_type |= depth == 0,
+            '}' | ')' | ']' | '>' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+                wants_type &= depth != 0;
+            }
+            ';' if depth == 0 => return None,
+            '|' | '&' | '?' | ':' if depth == 0 => wants_type = true,
+            // A string as a type.
+            '"' | '\'' | '`' if depth == 0 => wants_type = false,
+            _ => {}
+        }
+    }
+    None
+}
+
+use super::{blank_text, brace_match_body, find_line, read_params};
+use crate::indexer::scanner::Language;
 
 /// Build a class/interface signature enriched with a member-name digest, so a
 /// type with no JSDoc embeds more than its breadcrumb. Method and field names
@@ -373,6 +480,59 @@ export async function validateToken(token: string): Promise<Claims> {
         assert!(result.exports.contains(&"validateToken".to_string()));
         assert_eq!(result.symbols.len(), 1);
         assert_eq!(result.symbols[0].kind, SymbolKind::Function);
+    }
+
+    #[test]
+    fn types_with_braces_and_arrows_hide_no_function() {
+        for (src, signature) in [
+            (
+                "export function debounce<F extends (...args: any[]) => void>(fn: F) {\n}\n",
+                "function debounce(fn: F)",
+            ),
+            (
+                "export function pair(s: string): { key: string; value: string } {\n}\n",
+                "function pair(s: string): { key: string; value: string }",
+            ),
+            (
+                "export async function get(): Promise<{ ok: boolean }> {\n}\n",
+                "function get(): Promise<{ ok: boolean }>",
+            ),
+            (
+                "export function wrap(end = \")\"): (a: number) => { b: A } | null {\n}\n",
+                "function wrap(end = \")\"): (a: number) => { b: A } | null",
+            ),
+            (
+                "export function isPair(x: any): x is Pair {\n}\n",
+                "function isPair(x: any): x is Pair",
+            ),
+        ] {
+            let file = parse(src, false);
+            assert_eq!(file.symbols.len(), 1, "{src}");
+            assert_eq!(file.symbols[0].signature, signature);
+        }
+        let overloads = "export function get(a: string): Promise<{ ok: boolean }>;\nexport function get(a: number): string\nexport function get(a: any): any {\n}\n";
+        assert_eq!(parse(overloads, false).symbols.len(), 1);
+        let typed = "const format: (n: number) => string = (n) => `${n}`;\n";
+        assert_eq!(parse(typed, true).symbols.len(), 1);
+        let text = "/*\nfunction old() {\n}\n*/\nconst page = `\nfunction shown() {\n}\n`;\n";
+        assert!(parse(text, true).symbols.is_empty());
+    }
+
+    #[test]
+    fn what_is_not_exported_follows_the_flag() {
+        let src = "function inner(cb: (n: number) => void): void {\n}\nconst local = async (a: string) => {\n};\nexport default function main() {\n}\nclass Store {\n}\n";
+        let names = |include_private| -> Vec<String> {
+            let mut all: Vec<String> = parse(src, include_private)
+                .symbols
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(names(false), ["main"]);
+        assert_eq!(names(true), ["Store", "inner", "local", "main"]);
+        assert_eq!(parse(src, true).exports, ["main"]);
     }
 
     #[test]

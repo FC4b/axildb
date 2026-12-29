@@ -597,7 +597,8 @@ pub struct IndexConfig {
     pub max_file_size_kb: u64,
     /// Include test files in the index.
     pub index_tests: bool,
-    /// Include private functions/types.
+    /// Include private functions/types. They are found by their names and words;
+    /// no vectors are made for them, and public ones rank first.
     pub index_private: bool,
     /// Symbol indexing depth: "public", "all", or "none".
     pub symbol_depth: String,
@@ -615,7 +616,7 @@ impl Default for IndexConfig {
             ignore: Vec::new(),
             max_file_size_kb: 512,
             index_tests: false,
-            index_private: false,
+            index_private: true,
             symbol_depth: "public".to_string(),
             max_file_summary_tokens: 50,
             max_module_summary_tokens: 150,
@@ -872,7 +873,7 @@ pub fn default_config_toml() -> String {
 # ignore = []                               # extra ignore patterns
 # max_file_size_kb = 512                    # skip files larger than this (skips are warned loudly)
 # index_tests = false                       # include test files
-# index_private = false                     # include private functions/types
+# index_private = true                      # include private functions/types
 # symbol_depth = "public"                   # "public" | "all" | "none"
 # max_file_summary_tokens = 50             # token limit per file summary
 # max_module_summary_tokens = 150          # token limit per module summary

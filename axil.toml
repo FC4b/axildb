@@ -1,3 +1,3 @@
 [index]
-# src/cli/main.rs is ~830 KB — index it so Axil can code-search its own CLI
-max_file_size_kb = 1024
+# src/cli/main.rs is over 1 MB — index it so Axil can code-search its own CLI
+max_file_size_kb = 1536
