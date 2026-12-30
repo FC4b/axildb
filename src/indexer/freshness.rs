@@ -204,6 +204,21 @@ pub fn stale_among(
     stale_of(scan_file_drift(db, project_root, config, Some(paths)))
 }
 
+/// The paths among `paths` whose file still holds what the index has of it.
+/// Only files that an index run would read are among them, so none outside the
+/// project, whatever a database that came with it says.
+pub fn unchanged_among(
+    db: &Axil,
+    project_root: &Path,
+    config: &crate::IndexConfig,
+    paths: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
+    if paths.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    scan_file_drift(db, project_root, config, Some(paths)).unchanged
+}
+
 fn stale_of(drift: FileDrift) -> std::collections::HashSet<String> {
     let mut stale = drift.changed;
     stale.extend(drift.new_files);
@@ -214,6 +229,7 @@ fn stale_of(drift: FileDrift) -> std::collections::HashSet<String> {
 // ── Shared scan logic ──────────────────────────────────────────────
 
 struct FileDrift {
+    unchanged: std::collections::HashSet<String>,
     changed: std::collections::HashSet<String>,
     new_files: std::collections::HashSet<String>,
     deleted: std::collections::HashSet<String>,
@@ -281,6 +297,7 @@ fn scan_file_drift(
             scanner::scan_these_files(project_root, config, Some(db.path()), only).files
         }
     };
+    let mut unchanged = std::collections::HashSet::new();
     let mut changed = std::collections::HashSet::new();
     let mut new_files = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
@@ -289,6 +306,7 @@ fn scan_file_drift(
         seen.insert(file.rel_path.clone());
         let known = indexed.get(&file.rel_path);
         if known.is_some_and(|known| known.is_untouched(file)) {
+            unchanged.insert(file.rel_path.clone());
             continue;
         }
         let source = match std::fs::read_to_string(&file.path) {
@@ -297,7 +315,9 @@ fn scan_file_drift(
         };
         let current_hash = crate::indexer::indexer::hash_content(&source);
         match known {
-            Some(known) if known.content_hash == current_hash => {}
+            Some(known) if known.content_hash == current_hash => {
+                unchanged.insert(file.rel_path.clone());
+            }
             Some(_) => {
                 changed.insert(file.rel_path.clone());
             }
@@ -314,6 +334,7 @@ fn scan_file_drift(
         .collect();
 
     FileDrift {
+        unchanged,
         changed,
         new_files,
         deleted,

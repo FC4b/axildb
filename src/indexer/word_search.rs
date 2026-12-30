@@ -6,7 +6,7 @@
 //! word, which a question about a "session cookie" doesn't hold, and "saved"
 //! isn't "save".
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ use super::recall::{
     dedupe_proxy_pointers, last_name_part, lone_name, record_to_recall_result, RecallResult,
     NAME_SEPARATORS,
 };
-use super::TABLE_CODE_PROXIES;
+use super::{ProxyKind, TABLE_CODE_PROXIES};
 use crate::{Axil, Record};
 
 /// The parts of a proxy a word can stand in, each with its weight: a word of
@@ -97,12 +97,23 @@ pub fn search_by_words(db: &Axil, question: &str, top_k: usize) -> crate::Result
     Ok(rank(db.list(TABLE_CODE_PROXIES)?, question, top_k))
 }
 
+/// A place to show beside a prompt.
+#[derive(Debug, Clone)]
+pub struct Hint {
+    /// Where it is.
+    pub hit: RecallResult,
+    /// Whether it is a function or type, not a file or a part of a document.
+    pub is_code: bool,
+    /// The line in which the next function or type of the file begins.
+    pub next: Option<usize>,
+}
+
 /// Code to show beside a user's prompt, or nothing when the prompt isn't
 /// clearly about a place in the code: a wrong pointer costs a wrong read.
 ///
 /// A name written in the prompt (`parse_config`, `URLResolver`) comes first,
 /// whatever else the prompt says.
-pub fn hints_for_prompt(db: &Axil, prompt: &str, top_k: usize) -> crate::Result<Vec<RecallResult>> {
+pub fn hints_for_prompt(db: &Axil, prompt: &str, top_k: usize) -> crate::Result<Vec<Hint>> {
     let no_question = names_in(prompt).is_empty() && question_words(prompt).len() < 2;
     if top_k == 0 || no_question || db.count(TABLE_CODE_PROXIES)? > MAX_PROXIES {
         return Ok(Vec::new());
@@ -110,11 +121,34 @@ pub fn hints_for_prompt(db: &Axil, prompt: &str, top_k: usize) -> crate::Result<
     let proxies = db.list(TABLE_CODE_PROXIES)?;
     let prompt = without_project(prompt, &proxies);
     let mut hits = named(&proxies, &names_in(&prompt));
+    // `rank` takes the proxies, and the hits are known only after it.
+    let mut starts: HashMap<String, Vec<usize>> = HashMap::new();
+    for proxy in proxies.iter().filter(|proxy| is_symbol(proxy)) {
+        let line = proxy.data.get("line_start").and_then(Value::as_u64);
+        let of_file = starts
+            .entry(text_of(proxy, "path").to_string())
+            .or_default();
+        of_file.extend(line.and_then(|line| usize::try_from(line).ok()));
+    }
     let by_words = rank(proxies, &prompt, top_k);
     if by_words.is_clear() {
         hits.extend(by_words.hits);
     }
-    Ok(dedupe_proxy_pointers(hits, top_k))
+    let hint = |hit: RecallResult| {
+        let of_file = starts.get(hit.path.as_deref().unwrap_or(""));
+        let after = |line: &&usize| Some(**line) > hit.line_start;
+        Hint {
+            is_code: hit.kind.as_deref() == Some(ProxyKind::Symbol.as_str()),
+            next: of_file.and_then(|lines| lines.iter().filter(after).min().copied()),
+            hit,
+        }
+    };
+    let hits = dedupe_proxy_pointers(hits, top_k);
+    Ok(hits.into_iter().map(hint).collect())
+}
+
+fn is_symbol(proxy: &Record) -> bool {
+    text_of(proxy, "kind") == ProxyKind::Symbol.as_str()
 }
 
 /// One proxy with at least one of the question's words: how often each stands
