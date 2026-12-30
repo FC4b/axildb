@@ -591,25 +591,66 @@ fn of_several_places_with_the_written_name_the_words_say_which_is_meant() {
         assert_eq!(hints.iter().filter(same_name).count(), 2, "{hints:?}");
     }
 
-    // The best place of each written name stands before what the words find.
-    let more: String = ["late", "open", "paid", "old", "new", "lost"]
-        .iter()
-        .map(|kind| {
-            format!("/// Send the {kind} invoices again.\npub fn send_{kind}_invoices() {{}}\n")
-        })
-        .collect();
-    write(root.path(), "src/send.rs", &more);
-    index(&db, root.path());
-    let prompt = "does load_all or check_stock_level send the late invoices again?";
+    // Of a short prompt every written name counts.
+    let prompt = "do load_all and check_stock_level read the invoices?";
     let config = IndexConfig::default();
     let hints = hints_with_files(&db, root.path(), &config, prompt, 5).unwrap();
-    let name = |hint: &Hint| hint.hit.symbol.clone().unwrap_or_default();
-    let names: Vec<String> = hints.iter().map(name).collect();
-    assert_eq!(
-        names[..3],
-        ["load_all", "check_stock_level", "send_late_invoices"]
-    );
-    assert_eq!(hints[0].hit.path.as_deref(), Some("src/invoices.rs"));
-    // The second place of a name only after that.
-    assert!(!names[3..].contains(&names[0]), "{names:?}");
+    let paths = |name: &str| -> Vec<String> {
+        let of = |hint: &&Hint| hint.hit.symbol.as_deref() == Some(name);
+        let path = |hint: &Hint| hint.hit.path.clone().unwrap_or_default();
+        hints.iter().filter(of).map(path).collect()
+    };
+    assert_eq!(paths("check_stock_level").len(), 1, "{hints:?}");
+    assert_eq!(paths("load_all")[0], "src/invoices.rs", "{hints:?}");
+}
+
+#[test]
+fn a_whole_bug_report_finds_the_function_it_is_about() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    for (i, what) in ["price", "address", "stock", "coupon", "invoice", "voucher"]
+        .iter()
+        .enumerate()
+    {
+        let code = format!(
+            "/// Print the {what} on a label.\npub fn print_{what}(width: usize) -> usize {{\n    width\n}}\n"
+        );
+        write(root.path(), &format!("src/part{i}.rs"), &code);
+    }
+    let refund = "\
+/// Give the money of an order back.
+pub fn refund(order: u64, cents: i64) -> i64 {
+    // The shipping costs stay with the shop.
+    cents - shipping(order)
+}
+
+fn shipping(order: u64) -> i64 {
+    order as i64
+}
+";
+    write(root.path(), "src/refund.rs", refund);
+    index(&db, root.path());
+    let config = IndexConfig::default();
+    let first = |prompt: &str| -> Option<(String, bool)> {
+        let hints = hints_with_files(&db, root.path(), &config, prompt, 5).unwrap();
+        let first = hints.into_iter().next()?.hit;
+        Some((
+            first.symbol.unwrap_or_default(),
+            first.why.as_deref() == Some(WHY_WORDS),
+        ))
+    };
+    let story = "Hello, since Tuesday our small team sees something strange in the evening. \
+        Several customers wrote us long mails with screenshots, and nobody could explain \
+        them at first. We restarted everything twice, cleared caches, updated browsers and \
+        compared two laptops, without any difference between them whatsoever.";
+    let environment = "Environment: Linux 6.1, Chrome 131, build 4412, region Europe west.";
+    let report = |title: &str, more: &str| format!("{title}\n\n{story}\n{more}\n\n{environment}");
+    let title = "Refund of an order gives the shipping costs back";
+    assert_eq!(first(&report(title, "")), Some(("refund".into(), true)));
+    // A story about nothing here brings nothing, whatever it ends with.
+    assert_eq!(first(&report("Strange things in the evening", "")), None);
+    // A line written in it says where, though no word does.
+    let trace = "  at step (/srv/shop/src/refund.rs:5:9)";
+    let found = first(&report("Strange things in the evening", trace));
+    assert_eq!(found, Some(("refund".into(), false)));
 }
