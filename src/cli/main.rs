@@ -1413,6 +1413,7 @@ enum Command {
         min_confidence: Option<f32>,
         /// Hard deadline in milliseconds. Returns partial results if retrieval exceeds this (12.1).
         /// Recommended for hook-injected recall so the agent never blocks on slow queries.
+        /// After the answer, the program may take up to two seconds more to close the database.
         #[arg(long)]
         timeout_ms: Option<u64>,
         /// Reranking mode (12.4): off (default), cross-encoder, or llm.
@@ -1441,6 +1442,11 @@ enum Command {
         /// stderr as `[recall] cascade rung=<name>`.
         #[arg(long)]
         no_cascade: bool,
+        /// Set by the prompt hook: a file with the ids of the records that the
+        /// session has seen, one per line. If nothing else is stored that a
+        /// prompt could need, the recall is left out.
+        #[arg(long, hide = true)]
+        shown: Option<PathBuf>,
         /// Print recall profiling to stderr, including the query classification
         /// and whether an identifier FTS tilt was applied (e.g.
         /// `query_class=identifier:uuid (FTS tilt applied)`).
@@ -7755,6 +7761,13 @@ const BUSY_RETRY_ATTEMPTS: u32 = 3;
 /// before the read-only fallback is needed.
 const BUSY_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// How long a hook's lookup waits for a busy database at most, and how much of
+/// the hook's time it keeps for the lookup itself. Without an answer the agent
+/// searches for what Axil has, so waiting is worth more here than in a command
+/// that a person can start again.
+const HOOK_BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+const HOOK_LOOKUP_TIME: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// True if an `anyhow` error chain bottoms out in
 /// [`axildb::AxilError::Busy`] — another handle holds one of the database's
 /// stores (core, or an Engine's such as the full-text writer), so waiting may
@@ -7801,22 +7814,26 @@ fn retry_while_contended<T, E: Into<anyhow::Error>>(
 /// backoff between attempts but only when the failure chain bottoms out in
 /// [`axildb::AxilError::Busy`] (another process holds the writable handle).
 /// Any other error returns immediately. A still-contended result returns the
-/// last `Busy` error so the caller can fall back to a read-only open.
+/// last `Busy` error so the caller can fall back to a read-only open. A hook's
+/// lookup goes on trying for up to [`HOOK_BUSY_WAIT`].
 fn retry_busy_open(mut open: impl FnMut() -> Result<Axil>) -> Result<Axil> {
-    let mut last = None;
-    for attempt in 0..BUSY_RETRY_ATTEMPTS {
+    let hook_wait = hook_brain::hook_time_left()
+        .map(|left| left.saturating_sub(HOOK_LOOKUP_TIME).min(HOOK_BUSY_WAIT));
+    let started = std::time::Instant::now();
+    let mut attempt = 1;
+    loop {
         match open() {
-            Ok(db) => return Ok(db),
             Err(e) if is_busy_chain(&e) => {
-                if attempt + 1 < BUSY_RETRY_ATTEMPTS {
-                    std::thread::sleep(BUSY_RETRY_BASE * (attempt + 1));
+                let may_wait = hook_wait.is_some_and(|wait| started.elapsed() < wait);
+                if attempt >= BUSY_RETRY_ATTEMPTS && !may_wait {
+                    return Err(e);
                 }
-                last = Some(e);
+                std::thread::sleep(BUSY_RETRY_BASE * attempt.min(BUSY_RETRY_ATTEMPTS - 1));
+                attempt += 1;
             }
-            Err(e) => return Err(e),
+            result => return result,
         }
     }
-    Err(last.unwrap_or_else(|| anyhow::Error::from(axildb::AxilError::Busy)))
 }
 
 /// How long a write command waits for another process to release the writer
@@ -7884,6 +7901,16 @@ fn embed_ahead_for_recall(
 /// done: a tenth of the time given, for the final cut and the output, and for
 /// a last model run that took longer than the one before it.
 const RECALL_DEADLINE_MARGIN: u32 = 10;
+
+/// How long a recall that ran out of time may take to let go of the database
+/// before the process exits. Its answer is out by then.
+#[cfg(feature = "embed")]
+const RECALL_CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long before a hook's end its lookup exits at the latest: the hook throws
+/// away the answer of a lookup that is still running then.
+#[cfg(feature = "embed")]
+const HOOK_EXIT_TIME: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Open for a write command, waiting out another process's writer lock for up
 /// to [`WRITE_BUSY_WAIT`] with a doubling backoff. Any other error returns
@@ -11129,6 +11156,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             expand,
             expand_neighbors,
             no_cascade,
+            shown,
             profile,
         } => {
             let db_path = require_db(&db_opt)?;
@@ -11253,6 +11281,26 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 },
                 ..Default::default()
             };
+            // Beside a prompt, code comes from a search of its own, which needs
+            // no model and says nothing when the prompt isn't about code. Among
+            // memories the code of the general recall got no place, or a wrong
+            // one. It comes first, so that a slow recall can't take its time.
+            #[cfg(feature = "indexer")]
+            let code_hints = (matches!(recall_format, RecallFormat::ContextBlock)
+                && table_filter.is_none()
+                && type_filter.is_none())
+            .then(|| {
+                let mut hints = prompt_code_hints(&db, &query, top_k);
+                hints.retain(|hint| {
+                    let path = hint["data"]["path"].as_str();
+                    !path.is_some_and(|path| stale_paths.contains(path))
+                });
+                hints
+            });
+            // A new project has nothing else: that saves loading the model.
+            let has_memories = !matches!(recall_format, RecallFormat::ContextBlock)
+                || stores_memories(&db, shown.as_deref());
+
             // Keep a copy for cascade fallbacks — the primary recall consumes `cfg`.
             let cfg_for_cascade = cfg.clone();
 
@@ -11282,11 +11330,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // Deadline-bounded recall: when --timeout-ms is set we run db.recall in a worker
             // thread and wait up to the remaining budget on a channel. If it doesn't finish
-            // in time we return empty partial results and abandon the thread — the CLI process
-            // exits shortly afterward and tears down any lingering work. A long-lived process
+            // in time we return empty partial results. The CLI process gives the thread a
+            // moment to let go of the database (below), then exits. A long-lived process
             // doesn't, so a worker needs one of the process's few recall slots, and waits for
             // one until the deadline.
-            let mut recall_results = if deadline_exceeded() {
+            let mut worker = None;
+            let mut recall_results = if !has_memories || deadline_exceeded() {
                 Vec::new()
             } else if let Some(d) = deadline {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -11295,10 +11344,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     let q = query.clone();
                     let cfg_clone = cfg.clone();
                     let tk = fetch_k;
-                    std::thread::spawn(move || {
-                        let _ = tx.send(db_handle.recall(&q, tk, Some(cfg_clone)));
+                    worker = Some(std::thread::spawn(move || {
+                        let found = db_handle.recall(&q, tk, Some(cfg_clone));
+                        drop(db_handle);
+                        let _ = tx.send(found);
                         drop(slot);
-                    });
+                    }));
                 } else {
                     // The deadline passed waiting for a slot. With no sender
                     // left, the wait below ends at once.
@@ -11402,7 +11453,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // wins. Tagged via stderr so callers (session-heal hook) can
             // distinguish "real miss" from "matched on rung N".
             let mut cascade_rung: Option<&'static str> = None;
-            if !no_cascade && recall_results.is_empty() && !deadline_exceeded() {
+            if !no_cascade && has_memories && recall_results.is_empty() && !deadline_exceeded() {
                 // Re-applies the same post-filter set as the inline retain
                 // above so cascade results respect the user's --table /
                 // --after / --before / --agent / --fresh-only / --min-importance
@@ -11713,6 +11764,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // that the UserPromptSubmit hook injects verbatim every turn, so
                     // nothing may be printed after it (a trailing line would land
                     // outside the wrapper).
+                    #[cfg(feature = "indexer")]
+                    if let Some(hints) = code_hints {
+                        let of_index =
+                            |v: &Value| v["table"].as_str().is_some_and(|t| t.starts_with("_idx_"));
+                        values.retain(|v| !of_index(v));
+                        values.extend(hints);
+                    }
                     let block = format_context_block(&values, budget, &degraded_warnings(&db));
                     if !block.is_empty() {
                         outp!("{block}");
@@ -11751,6 +11809,22 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // recalls don't make them again.
             if cli_io::reads_may_write() {
                 let _ = db.keep_new_piece_vectors();
+            }
+
+            // A recall that ran out of time still has the database open. Exiting
+            // now would leave the files as after a crash, and the next command
+            // would have to repair them.
+            if let Some(worker) = worker.filter(|_| cli_io::warm_db(&db_path).is_none()) {
+                let _ = std::io::Write::flush(&mut cli_io::stdout());
+                let wait = hook_brain::hook_time_left()
+                    .map_or(RECALL_CLOSE_WAIT, |left| {
+                        left.saturating_sub(HOOK_EXIT_TIME)
+                    })
+                    .min(RECALL_CLOSE_WAIT);
+                let until = std::time::Instant::now() + wait;
+                while !worker.is_finished() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
             }
 
             // Auto-refresh: if stale results were returned, trigger incremental re-index.
@@ -21283,6 +21357,47 @@ fn proxy_to_code_ref(record: &axildb::Record) -> Value {
         }
     }
     Value::Object(obj)
+}
+
+/// The code to show beside `prompt`, as rows for [`format_context_block`].
+#[cfg(all(feature = "embed", feature = "indexer"))]
+fn prompt_code_hints(db: &Axil, prompt: &str, top_k: usize) -> Vec<Value> {
+    // The memories are worth showing without them.
+    let hits = axildb::indexer::word_search::hints_for_prompt(db, prompt, top_k);
+    let row = |hit: axildb::indexer::recall::RecallResult| {
+        json!({
+            "table": axildb::indexer::TABLE_CODE_PROXIES,
+            "id": hit.id,
+            "data": { "path": hit.path, "line_start": hit.line_start, "symbol": hit.symbol },
+        })
+    };
+    hits.unwrap_or_default().into_iter().map(row).collect()
+}
+
+/// Whether anything is stored that a recall beside a prompt could show, besides
+/// the rules whose ids are in the file `shown`: the session start showed them.
+#[cfg(feature = "embed")]
+fn stores_memories(db: &Axil, shown: Option<&Path>) -> bool {
+    let shown = shown.and_then(|file| std::fs::read_to_string(file).ok());
+    let shown: Vec<&str> = shown.iter().flat_map(|ids| ids.lines()).collect();
+    // On an error, let the recall say what is wrong.
+    let Ok(mut tables) = db.tables_with_counts() else {
+        return true;
+    };
+    tables.retain(|(table, count)| {
+        *count > 0 && !table.starts_with("_idx_") && !table.starts_with("_scip_")
+    });
+    let internal = |table: &str| table == "rules" || table.starts_with('_');
+    // Most of Axil's own tables are logs, with nothing to show.
+    let has_new = |table: &str| {
+        db.list(table).map_or(true, |rows| {
+            rows.iter().any(|row| {
+                !shown.contains(&row.id.as_str()) && context_line(table, Some(&row.data)).is_some()
+            })
+        })
+    };
+    tables.iter().any(|(table, _)| !internal(table))
+        || tables.iter().any(|(table, _)| has_new(table))
 }
 
 /// Format a `_idx_code_proxies` hit as `path:line symbol`, which is all an

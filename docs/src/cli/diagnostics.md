@@ -266,8 +266,8 @@ axil worker daemon --interval 300 --duration 3600  # background loop
 
 Opportunistic, time-gated maintenance — runs the *additive* tasks
 (`snapshot`, `health-report --save`, and embedding ahead for recall) only when
-their cadence (`[maintenance]` in `axil.toml`) has elapsed. Fired by the brain hook on each
-session start, non-blocking. Never runs the destructive downsample/reindex.
+their cadence (`[maintenance]` in `axil.toml`) has elapsed. Fired by the brain hook once per
+session, when the agent first ends a turn, non-blocking. Never runs the destructive downsample/reindex.
 
 ```bash
 axil maintain --dry-run    # show what would run, change nothing
