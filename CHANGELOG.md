@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.0](https://github.com/FC4b/axildb/compare/axildb-v4.2.0...axildb-v4.3.0) - 2026-12-30
+
+### Added
+
+- the right code at the prompt, and in time
+- less text at the prompt and at the session start
+- a light installation
+- no more search hints beside a shell command
+- code search finds private functions and says when a name is unknown
+- axil economics shows what your Claude Code sessions took
+
+### Fixed
+
+- search for the question of a prompt only
+- what the second review of the search repair found
+- the text index loses nothing when a commit is refused
+- name the variable axil economics reads in the daemon's list
+- what the review of axil economics found
+
 ## [4.2.0](https://github.com/FC4b/axildb/compare/axildb-v4.1.0...axildb-v4.2.0) - 2026-12-29
 
 **New: the AI you work with reads the pictures in your PDFs.** Axil finds no text in scans, charts and photographed tables. Add your files with `axil files add ./reports`, then tell Claude Code, Codex or another agent that can see pictures: *"Read the pictures in lease-2019.pdf with axil jobs."* After that, `axil files search "..."` finds those pages too, and says that an AI read them. The guide is [Pictures in PDFs](https://github.com/FC4b/axildb/blob/main/docs/src/cli/files.md#pictures-in-pdfs).
