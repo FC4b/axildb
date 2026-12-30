@@ -1141,14 +1141,15 @@ mod tests {
         let db = proj.join(".axil/memory.axil");
         let state = open_state(&db).unwrap();
         let store = ["store", "decisions", "{}", "--project", "api"];
-        for args in [&["get", "x", "--project", "api"][..], &store] {
+        for args in [&["fts", "x", "--project", "api"][..], &store] {
             let got = execute_captured(request(args, &proj, None, None), &state);
             assert_eq!(got, Err(NotServed::Command), "{args:?}");
         }
         // As `axil` sends it, once it has found the database.
-        let found = ["--db", db.to_str().unwrap(), "get", "x", "--project", "api"];
+        let found = ["--db", db.to_str().unwrap(), "fts", "x", "--project", "api"];
         let got = execute_captured(request(&found, &proj, None, None), &state);
         assert!(got.is_ok(), "{got:?}");
+        assert!(execute_captured(request(&["fts", "x"], &proj, None, None), &state).is_ok());
     }
 
     /// A command that reads a variable other than `AXIL_DB` from the
