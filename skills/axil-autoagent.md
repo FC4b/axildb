@@ -15,6 +15,7 @@ Axil keeps this project's memory and code index in `.axil/memory.axil`, found on
 | Past decisions, gotchas, errors on a topic | `axil recall "<topic>" --top-k 5` |
 | What is known about a file you will change | `axil recall-for-file "<path>" --top-k 5` |
 | Exact words in docs or config | `axil fts "<term>" --limit 5` |
+| Anything in another project on this computer | the same with `--project <name>`; `axil projects` lists the names |
 | Where the last session stopped, recent work | `axil boot`; `axil since 7d --limit 20` |
 
 Open the places Axil names and trust the current code over a record. If you know the file, or a plain search is quicker, do that instead. The session start and every prompt already bring records that may fit; don't fetch the same ones again.

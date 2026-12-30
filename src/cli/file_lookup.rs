@@ -17,14 +17,19 @@ use crate::cli_io;
 ///
 /// One file can have two rows, the indexer's and one that SCIP made without
 /// knowing of it, with the symbols on either. The indexer's comes first.
-pub fn indexed_file<'r>(rows: &'r [Record], db_path: &Path, file: &str) -> Vec<&'r Record> {
+pub fn indexed_file<'r>(
+    rows: &'r [Record],
+    db_path: &Path,
+    here: Option<&Path>,
+    file: &str,
+) -> Vec<&'r Record> {
     let path_of = |row: &Record| {
         // Older versions stored it as Windows has it.
         let path = row.data.get("path").and_then(Value::as_str);
         path.map(with_slashes)
     };
     let paths: Vec<String> = rows.iter().filter_map(path_of).collect();
-    let Some(path) = find(&paths, db_path, cli_io::current_dir().as_deref(), file) else {
+    let Some(path) = find(&paths, db_path, here, file) else {
         return Vec::new();
     };
     let mut found: Vec<&Record> = rows

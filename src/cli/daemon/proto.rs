@@ -1169,7 +1169,11 @@ mod tests {
         ),
         ("USER", "the scheduled maintenance's log directory"),
         ("SystemRoot", "Windows only, where there is no daemon"),
-        ("XDG_CONFIG_HOME", "`workspace`, finding its registry"),
+        ("XDG_CONFIG_HOME", "finding the map of the projects"),
+        (
+            "AXIL_PROJECTS",
+            "the map of the projects: a client looks a project up before it sends a command",
+        ),
     ];
 
     /// The socket checks pass for a daemon of this user's, and the peer's

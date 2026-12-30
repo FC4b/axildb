@@ -150,15 +150,12 @@ same: upgrade the `axil` on your `PATH`. A newer build looks for this:
 A hook never converts a database itself: see
 [Table membership](../concepts/storage.md#table-membership).
 
-**Workspace members are converted too.** A federated read opens each member's
-database for writing where it needs the member's engines (`recall --across`,
-the MCP `recall` tool's `across`, `recall-for-entity` following entity
-bridges into a member), so a newer build converts that member's table index.
-If that member's own hooks run an older axil, they then fail as above; the
-federated command warns about it on stderr, as any command that converts a
-database does, checking the member's own project. `axil bridge auto` reads
-only the members' `_entities` and opens them read-only, which converts
-nothing.
+**Another project that you ask is converted too.** `--project <name>` and the
+`project` of the MCP tools (see [Your Other Projects](../agents/other-projects.md))
+open that project's database for writing where the answer needs its engines, so
+a newer build converts its table index. If that project's own hooks run an
+older axil, they then fail as above. The command warns about it on stderr, as
+any command that converts a database does.
 
 To keep using an older build on a database, copy the database's files before
 a newer build first opens it (see

@@ -48,7 +48,6 @@ const MAY_USE: &[(&str, &[&str])] = &[
             "ql",
             "timeseries",
             "vector",
-            "workspace",
         ],
     ),
 ];

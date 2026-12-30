@@ -91,6 +91,7 @@ impl Project {
         let mut child = Command::new(axil_bin())
             .args(["hook", "run", "--dialect", "claude"])
             .env("CLAUDE_PROJECT_DIR", self.path())
+            .env("AXIL_PROJECTS", "off")
             .env("TMPDIR", self.tmp.path())
             // What Windows reads instead.
             .env("TMP", self.tmp.path())
@@ -477,7 +478,12 @@ fn maintenance_starts_with_the_first_stop_of_a_session() {
     assert_eq!(runs().unwrap_or(0), 0, "none at the start");
     p.stop(sid, false);
     assert!(p.state(sid, "maintained").exists());
-    wait_for("the maintenance", || runs().is_some_and(|n| n > 0));
+    wait_for("the maintenance", || {
+        // Each look holds the database, and maintenance that finds it held
+        // leaves it for another session.
+        std::thread::sleep(Duration::from_secs(1));
+        runs().is_some_and(|n| n > 0)
+    });
 }
 
 /// A checkpoint is stored in one of Axil's own tables, and is a memory too.

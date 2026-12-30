@@ -54,6 +54,7 @@
 - [Terminal Agents](./agents/terminal-agents.md)
 - [MCP Server](./agents/mcp.md)
 - [Multi-Agent](./agents/multi-agent.md)
+- [Your Other Projects](./agents/other-projects.md)
 
 # Advanced
 

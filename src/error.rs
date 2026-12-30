@@ -25,6 +25,14 @@ pub enum AxilError {
     #[error("serialization error: {0}")]
     Serialization(#[source] Box<dyn std::error::Error + Send + Sync>),
 
+    /// A stored record isn't text at all, as an encrypted one is to whoever
+    /// opens the database without its key.
+    #[error(
+        "the record can't be read: it is encrypted, which needs an axil with the `encryption` \
+         feature and the key (AXIL_ENC_KEY or AXIL_ENC_KEY_FILE), or it is damaged"
+    )]
+    Sealed,
+
     /// Plugin error — preserves the original error source chain.
     #[error("plugin error: {0}")]
     Plugin(#[source] Box<dyn std::error::Error + Send + Sync>),

@@ -279,7 +279,8 @@ struct Program {
 }
 
 /// Every top-level `axil` subcommand, sorted (a CLI test keeps it in step
-/// with the command tree).
+/// with the command tree), and those of earlier versions, which records still
+/// name.
 pub const AXIL_COMMANDS: &[&str] = &[
     "about",
     "activity",
@@ -399,6 +400,7 @@ pub const AXIL_COMMANDS: &[&str] = &[
     "prefetch",
     "profile",
     "project-model",
+    "projects",
     "ql",
     "query",
     "recall",
@@ -478,6 +480,7 @@ pub const AXIL_COMMAND_GROUPS: &[&str] = &[
     "llm",
     "mcp",
     "project-model",
+    "projects",
     "report",
     "retention",
     "rule",

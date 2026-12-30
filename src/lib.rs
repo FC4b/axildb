@@ -93,6 +93,7 @@ pub mod piece_vectors;
 pub mod plugin;
 pub mod portable;
 pub mod prefetch;
+pub mod projects;
 pub mod query;
 pub mod query_class;
 pub mod record;

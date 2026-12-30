@@ -8,7 +8,7 @@
 //! What it guards: that a *raw* `Axil::open(path).build()` — with no explicit
 //! `with_cipher` — picks up the installed default cipher. That is the exact open
 //! shape used by core-internal multi-database operations (`branch_merge`, the
-//! workspace federation fan-out) that the CLI cannot reach with an explicit
+//! MCP server's look into another project) that the CLI cannot reach with an explicit
 //! cipher. The CLI installs the default once at startup; these opens inherit it.
 #![cfg(feature = "encryption")]
 

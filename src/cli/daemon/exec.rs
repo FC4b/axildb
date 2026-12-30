@@ -812,6 +812,15 @@ fn parse(req: &Request) -> Result<Parsed, NotServed> {
         Ok(cli) => cli,
         Err(e) => return printed(e.format(&mut parser.command.clone()), req, parser),
     };
+    // `axil` itself finds the other project's database and gives it as `--db`.
+    // Whoever sends the daemon a command line of their own gets no answer from
+    // this one's.
+    if cli.project.is_some()
+        && (matches.value_source("db") != Some(ValueSource::CommandLine)
+            || !crate::projects::can_ask_another(&cli.command))
+    {
+        return Err(NotServed::Command);
+    }
     // Without `--db` on the command line, the client's `AXIL_DB` applies,
     // not one the host's environment supplied. Any other variable the
     // command reads would have to be applied the same way, field by field;
@@ -1121,6 +1130,34 @@ mod tests {
                 assert!(got.2 == 0 && out.starts_with("One file."), "{out}");
             }
         }
+    }
+
+    /// A command line that asks another project gets no answer from the
+    /// database of this one, and writes nothing to it.
+    #[test]
+    fn another_project_is_not_answered_from_this_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = build_fixture(tmp.path());
+        let db = proj.join(".axil/memory.axil");
+        let state = open_state(&db).unwrap();
+        let here = db.to_str().unwrap();
+        for args in [
+            &["recall-for-file", "x.rs", "--project", "api"][..],
+            &["store", "decisions", "{}", "--project", "api"],
+            &["--db", here, "store", "decisions", "{}", "--project", "api"],
+        ] {
+            let got = execute_captured(request(args, &proj, None, None), &state);
+            assert_eq!(got, Err(NotServed::Command), "{args:?}");
+        }
+        // As `axil` sends it, once it has found the database.
+        let found = ["--db", here, "recall-for-file", "x.rs", "--project", "api"];
+        let got = execute_captured(request(&found, &proj, None, None), &state);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(execute_captured(
+            request(&["recall-for-file", "x.rs"], &proj, None, None),
+            &state
+        )
+        .is_ok());
     }
 
     /// A command that reads a variable other than `AXIL_DB` from the

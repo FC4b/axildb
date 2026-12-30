@@ -25,7 +25,7 @@ The taxonomy is **the** organizing principle of the codebase. Every module fits 
 | `indexer` (`src/indexer/`) | Extension | project source indexer + section splitters; cross-encoder reranker in `src/indexer/rerank.rs` behind the `rerank` feature (no tables — pure compute) |
 | `scip` (`src/scip/`) | Extension | `_scip_*`, `_entities`, `_entity_aliases` |
 | `docs` (`src/docs/`) | Extension *(reference impl)* | `_dep_manifests`, `_deps`, `_dep_docs` |
-| `workspace` (`src/workspace/`) | Extension | `.axil-workspace.toml` + federation tables |
+| `workspace` (`src/workspace/`) | Extension *(deprecated, unused by Axil)* | `.axil-workspace.toml` + federation tables |
 | `checkpoint` (`src/checkpoint/`) | Extension | `_checkpoint_records` |
 | `cache` (`src/cache/`) | Extension | `_cache_*` |
 | `judge` (`src/judge/`) | Extension | (none — a local model that core asks) |

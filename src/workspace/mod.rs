@@ -1,4 +1,5 @@
-//! Multi-project workspace coordinator for Axil.
+//! Multi-project workspace coordinator for Axil. **Deprecated:** see
+//! [`crate::projects`], the map of a user's projects.
 //!
 //! A workspace links sibling `.axil` databases under a shared manifest so an
 //! agent can query across projects without merging them. Per-project DBs stay
@@ -12,6 +13,10 @@
 //! The crate is intentionally small — it is a *control plane*, never a data
 //! plane. It stores paths, names, and consent policy. Record content lives in
 //! the member DBs.
+//!
+//! Nothing in Axil uses this module since 4.5.0. The program finds a user's
+//! other projects by [`crate::projects`]; this stays for the programs that were
+//! built on it.
 
 pub mod bridge;
 pub mod consent;
