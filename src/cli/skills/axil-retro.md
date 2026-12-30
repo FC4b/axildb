@@ -1,6 +1,6 @@
 ---
 name: axil-retro
-description: "Monthly or weekly retrospective — review patterns, revise beliefs, and update summaries from stored memory"
+description: "Weekly or monthly review of what is stored in Axil"
 trigger: when user says "run a retro", "/axil-retro", "monthly review", or asks for a retrospective
 ---
 

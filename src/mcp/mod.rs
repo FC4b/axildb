@@ -43,7 +43,7 @@ const SERVER_INSTRUCTIONS: &str = "\
 Axil is the agent's persistent memory + code index for this project. Routing:
 - Code: \"where/how is X\", or before editing a file/symbol → `code_context` (task-scoped bundle) or `code_search` (locate symbols). Prefer these over recall for code.
 - Memory: past decisions, errors, or context → `recall`; expand one hit with `get <id>`. Time-scoped history → `query_history`.
-- Write knowledge (do this after each unit of work): a decision → `remember_decision`; a bug+fix → `remember_error`, then `resolve_error` once it is fixed; a preference → `set_preference`; anything else → `store`.
+- Write what the next session would have to find out again, not answers to questions: a decision → `remember_decision`; a bug+fix → `remember_error`, then `resolve_error` once it is fixed; a preference → `set_preference`; anything else → `store`.
 - Resume a session → `boot` (recent decisions, errors, checkpoint). Graph link between records → `link`.";
 
 /// The routing guidance for the core profile: the same map, naming only the
@@ -52,7 +52,7 @@ const CORE_SERVER_INSTRUCTIONS: &str = "\
 Axil is the agent's persistent memory + code index for this project. Routing:
 - Code: \"where/how is X\", or before editing a file/symbol → `code_search`. Prefer it over recall for code.
 - Memory: past decisions, errors, or context → `recall` (exact words: `search`); expand one hit with `get <id>`.
-- Write knowledge (do this after each unit of work): a decision → `remember_decision`; a bug+fix → `remember_error`, then `resolve_error` once it is fixed; anything else → `store`.
+- Write what the next session would have to find out again, not answers to questions: a decision → `remember_decision`; a bug+fix → `remember_error`, then `resolve_error` once it is fixed; anything else → `store`.
 - Resume a session → `boot` (recent decisions, errors, checkpoint).";
 
 /// Closing lines of the core-profile guidance: the checkpoint write (only when

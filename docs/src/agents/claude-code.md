@@ -24,6 +24,9 @@ This creates:
 - Hook wiring in `.claude/settings.json` — every lifecycle event runs
   `axil hook run --dialect claude` (the brain lives in the binary; no
   bash/jq needed, works natively on Windows)
+- `.claude/CLAUDE.md` — a short part between `<!-- AXIL:BEGIN -->` and
+  `<!-- AXIL:END -->` that says what Axil is for. Your own text around it stays
+- Seven skills in `~/.claude/skills/` (in the project with `--local`)
 - `AGENTS.md` managed block — the cross-tool memory contract (also read
   by Codex, OpenCode, Qwen Code, Droid, …); skip with `--no-agents-md`
 
@@ -31,9 +34,9 @@ This creates:
 
 1. **Boot**: `axil boot` runs automatically when the session starts (and again after a compaction), injecting recent decisions, errors, and session history
 2. **Auto-capture**: Hooks detect file changes and store them automatically
-3. **Manual store**: The agent stores decisions, errors, and summaries via `axil store`
+3. **Manual store**: The agent stores decisions and fixed errors via `axil store`. An answer to a question is not stored
 4. **Recall**: `axil recall` retrieves relevant context using vector + graph + recency scoring
-5. **Injected context**: each prompt gets a `<context>` block of related memories, and a broad repo search or a file edit gets the memories about it. A record is injected once per session: later injections leave out the records already shown (every injected line carries its `id`, which `axil get` expands)
+5. **Injected context**: each prompt gets a `<context>` block of related memories, and a broad repo search or a file edit gets the memories about it. A record is injected once per session: later injections leave out the records already shown. A memory carries its `id`, which `axil get` expands; a code hit is `path:line name`
 
 ## Compaction
 
@@ -61,9 +64,10 @@ skills split the work so nothing is written twice:
 | The code graph (`code-search`, SCIP edges) | |
 
 Preference and feedback notes stay in auto-memory and are not mirrored into
-Axil. `axil install` writes one note there itself
-(`feedback_axil_proactive.md`, indexed from `MEMORY.md`): a pointer that says
-to use Axil first and store as you go, not a copy of any Axil record.
+Axil, and Axil writes nothing there. Versions up to 4.2.0 left one note
+(`feedback_axil_proactive.md`, indexed from `MEMORY.md`); the next
+`axil install --claude-code`, `axil sync` or `axil install --uninstall`
+removes it.
 
 ## Agent workflow
 
@@ -79,9 +83,12 @@ Session ends   → session record + maintenance (auto via hook)
 Axil provides Claude Code skills for structured workflows:
 
 ```
-/axil-store "summary of what happened"
-/axil-report  # Generate a field report
+/axil-checkpoint  # Write down where the work stands, for the next session
+/axil-learn       # Store what this session decided and found out
 ```
+
+`report`, `diagnose` and `optimize` are for work on Axil itself and come only
+when asked for: `axil skill install --only report`.
 
 ## Configuration
 

@@ -20,24 +20,25 @@ axil --db ./memory.axil <command>
 
 ## When to Use Axil
 
-### Auto-Recall (do this automatically)
-- **Session start**: recall recent context for the current project
-- **Topic switch**: recall past work related to the new topic
-- **Before decisions**: check if similar decisions were made before
-- **Error investigation**: recall past errors and fixes
+Every command costs a request. Use Axil where it saves a search or a guess.
 
-### Auto-Store (do this automatically)
-- **Key decisions**: architecture choices, tradeoffs, rationale
-- **Bug fixes**: what broke, why, how it was fixed
-- **Patterns discovered**: recurring code patterns, anti-patterns found
-- **Error resolutions**: error → root cause → fix mapping
-- **Context summaries**: end-of-session summaries
+### Recall
+- A question about past decisions, errors or open work
+- Before a decision that may have been made already
+- An error that looks familiar
 
-### Auto-Link (do this automatically)
-- **Files to sessions**: link modified files to the current session
-- **Decisions to context**: link a decision to the evidence that informed it
-- **Bugs to fixes**: link error records to fix records
-- **Superseding**: when a decision changes, store new record + link to old
+The session start and every prompt already bring records that may fit; don't fetch the same ones again.
+
+### Store
+- **Decisions**: architecture choices, tradeoffs, rationale
+- **Fixed bugs**: what broke, why, how it was fixed
+- **Gotchas**: what the next session would have to find out again
+
+Answering a question needs no record, and neither does a small edit.
+
+### Link
+- A decision that replaces an older one: store the new record and link it with `supersedes`
+- An error that is fixed: `axil resolve <error-id> --by <id>`
 
 ### Categorize by FUNCTION, not TOPIC
 - The **table** is the record's *kind* — the question it answers: `decisions`
@@ -59,7 +60,7 @@ axil --db ./memory.axil <command>
 
 ### What NOT to Store
 - File contents already in git (use git, not Axil)
-- Ephemeral chatter or trivial questions
+- Answers to questions, and ephemeral chatter
 - Information that will be stale in minutes
 - Exact code snippets (store descriptions instead)
 - The user's preferences and feedback on how you work, when the agent has its own user memory (Claude Code's auto-memory keeps those). Axil is for the project: architecture, gotchas, file/symbol-anchored facts, errors with their cause and fix, decisions with their reason, the code graph. Don't mirror one into the other.

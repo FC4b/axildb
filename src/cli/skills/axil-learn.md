@@ -1,6 +1,6 @@
 ---
 name: axil-learn
-description: "End-of-session learning loop — extract decisions, gotchas, and corrections from recent work and store them in Axil"
+description: "Store the decisions, gotchas and corrections of this session in Axil"
 trigger: when user says "learn from this session", "capture what we did", "/axil-learn", or session is ending with un-stored work
 ---
 
@@ -10,10 +10,10 @@ Use this skill at the end of a unit of work (feature complete, bug fixed, decisi
 
 ## When to Trigger
 
-- After completing a task or feature
 - After the user says "we're done" / "that's it for today"
-- When about to respond "all done" — stop and run this first
-- When you notice un-stored decisions / gotchas / corrections accumulating
+- After a longer piece of work whose decisions, gotchas or corrections aren't stored yet
+
+Not after a question you only answered.
 
 ## Procedure
 
