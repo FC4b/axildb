@@ -205,7 +205,10 @@ impl ProjectMap {
             (_, [project]) => Ok(project),
             ([], _) => Err(ProjectError::Unknown {
                 name: name.trim().into(),
-                known: self.projects.iter().map(|p| p.name.clone()).collect(),
+                known: {
+                    let open = self.projects.iter().filter(|p| !p.is_private());
+                    open.map(|p| p.name.clone()).collect()
+                },
             }),
             ([project], []) => Err(ProjectError::Gone {
                 name: project.name.clone(),
@@ -312,19 +315,45 @@ const EVERYDAY: &str = "\
     webapp website work workspace";
 
 /// "Project" and "repository" in languages that put a space between words.
+/// Each can have an "s" at its end.
 const PROJECT_WORDS: &str = "\
-    project repo repos repository repositories codebase projekt projet dépôt \
-    proyecto repositorio progetto projeto repositório proje projesi projede \
-    projenin projeyi proyek проект репозиторий репозитория репозитории";
+    project repo repository repositories codebase projet dépôt proyecto \
+    repositorio progetto progetti projeto repositório proje projesi projede \
+    projenin projeyi proyek proyeknya репозиторий репозитория репозитории \
+    репозиторию 프로젝트 저장소 مشروع المشروع प्रोजेक्ट";
 
-/// The same in the others, and what is written as two words.
-const PROJECT_SIGNS: &str = "\
-    dự án,โปรเจ,โครงการ,項目,项目,專案,仓库,プロジェクト,リポジトリ,프로젝트,저장소,مشروع,प्रोजेक्ट";
+/// Those that take many endings: "Projektes", "проекте".
+const PROJECT_STEMS: &str = "projekt проект";
 
-/// What may stand between "project" and the project's name.
+/// Endings that make another word of a stem: "Projektion", "проектор".
+const OTHER_ENDINGS: &[&str] = &["ion", "or", "il", "id", "ids", "dir", "ор"];
+
+/// The same in languages that don't, and what is written as two words.
+const PROJECT_SIGNS: &[&str] = &[
+    "项目",
+    "專案",
+    "仓库",
+    "プロジェクト",
+    "リポジトリ",
+    "프로젝트",
+    "저장소",
+    "โปรเจกต์",
+    "โปรเจ็กต์",
+    "โปรเจค",
+    "โปรเจ็ค",
+    "โครงการ",
+    "dự án",
+    "Dự án",
+];
+
+/// What may stand between "project" and the project's name. Not "is" or "of":
+/// "this project is shared", "a repo of scripts".
 const LINKING_WORDS: &str = "\
-    of called named name is de del da do di della du des von der namens \
-    llamado llamada appelé appelée chiamato chamado под названием";
+    called named de del da do di della du des von der namens llamado llamada \
+    appelé appelée chiamato chamado под названием";
+
+/// The same between a name and one of [`PROJECT_SIGNS`]: "a project called …".
+const LINKING_SIGNS: &[&str] = &["的", "の", "という", "라는", "이라는"];
 
 /// Where a sentence, or a part of one, ends.
 const STOPS: &str = ".?!,;\n。？！，、；؟،।";
@@ -431,46 +460,83 @@ fn quoted(before: &str, after: &str) -> bool {
 /// Whether a word for "project" stands beside a name, given the text on both
 /// sides of it.
 fn beside_project_word(before: &str, after: &str) -> bool {
-    let before = before.rsplit(|c| STOPS.contains(c)).next().unwrap_or("");
-    let after = after.split(|c| STOPS.contains(c)).next().unwrap_or("");
-    let mut back = before.split_whitespace().rev().take(3).skip_while(|word| {
+    let (before, after) = (last_clause(before), first_clause(after));
+    let is_link = |word: &&str| {
         let word = word.to_lowercase();
-        LINKING_WORDS.split(' ').any(|link| link == word)
-    });
+        // "the project (api)", "le projet : api"
+        word.chars().all(|c| "([:".contains(c)) || LINKING_WORDS.split(' ').any(|w| w == word)
+    };
+    let mut back = before.split_whitespace().rev().take(3).skip_while(is_link);
     if back.next().is_some_and(is_project_word) || starts_with_project(after) {
         return true;
     }
-    // Without spaces between words: a little text on both sides.
-    const NEAR: usize = 14;
-    let near: String = before.chars().rev().take(NEAR).collect();
-    let near: String = near.chars().rev().collect::<String>() + "\n";
-    let near = (near + &after.chars().take(NEAR).collect::<String>()).to_lowercase();
-    PROJECT_SIGNS.split(',').any(|sign| near.contains(sign))
+    let is_open = |c: char| c.is_whitespace() || "([（【".contains(c);
+    let is_close = |c: char| c.is_whitespace() || ")]）】".contains(c);
+    let (before, after) = (
+        before.trim_end_matches(is_open),
+        after.trim_start_matches(is_close),
+    );
+    let linked = LINKING_SIGNS
+        .iter()
+        .find_map(|link| after.strip_prefix(link));
+    PROJECT_SIGNS.iter().any(|sign| {
+        before.ends_with(sign)
+            || after.starts_with(sign)
+            || linked.is_some_and(|after| after.starts_with(sign))
+    })
 }
 
+/// Whether the character `c` at `at` ends a sentence, or a part of one. The
+/// dots in "project.toml" and "v1.2" don't.
+fn is_stop(text: &str, at: usize, c: char) -> bool {
+    STOPS.contains(c)
+        && (!c.is_ascii() || c == '\n' || {
+            let next = text[at + c.len_utf8()..].chars().next();
+            next.is_none_or(char::is_whitespace)
+        })
+}
+
+fn last_clause(text: &str) -> &str {
+    let mut chars = text.char_indices().rev();
+    let stop = chars.find(|(at, c)| is_stop(text, *at, *c));
+    stop.map_or(text, |(at, c)| &text[at + c.len_utf8()..])
+}
+
+fn first_clause(text: &str) -> &str {
+    let stop = text.char_indices().find(|(at, c)| is_stop(text, *at, *c));
+    stop.map_or(text, |(at, _)| &text[..at])
+}
+
+/// Whether `text`, which comes after a name, begins with a word for "project".
 fn starts_with_project(text: &str) -> bool {
-    text.split_whitespace().next().is_some_and(is_project_word)
+    let is_close = |word: &&str| word.chars().all(|c| ")]".contains(c));
+    let word = text.split_whitespace().find(|word| !is_close(word));
+    // "the api project's config". Before a name it says something else: "this
+    // project's docs".
+    word.is_some_and(|word| {
+        let word = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+        let owner = word.strip_suffix("'s").or(word.strip_suffix("’s"));
+        is_project_word(owner.unwrap_or(word))
+    })
 }
 
-/// Whether `word` is one for "project", with the endings it takes: "projects",
-/// "Projektes", "проекте", but not "projection" or "report".
+/// Whether `word` is one for "project", but not "projection", "report" or
+/// "project_id".
 fn is_project_word(word: &str) -> bool {
-    /// Shorter ones are the beginning of too many others.
-    const TAKES_ENDINGS: usize = 6;
-    const OTHER_WORDS: &[&str] = &["ion", "or", "ors", "ed", "ing", "ор"];
     let word = word
         .trim_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase();
-    let word = word.trim_end_matches("'s").trim_end_matches("’s");
-    PROJECT_WORDS.split_whitespace().any(|known| {
-        let Some(ending) = word.strip_prefix(known) else {
-            return false;
-        };
-        let letters = ending.chars().count();
-        letters == 0
-            || (letters <= 3
-                && known.chars().count() >= TAKES_ENDINGS
-                && !OTHER_WORDS.contains(&ending))
+    let one = word.strip_suffix('s').unwrap_or(&word);
+    let mut words = PROJECT_WORDS.split_whitespace();
+    if words.any(|known| known == word || known == one) {
+        return true;
+    }
+    PROJECT_STEMS.split(' ').any(|stem| {
+        word.strip_prefix(stem).is_some_and(|ending| {
+            ending.chars().count() <= 3
+                && ending.chars().all(char::is_alphabetic)
+                && !OTHER_ENDINGS.contains(&ending)
+        })
     })
 }
 
@@ -498,8 +564,15 @@ fn same_letter(a: char, b: char) -> bool {
     a == b
         || match a.is_ascii() && b.is_ascii() {
             true => a.eq_ignore_ascii_case(&b),
-            false => a.to_lowercase().eq(b.to_lowercase()),
+            false => small(a).eq(small(b)),
         }
+}
+
+/// `c` as a small letter. The Turkish "İ" becomes an "i" with a dot of its own,
+/// and the Greek "Σ" has two small forms.
+fn small(c: char) -> impl Iterator<Item = char> {
+    let small = c.to_lowercase().filter(|c| *c != '\u{307}');
+    small.map(|c| if c == 'ς' { 'σ' } else { c })
 }
 
 fn same_word(a: &str, b: &str) -> bool {
@@ -596,13 +669,17 @@ pub fn forget(name: &str) -> Result<String, ProjectError> {
     let path = map_path().ok_or(ProjectError::Off)?;
     let map = ProjectMap::load_from(&path)?;
     let called = map.called(name);
-    let gone: Vec<&&Project> = called
-        .iter()
-        .filter(|project| !project.is_there())
-        .collect();
-    let root = match gone[..] {
-        [project] => project.root.clone(),
-        _ => map.find(name)?.root.clone(),
+    let gone: Vec<&Project> = called.iter().copied().filter(|p| !p.is_there()).collect();
+    let root = match (&gone[..], &called[..]) {
+        ([project], _) | ([], [project]) => project.root.clone(),
+        ([], _) => map.find(name)?.root.clone(),
+        // Not the one that is there, just because these are several.
+        _ => {
+            return Err(ProjectError::Several {
+                name: name.trim().into(),
+                roots: gone.iter().map(|p| p.root.clone()).collect(),
+            })
+        }
     };
     forget_at(&path, &root)?;
     Ok(root)
@@ -990,6 +1067,31 @@ mod tests {
             ("check the api repo", &["api"]),
             ("what is in the project called api?", &["api"]),
             ("in this project the api is slow", &[]),
+            ("the api project's config", &["api"]),
+            ("this project's api is slow", &[]),
+            ("this project is api only", &[]),
+            ("a repo of api clients", &[]),
+            ("the api projectId is null", &[]),
+            ("pass project_id api data", &[]),
+            ("open api-project.rs", &[]),
+            ("the api project.toml is invalid", &[]),
+            ("look into the api project.", &["api"]),
+            ("fix the projectile api", &[]),
+            ("check the project (api) again", &["api"]),
+            ("check the (api) project", &["api"]),
+            ("dans le projet : api", &["api"]),
+            ("die Projektion api", &[]),
+            ("APİ projesi nasıl çalışıyor?", &["api"]),
+            ("这个项目的api很慢", &[]),
+            ("api项目怎么验证token", &["api"]),
+            ("名为api的项目", &["api"]),
+            ("設定項目のapiが壊れた", &[]),
+            ("このプロジェクトのapiが遅い", &[]),
+            ("이 프로젝트의 api가 느려", &[]),
+            ("api 프로젝트는 어떻게 해?", &["api"]),
+            ("โปรเจกต์ api ตรวจ token ยังไง", &["api"]),
+            ("โปรเจกเตอร์ api มีปัญหา", &[]),
+            ("dự án api kiểm tra token thế nào", &["api"]),
             ("fix the report api", &[]),
             ("the projection api", &[]),
             ("im API-Projekt", &["api"]),

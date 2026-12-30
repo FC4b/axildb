@@ -145,6 +145,32 @@ fn a_project_is_on_the_map_from_its_first_session_until_it_is_hidden() {
 }
 
 #[test]
+fn forgetting_takes_an_old_place_and_never_the_live_one() {
+    let computer = Computer::new();
+    computer.starts("web");
+    for name in ["old1/web", "old2/web"] {
+        let root = computer.root(name);
+        std::fs::create_dir_all(root.join(".axil")).unwrap();
+        at(&root);
+        // A session would leave a process at work in the folder.
+        computer.axil("web", &["projects", "share", root.to_str().unwrap()]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    // The one that is there is meant when it is asked.
+    computer.axil("ledger", &["fts", "x", "--project", "web"]);
+    let why = computer.refused("ledger", &["projects", "forget", "web"]);
+    assert!(
+        why.contains("/old1/web") && why.contains("/old2/web"),
+        "{why}"
+    );
+    let old = computer.root("old1/web");
+    computer.axil("ledger", &["projects", "forget", old.to_str().unwrap()]);
+    computer.axil("ledger", &["projects", "forget", "web"]);
+    assert_eq!(computer.names(), ["web"]);
+    computer.axil("ledger", &["fts", "x", "--project", "web"]);
+}
+
+#[test]
 fn a_project_marked_as_private_isnt_asked_even_while_on_the_map() {
     let computer = Computer::new();
     computer.starts("ledger");
@@ -152,6 +178,7 @@ fn a_project_marked_as_private_isnt_asked_even_while_on_the_map() {
     std::fs::write(computer.root("ledger").join(".axil/private"), "").unwrap();
     let why = computer.refused("web", &["fts", "a", "--project", "ledger"]);
     assert!(why.contains("no project 'ledger' is known here"), "{why}");
+    assert!(!why.contains("There are"), "{why}");
     let told = computer.hook("web", "UserPromptSubmit", "how does ledger round it?");
     assert!(!told.contains("--project"), "{told}");
     assert!(computer.names().is_empty());
@@ -261,7 +288,7 @@ fn another_project_answers_but_for_what_it_keeps_to_itself() {
     };
     let found = answer(2);
     assert!(found.contains("project ledger in "), "{found}");
-    assert!(!found.contains(&kept), "{found}");
+    assert!(found.contains(&open) && !found.contains(&kept), "{found}");
     assert!(
         answer(3).contains("no project 'shop' is known here"),
         "{said}"

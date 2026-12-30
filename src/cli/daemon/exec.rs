@@ -1140,13 +1140,17 @@ mod tests {
         let proj = build_fixture(tmp.path());
         let db = proj.join(".axil/memory.axil");
         let state = open_state(&db).unwrap();
-        let store = ["store", "decisions", "{}", "--project", "api"];
-        for args in [&["fts", "x", "--project", "api"][..], &store] {
+        let here = db.to_str().unwrap();
+        for args in [
+            &["fts", "x", "--project", "api"][..],
+            &["store", "decisions", "{}", "--project", "api"],
+            &["--db", here, "store", "decisions", "{}", "--project", "api"],
+        ] {
             let got = execute_captured(request(args, &proj, None, None), &state);
             assert_eq!(got, Err(NotServed::Command), "{args:?}");
         }
         // As `axil` sends it, once it has found the database.
-        let found = ["--db", db.to_str().unwrap(), "fts", "x", "--project", "api"];
+        let found = ["--db", here, "fts", "x", "--project", "api"];
         let got = execute_captured(request(&found, &proj, None, None), &state);
         assert!(got.is_ok(), "{got:?}");
         assert!(execute_captured(request(&["fts", "x"], &proj, None, None), &state).is_ok());

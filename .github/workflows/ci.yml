@@ -295,11 +295,14 @@ jobs:
       # The tests that rebuild a vector store under bge-small, which the smoke
       # above has just put on disk. AXIL_TEST_REQUIRE_MODELS turns their skip
       # without the model into a failure, so a green run means they ran.
-      - name: reembed tests with bge-small
+      # The tests that ask another project recall from it, so they need it too.
+      - name: reembed and other-project tests with bge-small
         shell: bash
         env:
           AXIL_TEST_REQUIRE_MODELS: bge-small-en-v1.5
-        run: cargo test -p axildb --test vector_model_identity --test vector_store_safety
+        run: >
+          cargo test -p axildb --test vector_model_identity
+          --test vector_store_safety --test other_projects
 
   semver-checks:
     name: semver gate (public API vs crates.io)

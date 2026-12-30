@@ -95,7 +95,8 @@ pub fn named_in(prompt: &str, here: &Path, seen: &HashSet<String>) -> Vec<(Strin
         return Vec::new();
     };
     // The prompt waits for this, and a drive on the network that isn't
-    // connected can take half a minute to say so.
+    // connected can take half a minute to say so. Whether a project there is
+    // private is looked at when it is asked.
     let is_far = |project: &Project| project.root.starts_with("//");
     let named = map.named_in(prompt, here).into_iter();
     named
