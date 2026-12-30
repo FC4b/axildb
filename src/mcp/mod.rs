@@ -780,10 +780,11 @@ async fn answer(
 /// Whether `request` leaves the database untouched, so it may overlap with
 /// other read-only requests. Anything not positively classified — an unknown
 /// method, an unknown or plugin tool — counts as mutating, which only ever
-/// costs concurrency, never ordering.
+/// costs concurrency, never ordering. `initialize` is left out on purpose: a
+/// client that sends its next requests at once gets the greeting first.
 fn is_read_only_request(request: &JsonRpcRequest) -> bool {
     match request.method.as_str() {
-        "initialize" | "tools/list" => true,
+        "tools/list" => true,
         "tools/call" => {
             let params = request.params.as_ref();
             let name = params.and_then(|p| p.get("name")).and_then(Value::as_str);
