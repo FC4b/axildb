@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.0](https://github.com/FC4b/axildb/compare/axildb-v4.3.0...axildb-v4.4.0) - 2026-12-30
+
+### Added
+
+- look into the code before showing it beside a prompt
+- the code itself beside a prompt
+
+### Fixed
+
+- *(mcp)* answer initialize before the requests that follow it
+- leave installed packages and build output out of the index
+
 ## [4.3.0](https://github.com/FC4b/axildb/compare/axildb-v4.2.0...axildb-v4.3.0) - 2026-12-30
 
 ### Added
