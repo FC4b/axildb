@@ -538,7 +538,7 @@ struct Cli {
     db: Option<PathBuf>,
 
     /// Ask the database of another project on this computer (see `axil
-    /// projects`), instead of the one here. For commands that only read.
+    /// projects`), instead of the one here. For commands that look something up.
     #[arg(long, global = true, value_name = "NAME")]
     project: Option<String>,
 
@@ -4083,6 +4083,7 @@ fn scip_entity_pass(
     file_rows: &[&axildb::Record],
     seen_ids: &mut std::collections::HashSet<String>,
     limit: usize,
+    may_show: impl Fn(&axildb::Record) -> bool,
 ) -> Vec<Value> {
     use axildb::Direction;
 
@@ -4139,8 +4140,7 @@ fn scip_entity_pass(
             continue;
         }
         for (edge, record) in memories {
-            let rid_str = record.id.to_string();
-            if !seen_ids.insert(rid_str.clone()) {
+            if !may_show(&record) || !seen_ids.insert(record.id.to_string()) {
                 continue;
             }
             let confidence = edge.properties.get("confidence");
@@ -7127,7 +7127,7 @@ fn reembed_every_owner(
 /// encryption was asked for and could not be honored.
 ///
 /// Installing it as a process default (rather than attaching at each open site)
-/// is what lets opens this code can't reach — core-internal `branch_merge`, the
+/// is what lets opens this code can't reach — core-internal `branch_merge`,
 /// the look into another project, the in-process MCP server — seal/unseal with the
 /// same key. [`AxilBuilder::build`](axildb::AxilBuilder::build) consults the
 /// default when no explicit cipher is set. No-op without the `encryption` feature.
@@ -7673,9 +7673,10 @@ fn open_read_command(path: &Path) -> Result<Axil> {
 fn open_read_command_fts(path: &Path) -> Result<Axil> {
     match retry_busy_open(|| open_with_fts(path)) {
         Ok(db) => Ok(db),
-        Err(e) if is_busy_chain(&e) => Err(anyhow::anyhow!(
-            "database busy: another process holds the writer lock — retry shortly"
-        )),
+        // The cause stays in the chain, for `is_busy_chain`.
+        Err(e) if is_busy_chain(&e) => {
+            Err(e.context("another process holds the writer lock — retry shortly"))
+        }
         Err(e) => Err(e),
     }
 }
@@ -8235,9 +8236,16 @@ impl CliAdapter {
 /// Run a parsed command line and return its exit code, printing a failure
 /// as [`format_cli_error`]'s line on stderr.
 fn run_cli(cli: Cli) -> i32 {
+    let project = projects::asked(&cli);
     match run_command(cli) {
         Ok(code) => code,
         Err(e) => {
+            let e = match project {
+                Some((name, root)) if is_busy_chain(&e) => {
+                    axildb::projects::ProjectError::Busy { name, root }.into()
+                }
+                _ => e,
+            };
             errln!("{}", format_cli_error(&e));
             EXIT_ERROR
         }
@@ -10575,6 +10583,17 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_read_command(&db_path)?;
             let rid = RecordId::from_string(&id).context("invalid record ID")?;
 
+            // A piece of a long record is shown to whoever may see the record.
+            let whole = |piece: &axildb::Record| {
+                let id = piece.data["source_record"].as_str()?;
+                db.get(&RecordId::from_string(id).ok()?).ok()?
+            };
+            let may_show = |record: &axildb::Record| {
+                may_show(record)
+                    && (!from_outside
+                        || record.table != "_recall_chunks"
+                        || whole(record).is_some_and(|whole| may_show(&whole)))
+            };
             match db.get(&rid).context("get failed")?.filter(may_show) {
                 Some(record) => {
                     out.print(&record_to_json(&record));
@@ -11472,7 +11491,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let recall_ms = recall_start.elapsed().as_secs_f64() * 1000.0;
             // Logging a slow query is a write. A request can turn it off for
             // its reads, as `AXIL_SLOW_QUERY_LOG=0` does for a whole process.
-            if cli_io::slow_query_log_enabled() {
+            if cli_io::slow_query_log_enabled() && !from_outside {
                 db.record_slow_query(&format!("recall {query}"), recall_ms, values.len());
             }
 
@@ -11570,7 +11589,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         .map(|p| stale_paths.contains(p))
                         .unwrap_or(false)
                 });
-                if hit_stale {
+                // Another project's index is left to its own sessions.
+                if hit_stale && !from_outside {
                     if let (Some(root), Some(cfg)) = (&resolved_root, &resolved_config) {
                         if cfg.runtime.auto_refresh {
                             out.status("Stale results detected — refreshing index...");
@@ -11623,7 +11643,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 out.print(&v);
             } else if proxies.is_empty() && !unknown_name {
                 outln!(
-                    "(no code proxies matched — run `axil index .` if you have not indexed yet)"
+                    "(no code proxies matched — run `axil index .`{} if you have not indexed yet)",
+                    if from_outside {
+                        " in that project's folder"
+                    } else {
+                        ""
+                    }
                 );
             } else {
                 if unknown_name {
@@ -11902,7 +11927,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 .map(|(r, score)| scored_to_json(r, *score))
                 .collect();
 
-            if cli_io::slow_query_log_enabled() {
+            if cli_io::slow_query_log_enabled() && !from_outside {
                 db.record_slow_query(&format!("fts {query}"), ms, values.len());
             }
             out.print_array(&values);
@@ -16465,7 +16490,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             #[cfg(any(feature = "indexer", feature = "scip"))]
             let file_rows = db.list("_idx_files").unwrap_or_default();
             #[cfg(any(feature = "indexer", feature = "scip"))]
-            let file_rows = file_lookup::indexed_file(&file_rows, &db_path, &file);
+            // The folder that another project is asked from says nothing
+            // about where the file is in this one.
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let here = cli_io::current_dir().filter(|_| !from_outside);
+            #[cfg(any(feature = "indexer", feature = "scip"))]
+            let file_rows = file_lookup::indexed_file(&file_rows, &db_path, here.as_deref(), &file);
 
             // What is about to change, before all that the file is about.
             #[cfg(feature = "scip")]
@@ -16645,7 +16675,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             {
                 // What comes after `top_k` is cut off below.
                 let limit = top_k.saturating_sub(hits.len());
-                hits.extend(scip_entity_pass(&db, &file_rows, &mut seen_ids, limit));
+                hits.extend(scip_entity_pass(
+                    &db,
+                    &file_rows,
+                    &mut seen_ids,
+                    limit,
+                    may_show,
+                ));
             }
 
             // Pass 5: dependency docs for the file's imports.

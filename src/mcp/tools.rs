@@ -618,6 +618,10 @@ fn in_project(
     if whole(&path).is_some_and(|path| whole(db.path()) == Some(path)) {
         return handler(db, args, Asker::Inside);
     }
+    let is_busy = |e: &(dyn std::error::Error + 'static)| {
+        e.downcast_ref::<crate::AxilError>()
+            .is_some_and(crate::AxilError::is_busy)
+    };
     // Opened for writing, since recall needs the engines: this converts a
     // legacy table index, after which an older axil (that project's own hooks
     // may run one) can't open the database.
@@ -625,10 +629,15 @@ fn in_project(
         .and_then(|builder| Ok(builder.build()?));
     let other = match other {
         Ok(other) => other,
+        Err(e) if e.chain().any(is_busy) => {
+            let (name, root) = (project.name.clone(), project.root.clone());
+            return ToolCallResult::error(
+                crate::projects::ProjectError::Busy { name, root }.to_string(),
+            );
+        }
         Err(e) => {
             return ToolCallResult::error(format!(
-                "can't open the database of the project '{}' ({}): {e:#}. An MCP server that \
-                 runs in that project keeps it to itself",
+                "can't open the database of the project '{}' in {}: {e:#}",
                 project.name, project.root
             ))
         }

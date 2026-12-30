@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 
 /// A computer with projects: a map of its own, and a temp folder beside the
-/// projects, since one inside the temp folder isn't put on the map.
+/// projects, since one inside the temp folder, or in `/tmp`, isn't put on the
+/// map.
 struct Computer {
     dir: TempDir,
 }
@@ -22,7 +23,7 @@ impl Computer {
     /// With the projects `web` and `ledger`, both with an Axil database.
     fn new() -> Self {
         let computer = Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
         };
         std::fs::create_dir_all(computer.dir.path().join("tmp")).unwrap();
         for name in ["web", "ledger"] {
@@ -144,10 +145,34 @@ fn a_project_is_on_the_map_from_its_first_session_until_it_is_hidden() {
 }
 
 #[test]
-fn a_prompt_that_names_another_project_says_how_to_ask_it() {
+fn a_project_marked_as_private_isnt_asked_even_while_on_the_map() {
     let computer = Computer::new();
     computer.starts("ledger");
+    // As another computer's `hide` leaves it when the folder is synced.
+    std::fs::write(computer.root("ledger").join(".axil/private"), "").unwrap();
+    let why = computer.refused("web", &["fts", "a", "--project", "ledger"]);
+    assert!(why.contains("no project 'ledger' is known here"), "{why}");
+    let told = computer.hook("web", "UserPromptSubmit", "how does ledger round it?");
+    assert!(!told.contains("--project"), "{told}");
+    assert!(computer.names().is_empty());
+
+    // A project can be hidden by its folder before it ever was at work.
+    let web = computer.root("web");
+    computer.axil("ledger", &["projects", "hide", web.to_str().unwrap()]);
     computer.starts("web");
+    assert!(computer.names().is_empty());
+}
+
+#[test]
+fn a_prompt_that_names_another_project_says_how_to_ask_it() {
+    let computer = Computer::new();
+    for name in ["billing", "mailer"] {
+        std::fs::create_dir_all(computer.root(name).join(".axil")).unwrap();
+        at(&computer.root(name));
+    }
+    for name in ["billing", "mailer", "ledger", "web"] {
+        computer.starts(name);
+    }
     let ask = |prompt| computer.hook("web", "UserPromptSubmit", prompt);
 
     let quiet = ask("how does the web page show a booking?");
@@ -158,6 +183,11 @@ fn a_prompt_that_names_another_project_says_how_to_ask_it() {
 
     let again = ask("and where does ledger store it?");
     assert!(!again.contains("--project"), "told twice: {again}");
+    // Those that were told don't take the place of a new one.
+    assert!(ask("does billing do it?").contains("--project billing"));
+    let third = ask("compare ledger, billing and mailer");
+    assert!(third.contains("--project mailer"), "{third}");
+    assert_eq!(third.matches("[axil] The project ").count(), 1, "{third}");
     // After a compaction the line is gone from the context.
     computer.starts("web");
     assert!(ask("where does ledger store it?").contains("--project ledger"));
@@ -172,7 +202,7 @@ fn another_project_answers_but_for_what_it_keeps_to_itself() {
     at(&computer.root("ledger"))
         .set_consent_default("secrets", Some(json!({"kind": "private"})), None)
         .unwrap();
-    let store = |table, text| {
+    let store = |table: &str, text: &str| {
         let record = json!({ "summary": text }).to_string();
         let stored = computer.axil("ledger", &["store", table, &record]);
         let stored: Value = serde_json::from_str(&stored).unwrap();
@@ -191,9 +221,24 @@ fn another_project_answers_but_for_what_it_keeps_to_itself() {
     let found = String::from_utf8_lossy(&out.stdout);
     assert!(found.contains(&open) && !found.contains(&kept), "{found}");
     assert!(stderr(&out).contains("[axil] project ledger in "));
-    let get = |id| computer.run("web", &["get", id, "--project", "Ledger"]);
+    let get = |id: &str| computer.run("web", &["get", id, "--project", "Ledger"]);
     assert!(get(&open).status.success());
     assert!(!get(&kept).status.success());
+    // Nor a piece of it.
+    let long = store("secrets", &"The board rounds up its bookings. ".repeat(120));
+    let pieces: Vec<String> = at(&computer.root("ledger"))
+        .list("_recall_chunks")
+        .unwrap()
+        .into_iter()
+        .filter(|piece| piece.data["source_record"] == long.as_str())
+        .map(|piece| piece.id.to_string())
+        .collect();
+    assert!(!pieces.is_empty());
+    assert!(!get(&pieces[0]).status.success());
+    assert!(computer
+        .run("ledger", &["get", &pieces[0]])
+        .status
+        .success());
 
     // Over MCP too, and the server says whose answer it is.
     let call = |id, project: &str| {
@@ -225,6 +270,20 @@ fn another_project_answers_but_for_what_it_keeps_to_itself() {
     // It is asked, never written.
     let why = computer.refused("web", &["store", "decisions", "{}", "--project", "ledger"]);
     assert!(why.contains("--project works with recall"), "{why}");
+}
+
+#[test]
+fn a_project_whose_mcp_server_runs_says_so() {
+    let computer = Computer::new();
+    computer.starts("ledger");
+    // Held as that server holds it.
+    let _server = at(&computer.root("ledger"));
+    let why = computer.refused("web", &["fts", "bookings", "--project", "ledger"]);
+    assert!(why.contains("most likely by an MCP server"), "{why}");
+    assert!(
+        why.contains("/ledger"),
+        "it tells where the files are: {why}"
+    );
 }
 
 #[test]

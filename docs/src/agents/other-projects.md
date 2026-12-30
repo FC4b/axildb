@@ -56,12 +56,15 @@ that `axil install` writes. Over [MCP](mcp.md), the tools `recall` and
 
 `--project` takes the name of the project's folder, the name in its
 `Cargo.toml`, `package.json`, `pyproject.toml` or `go.mod`, or the path of its
-folder. It works with the commands that only read: `recall`, `code-search`,
+folder. It works with the commands that look something up: `recall`, `code-search`,
 `recall-for-file`, `fts` and `get`. The paths in an answer are relative to that
 project, whose folder is told on stderr.
 
-One project is asked at a time. If an MCP server runs in the other project, it
-holds the database, and the command says that the database is busy.
+One project is asked at a time. An MCP server that runs in the other project
+holds its database. The command then says so, and names the folder, so that the
+agent can read the files there. A project with
+[encrypted records](../advanced/encryption-at-rest.md) answers only with its key
+in the environment.
 
 ## Keep a project out
 
@@ -89,7 +92,7 @@ needed any more, and its commands are gone:
 | Before | Now |
 |---|---|
 | `axil workspace init`, `add`, `status` … | nothing to do; `axil projects` shows the map |
-| `axil recall-across --members api "…"` | `axil recall "…" --project api` |
+| `axil recall-across "…" --across api` | `axil recall "…" --project api` |
 | `axil consent …` | `axil projects hide` for a whole project |
 | `axil bridge …`, `axil trace-record` | gone, with nothing in their place |
 | MCP `recall` with `across` | MCP `recall` with `project` |

@@ -1,6 +1,7 @@
 //! `axil projects`, the map of the projects on this computer, and
 //! `--project`, which asks the database of another one.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -38,7 +39,16 @@ pub fn handle(op: Option<ProjectsOp>, json: bool, out: &Output) -> Result<i32> {
         None => list(json, out)?,
         Some(ProjectsOp::Hide { name }) => {
             let root = match name {
-                Some(name) => PathBuf::from(&ProjectMap::load()?.find(&name)?.root),
+                Some(name) => match ProjectMap::load()?.find(&name) {
+                    Ok(found) => PathBuf::from(&found.root),
+                    // One that isn't on the map yet.
+                    Err(ProjectError::Unknown { .. })
+                        if Path::new(&name).join(".axil").is_dir() =>
+                    {
+                        std::path::absolute(&name)?
+                    }
+                    Err(e) => return Err(e.into()),
+                },
                 None => root_here()?,
             };
             projects::set_private(&root, true)?;
@@ -59,12 +69,7 @@ pub fn handle(op: Option<ProjectsOp>, json: bool, out: &Output) -> Result<i32> {
             }
         }
         Some(ProjectsOp::Forget { name }) => {
-            let root = match ProjectMap::load()?.find(&name) {
-                Ok(found) => found.root.clone(),
-                Err(ProjectError::Gone { root, .. }) => root,
-                Err(e) => return Err(e.into()),
-            };
-            projects::forget(Path::new(&root))?;
+            let root = projects::forget(&name)?;
             out.print(&json!({"ok": true, "forgotten": root}));
         }
     }
@@ -81,18 +86,24 @@ pub fn join(root: &Path) -> Option<Joined> {
 }
 
 /// How to ask the other projects that `prompt`, typed in the project at
-/// `here`, speaks of: a line for each, and the id it is remembered by.
-pub fn named_in(prompt: &str, here: &Path) -> Vec<(String, String)> {
+/// `here`, speaks of: a line for each, and the id it is remembered by. None
+/// for those whose id is in `seen`.
+pub fn named_in(prompt: &str, here: &Path, seen: &HashSet<String>) -> Vec<(String, String)> {
     /// A prompt that names more is about the projects as such.
     const MOST: usize = 2;
     let Ok(map) = ProjectMap::load() else {
         return Vec::new();
     };
+    // The prompt waits for this, and a drive on the network that isn't
+    // connected can take half a minute to say so.
+    let is_far = |project: &Project| project.root.starts_with("//");
     let named = map.named_in(prompt, here).into_iter();
     named
-        .filter(|project| project.is_there())
+        .map(|project| (format!("project:{}", project.root), project))
+        .filter(|(id, _)| !seen.contains(id))
+        .filter(|(_, project)| is_far(project) || (project.is_there() && !project.is_private()))
         .take(MOST)
-        .map(|project| (format!("project:{}", project.root), hint(&map, project)))
+        .map(|(id, project)| (id, hint(&map, project)))
         .collect()
 }
 
@@ -114,7 +125,8 @@ fn hint(map: &ProjectMap, project: &Project) -> String {
 }
 
 fn list(json: bool, out: &Output) -> Result<()> {
-    let map = ProjectMap::load()?;
+    let mut map = ProjectMap::load()?;
+    map.projects.retain(|project| !project.is_private());
     if json {
         let all: Vec<_> = map
             .projects
@@ -129,7 +141,7 @@ fn list(json: bool, out: &Output) -> Result<()> {
         return Ok(());
     }
     if map.projects.is_empty() {
-        outln!("(no projects yet: one gets here when an AI session starts in it)");
+        outln!("(no projects yet: one gets here at `axil install`, or when an AI session starts in it)");
         return Ok(());
     }
     for project in &map.projects {
@@ -195,9 +207,16 @@ pub fn enter(cli: &mut Cli) -> Result<()> {
     Ok(())
 }
 
-/// Whether `command` only reads, and leaves out the records that a project
-/// keeps to itself.
-fn can_ask_another(command: &Command) -> bool {
+/// The other project that `cli` asks, once [`enter`] has found it: the name it
+/// was asked for by, and its folder.
+pub fn asked(cli: &Cli) -> Option<(String, String)> {
+    let root = cli.db.as_deref()?.parent()?.parent()?;
+    Some((cli.project.clone()?, shown(root)))
+}
+
+/// Whether `command` only looks something up, and leaves out the records that
+/// a project keeps to itself.
+pub fn can_ask_another(command: &Command) -> bool {
     match command {
         #[cfg(feature = "embed")]
         Command::Recall { .. } => true,
@@ -301,10 +320,15 @@ mod tests {
             "#,
         )
         .unwrap();
-        // Its database isn't there, so only the folder is sure to find it.
         let line = hint(&map, &map.projects[0]);
         assert!(line.contains("is in /nowhere/my shop and"), "{line}");
-        assert!(line.ends_with("--project \"/nowhere/my shop\""), "{line}");
+        assert!(line.ends_with("--project \"my shop\""), "{line}");
+        // Of two with one name, only the folder says which.
+        let mut two = map.clone();
+        two.projects.push(map.projects[0].clone());
+        two.projects[1].root = "/elsewhere/my shop".into();
+        let line = hint(&two, &two.projects[1]);
+        assert!(line.ends_with("--project \"/elsewhere/my shop\""), "{line}");
     }
 
     #[test]

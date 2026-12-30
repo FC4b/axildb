@@ -1553,13 +1553,18 @@ impl HookCtx {
 
     // ── Session lifecycle ─────────────────────────────────────────────
 
+    /// Put this project on the user's map of projects.
+    fn join_projects(&self) {
+        if self.db.is_some() {
+            crate::projects::join(self.project_root());
+        }
+    }
+
     /// Record which project this session belongs to, and queue the close of
     /// this project's sessions that went quiet without a session-end event
     /// (a closed terminal, a crash) so their edits still reach `_sessions`.
     fn start_session(&self) {
-        if self.db.is_some() {
-            crate::projects::join(self.project_root());
-        }
+        self.join_projects();
         let project = self.project_dir.to_string_lossy().into_owned();
         let _ = std::fs::write(self.sfile("project"), &project);
         let Ok(entries) = std::fs::read_dir(&self.tmp) else {
@@ -1748,35 +1753,35 @@ impl HookCtx {
         let Some(prompt) = self.event.prompt.as_deref() else {
             return Ok(());
         };
-        // Trivially short prompts (acks, confirmations) — no useful recall.
-        if prompt.chars().count() < 8 {
-            return Ok(());
-        }
         let seen = self.injected_ids();
         let (mut ids, lines): (Vec<String>, Vec<String>) =
-            crate::projects::named_in(prompt, self.project_root())
+            crate::projects::named_in(prompt, self.project_root(), &seen)
                 .into_iter()
-                .filter(|(id, _)| !seen.contains(id))
                 .unzip();
         let mut context = lines.join("\n");
         let asked = std::env::var(PROMPT_CODE_ENV).ok();
         let (code, all) = prompt_tokens(asked.as_deref());
-        let found = self.axil_db_out(&[
-            "recall",
-            prompt,
-            "--recall-format",
-            "context-block",
-            "--code-tokens",
-            &code.to_string(),
-            "--budget",
-            &all.to_string(),
-            "--timeout-ms",
-            "1800",
-            "--top-k",
-            "5",
-            "--shown",
-            &self.sfile("injected").to_string_lossy(),
-        ]);
+        let recall = || {
+            self.axil_db_out(&[
+                "recall",
+                prompt,
+                "--recall-format",
+                "context-block",
+                "--code-tokens",
+                &code.to_string(),
+                "--budget",
+                &all.to_string(),
+                "--timeout-ms",
+                "1800",
+                "--top-k",
+                "5",
+                "--shown",
+                &self.sfile("injected").to_string_lossy(),
+            ])
+        };
+        // Trivially short prompts (acks, confirmations) — no useful recall.
+        // One can still name a project: "看看axil".
+        let found = (prompt.chars().count() >= 8).then(recall).flatten();
         let found = found.filter(|block| !block.trim().is_empty());
         if let Some((block, fresh)) = found.and_then(|b| unseen_context_block(&b, &seen)) {
             if !context.is_empty() {
@@ -1901,6 +1906,7 @@ impl HookCtx {
         let booted = self.sfile("booted");
         if !booted.exists() {
             let _ = std::fs::write(&booted, "");
+            self.join_projects();
             if let Some(boot) = self.boot_context_text() {
                 self.note_injected(&boot_rule_ids(&boot));
                 chunks.push(boot);
@@ -4322,7 +4328,7 @@ fn file_memory_line(row: &Value) -> Option<String> {
 /// word (or a path ending in it), the first word after it that is neither
 /// an option nor a global option's value (`axil --db x store` is `store`).
 fn axil_subcommands(cmd: &str) -> Vec<String> {
-    const VALUE_OPTIONS: &[&str] = &["--db", "--format", "--agent"];
+    const VALUE_OPTIONS: &[&str] = &["--db", "--format", "--agent", "--project"];
     let mut found = Vec::new();
     for words in primary_commands(&strip_heredoc_bodies(cmd)) {
         let words = skip_wrappers(&words);

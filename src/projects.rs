@@ -10,6 +10,7 @@
 //! private ([`set_private`]) isn't on it. The mark is a file in the project and
 //! not an entry of the map, so no process that writes the map can lose it.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,12 @@ impl Project {
     /// connected, or one that was moved, stays on the map without it.
     pub fn is_there(&self) -> bool {
         self.db().is_file()
+    }
+
+    /// Whether it is marked as private, which takes it off the map only when
+    /// it is next at work.
+    pub fn is_private(&self) -> bool {
+        is_private(Path::new(&self.root))
     }
 
     /// The names that it is asked for by.
@@ -111,11 +118,20 @@ pub enum ProjectError {
         /// Its folder on the map.
         root: String,
     },
+    /// Another process holds the project's database.
+    #[error("the database of the project '{name}' is in use, most likely by an MCP server that runs there, so asking again may not help. Its files are in {root}")]
+    Busy {
+        /// Its name.
+        name: String,
+        /// Its folder.
+        root: String,
+    },
 }
 
 fn known_names(known: &[String]) -> String {
     match known {
-        [] => "A project gets on the map when an AI session starts in it.".into(),
+        [] => "A project gets on the map at `axil install`, or when an AI session starts in it."
+            .into(),
         known => format!("There are: {}", known.join(", ")),
     }
 }
@@ -143,13 +159,15 @@ pub fn map_path() -> Option<PathBuf> {
     if let Some(set) = std::env::var_os(PROJECTS_ENV).filter(|set| !set.is_empty()) {
         return (set != "off").then(|| PathBuf::from(set));
     }
+    // A folder relative to wherever the program runs is none.
+    let whole = |set: std::ffi::OsString| Some(PathBuf::from(set)).filter(|set| set.is_absolute());
     let settings = if cfg!(target_os = "windows") {
-        PathBuf::from(std::env::var_os("APPDATA")?)
+        std::env::var_os("APPDATA").and_then(whole)?
     } else if cfg!(target_os = "macos") {
         crate::home_dir()?.join("Library/Application Support")
     } else {
-        match std::env::var_os("XDG_CONFIG_HOME").filter(|set| !set.is_empty()) {
-            Some(set) => PathBuf::from(set),
+        match std::env::var_os("XDG_CONFIG_HOME").and_then(whole) {
+            Some(set) => set,
             None => crate::home_dir()?.join(".config"),
         }
     };
@@ -175,40 +193,65 @@ impl ProjectMap {
     }
 
     /// The project called `name`: by its folder's name, its package's name, or
-    /// the path of its folder. Capital letters don't matter.
+    /// the path of its folder. Capital letters don't matter in a name. Of
+    /// several with one name, the only one that is there is meant: a project
+    /// that was moved leaves its old place on the map.
     pub fn find(&self, name: &str) -> Result<&Project, ProjectError> {
+        let mut called = self.called(name);
+        // Marked by hand, or by another computer, it is still on the map.
+        called.retain(|project| !project.is_private());
+        let there: Vec<&Project> = called.iter().copied().filter(|p| p.is_there()).collect();
+        match (&called[..], &there[..]) {
+            (_, [project]) => Ok(project),
+            ([], _) => Err(ProjectError::Unknown {
+                name: name.trim().into(),
+                known: self.projects.iter().map(|p| p.name.clone()).collect(),
+            }),
+            ([project], []) => Err(ProjectError::Gone {
+                name: project.name.clone(),
+                root: project.root.clone(),
+            }),
+            _ => {
+                let meant = if there.is_empty() { &called } else { &there };
+                Err(ProjectError::Several {
+                    name: name.trim().into(),
+                    roots: meant.iter().map(|p| p.root.clone()).collect(),
+                })
+            }
+        }
+    }
+
+    /// Every project that `name` can mean, there or not.
+    fn called(&self, name: &str) -> Vec<&Project> {
         let name = name.trim();
-        // A package's name can hold a slash too (`@acme/shop`).
-        let asked = name.contains(['/', '\\']).then(|| place(Path::new(name)));
+        // A package's name can hold a slash too (`@acme/shop`). The path as
+        // it is on the map comes first: its folder may have become a link to
+        // another one.
+        let path = name.contains(['/', '\\']);
+        let literal = name.replace('\\', "/");
+        let literal = literal.trim_end_matches('/');
+        let on_map = |project: &&Project| path && same_place(&project.root, literal);
+        let exact: Vec<&Project> = self.projects.iter().filter(on_map).collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+        let asked = path.then(|| place(Path::new(name)));
         let is = |project: &&Project| {
-            project.names().any(|own| own.eq_ignore_ascii_case(name))
+            let mut names = project.names();
+            names.any(|own| same_word(own, name))
                 || asked
                     .as_ref()
                     .is_some_and(|asked| same_place(&project.root, asked))
         };
-        let called: Vec<&Project> = self.projects.iter().filter(is).collect();
-        match called[..] {
-            [] => Err(ProjectError::Unknown {
-                name: name.into(),
-                known: self.projects.iter().map(|p| p.name.clone()).collect(),
-            }),
-            [project] if project.is_there() => Ok(project),
-            [project] => Err(ProjectError::Gone {
-                name: project.name.clone(),
-                root: project.root.clone(),
-            }),
-            _ => Err(ProjectError::Several {
-                name: name.into(),
-                roots: called.iter().map(|p| p.root.clone()).collect(),
-            }),
-        }
+        self.projects.iter().filter(is).collect()
     }
 
     /// What to give `--project` for `project`: its name, or its folder when
-    /// another project has that name too.
+    /// another project on the map has that name too.
     pub fn asked_by<'a>(&self, project: &'a Project) -> &'a str {
-        match self.find(&project.name) {
-            Ok(found) if same_place(&found.root, &project.root) => &project.name,
+        // A prompt hook asks this, so it doesn't look at any drive.
+        match self.called(&project.name).len() {
+            1 => &project.name,
             _ => &project.root,
         }
     }
@@ -220,31 +263,39 @@ impl ProjectMap {
     /// `docs`) counts only beside a word such as "project", or in quotes.
     pub fn named_in(&self, text: &str, here: &Path) -> Vec<&Project> {
         let here = place(here);
+        let ends = both_ends(text);
+        let text = ends.as_ref();
         let others = self
             .projects
             .iter()
             .filter(|project| !same_place(&project.root, &here));
         let slashed = text.replace('\\', "/");
-        let mut found: Vec<(std::ops::Range<usize>, &Project)> = others
-            .filter_map(|project| {
-                let by_path = find_ignoring_case(&slashed, &project.root).next();
-                let at = by_path.or_else(|| {
-                    let mut names = project.names();
-                    names.find_map(|name| spoken_of(text, name))
-                })?;
-                Some((at, project))
-            })
-            .collect();
-        // "axil atlas" speaks of `axil-atlas`, not of `axil`.
-        let spans: Vec<std::ops::Range<usize>> = found.iter().map(|(at, _)| at.clone()).collect();
-        found.retain(|(at, _)| {
-            let is_part = |span: &std::ops::Range<usize>| {
-                span.start <= at.start && at.end <= span.end && span.len() > at.len()
-            };
-            !spans.iter().any(is_part)
-        });
-        found.sort_by_key(|(at, _)| at.start);
-        found.into_iter().map(|(_, project)| project).collect()
+        let spaced = with_spaces(text);
+        let mut spans: Vec<(std::ops::Range<usize>, &Project)> = Vec::new();
+        for project in others {
+            let paths =
+                places(&slashed, &project.root).filter(|at| ends_a_folder(&slashed[at.end..]));
+            let names = project
+                .names()
+                .flat_map(|name| spoken_of(text, &spaced, name));
+            spans.extend(paths.chain(names).map(|at| (at, project)));
+        }
+        // Of two that begin together the longer one is first, so what is part
+        // of another comes after it.
+        spans.sort_by_key(|(at, _)| (at.start, std::cmp::Reverse(at.end)));
+        let mut named: Vec<&Project> = Vec::new();
+        let mut widest = 0..0;
+        for (at, project) in spans {
+            // "axil atlas" speaks of `axil-atlas`, not of `axil`.
+            if at.end <= widest.end && at != widest {
+                continue;
+            }
+            widest = at;
+            if named.iter().all(|known| known.root != project.root) {
+                named.push(project);
+            }
+        }
+        named
     }
 }
 
@@ -260,72 +311,206 @@ const EVERYDAY: &str = "\
     shop site src store temp template test tests tmp tool tools ui utils web \
     webapp website work workspace";
 
-/// "Project" and "repository" in the languages that prompts come in.
+/// "Project" and "repository" in languages that put a space between words.
 const PROJECT_WORDS: &str = "\
-    project,repo,repository,codebase,projekt,projet,dépôt,proyecto,\
-    repositorio,progetto,projeto,repositório,proje,proyek,dự án,проект,\
-    репозитор,โปรเจ,โครงการ,項目,项目,專案,仓库,プロジェクト,リポジトリ,프로젝트,저장소,مشروع,\
-    प्रोजेक्ट";
+    project repo repos repository repositories codebase projekt projet dépôt \
+    proyecto repositorio progetto projeto repositório proje projesi projede \
+    projenin projeyi proyek проект репозиторий репозитория репозитории";
 
-/// Where `text` speaks of a project called `name`.
-fn spoken_of(text: &str, name: &str) -> Option<std::ops::Range<usize>> {
-    if name.len() < 2 {
-        return None;
+/// The same in the others, and what is written as two words.
+const PROJECT_SIGNS: &str = "\
+    dự án,โปรเจ,โครงการ,項目,项目,專案,仓库,プロジェクト,リポジトリ,프로젝트,저장소,مشروع,प्रोजेक्ट";
+
+/// What may stand between "project" and the project's name.
+const LINKING_WORDS: &str = "\
+    of called named name is de del da do di della du des von der namens \
+    llamado llamada appelé appelée chiamato chamado под названием";
+
+/// Where a sentence, or a part of one, ends.
+const STOPS: &str = ".?!,;\n。？！，、；؟،।";
+
+/// The quotes that a name can stand in.
+const QUOTES: &[(char, char)] = &[
+    ('`', '`'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('“', '”'),
+    ('„', '“'),
+    ('„', '”'),
+    ('‘', '’'),
+    ('«', '»'),
+    ('»', '«'),
+    ('「', '」'),
+    ('『', '』'),
+    ('《', '》'),
+];
+
+/// Whether `c` goes on with a word that it stands beside. A letter of a
+/// language without spaces between words doesn't: those have no capitals.
+fn goes_on(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c.is_lowercase() || c.is_uppercase()
+}
+
+/// `text`, or only its two ends when it is long: a person's own words stand
+/// before or after what they paste.
+fn both_ends(text: &str) -> std::borrow::Cow<'_, str> {
+    const END: usize = 8 * 1024;
+    if text.len() <= 2 * END {
+        return text.into();
     }
-    // `axil-atlas` is also written "axil atlas". Both signs are one byte long,
-    // so a place in the one text is the same place in the other.
-    let plain = |text: &str| text.replace(['-', '_'], " ");
-    let everyday = EVERYDAY
-        .split(' ')
-        .any(|word| word.eq_ignore_ascii_case(name));
-    let found = find_ignoring_case(&plain(text), &plain(name)).find(|at| {
-        let before = text[..at.start].chars().next_back();
-        let mut after = text[at.end..].chars();
-        let (after, then) = (after.next(), after.next());
-        let joined = |c: char| c.is_ascii_alphanumeric() || "-_/\\@".contains(c);
-        let part_of_more = before.is_some_and(|c| joined(c) || c == '.')
-            || after.is_some_and(|c| joined(c) || c == '(')
+    let (mut head, mut tail) = (END, text.len() - END);
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!("{}\n{}", &text[..head], &text[tail..]).into()
+}
+
+/// `axil-atlas` is also written "axil atlas". Both signs are one byte long, so
+/// a place in the one text is the same place in the other.
+fn with_spaces(text: &str) -> String {
+    text.replace(['-', '_'], " ")
+}
+
+/// Whether the folder that a path names ends where `rest` begins.
+fn ends_a_folder(rest: &str) -> bool {
+    let mut rest = rest.chars();
+    let (next, then) = (rest.next(), rest.next());
+    let more = |c: char| goes_on(c) || c == '-' || c == '_';
+    !next.is_some_and(more) && !(next == Some('.') && then.is_some_and(more))
+}
+
+/// Where `text` speaks of a project called `name`; `spaced` is `text`
+/// [`with_spaces`].
+fn spoken_of(text: &str, spaced: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    if name.chars().count() < 2 {
+        return Vec::new();
+    }
+    let everyday = EVERYDAY.split(' ').any(|word| same_word(word, name));
+    let means_it = |at: &std::ops::Range<usize>| {
+        let (before, after) = (&text[..at.start], &text[at.end..]);
+        // "im Ledger-Projekt"
+        if after.strip_prefix('-').is_some_and(starts_with_project) {
+            return !before.chars().next_back().is_some_and(joined);
+        }
+        let last = before.chars().next_back();
+        let mut rest = after.chars();
+        let (next, then) = (rest.next(), rest.next());
+        let part_of_more = last.is_some_and(|c| joined(c) || c == '.')
+            || next.is_some_and(|c| joined(c) || c == '(')
             // `axil.toml`, `api::get`, but not the end of a sentence.
-            || (matches!(after, Some('.' | ':')) && then.is_some_and(|c| !c.is_whitespace()));
-        let quoted = matches!(
-            (before, after),
-            (Some('`'), Some('`')) | (Some('"'), Some('"')) | (Some('\''), Some('\''))
-        );
-        !part_of_more && (!everyday || quoted || beside_project_word(text, at))
+            || (matches!(next, Some('.' | ':'))
+                && then.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':'));
+        !part_of_more && (!everyday || quoted(before, after) || beside_project_word(before, after))
+    };
+    places(spaced, &with_spaces(name))
+        .filter(means_it)
+        .collect()
+}
+
+/// Whether `c` makes one name of what stands on both sides of it.
+fn joined(c: char) -> bool {
+    goes_on(c) || "-_/\\@".contains(c)
+}
+
+fn quoted(before: &str, after: &str) -> bool {
+    let around = |before: &str, after: &str, open: char| {
+        let (last, next) = (before.chars().next_back(), after.chars().next());
+        last == Some(open)
+            && QUOTES
+                .iter()
+                .any(|pair| Some(pair.1) == next && pair.0 == open)
+    };
+    QUOTES.iter().any(|(open, _)| around(before, after, *open))
+        // French puts a space inside.
+        || around(before.trim_end(), after.trim_start(), '«')
+}
+
+/// Whether a word for "project" stands beside a name, given the text on both
+/// sides of it.
+fn beside_project_word(before: &str, after: &str) -> bool {
+    let before = before.rsplit(|c| STOPS.contains(c)).next().unwrap_or("");
+    let after = after.split(|c| STOPS.contains(c)).next().unwrap_or("");
+    let mut back = before.split_whitespace().rev().take(3).skip_while(|word| {
+        let word = word.to_lowercase();
+        LINKING_WORDS.split(' ').any(|link| link == word)
     });
-    found
+    if back.next().is_some_and(is_project_word) || starts_with_project(after) {
+        return true;
+    }
+    // Without spaces between words: a little text on both sides.
+    const NEAR: usize = 14;
+    let near: String = before.chars().rev().take(NEAR).collect();
+    let near: String = near.chars().rev().collect::<String>() + "\n";
+    let near = (near + &after.chars().take(NEAR).collect::<String>()).to_lowercase();
+    PROJECT_SIGNS.split(',').any(|sign| near.contains(sign))
 }
 
-/// Whether a word for "project" stands directly before or after `at`.
-fn beside_project_word(text: &str, at: &std::ops::Range<usize>) -> bool {
-    // Some languages don't put spaces between words: a little text on both
-    // sides, and not the neighboring words.
-    let before: String = {
-        let near: Vec<char> = text[..at.start].chars().rev().take(14).collect();
-        near.into_iter().rev().collect()
-    };
-    let after: String = text[at.end..].chars().take(14).collect();
-    let near = |text: &str| {
-        let text = text.to_lowercase();
-        PROJECT_WORDS.split(',').any(|word| text.contains(word))
-    };
-    // Not over the end of a sentence.
-    let before = before
-        .rsplit(['.', '?', '!', '\n', ','])
-        .next()
-        .unwrap_or("");
-    let after = after.split(['.', '?', '!', '\n', ',']).next().unwrap_or("");
-    near(before) || near(after)
+fn starts_with_project(text: &str) -> bool {
+    text.split_whitespace().next().is_some_and(is_project_word)
 }
 
-/// The places of `what` in `text`, whatever the case of their ASCII letters.
-fn find_ignoring_case(text: &str, what: &str) -> std::vec::IntoIter<std::ops::Range<usize>> {
-    let (text, what) = (text.to_ascii_lowercase(), what.to_ascii_lowercase());
-    let found: Vec<_> = text
-        .match_indices(&what)
-        .map(|(start, found)| start..start + found.len())
-        .collect();
-    found.into_iter()
+/// Whether `word` is one for "project", with the endings it takes: "projects",
+/// "Projektes", "проекте", but not "projection" or "report".
+fn is_project_word(word: &str) -> bool {
+    /// Shorter ones are the beginning of too many others.
+    const TAKES_ENDINGS: usize = 6;
+    const OTHER_WORDS: &[&str] = &["ion", "or", "ors", "ed", "ing", "ор"];
+    let word = word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    let word = word.trim_end_matches("'s").trim_end_matches("’s");
+    PROJECT_WORDS.split_whitespace().any(|known| {
+        let Some(ending) = word.strip_prefix(known) else {
+            return false;
+        };
+        let letters = ending.chars().count();
+        letters == 0
+            || (letters <= 3
+                && known.chars().count() >= TAKES_ENDINGS
+                && !OTHER_WORDS.contains(&ending))
+    })
+}
+
+/// The places of `what` in `text`, whatever the case of the letters.
+fn places<'a>(
+    text: &'a str,
+    what: &'a str,
+) -> impl Iterator<Item = std::ops::Range<usize>> + use<'a> {
+    text.char_indices().filter_map(move |(start, _)| {
+        let mut rest = text[start..].char_indices();
+        // Nothing is nowhere, not everywhere.
+        what.chars().next()?;
+        for want in what.chars() {
+            let (_, have) = rest.next()?;
+            if !same_letter(have, want) {
+                return None;
+            }
+        }
+        let end = rest.next().map_or(text.len(), |(at, _)| start + at);
+        Some(start..end)
+    })
+}
+
+fn same_letter(a: char, b: char) -> bool {
+    a == b
+        || match a.is_ascii() && b.is_ascii() {
+            true => a.eq_ignore_ascii_case(&b),
+            false => a.to_lowercase().eq(b.to_lowercase()),
+        }
+}
+
+fn same_word(a: &str, b: &str) -> bool {
+    let (mut a, mut b) = (a.chars(), b.chars());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if same_letter(a, b) => {}
+            _ => return false,
+        }
+    }
 }
 
 /// The database of the project at `root`.
@@ -361,10 +546,16 @@ fn join_at(map: &Path, root: &Path) -> Result<Joined, ProjectError> {
     let project = describe(&root);
     let says_so = |map: &ProjectMap| map.projects.contains(&project);
     if !says_so(&ProjectMap::load_from(map)?) {
+        let mut joined = Joined::Yes;
         change(map, |map| {
             map.projects.retain(|other| !same_place(&other.root, &root));
-            map.projects.push(project.clone());
+            // It can have become private while this waited for its turn.
+            match is_private(Path::new(&root)) {
+                true => joined = Joined::Private,
+                false => map.projects.push(project.clone()),
+            }
         })?;
+        return Ok(joined);
     }
     Ok(Joined::Yes)
 }
@@ -397,22 +588,32 @@ pub fn keeps_to_itself(record: &crate::Record) -> bool {
     set.is_some_and(|kind| kind != "workspace" && kind != "public")
 }
 
-/// Take the project at `root` off this user's map. It comes back when it is
-/// next at work: see [`set_private`]. Returns whether it was there.
-pub fn forget(root: &Path) -> Result<bool, ProjectError> {
-    forget_at(&map_path().ok_or(ProjectError::Off)?, &place(root))
+/// Take the project called `name` (see [`ProjectMap::find`]) off this user's
+/// map, and say where it was. Of several with that name, the one that is gone
+/// is meant. One that is there comes back when it is next at work: see
+/// [`set_private`].
+pub fn forget(name: &str) -> Result<String, ProjectError> {
+    let path = map_path().ok_or(ProjectError::Off)?;
+    let map = ProjectMap::load_from(&path)?;
+    let called = map.called(name);
+    let gone: Vec<&&Project> = called
+        .iter()
+        .filter(|project| !project.is_there())
+        .collect();
+    let root = match gone[..] {
+        [project] => project.root.clone(),
+        _ => map.find(name)?.root.clone(),
+    };
+    forget_at(&path, &root)?;
+    Ok(root)
 }
 
-fn forget_at(map: &Path, root: &str) -> Result<bool, ProjectError> {
-    let has = |map: &ProjectMap| map.projects.iter().any(|p| same_place(&p.root, root));
-    if !has(&ProjectMap::load_from(map)?) {
-        return Ok(false);
-    }
+fn forget_at(map: &Path, root: &str) -> Result<(), ProjectError> {
+    // Also when it isn't there now: a process that adds it may be at work.
     change(map, |map| {
         map.projects
             .retain(|project| !same_place(&project.root, root));
-    })?;
-    Ok(true)
+    })
 }
 
 /// Change the map at `path` while no other process does.
@@ -431,6 +632,8 @@ fn change(path: &Path, change: impl FnOnce(&mut ProjectMap)) -> Result<(), Proje
         .write(true)
         .open(path.with_extension("lock"))
         .map_err(failed)?;
+    // Some network drives know no locks. Without one, two that write at once
+    // can lose an entry, which comes back at that project's next session.
     let until = std::time::Instant::now() + LOCK_WAIT;
     while let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
         if std::time::Instant::now() > until {
@@ -439,14 +642,24 @@ fn change(path: &Path, change: impl FnOnce(&mut ProjectMap)) -> Result<(), Proje
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let mut map = ProjectMap::load_from(path)?;
+    let before = map.projects.clone();
     change(&mut map);
+    if map.projects == before {
+        return Ok(());
+    }
     map.projects
         .sort_by_cached_key(|p| (p.name.to_lowercase(), p.root.clone()));
     let text = toml::to_string_pretty(&map).map_err(|e| unusable(e.to_string()))?;
     let head = "# The projects on this computer that use Axil. `axil projects` shows and changes them.\n\n";
-    // A reader finds the old map or the new one, never a half.
+    // A reader finds the old map or the new one, never a half, and neither
+    // does a computer that lost its power.
     let new = path.with_extension(format!("new-{}", std::process::id()));
-    std::fs::write(&new, format!("{head}{text}"))
+    let write = || {
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(format!("{head}{text}").as_bytes())?;
+        file.sync_all()
+    };
+    write()
         .and_then(|()| std::fs::rename(&new, path))
         .map_err(|e| {
             let _ = std::fs::remove_file(&new);
@@ -470,8 +683,8 @@ fn place(root: &Path) -> String {
 
 /// Whether two texts of [`place`] name one folder.
 fn same_place(a: &str, b: &str) -> bool {
-    match cfg!(windows) {
-        true => a.eq_ignore_ascii_case(b),
+    match cfg!(any(windows, target_os = "macos")) {
+        true => same_word(a, b),
         false => a == b,
     }
 }
@@ -484,8 +697,10 @@ fn is_one(root: &Path) -> bool {
     let is = |folder: Option<PathBuf>| {
         folder.is_some_and(|folder| same_place(&place(&folder), &place(root)))
     };
-    let in_temp = std::env::temp_dir();
-    let temporary = Path::new(&place(root)).starts_with(place(&in_temp));
+    let here = place(root);
+    let within = |folder: &Path| Path::new(&here).starts_with(place(folder));
+    // `temp_dir` is a folder of the user's own on a Mac.
+    let temporary = within(&std::env::temp_dir()) || (cfg!(unix) && within(Path::new("/tmp")));
     // In a second working copy (`git worktree add`), `.git` is a file that
     // names the first one's folder.
     let copy = std::fs::read_to_string(root.join(".git"))
@@ -550,7 +765,14 @@ fn manifest(folder: &Path) -> (Option<&'static str>, Option<String>, Option<Stri
     }
     if let Some(go) = read("go.mod") {
         let module = go.lines().find_map(|line| line.strip_prefix("module "));
-        let name = module.and_then(|module| module.trim().rsplit('/').next());
+        let module = module.and_then(|rest| rest.split_whitespace().next());
+        // The last part can be the version: `example.com/acme/billing/v2`.
+        let is_version = |part: &&str| {
+            let number = part.strip_prefix('v');
+            number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let mut parts = module.unwrap_or("").trim_matches('"').rsplit('/');
+        let name = parts.find(|part| !is_version(part) && !part.is_empty());
         return (Some("go"), name.map(str::to_string), None);
     }
     let has = |files: &[&str]| files.iter().any(|file| folder.join(file).exists());
@@ -647,7 +869,11 @@ mod tests {
         join_at(&pc.map(), &root).unwrap();
         assert_eq!(written(&pc), first);
 
-        std::fs::write(root.join("go.mod"), "module example.com/acme/billing\n").unwrap();
+        std::fs::write(
+            root.join("go.mod"),
+            "module example.com/acme/billing/v2 // x\n",
+        )
+        .unwrap();
         join_at(&pc.map(), &root).unwrap();
         let map = pc.load();
         assert_eq!(map.projects.len(), 1);
@@ -701,8 +927,10 @@ mod tests {
         std::fs::remove_dir_all(&second).unwrap();
         let error = map.find(&second.to_string_lossy()).unwrap_err();
         assert!(matches!(error, ProjectError::Gone { .. }), "{error}");
-        assert!(forget_at(&pc.map(), &found.root).unwrap());
-        assert!(pc.load().find("api").is_ok());
+        // The one that is there is meant now.
+        assert!(map.find("api").unwrap().root.ends_with("acme/api"));
+        forget_at(&pc.map(), &found.root).unwrap();
+        assert_eq!(pc.load().projects.len(), 1);
     }
 
     #[test]
@@ -742,6 +970,8 @@ mod tests {
                 project("axil", "/work/axil"),
                 project("axil-atlas", "/work/axil-atlas"),
                 project("ledger", "/work/ledger"),
+                project("men", "/work/men"),
+                project("бот", "/work/бот"),
             ],
         };
         let named = |text: &str| -> Vec<&str> {
@@ -757,6 +987,28 @@ mod tests {
             ("how does the api project check tokens?", &["api"]),
             ("โปรเจกต์ api ตรวจ token ยังไง", &["api"]),
             ("take the client from `api`", &["api"]),
+            ("check the api repo", &["api"]),
+            ("what is in the project called api?", &["api"]),
+            ("in this project the api is slow", &[]),
+            ("fix the report api", &[]),
+            ("the projection api", &[]),
+            ("im API-Projekt", &["api"]),
+            ("wie macht das Axil-Projekt das?", &["axil"]),
+            ("en el repositorio de api", &["api"]),
+            ("no repositório da api", &["api"]),
+            ("как в проекте api проверяется токен?", &["api"]),
+            ("apiプロジェクトの認証は？", &["api"]),
+            ("「api」の認証は？", &["api"]),
+            ("“api”怎么验证token？", &["api"]),
+            ("comment « api » vérifie", &["api"]),
+            ("这个项目很慢。api有问题", &[]),
+            ("问一下axil:怎么存", &["axil"]),
+            ("What about axil...", &["axil"]),
+            ("compare axil atlas with axil", &["axil-atlas", "axil"]),
+            // Letters of other alphabets belong to a word too.
+            ("öffne das Menü", &[]),
+            ("как это работает?", &[]),
+            ("спроси Бот про токены", &["бот"]),
             // Parts of paths, files, names and calls.
             ("open src/axil/mod.rs", &[]),
             ("change axil.toml", &[]),
@@ -770,5 +1022,16 @@ mod tests {
         let file = format!("look at {}/src/main.rs", map.projects[0].root);
         assert_eq!(named(&file), ["api"]);
         assert_eq!(named(&file.replace('/', "\\")), ["api"]);
+        let other = format!("look at {}-v2/src/main.rs", map.projects[0].root);
+        assert!(named(&other).is_empty(), "{other}");
+
+        // A log that somebody pasted, with their own words before or after it.
+        let log = "2026-12-30 12:00:01 GET /v1/bookings 200 bot ok\n".repeat(20_000);
+        let started = std::time::Instant::now();
+        assert_eq!(named(&format!("why does axil do this?\n{log}")), ["axil"]);
+        assert_eq!(named(&format!("{log}\nwhy does axil do this?")), ["axil"]);
+        let same = "axil ".repeat(200_000);
+        assert_eq!(named(&same), ["axil"]);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }

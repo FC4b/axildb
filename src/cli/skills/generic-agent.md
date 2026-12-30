@@ -54,6 +54,17 @@ axil recall "database connection patterns" --top-k 5 --alpha 0.5
 axil fts "<query>" --limit 10
 ```
 
+### Ask Another Project
+
+```bash
+# The projects on this computer that use Axil
+axil projects
+
+# Its memory and its code, without leaving this one
+axil recall "<query>" --project <name>
+axil code-search "<name or words>" --project <name>
+```
+
 ### Link Related Memories
 
 ```bash

@@ -161,7 +161,7 @@ an error, or a preference: they auto-embed, supersede near-duplicates, and dedup
 
 | Tool | Params | When to use |
 |------|--------|-------------|
-| `recall` | `query` string (req), `top_k?` int (default 5), `table?`, `type?`, `project?` string | Semantic + graph + time-based recall. Ranks by vector similarity blended with recency. `project` asks [another project](other-projects.md) on this computer; a second text block then names its folder. If the vector engine could not be attached, a second text block says so. |
+| `recall` | `query` string (req), `top_k?` int (default 5), `table?`, `type?`, `project?` string | Semantic + graph + time-based recall. Ranks by vector similarity blended with recency. `project` asks [another project](other-projects.md) on this computer; the last text block then names its folder. If the vector engine could not be attached, a second text block says so. |
 | `store` | `table` string (req), `data` object (req), `embed_fields?` string[] | Insert an arbitrary record, optionally auto-embedding named fields. Use the intent-native writes above when the record is a decision/error/preference. |
 | `search` | `query` string (req), `limit?` int (default 10) | Full-text search across all indexed fields. Use when you want lexical matches, not semantic similarity. |
 | `query_history` | `after?` ISO-8601, `before?` ISO-8601, `table?`, `limit?` int (default 50) | Time-based query of past records by date range and table. |

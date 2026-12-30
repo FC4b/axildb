@@ -194,7 +194,7 @@ const OPS: &[&str] = &[
 pub fn op_label(argv: &[String]) -> &'static str {
     let mut words = argv.iter().skip(1);
     while let Some(word) = words.next() {
-        if word == "--db" || word == "--format" {
+        if matches!(word.as_str(), "--db" | "--format" | "--project") {
             words.next();
             continue;
         }
@@ -512,6 +512,10 @@ mod tests {
             "fts"
         );
         assert_eq!(op_label(&argv(&["axil", "--quiet", "boot"])), "boot");
+        assert_eq!(
+            op_label(&argv(&["axil", "--project", "deps", "recall", "q"])),
+            "recall"
+        );
         assert_eq!(op_label(&argv(&["axil", "get", "id"])), "other");
         assert_eq!(op_label(&argv(&["axil", "--help"])), "other");
     }

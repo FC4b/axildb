@@ -86,7 +86,10 @@ impl Record {
 
     /// Deserialize a record from bytes.
     pub fn from_bytes(bytes: &[u8]) -> crate::error::Result<Self> {
-        serde_json::from_slice(bytes).map_err(Into::into)
+        serde_json::from_slice(bytes).map_err(|e| match std::str::from_utf8(bytes) {
+            Ok(_) => e.into(),
+            Err(_) => crate::error::AxilError::Sealed,
+        })
     }
 
     /// Read-consent scope, falling back to `private` when unset.
@@ -186,5 +189,16 @@ mod tests {
         let bytes = r.to_bytes().unwrap();
         let r2 = Record::from_bytes(&bytes).unwrap();
         assert_eq!(r2.read_consent_raw(), json!({"kind": "workspace"}));
+    }
+
+    #[test]
+    fn bytes_that_are_no_text_are_told_from_broken_json() {
+        use crate::error::AxilError;
+        let read = |bytes: &[u8]| Record::from_bytes(bytes).unwrap_err();
+        // A sealed body can begin like a record.
+        for sealed in [&[0x9f, 0x92, 0x01][..], b"{\"id\xff\x00"] {
+            assert!(matches!(read(sealed), AxilError::Sealed));
+        }
+        assert!(matches!(read(b"{\"id\":"), AxilError::Serialization(_)));
     }
 }
