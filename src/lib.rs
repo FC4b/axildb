@@ -141,10 +141,6 @@ pub mod memory;
 pub mod scip;
 #[cfg(feature = "sync")]
 pub mod sync;
-#[deprecated(
-    since = "4.5.0",
-    note = "Axil itself no longer uses workspaces: see `projects`, the map of a user's projects"
-)]
 pub mod workspace;
 
 // Adapters (Tier 3). The program, `axil`, is in `src/cli/`.
