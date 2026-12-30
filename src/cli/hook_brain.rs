@@ -4190,8 +4190,12 @@ fn prompt_tokens(asked: Option<&str>) -> (usize, usize) {
 /// `prompt`, or its beginning and its end if a command line can't hold all of it:
 /// on Windows that is 32,767 characters, and a quotation mark takes two. A report
 /// has its title at the beginning, and what is wanted of a log mostly comes last.
+/// A zero character, as output of a program can have it, can't stand there at all.
 fn ends_of(prompt: &str) -> std::borrow::Cow<'_, str> {
     const EACH: usize = 7_500;
+    if prompt.contains('\0') {
+        return ends_of(&prompt.replace('\0', " ")).into_owned().into();
+    }
     let head = prompt.char_indices().nth(EACH);
     let tail = prompt.char_indices().rev().nth(EACH - 1);
     match (head, tail) {
@@ -4206,19 +4210,32 @@ fn ends_of(prompt: &str) -> std::borrow::Cow<'_, str> {
 /// task in the same way as a prompt. Its words, such as the name of the task,
 /// would find code and memories that nobody asked for.
 fn is_notice(prompt: &str) -> bool {
-    const OPENINGS: [&str; 2] = ["<task-notification>", "[SYSTEM NOTIFICATION"];
-    const CLOSINGS: [&str; 2] = ["</task-notification>", "</system-reminder>"];
-    let text = prompt.trim();
-    let inner = text.strip_prefix("<system-reminder>");
-    let inner = inner.map_or(text, str::trim_start);
-    if !OPENINGS.iter().any(|opening| inner.starts_with(opening)) {
-        return false;
+    const HEADING: &str = "[SYSTEM NOTIFICATION";
+    // What stands after the notice that `text` begins with.
+    let after_notice = |text: &'_ str| -> Option<usize> {
+        let inner = text.strip_prefix("<system-reminder>");
+        let closing = match inner {
+            Some(_) => "</system-reminder>",
+            None => "</task-notification>",
+        };
+        let inner = inner.map_or(text, str::trim_start);
+        let report = inner.strip_prefix("<task-notification>");
+        // One that is cut off has no end. A person can write about the tag.
+        let is_report = report.is_some_and(|report| report.trim_start().starts_with('<'));
+        if !is_report && !inner.starts_with(HEADING) {
+            return None;
+        }
+        let end = text.find(closing).map(|at| at + closing.len());
+        Some(end.unwrap_or(text.len()))
+    };
+    let mut rest = prompt.trim();
+    let mut is_notice = false;
+    // A person can have written something after the last one.
+    while let Some(end) = after_notice(rest) {
+        rest = rest[end..].trim_start();
+        is_notice = true;
     }
-    // A person can have written something after it.
-    let ends = CLOSINGS
-        .iter()
-        .filter_map(|closing| text.rfind(closing).map(|at| at + closing.len()));
-    text[ends.max().unwrap_or(text.len())..].trim().is_empty()
+    is_notice && rest.is_empty()
 }
 
 /// What a line of a `<context>` block is.
@@ -4976,6 +4993,10 @@ mod tests {
         let short = "ก".repeat(15_000);
         assert_eq!(ends_of(&short), short);
         assert_eq!(ends_of(""), "");
+        assert_eq!(
+            ends_of("read \0 in src/cart.rs:12"),
+            "read   in src/cart.rs:12"
+        );
         let long = format!("first{}last", "ก\"".repeat(50_000));
         let ends = ends_of(&long);
         assert!(ends.starts_with("firstก\"") && ends.ends_with("ก\"last"));
@@ -4993,6 +5014,7 @@ mod tests {
             format!("<system-reminder>\n{said}\n</system-reminder>\n"),
             // Cut off.
             "<task-notification>\n<summary>Run the parser".to_string(),
+            format!("{task}\n{task}"),
         ] {
             assert!(is_notice(&notice), "{notice}");
         }
@@ -5000,6 +5022,8 @@ mod tests {
             "How does the parser read a string?".to_string(),
             format!("What does this mean?\n{task}"),
             format!("{task}\nWhy did the parser tests fail?"),
+            format!("{task}\nCompare it with this one:\n{task}"),
+            "<task-notification> broke our hook. Where is it read?".to_string(),
             format!("<system-reminder>\n{said}\n</system-reminder>\nNow fix the parser."),
             "<system-reminder>Be short.</system-reminder> Fix the parser.".to_string(),
         ] {

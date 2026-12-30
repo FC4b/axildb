@@ -179,13 +179,15 @@ count, but not equally:
 - So does one in the title, which is the first line with two words that count, and
   one in a question or, if there is none, in the last sentences
 - A function or type named in the prompt (`parse_config`, `URLResolver`, `Pool::get`,
-  but not a plain word such as `Session`) counts as much as a word that only one
-  place has, unless more than three have that name. `os.path.join` doesn't count for
-  a `join` of the project: before a plain word must stand its type or module
+  but not a plain word such as `Session`) counts as much as a rare word, unless more
+  than three places have that name. `os.path.join` doesn't count for a `join` of the
+  project: before a plain word must stand its type or module
 - So does a line, as compilers, traces and links write it: `src/cart.rs:12`,
-  `cart.py", line 12`, `cart.js#L12`
+  `cart.py", line 12`, `cart.js#L12`. A line in a package of others
+  (`node_modules/react/src/index.js:9`) counts only if that package is this project
 
-Of more than 24 words, the 24 that say most are searched for.
+If the prompt has more than 24 words that count, the 24 that say most are searched
+for, of those that the index has in a name, a path or a description.
 
 A wrong place costs the agent a wrong read, so there is no code at all unless the
 best place meets both of these:
@@ -197,7 +199,8 @@ best place meets both of these:
   which is meant
 
 At most five places are shown, and none with less than half of the best score. In a
-prompt of up to 32 words that count, a named function or type is shown in any case.
+prompt of up to 32 words that count, a named function or type, or the one at a
+written line, is shown in any case, and first.
 
 How well this works was measured on texts whose right answer is known: the functions
 that were changed for them.
@@ -205,7 +208,7 @@ that were changed for them.
 | Texts | Blocks shown | With a right place | The same with Axil 4.5.0 |
 |---|---|---|---|
 | 71 bug reports of eleven Python projects, not used in making the rule | 55 | 29 | 11 of 40 |
-| 409 bug reports of eight Python projects, used in making it | 359 | 213 | 162 of 343 |
+| 409 bug reports of eight Python projects, used in making it | 359 | 214 | 162 of 343 |
 | 754 commit messages of ripgrep and Vite without a function's name | 249 | 138 | 131 of 250 |
 
 The bug reports are those of [SWE-bench Verified](https://www.swebench.com/) whose

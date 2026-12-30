@@ -15,7 +15,9 @@ use std::time::{Duration, SystemTime};
 use axildb::fts::AxilBuilderFtsExt;
 use axildb::graph::AxilBuilderGraphExt;
 use axildb::indexer::recall::{search_code, CodeHits};
-use axildb::indexer::word_search::{hints_for_prompt, hints_with_files, Hint, WHY_WORDS};
+use axildb::indexer::word_search::{
+    hints_for_prompt, hints_with_files, Hint, WHY_NAMED, WHY_WORDS,
+};
 use axildb::indexer::{
     check_freshness, FreshnessStatus, IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES,
 };
@@ -602,6 +604,44 @@ fn of_several_places_with_the_written_name_the_words_say_which_is_meant() {
     };
     assert_eq!(paths("check_stock_level").len(), 1, "{hints:?}");
     assert_eq!(paths("load_all")[0], "src/invoices.rs", "{hints:?}");
+}
+
+#[test]
+fn a_place_written_in_a_short_prompt_is_shown_whatever_else_fits() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    // More places than are looked into have the other words of the prompt.
+    let store = |i: usize| {
+        let name = |n: usize| ["red", "blue", "green", "gold", "pink", "gray", "teal"][n % 7];
+        let name = format!("{}_{}", name(i), name(i / 7));
+        format!("/// Save the session cookie.\npub fn save_session_cookie_{name}() {{}}\n\n")
+    };
+    for i in 0..49 {
+        write(root.path(), &format!("src/part{i}.rs"), &store(i));
+    }
+    write(
+        root.path(),
+        "src/one.rs",
+        "pub fn get_one() -> u8 {\n    1\n}\n",
+    );
+    let own_path = "src/my_shop/cart.rs";
+    write(root.path(), own_path, "pub fn total() -> u8 {\n    2\n}\n");
+    let manifest = "[package]\nname = \"my_shop\"\nversion = \"0.1.0\"\n";
+    write(root.path(), "Cargo.toml", manifest);
+    index(&db, root.path());
+    let config = IndexConfig::default();
+    let first = |prompt: &str| -> Option<String> {
+        let hints = hints_with_files(&db, root.path(), &config, prompt, 5).unwrap();
+        let first = hints.into_iter().next()?.hit;
+        assert_eq!(first.why.as_deref(), Some(WHY_NAMED), "{prompt}");
+        first.symbol
+    };
+    let many = "does get_one save the session cookie?";
+    assert_eq!(first(many).as_deref(), Some("get_one"));
+    // A line is enough of a question, also in a folder with the project's name.
+    assert_eq!(first("explain one.rs:2").as_deref(), Some("get_one"));
+    let line = format!("panic at {own_path}:2");
+    assert_eq!(first(&line).as_deref(), Some("total"));
 }
 
 #[test]

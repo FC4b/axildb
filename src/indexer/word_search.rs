@@ -189,7 +189,9 @@ fn hints(
     prompt: &str,
     top_k: usize,
 ) -> crate::Result<Vec<Hint>> {
-    let no_question = names_in(prompt).is_empty() && question_words(prompt).len() < 2;
+    let lines = lines_in(prompt);
+    let has_place = !lines.is_empty() || !names_in(prompt).is_empty();
+    let no_question = !has_place && question_words(prompt).len() < 2;
     if top_k == 0 || no_question || db.count(TABLE_CODE_PROXIES)? > MAX_PROXIES {
         return Ok(Vec::new());
     }
@@ -212,7 +214,7 @@ fn hints(
             *written.entry(i).or_default() += rarity(total, places.len() as f32);
         }
     }
-    for i in at_lines(&starts, &lines_in(&prompt)) {
+    for i in at_lines(&starts, &lines) {
         *written.entry(i).or_default() += rarity(total, 1.0);
     }
     let mut unchanged = HashSet::new();
@@ -225,7 +227,7 @@ fn hints(
         unchanged = super::freshness::unchanged_among(db, root, config, &paths.collect());
         read_code(root, places, &unchanged, next_after)
     };
-    let most = top_k.max(LOOK_INTO);
+    let most = top_k.max(LOOK_INTO + MAX_WORDS);
     let ranked = rank(proxies, weighed(&prompt), &written, most, Some(&mut read));
     let clear = ranked.is_clear();
     let mut hits = ranked.by_words.hits;
@@ -233,10 +235,9 @@ fn hints(
     // of everything.
     let is_short = question_words(&prompt).len() <= MAX_WORDS;
     let enough = hits.first().map_or(0.0, |best| best.score * WORTH_A_LOOK);
-    hits.retain(|hit| {
-        let is_meant = is_short && hit.why.as_deref() == Some(WHY_NAMED);
-        is_meant || (clear && hit.score >= enough)
-    });
+    let is_meant = |hit: &RecallResult| is_short && hit.why.as_deref() == Some(WHY_NAMED);
+    hits.retain(|hit| is_meant(hit) || (clear && hit.score >= enough));
+    hits.sort_by_key(|hit| !is_meant(hit));
     let hint = |hit: RecallResult| {
         let path = hit.path.as_deref().unwrap_or("");
         Hint {
@@ -397,11 +398,16 @@ fn rank(
         of_proxy.push(own);
     }
     let rarity_of = |i: usize| rarity(total, having[i] as f32);
-    let best = best_words(&asked, &having, rarity_of);
+    // Only a prompt is cut. A search must know how many of its words are nowhere.
+    let best = match read {
+        Some(_) => best_words(&asked, &having, rarity_of),
+        None => (0..asked.len()).collect(),
+    };
     let known = best.iter().filter(|&&i| having[i] > 0);
     let most = known.map(|&i| asked[i].weight).fold(1.0, f32::max);
-    let weights = best.iter().map(|&i| asked[i].weight / most * rarity_of(i));
-    let weights: Vec<f32> = weights.collect();
+    // Only the code can have one of the others. That is no reason to count for more.
+    let weight_of = |&i: &usize| (asked[i].weight / most).min(1.0) * rarity_of(i);
+    let weights: Vec<f32> = best.iter().map(weight_of).collect();
     let rarity_of_word: Vec<f32> = best.iter().map(|&i| rarity_of(i)).collect();
     let having: Vec<u32> = best.iter().map(|&i| having[i]).collect();
     let words: Vec<String> = best.iter().map(|&i| asked[i].word.clone()).collect();
@@ -458,6 +464,11 @@ fn rank(
             seen.insert((path.to_string(), symbol.to_string(), line_of(&c.record)))
         });
         others = scored.split_off(scored.len().min(LOOK_INTO));
+        // Someone who names a place wants to see it, however little else fits.
+        let is_written = |(_, c): &(f32, Candidate)| c.written > 0.0;
+        let (named, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(is_written);
+        others = rest;
+        scored.extend(named.into_iter().take(MAX_WORDS));
         let mut first: Vec<Candidate> = scored.into_iter().map(|(_, c)| c).collect();
         let code = read(&first.iter().map(|c| &c.record).collect::<Vec<_>>());
         for (candidate, code) in first.iter_mut().zip(&code) {
@@ -484,8 +495,10 @@ fn rank(
     let own = text_of(&best.record, "path");
     let elsewhere = |(_, c): &&(f32, Candidate)| text_of(&c.record, "path") != own;
     // One large file can have all the places whose code was read.
-    let mut elsewhere = scored.iter().chain(&others).filter(elsewhere);
-    let fourth = elsewhere.nth(3).map_or(0.0, |(score, _)| *score);
+    let elsewhere = scored.iter().chain(&others).filter(elsewhere);
+    let mut elsewhere: Vec<f32> = elsewhere.map(|(score, _)| *score).collect();
+    elsewhere.sort_by(|a, b| b.total_cmp(a));
+    let fourth = elsewhere.get(3).copied().unwrap_or(0.0);
     let in_name = asked.iter().any(|&i| best.counts[i][NAME] > 0);
     let own_name = question_words(last_name_part(text_of(&best.record, "symbol")));
     let whole_name = own_name.len() > 1 && own_name.iter().all(|word| words.contains(word));
@@ -539,9 +552,14 @@ fn without_project(question: &str, proxies: &[Record]) -> String {
         let token = token.trim_matches(NAME_SEPARATORS);
         token.eq_ignore_ascii_case(project) && lone_name(token).is_some()
     };
-    let kept = question.split_inclusive(|c| !of_a_name(c));
-    kept.filter(|token| !is_project(&token.trim_end_matches(|c| !of_a_name(c))))
-        .collect()
+    // What stands after the name stays, such as the end of the line.
+    let without = |token: &'_ str| {
+        let name = token.trim_end_matches(|c| !of_a_name(c));
+        let start = if is_project(&name) { name.len() } else { 0 };
+        token[start..].to_string()
+    };
+    let tokens = question.split_inclusive(|c| !of_a_name(c));
+    tokens.map(without).collect()
 }
 
 /// Whether `c` can stand in a written name, such as `Cart::add_item`.
@@ -669,31 +687,60 @@ fn named(proxies: &[Record], names: &[&str]) -> Vec<Vec<usize>> {
 
 /// The functions and types that `lines` are in, each by its number.
 fn at_lines(starts: &Starts, lines: &[(&str, usize)]) -> HashSet<usize> {
+    let file_name = |path: &str| parts_from_end(path).next().map(str::to_lowercase);
+    // A log can have thousands of lines, and a project thousands of files.
+    let mut of_name: HashMap<Option<String>, Vec<&str>> = HashMap::new();
+    for path in starts.keys() {
+        of_name.entry(file_name(path)).or_default().push(path);
+    }
     let at_line = |(written, line): &(&str, usize)| {
-        let of_file = starts.get(file_meant(starts.keys(), written)?)?;
+        let paths = of_name.get(&file_name(written))?;
+        let of_file = starts.get(file_meant(paths, written)?)?;
         let before = of_file.iter().filter(|(start, _)| start <= line);
         before.max_by_key(|(start, _)| *start).map(|(_, i)| *i)
     };
     lines.iter().filter_map(at_line).collect()
 }
 
+/// The folders and the file of `path`, the file first.
+fn parts_from_end(path: &str) -> impl Iterator<Item = &str> + Clone {
+    let parts = path.rsplit(['/', '\\']);
+    parts.filter(|part| !matches!(*part, "" | "."))
+}
+
+/// Folders that hold the packages of others, and with them maybe this project as
+/// it is installed.
+const OF_PACKAGES: [&str; 6] = [
+    "site-packages",
+    "dist-packages",
+    "node_modules",
+    "registry",
+    "rustc",
+    "mod",
+];
+
 /// The one of `paths` that has most of the end of `written`. That can be a part
 /// of it (`cart.py`), or the file as it is installed elsewhere
 /// (`/usr/lib/python3/shop/cart.py`).
-fn file_meant<'a>(paths: impl Iterator<Item = &'a String>, written: &str) -> Option<&'a str> {
-    let parts = |path: &'a str| path.rsplit(['/', '\\']);
-    let mut best = (0, None);
+fn file_meant<'a>(paths: &[&'a str], written: &str) -> Option<&'a str> {
+    let of_others = parts_from_end(written).any(|part| OF_PACKAGES.contains(&part));
+    let mut best = ((0, false, false), None);
     for path in paths {
-        let written = written.rsplit(['/', '\\']);
-        let same = parts(path).zip(written.clone());
-        let same = same.take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count();
-        let is_whole = same == parts(path).count() || same == written.count();
-        if same < best.0 || same == 0 || !(is_whole || same > 1) {
+        let both = parts_from_end(path).zip(parts_from_end(written));
+        let same = both.take_while(|(a, b)| a.eq_ignore_ascii_case(b));
+        let same: Vec<&str> = same.map(|(part, _)| part).collect();
+        let is_all_of = |path: &str| same.len() == parts_from_end(path).count();
+        let (whole, is_end) = (is_all_of(path), is_all_of(written));
+        // Every package has a `src/lib.rs`: only a folder of its own tells which.
+        let mut folders = same.iter().skip(1);
+        let has_folder = folders.any(|folder| !matches!(*folder, "src" | "lib" | "dist"));
+        let fits = has_folder || ((whole || is_end) && !of_others);
+        let fit = (same.len(), whole, is_end);
+        if same.is_empty() || !fits || fit < best.0 {
             continue;
         }
         // Two that fit equally well don't say which is meant.
-        let is_only = same > best.0;
-        best = (same, is_only.then_some(path.as_str()));
+        best = (fit, (fit > best.0).then_some(*path));
     }
     best.1
 }
@@ -701,7 +748,8 @@ fn file_meant<'a>(paths: impl Iterator<Item = &'a String>, written: &str) -> Opt
 /// The files and lines written in `text`, as compilers, traces and links have
 /// them: `src/cart.rs:12`, `cart.py", line 12`, `cart.js#L12`, `Cart.cs(12)`.
 fn lines_in(text: &str) -> Vec<(&str, usize)> {
-    let in_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\');
+    const IN_PATHS: [char; 7] = ['_', '-', '.', '/', '\\', '+', '@'];
+    let in_path = |c: char| c.is_alphanumeric() || IN_PATHS.contains(&c);
     let mut lines = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find(in_path) {
@@ -709,23 +757,24 @@ fn lines_in(text: &str) -> Vec<(&str, usize)> {
         let (path, after) = rest[start..].split_at(end.unwrap_or(rest.len() - start));
         rest = after;
         let ending = path.rsplit_once('.').map_or("", |(_, ending)| ending);
-        if ending.is_empty() || !ending.chars().all(char::is_alphanumeric) {
+        // `10.0.0.1:8080` is no file.
+        let is_ending = ending.starts_with(char::is_alphabetic);
+        if !is_ending || !ending.chars().all(char::is_alphanumeric) {
             continue;
         }
-        let line = line_at_start(after).map(|line| (path, line));
-        if let Some(line) = line.filter(|line| !lines.contains(line)) {
-            lines.push(line);
-        }
-        if lines.len() == MAX_WORDS {
-            break;
-        }
+        lines.extend(line_at_start(after).map(|line| (path, line)));
     }
     lines
 }
 
 /// The number of the line that `text` begins with, after a path.
 fn line_at_start(text: &str) -> Option<usize> {
-    let mark = [":line ", ":", "#L", "("];
+    // As a web server names a file: `cart.ts?t=1767000000:12:5`.
+    let text = text.strip_prefix('?').map_or(text, |query| {
+        let end = query.find(|c: char| c == ':' || c == '#' || c.is_whitespace());
+        end.map_or("", |end| &query[end..])
+    });
+    let mark = [": line ", ":line ", ":", "#L", "("];
     let number = mark.iter().find_map(|mark| text.strip_prefix(mark));
     let number = number.or_else(|| {
         let text = text.trim_start_matches(['"', '\'', '`', ')', ',']);
@@ -1214,6 +1263,41 @@ mod tests {
         assert!(clear(3) && !clear(4));
     }
 
+    #[test]
+    fn a_search_knows_how_many_of_its_words_are_nowhere() {
+        let places = || {
+            let save = proxy("src/session.py", "SessionCookieStore.save", "");
+            others(60).chain([save]).collect::<Vec<_>>()
+        };
+        let foreign = "alpha bravo delta echo foxtrot golf hotel india juliet kilo lima mike \
+                       oscar papa quebec romeo sierra tango uniform victor whiskey yankee zulu";
+        let question = format!("session save {foreign}");
+        assert!(question_words(&question).len() > BEST_WORDS);
+        let hits = found(places(), &question);
+        assert_eq!(hits.asked, question_words(&question).len());
+        assert!(!hits.is_clear(), "{hits:?}");
+        assert!(found(places(), "session save").is_clear());
+    }
+
+    #[test]
+    fn a_word_of_the_code_alone_counts_no_more_than_others() {
+        let worth = |prompt: &str| {
+            let mut read = |places: &[&Record]| {
+                let code = |place: &&Record| match text_of(place, "symbol") {
+                    "check_order" => "again = retry(order)".to_string(),
+                    _ => String::new(),
+                };
+                places.iter().map(code).collect()
+            };
+            let order = proxy("src/orders.rs", "check_order", "");
+            let places = others(3_000).chain([order]).collect();
+            ranked(places, prompt, &mut read).worth
+        };
+        let once = worth("Check the order, retry");
+        let often = worth("Check the order, retry, retry, retry, retry, retry, retry, retry");
+        assert!(once > 0.0 && often <= once * 1.01, "{once} {often}");
+    }
+
     /// So many places that have none of the words the tests ask for, as most of a
     /// project hasn't.
     fn others(number: usize) -> impl Iterator<Item = Record> {
@@ -1294,8 +1378,11 @@ mod tests {
         let asked = "In WebShop, who may do that? WebShop::total or `WebShop`.";
         assert_eq!(
             without_project(asked, &proxies("webshop")),
-            "In  who may do that? WebShop::total or `."
+            "In , who may do that? WebShop::total or ``."
         );
+        // The end of a line stays the end of the title.
+        let title = without_project("Slow WebShop\nIt takes a minute", &proxies("webshop"));
+        assert_eq!(title, "Slow \nIt takes a minute");
         assert_eq!(without_project(asked, &proxies("other")), asked);
         assert_eq!(without_project("the cart", &proxies("cart")), "the cart");
         assert!(found(proxies("other"), "What is WebShop?").is_clear());
@@ -1398,13 +1485,15 @@ mod tests {
         let few = asked(BEST_WORDS);
         let having = vec![0; few.len()];
         assert_eq!(best_words(&few, &having, |_| 1.0).len(), few.len());
-        // Number 0 is nowhere, 3 counts more, and the last ones are the rarest.
+        // Number 0 is nowhere, and so the rarest. 3 counts more, and of the others
+        // the last ones are the rarest.
         let many = asked(BEST_WORDS + 20);
         let having: Vec<u32> = (0..many.len()).map(|i| u32::from(i > 0)).collect();
-        let best = best_words(&many, &having, |i| i as f32);
+        let rarity = |i: usize| if i == 0 { 1_000.0 } else { i as f32 };
+        let best = best_words(&many, &having, rarity);
         assert_eq!(best.len(), BEST_WORDS);
         assert_eq!(best[0], 20, "{best:?}");
-        let best = best_words(&many, &having, |i| 10.0 + i as f32);
+        let best = best_words(&many, &having, |i| 10.0 + rarity(i));
         assert_eq!(best[..2], [3, 21], "{best:?}");
     }
 
@@ -1413,7 +1502,8 @@ mod tests {
         let text =
             "at load (/usr/lib/shop/src/cart.js:12:5)\n  File \"src/cart.py\", line 30, in x\n\
                     see https://example.org/blob/1f/src/cart.rs#L7-L9, Cart.cs(4), v1.2 and\n\
-                    `cart.go` on line 8; src\\cart.rs:7:1 at 10:30, note: a.b.: 3 cart.js: 9";
+                    `cart.go` on line 8; src\\cart.rs:7:1 at 10:30, note: a.b.: 3 cart.js: 9\n\
+                    10.0.0.1:8080 app/+page.svelte:3 cart.ts?t=17:12:5, a.md?plain=1#L6 x.py: line 2 y.py?";
         assert_eq!(
             lines_in(text),
             [
@@ -1423,20 +1513,24 @@ mod tests {
                 ("Cart.cs", 4),
                 ("cart.go", 8),
                 ("src\\cart.rs", 7),
+                ("app/+page.svelte", 3),
+                ("cart.ts", 12),
+                ("a.md", 6),
+                ("x.py", 2),
             ]
         );
         assert!(lines_in("").is_empty());
-        let many: String = (0..100).map(|i| format!("a.rs:{i} ")).collect();
-        assert_eq!(lines_in(&many).len(), MAX_WORDS);
 
         let paths = [
             "src/cart.rs",
             "src/web/cart.rs",
             "src/web/page.rs",
             "setup.py",
+            "src/lib.rs",
+            "crates/app/src/lib.rs",
+            "crates/app/src/only.rs",
         ];
-        let paths = paths.map(str::to_string);
-        let meant = |written: &str| file_meant(paths.iter(), written);
+        let meant = |written: &str| file_meant(&paths, written);
         assert_eq!(meant("page.rs"), Some("src/web/page.rs"));
         assert_eq!(meant("web\\Cart.rs"), Some("src/web/cart.rs"));
         assert_eq!(meant("/usr/lib/web/page.rs"), Some("src/web/page.rs"));
@@ -1444,6 +1538,19 @@ mod tests {
         assert_eq!(meant("cart.rs"), None, "two have that name");
         assert_eq!(meant("other/page.rs"), None, "another file");
         assert_eq!(meant("order.rs"), None);
+        assert_eq!(meant("src//web/./page.rs"), Some("src/web/page.rs"));
+        assert_eq!(meant("src/lib.rs"), Some("src/lib.rs"));
+        assert_eq!(meant("/home/me/shop/src/lib.rs"), Some("src/lib.rs"));
+        assert_eq!(meant("app/src/lib.rs"), Some("crates/app/src/lib.rs"));
+        // The files of other packages.
+        assert_eq!(
+            meant("/me/.cargo/registry/src/x/tokio-1.36/src/lib.rs"),
+            None
+        );
+        assert_eq!(meant("/home/me/tokio/src/only.rs"), None);
+        assert_eq!(meant("/x/site-packages/setup.py"), None);
+        let installed = "/x/site-packages/web/page.rs";
+        assert_eq!(meant(installed), Some("src/web/page.rs"));
 
         let starts: Starts = [("src/web/page.rs".to_string(), vec![(3, 10), (20, 11)])].into();
         let at = |line| at_lines(&starts, &[("page.rs", line)]).into_iter().next();
