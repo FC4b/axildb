@@ -1,6 +1,8 @@
 //! Integration tests covering the cross-crate contract:
 //! manifest + consent on `axildb::Record` + bridges + blast radius.
 
+#![allow(deprecated)]
+
 use std::fs;
 
 use axildb::Axil;

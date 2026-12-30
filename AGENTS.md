@@ -7,6 +7,7 @@ This repo uses Axil as persistent agent memory at `/Users/sek/Documents/GitHub/a
 
 - **Where is it in the code?** `axil code-search "<name or question>" --top-k 5` gives file, line and name; then read only those places. One search is enough, Axil's or your own.
 - **Why is it so, what broke before, what is still open?** `axil recall "<topic>" --top-k 5`
+- **Is it in another project of the user's?** `axil projects` lists those with Axil; `--project <name>` behind a search or recall asks one.
 - Lines marked `source="axil"` and Axil's text at the session start are records that may fit. `axil get <id>` opens one.
 
 ### What to store

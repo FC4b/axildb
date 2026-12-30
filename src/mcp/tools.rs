@@ -32,15 +32,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         "type": "string",
                         "description": "Only records whose data.type equals this (case-insensitive)"
                     },
-                    "across": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Fan out to these .axil-workspace.toml members ([\"*\"] = all), applying each one's read consent; hits carry `source_member`, `source_member_id`, `source_record_id`"
-                    },
-                    "strict_consent": {
-                        "type": "boolean",
-                        "description": "When `across` is set, drop workspace-scoped records at remote siblings (default: false)",
-                        "default": false
+                    "project": {
+                        "type": "string",
+                        "description": "Ask another project on this computer, by its name or folder, instead of this one"
                     }
                 },
                 "required": ["query"]
@@ -425,7 +419,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Search query"},
-                    "top_k": {"type": "integer", "description": "Number of results (default 5)", "default": 5}
+                    "top_k": {"type": "integer", "description": "Number of results (default 5)", "default": 5},
+                    "project": {"type": "string", "description": "Search another project on this computer, by its name or folder"}
                 },
                 "required": ["query"]
             }),
@@ -520,19 +515,11 @@ const READ_ONLY_TOOLS: &[&str] = &[
 /// Whether calling `tool_name` with `args` leaves every database untouched,
 /// so it may overlap with other read-only calls (see [`READ_ONLY_TOOLS`]).
 ///
-/// `recall` with `across` is the exception: it opens each sibling database
-/// with a writable handle, and two overlapping fan-outs would contend for the
-/// same single-writer locks.
+/// A call with `project` is the exception: it opens that project's database
+/// with a writable handle, and two at once would contend for its single-writer
+/// lock.
 pub(crate) fn is_read_only_call(tool_name: &str, args: &Value) -> bool {
-    if tool_name == "recall"
-        && args
-            .get("across")
-            .and_then(|v| v.as_array())
-            .is_some_and(|a| !a.is_empty())
-    {
-        return false;
-    }
-    READ_ONLY_TOOLS.contains(&tool_name)
+    READ_ONLY_TOOLS.contains(&tool_name) && args.get("project").is_none_or(Value::is_null)
 }
 
 /// Dispatch a tool call to the appropriate handler.
@@ -558,7 +545,7 @@ pub fn dispatch(db: &Axil, tool_name: &str, args: &Value) -> ToolCallResult {
     }
 
     match tool_name {
-        "recall" => handle_recall(db, args),
+        "recall" => in_project(db, args, handle_recall),
         "store" => handle_store(db, args),
         "link" => handle_link(db, args),
         "search" => handle_search(db, args),
@@ -581,7 +568,7 @@ pub fn dispatch(db: &Axil, tool_name: &str, args: &Value) -> ToolCallResult {
         "inspect" => handle_inspect(db, args),
         #[cfg(feature = "event-log")]
         "recall_delta" => handle_recall_delta(db, args),
-        "code_search" => handle_code_search(db, args),
+        "code_search" => in_project(db, args, handle_code_search),
         "code_context" => handle_code_context(db, args),
         #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
         crate::mcp::files::SEARCH => crate::mcp::files::search(db, args),
@@ -597,7 +584,60 @@ pub fn dispatch(db: &Axil, tool_name: &str, args: &Value) -> ToolCallResult {
     }
 }
 
-fn handle_code_search(db: &Axil, args: &Value) -> ToolCallResult {
+/// Who asks for a record: somebody at work in its own project, or in another
+/// one, who doesn't get what the project keeps to itself.
+#[derive(Clone, Copy, PartialEq)]
+enum Asker {
+    Inside,
+    Outside,
+}
+
+/// Run `handler` on the database of the project that `args` names, or on `db`
+/// when it names none.
+fn in_project(
+    db: &Axil,
+    args: &Value,
+    handler: fn(&Axil, &Value, Asker) -> ToolCallResult,
+) -> ToolCallResult {
+    let name = match args.get("project") {
+        None | Some(Value::Null) => return handler(db, args, Asker::Inside),
+        Some(Value::String(name)) => name,
+        Some(_) => return ToolCallResult::error("project must be the name of a project"),
+    };
+    let map = match crate::projects::ProjectMap::load() {
+        Ok(map) => map,
+        Err(e) => return ToolCallResult::error(e.to_string()),
+    };
+    let project = match map.find(name) {
+        Ok(project) => project,
+        Err(e) => return ToolCallResult::error(e.to_string()),
+    };
+    let path = project.db();
+    let whole = |path: &std::path::Path| std::fs::canonicalize(path).ok();
+    // This server holds its own database already.
+    if whole(&path).is_some_and(|path| whole(db.path()) == Some(path)) {
+        return handler(db, args, Asker::Inside);
+    }
+    // Opened for writing, since recall needs the engines: this converts a
+    // legacy table index, after which an older axil (that project's own hooks
+    // may run one) can't open the database.
+    let other = crate::mcp::attach_detected_engines(Axil::open(&path))
+        .and_then(|builder| Ok(builder.build()?));
+    let other = match other {
+        Ok(other) => other,
+        Err(e) => {
+            return ToolCallResult::error(format!(
+                "can't open the database of the project '{}' ({}): {e:#}. An MCP server that \
+                 runs in that project keeps it to itself",
+                project.name, project.root
+            ))
+        }
+    };
+    handler(&other, args, Asker::Outside)
+        .with_note(format!("project {} in {}", project.name, project.root))
+}
+
+fn handle_code_search(db: &Axil, args: &Value, _: Asker) -> ToolCallResult {
     let query = match args.get("query").and_then(|v| v.as_str()) {
         Some(q) => q,
         None => return ToolCallResult::error("missing required parameter: query"),
@@ -640,7 +680,7 @@ fn handle_code_context(db: &Axil, args: &Value) -> ToolCallResult {
 
 // ─── Tool handlers ──────────────────────────────────────────────────────────
 
-fn handle_recall(db: &Axil, args: &Value) -> ToolCallResult {
+fn handle_recall(db: &Axil, args: &Value, asker: Asker) -> ToolCallResult {
     let query = match args.get("query").and_then(|v| v.as_str()) {
         Some(q) => q,
         None => return ToolCallResult::error("missing required parameter: query"),
@@ -652,22 +692,12 @@ fn handle_recall(db: &Axil, args: &Value) -> ToolCallResult {
         .get("type")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_lowercase());
-    let across: Vec<String> = args
-        .get("across")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let strict_consent = args
-        .get("strict_consent")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    if !across.is_empty() {
-        return handle_recall_across(db, query, top_k, table, &across, strict_consent);
+    // Up to 4.4 this asked the members of a workspace.
+    let across = args.get("across").and_then(Value::as_array);
+    if across.is_some_and(|members| !members.is_empty()) {
+        return ToolCallResult::error(
+            "`across` is gone: ask one project with `project` (its name, as in `axil projects`)",
+        );
     }
 
     const TABLE_FILTER_INFLATION: usize = 5;
@@ -696,6 +726,9 @@ fn handle_recall(db: &Axil, args: &Value) -> ToolCallResult {
             for result in &results {
                 if records.len() >= top_k {
                     break;
+                }
+                if asker == Asker::Outside && crate::projects::keeps_to_itself(&result.record) {
+                    continue;
                 }
                 if let Some(t) = table {
                     if result.record.table != t {
@@ -765,131 +798,6 @@ fn promote_proxy_fields(entry: &mut Value, data: &Value) {
             obj.insert((*key).to_string(), v.clone());
         }
     }
-}
-
-/// Cross-project fan-out path for `recall` when `across` is supplied.
-/// Mirrors the CLI `axil recall-across` semantics: open each sibling
-/// with the same plugin-detection logic the MCP server uses for its
-/// primary DB, apply each sibling's `read_consent` at the remote, and
-/// merge results with provenance.
-fn handle_recall_across(
-    db: &Axil,
-    query: &str,
-    top_k: usize,
-    table: Option<&str>,
-    across: &[String],
-    strict_consent: bool,
-) -> ToolCallResult {
-    use crate::workspace::federation::{
-        fan_out, FederationRequest, MemberRecallBatch, MemberRecallRow,
-    };
-
-    let primary_path = db.path().to_path_buf();
-    let manifest = match crate::workspace::discover_manifest(&primary_path) {
-        Ok(Some(m)) => m,
-        Ok(None) => {
-            return ToolCallResult::error(
-                "no .axil-workspace.toml found for `across` fan-out — run `axil workspace init` first",
-            );
-        }
-        Err(e) => return ToolCallResult::error(format!("manifest load failed: {e}")),
-    };
-
-    let arg = across.join(",");
-    let (members, unknown) = manifest.resolve_members_arg(&arg);
-    if !unknown.is_empty() && arg != "*" {
-        return ToolCallResult::error(format!("unknown member(s): {}", unknown.join(",")));
-    }
-    if members.is_empty() {
-        return ToolCallResult::error(format!("no members matched across={arg}"));
-    }
-
-    let caller_member = crate::workspace::resolve::resolve_member(
-        &manifest,
-        std::env::current_dir().unwrap_or_else(|_| primary_path.clone()),
-    )
-    .map(|r| r.member_id)
-    .unwrap_or_default();
-    let workspace_id = manifest.workspace.id.clone();
-
-    let members_owned: Vec<(String, &crate::workspace::manifest::Member)> = members
-        .iter()
-        .map(|(label, member)| ((*label).to_string(), *member))
-        .collect();
-
-    let req = FederationRequest {
-        manifest: &manifest,
-        caller_workspace: workspace_id.clone(),
-        caller_member,
-        caller_roles: Vec::new(),
-        members: members_owned,
-        top_k,
-        strict_consent,
-    };
-
-    let (results, warnings) = fan_out(req, |label, member, path| {
-        // Opened for writing, since recall needs the member's engines: this
-        // converts a member's legacy table index, after which an older axil
-        // (that member's own hooks may run one) can't open it.
-        let builder = crate::Axil::open(&path);
-        let builder = crate::mcp::attach_detected_engines(builder)
-            .map_err(|e| format!("attach plugins for {label}: {e}"))?;
-        let sibling = builder.build().map_err(|e| format!("open {label}: {e}"))?;
-        let cfg = crate::RecallConfig {
-            qtc: Some(crate::scoring::QtcConfig::default()),
-            ..Default::default()
-        };
-        let rows = sibling
-            .recall(query, top_k.saturating_mul(3), Some(cfg))
-            .map_err(|e| format!("recall on {label}: {e}"))?;
-        let member_rows: Vec<MemberRecallRow> = rows
-            .into_iter()
-            .filter(|r| table.is_none() || table.map(|t| r.record.table == t).unwrap_or(true))
-            .map(|r| {
-                let read_consent: crate::workspace::consent::ReadConsent =
-                    serde_json::from_value(r.record.read_consent_raw()).unwrap_or_default();
-                MemberRecallRow {
-                    record_id: r.record.id.to_string(),
-                    record: json!({
-                        "id": r.record.id.to_string(),
-                        "table": r.record.table,
-                        "data": r.record.data,
-                        "created_at": r.record.created_at.to_rfc3339(),
-                        "updated_at": r.record.updated_at.to_rfc3339(),
-                    }),
-                    score: r.score,
-                    read_consent,
-                }
-            })
-            .collect();
-        Ok(MemberRecallBatch {
-            member_label: label.to_string(),
-            member_id: member.id.clone(),
-            workspace_id: workspace_id.clone(),
-            vector_compatible: true,
-            rows: member_rows,
-            warnings: Vec::new(),
-        })
-    });
-
-    let rows: Vec<Value> = results
-        .into_iter()
-        .map(|r| {
-            json!({
-                "score": r.score,
-                "source_workspace_id": r.source_workspace_id,
-                "source_member": r.source_member_label,
-                "source_member_id": r.source_member_id,
-                "source_record_id": r.source_record_id,
-                "record": r.record,
-                "text_only_fallback": r.text_only_fallback,
-            })
-        })
-        .collect();
-    ToolCallResult::json(&json!({
-        "results": rows,
-        "warnings": warnings,
-    }))
 }
 
 fn handle_store(db: &Axil, args: &Value) -> ToolCallResult {
@@ -2243,9 +2151,10 @@ mod tests {
     fn read_only_classification() {
         assert!(is_read_only_call("recall", &json!({"query": "q"})));
         assert!(is_read_only_call("get", &json!({"id": "x"})));
-        // A cross-project fan-out opens sibling databases for writing.
-        assert!(!is_read_only_call("recall", &json!({"query": "q", "across": ["a"]})));
-        assert!(is_read_only_call("recall", &json!({"query": "q", "across": []})));
+        // Another project's database is opened for writing.
+        assert!(!is_read_only_call("recall", &json!({"query": "q", "project": "api"})));
+        assert!(!is_read_only_call("code_search", &json!({"query": "q", "project": "api"})));
+        assert!(is_read_only_call("recall", &json!({"query": "q", "project": null})));
         for write in ["store", "link", "delete", "add_vector", "checkpoint", "cache_get"] {
             assert!(!is_read_only_call(write, &json!({})), "{write} must serialize");
         }

@@ -35,6 +35,7 @@ impl Project {
             .env("USERPROFILE", &self.home)
             .env_remove("AXIL_DB")
             .env("AXIL_DAEMON", "off")
+            .env("AXIL_PROJECTS", "off")
             .args(args)
             .output()
             .unwrap();

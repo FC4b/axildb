@@ -1557,6 +1557,9 @@ impl HookCtx {
     /// this project's sessions that went quiet without a session-end event
     /// (a closed terminal, a crash) so their edits still reach `_sessions`.
     fn start_session(&self) {
+        if self.db.is_some() {
+            crate::projects::join(self.project_root());
+        }
         let project = self.project_dir.to_string_lossy().into_owned();
         let _ = std::fs::write(self.sfile("project"), &project);
         let Ok(entries) = std::fs::read_dir(&self.tmp) else {
@@ -1749,9 +1752,16 @@ impl HookCtx {
         if prompt.chars().count() < 8 {
             return Ok(());
         }
+        let seen = self.injected_ids();
+        let (mut ids, lines): (Vec<String>, Vec<String>) =
+            crate::projects::named_in(prompt, self.project_root())
+                .into_iter()
+                .filter(|(id, _)| !seen.contains(id))
+                .unzip();
+        let mut context = lines.join("\n");
         let asked = std::env::var(PROMPT_CODE_ENV).ok();
         let (code, all) = prompt_tokens(asked.as_deref());
-        if let Some(ctx) = self.axil_db_out(&[
+        let found = self.axil_db_out(&[
             "recall",
             prompt,
             "--recall-format",
@@ -1766,22 +1776,27 @@ impl HookCtx {
             "5",
             "--shown",
             &self.sfile("injected").to_string_lossy(),
-        ]) {
-            if ctx.trim().is_empty() {
-                return Ok(());
+        ]);
+        let found = found.filter(|block| !block.trim().is_empty());
+        if let Some((block, fresh)) = found.and_then(|b| unseen_context_block(&b, &seen)) {
+            if !context.is_empty() {
+                context.push('\n');
             }
-            let Some((ctx, fresh)) = unseen_context_block(&ctx, &self.injected_ids()) else {
-                return Ok(());
-            };
-            match self.dialect {
-                // Claude and Droid document raw prompt-hook stdout being
-                // added to context directly.
-                Dialect::Claude | Dialect::Droid => print!("{ctx}"),
-                // Codex documents only the JSON channel for this event.
-                _ => self.emit_context(&ctx),
-            }
-            self.note_injected(&fresh);
+            context.push_str(&block);
+            ids.extend(fresh);
         }
+        if context.is_empty() {
+            return Ok(());
+        }
+        match self.dialect {
+            // Claude and Droid document raw prompt-hook stdout being
+            // added to context directly.
+            Dialect::Claude | Dialect::Droid if context.ends_with('\n') => print!("{context}"),
+            Dialect::Claude | Dialect::Droid => println!("{context}"),
+            // Codex documents only the JSON channel for this event.
+            _ => self.emit_context(&context),
+        }
+        self.note_injected(&ids);
         Ok(())
     }
 

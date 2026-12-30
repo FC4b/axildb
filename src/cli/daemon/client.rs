@@ -297,6 +297,11 @@ pub fn forward_cli(cli: &Cli) -> Option<i32> {
     let argv: Vec<String> = std::env::args_os()
         .map(|arg| arg.into_string().ok())
         .collect::<Option<_>>()?;
+    // The daemon doesn't look the project up again.
+    let argv = match &cli.project {
+        Some(_) => crate::projects::argv_on(argv, &db)?,
+        None => argv,
+    };
     let stdin = if control::reads_stdin(&cli.command) && !cli_io::stdin_is_terminal() {
         let bytes = cli_io::read_stdin_ahead(proto::MAX_FRAME).ok()?;
         if bytes.len() > proto::MAX_FRAME {

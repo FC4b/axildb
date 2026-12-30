@@ -34,9 +34,9 @@ mod ingest;
 mod install_wizard;
 #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
 mod jobs;
+mod projects;
 #[cfg(feature = "scip")]
 mod scip_detect;
-mod workspace;
 
 use detach::{spawn_detached, Log};
 
@@ -494,6 +494,7 @@ Commands by purpose:
   Write & recall:
     store / checkpoint    save a record / a resume-able session checkpoint
     recall, code-search, fts, boot    read memory back
+    projects        this computer's projects with Axil (--project NAME asks one)
 
   Diagnostics (read-only — watch the DB, never change memories):
     doctor          quick \"is anything wrong right now?\" check
@@ -535,6 +536,11 @@ struct Cli {
     /// Database path (or set AXIL_DB env var).
     #[arg(long, env = "AXIL_DB", global = true)]
     db: Option<PathBuf>,
+
+    /// Ask the database of another project on this computer (see `axil
+    /// projects`), instead of the one here. For commands that only read.
+    #[arg(long, global = true, value_name = "NAME")]
+    project: Option<String>,
 
     /// Output format: json (default) or pretty.
     #[arg(
@@ -2746,16 +2752,6 @@ enum Command {
         id: String,
     },
 
-    /// Show cross-project history for a record: blast-radius counters
-    /// (how many times and from which callers it has been recalled) plus
-    /// any bridges that reference it. Useful for contamination review.
-    #[command(name = "trace-record")]
-    TraceRecord {
-        /// Record spec: `<member>:<record_id>`. Omit `<member>:` to
-        /// target the current DB directly.
-        target: String,
-    },
-
     /// Mark a memory record as human-verified (trust tier → Observed).
     Verify {
         /// Record ID to verify.
@@ -2997,51 +2993,16 @@ enum Command {
         id: String,
     },
 
-    // ── Workspace / consent / bridges ────────────────────
-    /// Manage multi-project workspaces.
-    Workspace {
-        #[command(subcommand)]
-        op: WorkspaceOp,
-    },
-
-    /// Manage record-level consent scopes.
-    Consent {
-        #[command(subcommand)]
-        op: ConsentOp,
-    },
-
-    /// Manage entity bridges across sibling DBs (Boundary Dialect).
-    Bridge {
-        #[command(subcommand)]
-        op: BridgeOp,
-    },
-
-    /// Cross-project recall fan-out.
+    /// The other projects on this computer that use Axil.
     ///
-    /// Fans out the query to every named sibling DB, filters each
-    /// sibling's results by its own `read_consent`, and merges with
-    /// provenance tags. Use the top-level `axil recall` for same-DB recall.
-    #[cfg(feature = "embed")]
-    #[command(name = "recall-across")]
-    RecallAcross {
-        /// Search query text.
-        query: String,
-        /// Comma-separated member labels, or `*` for every member.
-        #[arg(long, default_value = "*")]
-        across: String,
-        /// Number of merged results to return.
-        #[arg(long, default_value = "5")]
-        top_k: usize,
-        /// Drop workspace-scoped records at remote siblings.
+    /// Lists them. Ask one with `--project <name>` on a command that reads:
+    /// `axil code-search "retry limit" --project api`.
+    Projects {
+        #[command(subcommand)]
+        op: Option<projects::ProjectsOp>,
+        /// Print JSON instead of a line for each project.
         #[arg(long)]
-        strict_consent: bool,
-        /// Print per-result provenance, bridge confidence, and warnings.
-        #[arg(long)]
-        trace: bool,
-        /// Human-readable one-line-per-result output instead of JSON.
-        /// Example: `[backend] [conf=0.88] "summary..."  (BR=3q)`.
-        #[arg(long)]
-        oneline: bool,
+        json: bool,
     },
 }
 
@@ -3735,111 +3696,6 @@ enum ScheduleOp {
     },
 }
 
-// ── Workspace / consent / bridge / atlas subcommands ────
-
-#[derive(Subcommand)]
-enum WorkspaceOp {
-    /// Scaffold a `.axil-workspace.toml` from sibling `.axil/` dirs.
-    Init {
-        /// Workspace name (label). Defaults to the cwd basename.
-        #[arg(long)]
-        name: Option<String>,
-    },
-    /// Show the current workspace topology and which member cwd resolves to.
-    Status,
-    /// List workspaces known to the global registry.
-    List,
-    /// Register an additional member DB in the manifest.
-    Add {
-        /// Path to the sibling `.axil` directory (or memory.axil file).
-        path: PathBuf,
-        /// Member label (defaults to the parent directory name).
-        #[arg(long = "as")]
-        as_label: Option<String>,
-    },
-}
-
-#[derive(Subcommand)]
-enum ConsentOp {
-    /// Set read/write consent on a single record.
-    Set {
-        /// Record ID (ULID).
-        record_id: String,
-        /// Read-consent scope: private | workspace | public | members:a,b | roles:role_ui
-        #[arg(long)]
-        read: Option<String>,
-        /// Write-consent scope: source-only | workspace | members:a,b | roles:role_ui
-        #[arg(long)]
-        write: Option<String>,
-    },
-    /// Show the effective consent scopes on a record.
-    Show {
-        /// Record ID (ULID).
-        record_id: String,
-    },
-    /// Set per-table default consent scopes.
-    Default {
-        /// Table name.
-        #[arg(long)]
-        table: String,
-        /// Read scope: private | workspace | public | members:a,b | roles:r1,r2
-        #[arg(long)]
-        read: Option<String>,
-        /// Write scope: source-only | workspace | members:a,b | roles:r1,r2
-        #[arg(long)]
-        write: Option<String>,
-    },
-    /// Export the audit log for consent changes.
-    Audit {
-        /// Filter to entries newer than this ISO timestamp.
-        #[arg(long)]
-        since: Option<String>,
-        /// Export format: json (default) or csv.
-        #[arg(long = "audit-format", default_value = "json")]
-        audit_format: String,
-    },
-}
-
-#[derive(Subcommand)]
-enum BridgeOp {
-    /// Assert a bridge from a local canonical id to a remote one.
-    Add {
-        /// Local canonical id.
-        local: String,
-        /// Remote spec: `<member>:<canonical>`.
-        #[arg(long = "to")]
-        to: String,
-        /// Evidence: manual | scip_symbol | shared_uri | name_and_type.
-        #[arg(long, default_value = "manual")]
-        evidence: String,
-        /// Confidence override (0.0–1.0).
-        #[arg(long)]
-        confidence: Option<f32>,
-    },
-    /// List known bridges.
-    List {
-        /// Filter by local canonical id.
-        #[arg(long)]
-        local: Option<String>,
-        /// Filter by remote member label.
-        #[arg(long)]
-        member: Option<String>,
-    },
-    /// Re-check bridges against the current DB and mark dangling ones.
-    Verify,
-    /// Auto-bridge: scan siblings for SCIP-canonical-id matches and create
-    /// high-confidence bridges. Weak (name-only) matches stay below the
-    /// federation's min_bridge_confidence threshold.
-    Auto {
-        /// Limit the scan to specific member labels (comma-separated; `*` = all).
-        #[arg(long, default_value = "*")]
-        members: String,
-        /// Print what would be created without writing anything.
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
 // ─── Helper functions ───────────────────────────────────────────────────────
 
 /// Every SCIP-indexable language in the repo, for `axil doctor`
@@ -4002,193 +3858,6 @@ fn suggest_scip_installers(langs: &[&'static str]) -> String {
         "install an indexer, then either run `axil scip refresh` (auto-detects language and ingests) or write to `.axil/index.scip` and run `axil ingest-scip`:\n{}",
         lines.join("\n")
     )
-}
-
-/// Pass-4 of `recall-for-entity`: when a workspace manifest exists,
-/// load `_entity_bridges` rows whose `local_canonical` matches the
-/// queried canonical id, filter by `federation.min_bridge_confidence`,
-/// open each remote sibling, and pull mentions of the bridged
-/// canonical id with provenance tags.
-///
-/// Returns `(remote_hits, trace_hops)`. Missing manifest → empty
-/// result, silent. Unreachable siblings surface as `warnings` entries
-/// inside the trace hops when `trace_graph=true`.
-#[cfg(feature = "scip")]
-fn follow_bridges_for_entity(
-    db: &axildb::Axil,
-    db_path: &std::path::Path,
-    canonical_id: &str,
-    top_k: usize,
-    trace_graph: bool,
-) -> Result<(Vec<Value>, Vec<Value>)> {
-    let manifest = match axildb::workspace::discover_manifest(db_path) {
-        Ok(Some(m)) => m,
-        Ok(None) => return Ok((Vec::new(), Vec::new())),
-        Err(e) => anyhow::bail!("manifest load failed: {e}"),
-    };
-    let threshold = manifest.federation.min_bridge_confidence;
-
-    let bridges = db
-        .list_bridges(Some(canonical_id), None)
-        .unwrap_or_default();
-    let live: Vec<_> = bridges
-        .into_iter()
-        .filter(|r| {
-            !r.data
-                .get("dangling")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-                && r.data
-                    .get("confidence")
-                    .and_then(|v| v.as_f64())
-                    .map(|c| c as f32 >= threshold)
-                    .unwrap_or(false)
-        })
-        .collect();
-
-    let mut hits: Vec<Value> = Vec::new();
-    let mut trace: Vec<Value> = Vec::new();
-
-    for bridge in live {
-        let remote_member_id = bridge
-            .data
-            .get("remote_member_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let remote_canonical = bridge
-            .data
-            .get("remote_canonical")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let confidence = bridge
-            .data
-            .get("confidence")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let evidence_kind = bridge
-            .data
-            .get("evidence")
-            .and_then(|v| v.get("kind"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string();
-
-        let Some((member_label, member)) = manifest
-            .members
-            .iter()
-            .find(|(_, m)| m.id == remote_member_id)
-        else {
-            if trace_graph {
-                trace.push(json!({
-                    "remote_member_id": remote_member_id,
-                    "remote_canonical": remote_canonical,
-                    "confidence": confidence,
-                    "evidence": evidence_kind,
-                    "status": "member not in manifest",
-                }));
-            }
-            continue;
-        };
-        let remote_path = manifest.member_db_abs(member);
-        if !remote_path.exists() {
-            if trace_graph {
-                trace.push(json!({
-                    "remote_member": member_label,
-                    "remote_canonical": remote_canonical,
-                    "confidence": confidence,
-                    "evidence": evidence_kind,
-                    "status": "remote db missing",
-                }));
-            }
-            continue;
-        }
-        // Opened for writing, since the traversal needs the member's
-        // engines: this converts a member's legacy table index, after which
-        // an older axil (that member's own hooks may run one) can't open it.
-        let Ok(remote_db) = open_with_all_detected(&remote_path) else {
-            if trace_graph {
-                trace.push(json!({
-                    "remote_member": member_label,
-                    "remote_canonical": remote_canonical,
-                    "confidence": confidence,
-                    "evidence": evidence_kind,
-                    "status": "remote open failed",
-                }));
-            }
-            continue;
-        };
-
-        // Find the remote entity row by canonical id, follow `mentions`
-        // inbound. Each record is filtered against its own
-        // `read_consent` so remote privates don't leak.
-        let remote_entities = remote_db.list("_entities").unwrap_or_default();
-        let Some(remote_entity) = remote_entities.into_iter().find(|r| {
-            r.data.get("canonical_id").and_then(|v| v.as_str()) == Some(remote_canonical)
-        }) else {
-            if trace_graph {
-                trace.push(json!({
-                    "remote_member": member_label,
-                    "remote_canonical": remote_canonical,
-                    "confidence": confidence,
-                    "evidence": evidence_kind,
-                    "status": "bridge_dangling_no_remote_entity",
-                }));
-            }
-            continue;
-        };
-        let Ok(memories) = memories_about(&remote_db, &remote_entity.id) else {
-            continue;
-        };
-
-        let caller_ctx = axildb::workspace::consent::MatchContext {
-            source_workspace: &manifest.workspace.id,
-            source_member: &member.id,
-            caller_workspace: &manifest.workspace.id,
-            caller_member: &String::new(),
-            caller_roles: &Vec::new(),
-            strict: false,
-        };
-
-        let mut surfaced = 0usize;
-        for (_, record) in memories {
-            if hits.len() >= top_k {
-                break;
-            }
-            let read_consent: axildb::workspace::consent::ReadConsent =
-                serde_json::from_value(record.read_consent_raw()).unwrap_or_default();
-            if !read_consent.allows(&caller_ctx) {
-                continue;
-            }
-            hits.push(json!({
-                "table": record.table,
-                "id": record.id.to_string(),
-                "summary": record.data.get("summary")
-                    .or_else(|| record.data.get("error"))
-                    .or_else(|| record.data.get("fact"))
-                    .cloned()
-                    .unwrap_or_else(|| truncate_value(&record.data, 150)),
-                "importance": axildb::importance::get_importance(&record.data),
-                "source": "bridge",
-                "source_member": member_label,
-                "source_member_id": member.id,
-                "bridge_confidence": confidence,
-                "bridge_evidence": evidence_kind,
-            }));
-            surfaced += 1;
-        }
-        if trace_graph {
-            trace.push(json!({
-                "remote_member": member_label,
-                "remote_canonical": remote_canonical,
-                "confidence": confidence,
-                "evidence": evidence_kind,
-                "status": "followed",
-                "surfaced": surfaced,
-            }));
-        }
-    }
-
-    Ok((hits, trace))
 }
 
 /// What a name on the command line stands for.
@@ -7459,7 +7128,7 @@ fn reembed_every_owner(
 ///
 /// Installing it as a process default (rather than attaching at each open site)
 /// is what lets opens this code can't reach — core-internal `branch_merge`, the
-/// workspace federation fan-out, the in-process MCP server — seal/unseal with the
+/// the look into another project, the in-process MCP server — seal/unseal with the
 /// same key. [`AxilBuilder::build`](axildb::AxilBuilder::build) consults the
 /// default when no explicit cipher is set. No-op without the `encryption` feature.
 #[cfg(feature = "encryption")]
@@ -8549,7 +8218,11 @@ impl CliAdapter {
     /// entry — `main` calls this directly because the `Adapter::run` signature
     /// (`Result<()>`) cannot carry the exit code.
     fn dispatch(self) -> i32 {
-        let cli = Cli::parse();
+        let mut cli = Cli::parse();
+        if let Err(e) = projects::enter(&mut cli) {
+            errln!("{}", format_cli_error(&e));
+            return EXIT_ERROR;
+        }
         // A hot command goes to the database's daemon when one runs it.
         #[cfg(unix)]
         if let Some(code) = daemon::client::forward_cli(&cli) {
@@ -8749,6 +8422,10 @@ fn process_setup(cli: &Cli) -> Result<()> {
 /// caller to print with [`format_cli_error`].
 fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
     let db_opt = cli.db;
+    // Asked from another project: without what this one keeps to itself.
+    let from_outside = cli.project.is_some();
+    let may_show =
+        |record: &axildb::Record| !(from_outside && axildb::projects::keeps_to_itself(record));
     // What a handle the request already holds must have for this command.
     // An in-process host checks the same before it runs the command.
     let needs = hot_needs(&cli.command).unwrap_or_default();
@@ -9183,6 +8860,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let gitignore_path = std::env::current_dir()?.join(".gitignore");
             let gitignore_updated = add_to_gitignore(&gitignore_path, ".axil/");
             result["gitignore_updated"] = json!(gitignore_updated);
+
+            if projects::join(&cwd_early) == Some(axildb::projects::Joined::Yes) {
+                result["on_project_map"] = json!(true);
+                out.status(
+                    "  Projects: your other projects can ask this one (`axil projects hide` stops that)",
+                );
+            }
 
             // Claude Code integration
             let cwd = cwd_early.clone();
@@ -10891,7 +10575,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_read_command(&db_path)?;
             let rid = RecordId::from_string(&id).context("invalid record ID")?;
 
-            match db.get(&rid).context("get failed")? {
+            match db.get(&rid).context("get failed")?.filter(may_show) {
                 Some(record) => {
                     out.print(&record_to_json(&record));
                     Ok(EXIT_OK)
@@ -11418,6 +11102,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // Apply table, type, time, and freshness filters.
             recall_results.retain(|rr| {
+                if !may_show(&rr.record) {
+                    return false;
+                }
                 if let Some(ref tf) = table_filter {
                     if rr.record.table != *tf {
                         return false;
@@ -11499,6 +11186,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 // 30-line predicate three times.
                 let apply_filters = |rs: &mut Vec<axildb::scoring::RecallResult>| {
                     rs.retain(|rr| {
+                        if !may_show(&rr.record) {
+                            return false;
+                        }
                         if let Some(ref tf) = table_filter {
                             if rr.record.table != *tf {
                                 return false;
@@ -11830,7 +11520,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // Compact output omits full record bodies. Surface the
                     // expand path on stderr so stdout stays valid JSON.
                     if matches!(recall_format, RecallFormat::Compact) && !formatted.is_empty() {
-                        errln!("[axil] compact view — expand any hit with: axil get <id>");
+                        let project = match &cli.project {
+                            Some(name) => format!(" --project {}", projects::as_argument(name)),
+                            None => String::new(),
+                        };
+                        errln!("[axil] compact view — expand any hit with: axil get <id>{project}");
                     }
                 }
             }
@@ -12204,6 +11898,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             let values: Vec<Value> = results
                 .iter()
+                .filter(|(r, _)| may_show(r))
                 .map(|(r, score)| scored_to_json(r, *score))
                 .collect();
 
@@ -16727,41 +16422,6 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
             hits.truncate(top_k);
 
-            // Pass-4: follow `_entity_bridges` to sibling
-            // members where the bridge confidence clears the workspace's
-            // `federation.min_bridge_confidence` threshold. Remote
-            // mentions are pulled with provenance tags. No-op when no
-            // workspace manifest exists — solo-DB behavior byte-for-byte.
-            let mut bridged_hops: Vec<Value> = Vec::new();
-            if hits.len() < top_k {
-                match follow_bridges_for_entity(
-                    &db,
-                    &db_path,
-                    &canonical_id,
-                    top_k - hits.len(),
-                    trace_graph,
-                ) {
-                    Ok((mut bridged_hits, hops)) => {
-                        for h in bridged_hits.drain(..) {
-                            let id_str = h
-                                .get("id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            if !id_str.is_empty() && !seen_records.insert(id_str) {
-                                continue;
-                            }
-                            hits.push(h);
-                            if hits.len() >= top_k {
-                                break;
-                            }
-                        }
-                        bridged_hops = hops;
-                    }
-                    Err(e) => errln!("bridge traversal skipped: {e}"),
-                }
-            }
-
             let mut result = json!({
                 "ok": true,
                 "entity": entity,
@@ -16777,9 +16437,6 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             if trace_graph {
                 if let Some(obj) = result.as_object_mut() {
                     obj.insert("trace".to_string(), Value::Array(trace));
-                    if !bridged_hops.is_empty() {
-                        obj.insert("bridges".to_string(), Value::Array(bridged_hops));
-                    }
                 }
             }
             out.print(&result);
@@ -16823,7 +16480,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             };
             // Not the same as knowing nothing about them: a hook asks again.
             let (about_symbols, symbols_skipped) = match about_symbols {
-                Ok(found) => (found, None),
+                Ok(mut found) => {
+                    if from_outside {
+                        found.retain(|hit| {
+                            let id = hit["id"].as_str().map(RecordId::from_string);
+                            let record = id.and_then(|id| db.get(&id.ok()?).ok()?);
+                            record.is_some_and(|record| may_show(&record))
+                        });
+                    }
+                    (found, None)
+                }
                 Err(why) => (Vec::new(), Some(why)),
             };
             let print = |hits: Vec<Value>| {
@@ -16853,6 +16519,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 for record in db.list(table).unwrap_or_default() {
                     let text = axildb::util::value_text(&record.data).to_lowercase();
                     if (text.contains(&file_lower) || text.contains(&short_name))
+                        && may_show(&record)
                         && seen_ids.insert(record.id.to_string())
                     {
                         hits.push(file_hit(&record, "exact"));
@@ -16876,7 +16543,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         if seen_ids.contains(&id_str) {
                             continue;
                         }
-                        if record.table.starts_with('_') {
+                        if record.table.starts_with('_') || !may_show(record) {
                             continue;
                         }
                         if *score < 0.3 {
@@ -18146,35 +17813,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             Ok(EXIT_OK)
         }
 
-        // ── ──────────────────────────────────────────────────
-        Command::Workspace { op } => workspace::handle_workspace(op, &db_opt, out),
         Command::Contradictions { command } => contradictions::handle(command, &db_opt, out),
-        Command::Consent { op } => workspace::handle_consent(op, &db_opt, out),
-        Command::Bridge { op } => workspace::handle_bridge(op, &db_opt, out),
-        #[cfg(feature = "embed")]
-        Command::RecallAcross {
-            query,
-            across,
-            top_k,
-            strict_consent,
-            trace,
-            oneline,
-        } => {
-            if top_k > MAX_RESULT_LIMIT {
-                anyhow::bail!("--top-k exceeds maximum of {MAX_RESULT_LIMIT}");
-            }
-            workspace::handle_recall_across(
-                &db_opt,
-                out,
-                &query,
-                &across,
-                top_k,
-                strict_consent,
-                trace,
-                oneline,
-            )
-        }
-        Command::TraceRecord { target } => workspace::handle_trace_record(&db_opt, out, &target),
+        Command::Projects { op, json } => projects::handle(op, json, out),
     }
 }
 
@@ -19240,6 +18880,9 @@ fn run_extension_dispatch(
         .first()
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("no command given"))?;
+    if let Some(now) = projects::instead_of(&command) {
+        anyhow::bail!("{now}");
+    }
 
     let db_path = require_db(db_opt)?;
     // Read config (disabled extensions + plugin grants) from the db's own dir,

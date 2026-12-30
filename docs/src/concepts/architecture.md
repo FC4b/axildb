@@ -65,7 +65,7 @@ module behind a Cargo feature:
 | `src/memory/` | Extension | Agent memory types (5 types + session) |
 | `src/indexer/`, `src/scip/` | Extension | Code structure and the code graph |
 | `src/docs/` | Extension | Dependency documentation memory |
-| `src/checkpoint/`, `src/cache/`, `src/workspace/` | Extension | Session checkpoints, answer cache, several projects |
+| `src/checkpoint/`, `src/cache/` | Extension | Session checkpoints, answer cache |
 | `src/ql/` | Adapter | AxilQL query language parser |
 | `src/mcp/` | Adapter | MCP protocol server |
 | `src/cli/` | Adapter | The `axil` program |

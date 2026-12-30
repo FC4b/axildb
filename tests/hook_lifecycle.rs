@@ -91,6 +91,7 @@ impl Project {
         let mut child = Command::new(axil_bin())
             .args(["hook", "run", "--dialect", "claude"])
             .env("CLAUDE_PROJECT_DIR", self.path())
+            .env("AXIL_PROJECTS", "off")
             .env("TMPDIR", self.tmp.path())
             // What Windows reads instead.
             .env("TMP", self.tmp.path())
