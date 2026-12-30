@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.5.0](https://github.com/FC4b/axildb/compare/axildb-v4.4.0...axildb-v4.5.0) - 2026-12-30
+
+### Added
+
+- a map of the projects, and --project to ask another one
+
+### Fixed
+
+- say in its documentation that the workspace module is deprecated
+- what a third review of the project map found
+- what two reviews of the project map found
+
+### Other
+
+- ask the daemon what every build serves
+- ask what the daemon serves, and leave maintenance the database
+
 ## [4.4.0](https://github.com/FC4b/axildb/compare/axildb-v4.3.0...axildb-v4.4.0) - 2026-12-30
 
 ### Added
