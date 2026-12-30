@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use axildb::fts::AxilBuilderFtsExt;
 use axildb::graph::AxilBuilderGraphExt;
 use axildb::indexer::recall::{search_code, CodeHits};
-use axildb::indexer::word_search::WHY_WORDS;
+use axildb::indexer::word_search::{hints_for_prompt, hints_with_files, Hint, WHY_WORDS};
 use axildb::indexer::{
     check_freshness, FreshnessStatus, IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES,
 };
@@ -522,4 +522,94 @@ fn a_question_finds_code_by_the_words_in_its_name() {
     let found = search_code(&db, "how are the stock levels checked?", 5).unwrap();
     assert_eq!(symbols(&found)[0], "check_stock_level");
     assert_eq!(found.hits[0].why.as_deref(), Some(WHY_WORDS));
+}
+
+#[test]
+fn beside_a_prompt_the_words_in_the_code_count_too() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    let accounts = "\
+/// Whether the password has this hash.
+pub fn check_password(given: &str, stored: &str) -> bool {
+    let right = hash(given) == stored;
+    // The hash of an old kind is upgraded while the login has the password.
+    right && (is_new(stored) || save(hash(given)))
+}
+";
+    let reset = "\
+/// The hash that the link in the mail holds.
+pub fn password_link(user: u64) -> u64 {
+    user
+}
+";
+    write(root.path(), "src/accounts.rs", accounts);
+    write(root.path(), "src/reset.rs", reset);
+    index(&db, root.path());
+
+    let config = IndexConfig::default();
+    let names = |hints: Vec<Hint>| -> Vec<(String, bool)> {
+        let name = |hint: Hint| (hint.hit.symbol.unwrap_or_default(), hint.unchanged);
+        hints.into_iter().map(name).collect()
+    };
+    let asked =
+        |prompt: &str| names(hints_with_files(&db, root.path(), &config, prompt, 5).unwrap());
+    let question = "How is a password hash upgraded at login?";
+    assert_eq!(asked(question)[0], ("check_password".into(), true));
+    assert!(hints_for_prompt(&db, question, 5).unwrap().is_empty());
+
+    // Of a file that changed since, the index has other lines.
+    let changed = format!("use std::fmt;\n{accounts}");
+    write(root.path(), "src/accounts.rs", &changed);
+    assert!(asked(question)
+        .iter()
+        .all(|(name, _)| name != "check_password"));
+    assert_eq!(
+        asked("check_password()")[0],
+        ("check_password".into(), false)
+    );
+}
+
+#[test]
+fn of_several_places_with_the_written_name_the_words_say_which_is_meant() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    let of = |what: &str| {
+        format!("/// Load the {what} of the shop.\npub fn load_all() -> u64 {{\n    1\n}}\n")
+    };
+    write(root.path(), "src/customers.rs", &of("customers"));
+    write(root.path(), "src/invoices.rs", &of("invoices"));
+    index(&db, root.path());
+    for (what, path) in [
+        ("invoices", "src/invoices.rs"),
+        ("customers", "src/customers.rs"),
+    ] {
+        let prompt = format!("why does load_all give no {what}?");
+        let hints = hints_with_files(&db, root.path(), &IndexConfig::default(), &prompt, 5);
+        let hints = hints.unwrap();
+        assert_eq!(hints[0].hit.path.as_deref(), Some(path), "{hints:?}");
+        let same_name = |hint: &&Hint| hint.hit.symbol.as_deref() == Some("load_all");
+        assert_eq!(hints.iter().filter(same_name).count(), 2, "{hints:?}");
+    }
+
+    // The best place of each written name stands before what the words find.
+    let more: String = ["late", "open", "paid", "old", "new", "lost"]
+        .iter()
+        .map(|kind| {
+            format!("/// Send the {kind} invoices again.\npub fn send_{kind}_invoices() {{}}\n")
+        })
+        .collect();
+    write(root.path(), "src/send.rs", &more);
+    index(&db, root.path());
+    let prompt = "does load_all or check_stock_level send the late invoices again?";
+    let config = IndexConfig::default();
+    let hints = hints_with_files(&db, root.path(), &config, prompt, 5).unwrap();
+    let name = |hint: &Hint| hint.hit.symbol.clone().unwrap_or_default();
+    let names: Vec<String> = hints.iter().map(name).collect();
+    assert_eq!(
+        names[..3],
+        ["load_all", "check_stock_level", "send_late_invoices"]
+    );
+    assert_eq!(hints[0].hit.path.as_deref(), Some("src/invoices.rs"));
+    // The second place of a name only after that.
+    assert!(!names[3..].contains(&names[0]), "{names:?}");
 }

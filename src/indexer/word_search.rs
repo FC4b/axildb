@@ -7,6 +7,7 @@
 //! isn't "save".
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -15,14 +16,25 @@ use super::recall::{
     NAME_SEPARATORS,
 };
 use super::{ProxyKind, TABLE_CODE_PROXIES};
-use crate::{Axil, Record};
+use crate::{Axil, IndexConfig, Record};
 
-/// The parts of a proxy a word can stand in, each with its weight: a word of
-/// the name says more than one of the signature or the comment.
-const FIELD_WEIGHTS: [f32; 3] = [2.0, 0.5, 1.0];
+/// Where a word can stand, each with its weight: a word of the name says more
+/// than one of the signature or the comment. The index has the first three. The
+/// code itself is read for the best hits only.
+const FIELD_WEIGHTS: [f32; 4] = [2.0, 0.5, 1.0, 0.4];
 const NAME: usize = 0;
 const PATH: usize = 1;
 const TEXT: usize = 2;
+const CODE: usize = 3;
+const INDEXED: std::ops::Range<usize> = NAME..CODE;
+
+/// Of so many places the code is read. For the commit messages of Django,
+/// FastAPI and Flask, 100 gave hardly more right hints than 40.
+const LOOK_INTO: usize = 40;
+/// A longer line is data or made by a program, and its words say nothing.
+const LONGEST_LINE: usize = 1_000;
+/// How many words the code of a function has, more or less.
+const USUAL_CODE_WORDS: f32 = 120.0;
 
 /// BM25's usual saturation, and a weaker length normalization than usual:
 /// a function with a long comment isn't less relevant for it.
@@ -94,7 +106,8 @@ pub fn search_by_words(db: &Axil, question: &str, top_k: usize) -> crate::Result
     if nothing_to_ask || db.count(TABLE_CODE_PROXIES)? > MAX_PROXIES {
         return Ok(WordHits::default());
     }
-    Ok(rank(db.list(TABLE_CODE_PROXIES)?, question, top_k))
+    let proxies = db.list(TABLE_CODE_PROXIES)?;
+    Ok(rank(proxies, question, top_k, None).by_words)
 }
 
 /// A place to show beside a prompt.
@@ -106,21 +119,52 @@ pub struct Hint {
     pub is_code: bool,
     /// The line in which the next function or type of the file begins.
     pub next: Option<usize>,
+    /// Whether the file was looked at and is as the index knows it, so that the
+    /// lines are right.
+    pub unchanged: bool,
 }
+
+/// What reads the code of places, in their order. Empty where it can't.
+type ReadCode<'a> = &'a mut dyn FnMut(&[&Record]) -> Vec<String>;
 
 /// Code to show beside a user's prompt, or nothing when the prompt isn't
 /// clearly about a place in the code: a wrong pointer costs a wrong read.
 ///
 /// A name written in the prompt (`parse_config`, `URLResolver`) comes first,
 /// whatever else the prompt says.
+///
+/// This knows only what the index has. [`hints_with_files`] finds more.
 pub fn hints_for_prompt(db: &Axil, prompt: &str, top_k: usize) -> crate::Result<Vec<Hint>> {
+    hints(db, None, prompt, top_k)
+}
+
+/// As [`hints_for_prompt`], with a look into the files of the project at
+/// `root`: the question's words are also searched for in the code of the best
+/// hits. That finds a function whose name and comment say it in other words,
+/// and leaves out one that only has a similar name.
+pub fn hints_with_files(
+    db: &Axil,
+    root: &Path,
+    config: &IndexConfig,
+    prompt: &str,
+    top_k: usize,
+) -> crate::Result<Vec<Hint>> {
+    hints(db, Some((root, config)), prompt, top_k)
+}
+
+fn hints(
+    db: &Axil,
+    project: Option<(&Path, &IndexConfig)>,
+    prompt: &str,
+    top_k: usize,
+) -> crate::Result<Vec<Hint>> {
     let no_question = names_in(prompt).is_empty() && question_words(prompt).len() < 2;
     if top_k == 0 || no_question || db.count(TABLE_CODE_PROXIES)? > MAX_PROXIES {
         return Ok(Vec::new());
     }
     let proxies = db.list(TABLE_CODE_PROXIES)?;
     let prompt = without_project(prompt, &proxies);
-    let mut hits = named(&proxies, &names_in(&prompt));
+    let mut named = named(&proxies, &names_in(&prompt));
     // `rank` takes the proxies, and the hits are known only after it.
     let mut starts: HashMap<String, Vec<usize>> = HashMap::new();
     for proxy in proxies.iter().filter(|proxy| is_symbol(proxy)) {
@@ -130,16 +174,52 @@ pub fn hints_for_prompt(db: &Axil, prompt: &str, top_k: usize) -> crate::Result<
             .or_default();
         of_file.extend(line.and_then(|line| usize::try_from(line).ok()));
     }
-    let by_words = rank(proxies, &prompt, top_k);
-    if by_words.is_clear() {
-        hits.extend(by_words.hits);
+    let next_after = |path: &str, line: Option<usize>| {
+        let lines = starts.get(path)?.iter();
+        lines.filter(|next| Some(**next) > line).min().copied()
+    };
+    let mut unchanged = HashSet::new();
+    let most = top_k.max(LOOK_INTO);
+    let ranked = match project {
+        None => rank(proxies, &prompt, most, None),
+        Some((root, config)) => {
+            let mut read = |places: &[&Record]| {
+                let code = places.iter().filter(|place| is_symbol(place));
+                let ranked = code.map(|place| text_of(place, "path"));
+                let named = named.iter().flatten().filter_map(|hit| hit.path.as_deref());
+                let paths = ranked.chain(named).map(str::to_string).collect();
+                unchanged = super::freshness::unchanged_among(db, root, config, &paths);
+                read_code(root, places, &unchanged, next_after)
+            };
+            rank(proxies, &prompt, most, Some(&mut read))
+        }
+    };
+    let clear = ranked.is_clear();
+    let by_words = ranked.by_words.hits;
+    // Where several places have a written name, the rest of the prompt says
+    // which is meant. The others come after what its words find.
+    let mut hits = Vec::new();
+    let mut others = Vec::new();
+    for places in &mut named {
+        places.sort_by_key(|hit| {
+            let same =
+                |other: &RecallResult| (&other.path, &other.symbol) == (&hit.path, &hit.symbol);
+            by_words.iter().position(same).unwrap_or(usize::MAX)
+        });
+        let mut places = places.drain(..);
+        hits.extend(places.next());
+        others.extend(places);
     }
+    if clear {
+        hits.extend(by_words.into_iter().take(top_k));
+    }
+    hits.extend(others);
     let hint = |hit: RecallResult| {
-        let of_file = starts.get(hit.path.as_deref().unwrap_or(""));
-        let after = |line: &&usize| Some(**line) > hit.line_start;
+        let path = hit.path.as_deref().unwrap_or("");
         Hint {
             is_code: hit.kind.as_deref() == Some(ProxyKind::Symbol.as_str()),
-            next: of_file.and_then(|lines| lines.iter().filter(after).min().copied()),
+            next: next_after(path, hit.line_start),
+            unchanged: unchanged.contains(path),
             hit,
         }
     };
@@ -151,23 +231,116 @@ fn is_symbol(proxy: &Record) -> bool {
     text_of(proxy, "kind") == ProxyKind::Symbol.as_str()
 }
 
+/// The code of `places`, each up to the next function or type at the latest.
+/// Only of files in `unchanged`: elsewhere those lines are of something else by
+/// now.
+fn read_code(
+    root: &Path,
+    places: &[&Record],
+    unchanged: &HashSet<String>,
+    next_after: impl Fn(&str, Option<usize>) -> Option<usize>,
+) -> Vec<String> {
+    let mut of_file: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, place) in places.iter().enumerate() {
+        let path = text_of(place, "path");
+        if is_symbol(place) && unchanged.contains(path) {
+            of_file.entry(path).or_default().push(i);
+        }
+    }
+    let mut all = vec![String::new(); places.len()];
+    for (path, of_file) in of_file {
+        let source = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+        let lines: Vec<&str> = source.lines().collect();
+        for i in of_file {
+            let first = line_of(places[i]);
+            let next = next_after(path, Some(first));
+            let symbol = text_of(places[i], "symbol");
+            if let Some(extent) = super::excerpt::extent(&lines, first, symbol, next) {
+                let code = lines[first - 1..extent.last].iter();
+                let code = code.filter(|line| line.len() <= LONGEST_LINE);
+                all[i] = code.copied().collect::<Vec<_>>().join("\n");
+            }
+        }
+    }
+    all
+}
+
+/// The line a place begins in, or 0.
+fn line_of(place: &Record) -> usize {
+    let line = place.data.get("line_start").and_then(Value::as_u64);
+    line.and_then(|line| usize::try_from(line).ok())
+        .unwrap_or(0)
+}
+
 /// One proxy with at least one of the question's words: how often each stands
 /// in each field, and how long the fields are.
 struct Candidate {
     record: Record,
-    counts: Vec<[u32; 3]>,
-    lengths: [u32; 3],
+    counts: Vec<[u32; 4]>,
+    lengths: [u32; 4],
 }
 
-fn rank(proxies: Vec<Record>, question: &str, top_k: usize) -> WordHits {
+impl Candidate {
+    /// Whether the question's word `i` is in what the index has of it.
+    fn has(&self, i: usize) -> bool {
+        self.counts[i][INDEXED].iter().any(|&n| n > 0)
+    }
+
+    fn count_code(&mut self, code: &str, words: &[String]) {
+        each_word(code, |word| {
+            self.lengths[CODE] += 1;
+            if let Some(i) = words.iter().position(|w| w == word) {
+                self.counts[i][CODE] += 1;
+            }
+        });
+    }
+}
+
+/// The best places for a question, and how sure that is.
+#[derive(Debug, Default)]
+struct Ranked {
+    by_words: WordHits,
+    /// Only if the code was read.
+    by_code: Option<ByCode>,
+}
+
+/// What the code itself says about the best hit.
+#[derive(Debug)]
+struct ByCode {
+    /// As in [`WordHits`], but with the words in the code.
+    matched: usize,
+    coverage: f32,
+    /// How many times the score of the fourth place in other files it has.
+    lead: f32,
+}
+
+impl Ranked {
+    /// As [`WordHits::is_clear`]. With the code read, words in it count as well,
+    /// and the best hit must stand out: if places all over the project fit about
+    /// equally, the words don't say which is meant. Others in its own file only
+    /// confirm it.
+    ///
+    /// The numbers are from what commit messages of Django, FastAPI and Flask
+    /// say and which functions the commits changed.
+    fn is_clear(&self) -> bool {
+        let words = &self.by_words;
+        let Some(code) = &self.by_code else {
+            return words.is_clear();
+        };
+        let many = words.in_name && code.matched >= 4 && code.coverage >= 0.5;
+        (words.is_clear() || many) && code.lead >= 1.15
+    }
+}
+
+fn rank(proxies: Vec<Record>, question: &str, top_k: usize, read: Option<ReadCode>) -> Ranked {
     let words = words_to_ask(&without_project(question, &proxies));
     let total = proxies.len() as f32;
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut having = vec![0u32; words.len()];
-    let mut lengths = [0u64; 3];
+    let mut lengths = [0u64; 4];
     for record in proxies {
-        let mut counts = vec![[0u32; 3]; words.len()];
-        let mut own = [0u32; 3];
+        let mut counts = vec![[0u32; 4]; words.len()];
+        let mut own = [0u32; 4];
         for (field, text) in fields(&record).into_iter().enumerate() {
             each_word(text, |word| {
                 own[field] += 1;
@@ -193,26 +366,48 @@ fn rank(proxies: Vec<Record>, question: &str, top_k: usize) -> WordHits {
         }
     }
 
-    let average = lengths.map(|n| (n as f32 / total.max(1.0)).max(1.0));
+    let mut average = lengths.map(|n| (n as f32 / total.max(1.0)).max(1.0));
+    average[CODE] = USUAL_CODE_WORDS;
     let rarity: Vec<f32> = having
         .iter()
         .map(|&n| (1.0 + (total - n as f32 + 0.5) / (n as f32 + 0.5)).ln())
         .collect();
     let about = About::of(&words);
-    let mut scored: Vec<(f32, Candidate)> = candidates
-        .into_iter()
-        .map(|c| (bm25(&c, &rarity, &average) * about.weight_of(&c.record), c))
-        .collect();
-    // Equal scores by place, so that a new index gives the same answer.
-    scored.sort_by(|(a, x), (b, y)| {
-        b.total_cmp(a)
-            .then_with(|| place(&x.record).cmp(&place(&y.record)))
-    });
-
-    let Some((_, best)) = scored.first() else {
-        return WordHits::default();
+    let best_first = |candidates: Vec<Candidate>| {
+        let mut scored: Vec<(f32, Candidate)> = candidates
+            .into_iter()
+            .map(|c| (bm25(&c, &rarity, &average) * about.weight_of(&c.record), c))
+            .collect();
+        // Equal scores by place, so that a new index gives the same answer.
+        scored.sort_by(|(a, x), (b, y)| {
+            let (x, y) = (&x.record, &y.record);
+            let by_place = || place(x).cmp(&place(y)).then(line_of(x).cmp(&line_of(y)));
+            b.total_cmp(a).then_with(by_place)
+        });
+        scored
     };
-    let has = |i: usize| best.counts[i].iter().any(|&n| n > 0);
+    let mut scored = best_first(candidates);
+    let mut others = Vec::new();
+    let code_is_read = read.is_some();
+    if let Some(read) = read {
+        // One symbol can have two proxies, and two symbols of a file one name.
+        let mut seen = HashSet::new();
+        scored.retain(|(_, c)| {
+            let (path, symbol) = place(&c.record);
+            seen.insert((path.to_string(), symbol.to_string(), line_of(&c.record)))
+        });
+        others = scored.split_off(scored.len().min(LOOK_INTO));
+        let mut first: Vec<Candidate> = scored.into_iter().map(|(_, c)| c).collect();
+        let code = read(&first.iter().map(|c| &c.record).collect::<Vec<_>>());
+        for (candidate, code) in first.iter_mut().zip(&code) {
+            candidate.count_code(code, &words);
+        }
+        scored = best_first(first);
+    }
+
+    let Some((best_score, best)) = scored.first() else {
+        return Ranked::default();
+    };
     // A word that is nowhere in the project says that the question is about
     // something else, but not if it is of another script than the code: then
     // only the question's language differs. A word that most of the project
@@ -223,9 +418,25 @@ fn rank(proxies: Vec<Record>, question: &str, top_k: usize) -> WordHits {
     };
     let asked: Vec<usize> = (0..words.len()).filter(counted).collect();
     let all: f32 = asked.iter().map(|&i| rarity[i]).sum();
-    let found: f32 = asked.iter().filter(|&&i| has(i)).map(|&i| rarity[i]).sum();
-    let matched = asked.iter().filter(|&&i| has(i)).count();
-    let coverage = found / all.max(f32::MIN_POSITIVE);
+    let part = |has: &dyn Fn(usize) -> bool| {
+        let found: Vec<usize> = asked.iter().copied().filter(|&i| has(i)).collect();
+        let rarity: f32 = found.iter().map(|&i| rarity[i]).sum();
+        (found.len(), rarity / all.max(f32::MIN_POSITIVE))
+    };
+    let (matched, coverage) = part(&|i| best.has(i));
+    let by_code = code_is_read.then(|| {
+        let (matched, coverage) = part(&|i| best.has(i) || best.counts[i][CODE] > 0);
+        let own = text_of(&best.record, "path");
+        let elsewhere = |(_, c): &&(f32, Candidate)| text_of(&c.record, "path") != own;
+        // One large file can have all the places whose code was read.
+        let mut elsewhere = scored.iter().chain(&others).filter(elsewhere);
+        let fourth = elsewhere.nth(3).map_or(0.0, |(score, _)| *score);
+        ByCode {
+            matched,
+            coverage,
+            lead: best_score / fourth.max(f32::MIN_POSITIVE),
+        }
+    });
     let in_name = asked.iter().any(|&i| best.counts[i][NAME] > 0);
     let own_name = question_words(last_name_part(text_of(&best.record, "symbol")));
     let whole_name = own_name.len() > 1 && own_name.iter().all(|word| words.contains(word));
@@ -235,13 +446,16 @@ fn rank(proxies: Vec<Record>, question: &str, top_k: usize) -> WordHits {
         .take(top_k.saturating_mul(3))
         .filter_map(|(score, c)| pointer(&c.record, *score, WHY_WORDS))
         .collect();
-    WordHits {
-        hits: dedupe_proxy_pointers(hits, top_k),
-        asked: asked.len(),
-        matched,
-        coverage,
-        in_name,
-        whole_name,
+    Ranked {
+        by_words: WordHits {
+            hits: dedupe_proxy_pointers(hits, top_k),
+            asked: asked.len(),
+            matched,
+            coverage,
+            in_name,
+            whole_name,
+        },
+        by_code,
     }
 }
 
@@ -277,10 +491,10 @@ fn pointer(record: &Record, score: f32, why: &str) -> Option<RecallResult> {
     Some(hit)
 }
 
-fn bm25(candidate: &Candidate, rarity: &[f32], average: &[f32; 3]) -> f32 {
-    let of_word = |(count, rarity): (&[u32; 3], &f32)| {
+fn bm25(candidate: &Candidate, rarity: &[f32], average: &[f32; 4]) -> f32 {
+    let of_word = |(count, rarity): (&[u32; 4], &f32)| {
         let mut weighted = 0.0;
-        for field in [NAME, PATH, TEXT] {
+        for field in [NAME, PATH, TEXT, CODE] {
             let length = candidate.lengths[field] as f32 / average[field];
             weighted += FIELD_WEIGHTS[field] * count[field] as f32 / (1.0 - B + B * length);
         }
@@ -345,10 +559,10 @@ fn is_docs(path: &str) -> bool {
         .any(|docs| ending.eq_ignore_ascii_case(docs))
 }
 
-/// The proxies whose name is one of `names`: those of the type or module that
-/// stands before the name, if there are any. A name that many things have says
-/// nothing about which is meant.
-fn named(proxies: &[Record], names: &[&str]) -> Vec<RecallResult> {
+/// The proxies that have one of `names`, for each name those of the type or
+/// module that stands before it, if there are any. A name that many things have
+/// says nothing about which is meant.
+fn named(proxies: &[Record], names: &[&str]) -> Vec<Vec<RecallResult>> {
     const MOST_OF_ONE_NAME: usize = 3;
     let mut hits = Vec::new();
     for written in names {
@@ -379,7 +593,8 @@ fn named(proxies: &[Record], names: &[&str]) -> Vec<RecallResult> {
             }
         }
         if found.len() <= MOST_OF_ONE_NAME {
-            hits.extend(found.iter().filter_map(|r| pointer(r, 1.0, WHY_NAMED)));
+            let found = found.iter().filter_map(|r| pointer(r, 1.0, WHY_NAMED));
+            hits.push(found.collect());
         }
     }
     hits
@@ -609,7 +824,11 @@ mod tests {
     }
 
     fn found(proxies: Vec<Record>, question: &str) -> WordHits {
-        rank(proxies, question, 5)
+        rank(proxies, question, 5, None).by_words
+    }
+
+    fn named(proxies: &[Record], names: &[&str]) -> Vec<RecallResult> {
+        super::named(proxies, names).concat()
     }
 
     fn names(hits: &WordHits) -> Vec<&str> {
@@ -715,6 +934,160 @@ mod tests {
             &format!("{story} Check how long the rotate log is."),
         );
         assert!(!hits.whole_name && !hits.is_clear(), "{hits:?}");
+    }
+
+    #[test]
+    fn the_code_says_which_of_similar_names_is_meant() {
+        let places = || {
+            shop(vec![
+                proxy("src/reset.rs", "order_hash_value", "fn order_hash_value()"),
+                proxy("src/orders.rs", "check_order", "fn check_order(hash: &str)"),
+            ])
+        };
+        let question = "how is the hash of an order renewed at payment?";
+        assert_eq!(
+            names(&found(places(), question))[0],
+            "order_hash_value",
+            "by the names alone"
+        );
+        let with_code = |code: &str| {
+            let mut asked_for = Vec::new();
+            let mut read = |places: &[&Record]| -> Vec<String> {
+                asked_for = places.iter().map(|r| place(r).1.to_string()).collect();
+                let of = |r: &&Record| match place(r).1 {
+                    "check_order" => code.to_string(),
+                    _ => String::new(),
+                };
+                places.iter().map(of).collect()
+            };
+            let ranked = rank(places(), question, 5, Some(&mut read));
+            assert_eq!(asked_for, ["order_hash_value", "check_order"]);
+            ranked
+        };
+        let ranked = with_code("if payment.done { hash = renew(hash) }");
+        assert_eq!(names(&ranked.by_words)[0], "check_order");
+        // What the index has of it stays apart from what its code has.
+        let code = ranked.by_code.as_ref().unwrap();
+        assert_eq!((ranked.by_words.matched, code.matched), (2, 4));
+        assert!(ranked.is_clear(), "{ranked:?}");
+        let ranked = with_code("");
+        assert_eq!(names(&ranked.by_words)[0], "order_hash_value");
+    }
+
+    #[test]
+    fn with_the_code_read_the_best_hit_must_stand_out() {
+        let ranked = |matched, coverage, code_coverage, lead| Ranked {
+            by_words: WordHits {
+                asked: 6,
+                matched,
+                coverage,
+                in_name: true,
+                ..Default::default()
+            },
+            by_code: Some(ByCode {
+                matched: 4,
+                coverage: code_coverage,
+                lead,
+            }),
+        };
+        assert!(ranked(3, 0.6, 0.6, 1.2).is_clear());
+        assert!(!ranked(3, 0.6, 0.6, 1.1).is_clear());
+        // Too few of the words are in the index, but its code has the others.
+        assert!(ranked(1, 0.3, 0.6, 1.2).is_clear());
+        assert!(!ranked(1, 0.3, 0.6, 1.1).is_clear());
+        assert!(!ranked(1, 0.3, 0.4, 1.2).is_clear());
+        let mut elsewhere = ranked(1, 0.3, 0.6, 1.2);
+        elsewhere.by_words.in_name = false;
+        assert!(!elsewhere.is_clear());
+        // The same in five files: none of them is the one meant. In one file
+        // they are all about it.
+        let clear = |same: &dyn Fn(usize) -> Record, many: usize| {
+            let mut nothing = |places: &[&Record]| vec![String::new(); places.len()];
+            let places = shop((0..many).map(same).collect());
+            rank(places, "load the order", 5, Some(&mut nothing)).is_clear()
+        };
+        let files = |i| proxy(&format!("src/{i}.rs"), "load_order", "");
+        assert!(clear(&files, 4) && !clear(&files, 5));
+        let types = ["Shop", "Mail", "Post", "Page", "Json"];
+        let types = |i: usize| proxy("src/load.rs", &format!("{}::load_order", types[i]), "");
+        assert!(clear(&types, 5));
+    }
+
+    #[test]
+    fn a_file_that_has_all_the_best_places_isnt_enough_to_stand_out() {
+        let nothing = |places: &[&Record]| vec![String::new(); places.len()];
+        let clear = |elsewhere: usize| {
+            let mut read = nothing;
+            let load = |i: usize| proxy("src/load.rs", &format!("{}::load_order", name(i)), "");
+            let other = |i: usize| proxy(&format!("src/{i}.rs"), "load_order", "");
+            let mut places: Vec<Record> = (0..LOOK_INTO + 5).map(load).collect();
+            places.extend((0..elsewhere).map(other));
+            // Enough others that the words aren't in most of the project.
+            places.extend((0..80).map(|i| proxy("src/x.rs", &name(i), "")));
+            // The one with a comment about it is the best.
+            places.push(proxy("src/load.rs", "load_order", "Load the order."));
+            rank(places, "load the order", 5, Some(&mut read)).is_clear()
+        };
+        assert!(clear(3) && !clear(4));
+    }
+
+    /// A name of letters alone, another for each number.
+    fn name(number: usize) -> String {
+        let letter = |n: usize| char::from(b'a' + (n % 26) as u8);
+        format!("Q{}{}", letter(number / 26), letter(number))
+    }
+
+    #[test]
+    fn of_two_methods_with_one_name_the_code_of_both_is_read() {
+        let method = |line: u64| {
+            let mut place = proxy("src/store.rs", "save", "fn save(&self)");
+            place.data["line_start"] = json!(line);
+            place
+        };
+        let mut read = |places: &[&Record]| -> Vec<String> {
+            let of = |r: &&Record| match line_of(r) {
+                20 => "fn save(&self) { sync_log(); }".to_string(),
+                _ => String::new(),
+            };
+            places.iter().map(of).collect()
+        };
+        let places = shop(vec![method(3), method(20)]);
+        let ranked = rank(places, "how does save sync the log?", 5, Some(&mut read));
+        assert_eq!(ranked.by_words.hits[0].line_start, Some(20));
+    }
+
+    #[test]
+    fn only_the_code_of_the_place_itself_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = "9 ".repeat(LONGEST_LINE);
+        let source = format!(
+            "import os\ndef one():\n    first()\n    {data}\n    last()\n\n\
+             # What two does.\ndef two():\n    more()\n"
+        );
+        std::fs::write(dir.path().join("a.py"), &source).unwrap();
+        std::fs::write(dir.path().join("changed.py"), &source).unwrap();
+        let at = |path: &str, name: &str, line: u64, kind: &str| {
+            let mut place = proxy(path, name, "");
+            place.data["line_start"] = json!(line);
+            place.data["kind"] = json!(kind);
+            place
+        };
+        let places = [
+            at("a.py", "two", 8, "symbol"),
+            at("a.py", "one", 2, "symbol"),
+            at("a.py", "one", 0, "symbol"),
+            at("a.py", "one", 900, "symbol"),
+            at("a.py", "one", 2, "file"),
+            at("changed.py", "one", 2, "symbol"),
+            at("gone.py", "one", 2, "symbol"),
+        ];
+        let unchanged = ["a.py", "gone.py"].map(str::to_string).into();
+        let next = |_: &str, line: Option<usize>| (line < Some(8)).then_some(8);
+        let places: Vec<&Record> = places.iter().collect();
+        let code = read_code(dir.path(), &places, &unchanged, next);
+        assert_eq!(code[0], "def two():\n    more()");
+        assert_eq!(code[1], "def one():\n    first()\n    last()");
+        assert!(code[2..].iter().all(String::is_empty), "{:?}", &code[2..]);
     }
 
     #[test]

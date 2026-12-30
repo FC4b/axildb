@@ -164,12 +164,34 @@ The words must be the code's words. A question in Thai, Russian or another scrip
 works if it has them ("session cookie ถูกเก็บไว้ที่ไหน"). One in German or Spanish
 mostly goes by meaning: its own words look like words that the code doesn't have.
 
-The prompt hook shows code by the same rule, but shows none when the rule isn't
-met: a wrong place costs the agent a wrong read. A function or type named in the
-prompt (`parse_config`, `URLResolver`, `Pool::get`, but not a plain word such as
-`Session`) is shown whatever else the prompt says, unless more than three have that
-name. `os.path.join` doesn't show a `join` of the project: before a plain word must
-stand its type or module.
+### Code hints at a prompt
+
+The prompt hook uses the same rule, but shows no code when the rule isn't met: a
+wrong place costs the agent a wrong read. It also looks closer. It reads the code
+of the 40 best places and searches it for the words of the prompt, which `axil
+code-search` doesn't do. So "how is a password hash upgraded at login?" finds
+`check_password`, though its name and description don't speak of an upgrade.
+
+- The words in the code count too: with them, four of the prompt's words are enough
+  if they are half of the prompt or more, and one is in the name
+- The best place must stand out: its score is at least 1.15 times that of the
+  fourth best place in other files. If places all over the project fit about
+  equally, the words don't say which is meant
+- Of a file that changed since the last index run, the code isn't read
+
+A function or type named in the prompt (`parse_config`, `URLResolver`, `Pool::get`,
+but not a plain word such as `Session`) is shown whatever else the prompt says,
+unless more than three have that name. If two or three have it, the other words of
+the prompt say which comes first. `os.path.join` doesn't show a `join` of the
+project: before a plain word must stand its type or module.
+
+How well this works was measured on commit messages, with the functions that each
+commit changed as the right answer. The rule was made with Django, FastAPI and
+Flask; only its last simplification was chosen on all five projects. In the other
+two, ripgrep and Vite (754 messages without a function's name), 131 of 250 shown
+blocks had a changed function among their five places. With the index alone it was
+71 of 213. A block can be of use without one, so this is no measure of how many are
+useful.
 
 ### The code beside a prompt
 
