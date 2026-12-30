@@ -1753,6 +1753,9 @@ impl HookCtx {
         let Some(prompt) = self.event.prompt.as_deref() else {
             return Ok(());
         };
+        if is_notice(prompt) {
+            return Ok(());
+        }
         let seen = self.injected_ids();
         let (mut ids, lines): (Vec<String>, Vec<String>) =
             crate::projects::named_in(prompt, self.project_root(), &seen)
@@ -1761,10 +1764,10 @@ impl HookCtx {
         let mut context = lines.join("\n");
         let asked = std::env::var(PROMPT_CODE_ENV).ok();
         let (code, all) = prompt_tokens(asked.as_deref());
+        let query = ends_of(prompt);
         let recall = || {
             self.axil_db_out(&[
                 "recall",
-                prompt,
                 "--recall-format",
                 "context-block",
                 "--code-tokens",
@@ -1777,6 +1780,9 @@ impl HookCtx {
                 "5",
                 "--shown",
                 &self.sfile("injected").to_string_lossy(),
+                // A prompt can begin with a dash, as a list does.
+                "--",
+                &query,
             ])
         };
         // Trivially short prompts (acks, confirmations) — no useful recall.
@@ -4181,6 +4187,40 @@ fn prompt_tokens(asked: Option<&str>) -> (usize, usize) {
     (code, (code + OTHERS).max(2_000))
 }
 
+/// `prompt`, or its beginning and its end if a command line can't hold all of it:
+/// on Windows that is 32,767 characters, and a quotation mark takes two. A report
+/// has its title at the beginning, and what is wanted of a log mostly comes last.
+fn ends_of(prompt: &str) -> std::borrow::Cow<'_, str> {
+    const EACH: usize = 7_500;
+    let head = prompt.char_indices().nth(EACH);
+    let tail = prompt.char_indices().rev().nth(EACH - 1);
+    match (head, tail) {
+        (Some((head, _)), Some((tail, _))) if head < tail => {
+            format!("{}\n{}", &prompt[..head], &prompt[tail..]).into()
+        }
+        _ => prompt.into(),
+    }
+}
+
+/// Whether nobody wrote `prompt`: Claude Code reports the end of a background
+/// task in the same way as a prompt. Its words, such as the name of the task,
+/// would find code and memories that nobody asked for.
+fn is_notice(prompt: &str) -> bool {
+    const OPENINGS: [&str; 2] = ["<task-notification>", "[SYSTEM NOTIFICATION"];
+    const CLOSINGS: [&str; 2] = ["</task-notification>", "</system-reminder>"];
+    let text = prompt.trim();
+    let inner = text.strip_prefix("<system-reminder>");
+    let inner = inner.map_or(text, str::trim_start);
+    if !OPENINGS.iter().any(|opening| inner.starts_with(opening)) {
+        return false;
+    }
+    // A person can have written something after it.
+    let ends = CLOSINGS
+        .iter()
+        .filter_map(|closing| text.rfind(closing).map(|at| at + closing.len()));
+    text[ends.max().unwrap_or(text.len())..].trim().is_empty()
+}
+
 /// What a line of a `<context>` block is.
 #[derive(Debug)]
 enum BlockLine {
@@ -4929,6 +4969,42 @@ mod tests {
         let place =
             "<context source=\"axil\">\n  # Relevant code\n  [code] src/a.rs:3-6 run\n</context>\n";
         assert_eq!(unseen_context_block(place, &seen(&[run])), None);
+    }
+
+    #[test]
+    fn of_a_prompt_too_long_for_a_command_line_both_ends_stay() {
+        let short = "ก".repeat(15_000);
+        assert_eq!(ends_of(&short), short);
+        assert_eq!(ends_of(""), "");
+        let long = format!("first{}last", "ก\"".repeat(50_000));
+        let ends = ends_of(&long);
+        assert!(ends.starts_with("firstก\"") && ends.ends_with("ก\"last"));
+        assert_eq!(ends.chars().count(), 15_001);
+    }
+
+    #[test]
+    fn a_report_of_a_background_task_is_no_prompt() {
+        let task =
+            "<task-notification>\n<summary>Run the parser tests</summary>\n</task-notification>";
+        let said = format!("[SYSTEM NOTIFICATION - NOT USER INPUT]\nNo human input.\n\n{task}");
+        for notice in [
+            task.to_string(),
+            said.clone(),
+            format!("<system-reminder>\n{said}\n</system-reminder>\n"),
+            // Cut off.
+            "<task-notification>\n<summary>Run the parser".to_string(),
+        ] {
+            assert!(is_notice(&notice), "{notice}");
+        }
+        for prompt in [
+            "How does the parser read a string?".to_string(),
+            format!("What does this mean?\n{task}"),
+            format!("{task}\nWhy did the parser tests fail?"),
+            format!("<system-reminder>\n{said}\n</system-reminder>\nNow fix the parser."),
+            "<system-reminder>Be short.</system-reminder> Fix the parser.".to_string(),
+        ] {
+            assert!(!is_notice(&prompt), "{prompt}");
+        }
     }
 
     #[test]
