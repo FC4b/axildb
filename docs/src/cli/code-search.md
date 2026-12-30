@@ -171,6 +171,43 @@ prompt (`parse_config`, `URLResolver`, `Pool::get`, but not a plain word such as
 name. `os.path.join` doesn't show a `join` of the project: before a plain word must
 stand its type or module.
 
+### The code beside a prompt
+
+The prompt hook shows the code itself, not only its place, so the agent needn't
+open the file for it:
+
+````
+<context source="axil">
+  # Relevant code, as it is in the files now
+  [code] src/session.py:12-15 SessionStore.save
+  ```
+    def save(self, session):
+        """Keep the session for the next request. …"""
+        self.backend.set(session.id, session.data)
+  ```
+  [code] src/session.py:40-131 SessionStore.load
+</context>
+````
+
+- At most 1,500 tokens of code come with one prompt (estimated at 4 bytes per
+  token). A function that doesn't fit is shown by its place alone, as the second
+  one above
+- The code is read from the file at that moment, and only from a file that the index
+  has as it is. If it changed since the last index run, only the place is shown
+- It is unchanged, but a documentation string of several lines keeps only its first
+  one, with `…`
+- Of a class only the part before its first method is shown, with `…` below it. The
+  methods are hits of their own
+- A session gets the code of a function once, and again after a compaction
+
+`AXIL_PROMPT_CODE_TOKENS` sets a lower limit. `AXIL_PROMPT_CODE_TOKENS=0` shows
+places only. In a script, `axil recall "<question>" --recall-format context-block --code-tokens
+1500` prints the same block; without `--code-tokens` it has places only.
+
+Where a function ends is read from the layout of the code, not by a parser: the
+closing brace, or the end of the indented block. In code that isn't laid out this way
+the end can be wrong.
+
 ### Flags
 
 | Flag | Default | Effect |

@@ -1001,6 +1001,10 @@ mod tests {
             "AXIL_HOOK_DEADLINE_MS",
             "set on a hook's lookup child, which sends nothing to the daemon; read where it leases",
         ),
+        (
+            "AXIL_PROMPT_CODE_TOKENS",
+            "read by the hook itself; its recall carries the number as `--code-tokens`",
+        ),
     ];
 
     /// Reads that name no variable at the call: the name comes from a

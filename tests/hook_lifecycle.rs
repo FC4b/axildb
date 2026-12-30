@@ -433,10 +433,31 @@ fn a_prompt_about_code_is_answered_right_after_the_session_start() {
     let shown = prompt("Where is the session cookie saved?");
     job.join().unwrap();
     assert!(
-        shown.contains("src/session.py:2 SessionCookieStore.save"),
+        shown.contains(
+            "  [code] src/session.py:2-3 SessionCookieStore.save\n  ```\n    def save(self, session):\n        pass\n  ```\n"
+        ),
         "{shown}"
     );
     assert!(!shown.contains("cart.py"), "{shown}");
+
+    // The session has it now: asked again, it isn't sent again.
+    let again = "So where is the session cookie saved?";
+    let shown = prompt(again);
+    assert!(shown.trim().is_empty(), "{shown}");
+    let shown = p.hook(json!({
+        "hook_event_name": "UserPromptSubmit", "session_id": "s-other", "prompt": again
+    }));
+    assert!(shown.contains("def save(self, session)"), "{shown}");
+
+    // The index has other lines of a file that changed: only the place then.
+    std::fs::write(
+        src.join("cart.py"),
+        "def total_of(cart):\n    return sum(cart)\n",
+    )
+    .unwrap();
+    let shown = prompt("What does total_of do?");
+    assert!(shown.contains("[code] src/cart.py:1 total_of\n"), "{shown}");
+    assert!(!shown.contains("```"), "{shown}");
 
     let shown = prompt("Thank you, write me a short poem about the sea");
     assert!(shown.trim().is_empty(), "{shown}");

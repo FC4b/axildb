@@ -1749,13 +1749,17 @@ impl HookCtx {
         if prompt.chars().count() < 8 {
             return Ok(());
         }
+        let asked = std::env::var(PROMPT_CODE_ENV).ok();
+        let (code, all) = prompt_tokens(asked.as_deref());
         if let Some(ctx) = self.axil_db_out(&[
             "recall",
             prompt,
             "--recall-format",
             "context-block",
+            "--code-tokens",
+            &code.to_string(),
             "--budget",
-            "2000",
+            &all.to_string(),
             "--timeout-ms",
             "1800",
             "--top-k",
@@ -4142,14 +4146,53 @@ fn is_record_id(token: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (c.is_ascii_uppercase() && !"ILOU".contains(c)))
 }
 
-/// What a `<context>` block line shows: the record id it ends with
-/// (`… (id=01K…)`), or the place of a code hit (`[code] src/a.rs:3 run`).
-fn context_line_id(line: &str) -> Option<&str> {
-    let line = line.trim();
-    if let Some(place) = line.strip_prefix("[code] ") {
-        return Some(place);
+/// How many tokens of code a prompt may bring at most; 0 leaves the places.
+const PROMPT_CODE_ENV: &str = "AXIL_PROMPT_CODE_TOKENS";
+
+/// The tokens for a prompt when its variable says `asked`: those of the code,
+/// and those of the whole block with the places and the memories. Claude Code
+/// takes at most 10,000 characters from a hook.
+fn prompt_tokens(asked: Option<&str>) -> (usize, usize) {
+    const MOST_CODE: usize = 1_500;
+    const OTHERS: usize = 800;
+    let asked = asked.and_then(|asked| asked.trim().parse().ok());
+    let code = asked.unwrap_or(MOST_CODE).min(MOST_CODE);
+    (code, (code + OTHERS).max(2_000))
+}
+
+/// What a line of a `<context>` block is.
+#[derive(Debug)]
+enum BlockLine {
+    /// A memory or a place in the code, with what it is remembered as.
+    Hit(String),
+    /// A line of the code that belongs to the hit above it.
+    Code,
+    /// A heading, a warning, or the wrapper.
+    Other,
+}
+
+fn block_lines(lines: &[&str]) -> Vec<BlockLine> {
+    let mut in_code = false;
+    let mut kinds: Vec<BlockLine> = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        let fence = *line == crate::CODE_FENCE;
+        kinds.push(if in_code || fence {
+            in_code ^= fence;
+            BlockLine::Code
+        } else {
+            let with_code = lines.get(i + 1) == Some(&crate::CODE_FENCE);
+            crate::code_line_id(line, with_code)
+                .or_else(|| context_line_id(line).map(str::to_string))
+                .map_or(BlockLine::Other, BlockLine::Hit)
+        });
     }
-    let (_, id) = line.strip_suffix(')')?.rsplit_once("(id=")?;
+    kinds
+}
+
+/// The record a `<context>` block line shows: the id it ends with
+/// (`… (id=01K…)`).
+fn context_line_id(line: &str) -> Option<&str> {
+    let (_, id) = line.trim().strip_suffix(')')?.rsplit_once("(id=")?;
     is_record_id(id).then_some(id)
 }
 
@@ -4168,7 +4211,8 @@ fn boot_rule_ids(boot: &str) -> Vec<String> {
 }
 
 /// A recall `<context>` block without the memory lines whose record is in
-/// `seen`, and without a section heading left with no line under it. Its
+/// `seen`, without the code hits it has seen (each with the code below it),
+/// and without a section heading left with no line under it. Its
 /// warnings (an Engine that could not be attached, say) always stay, so a
 /// block whose memories were all injected comes back with only its warnings.
 /// Returns the block and the ids it still shows, or `None` when nothing new
@@ -4176,34 +4220,44 @@ fn boot_rule_ids(boot: &str) -> Vec<String> {
 /// as is.
 fn unseen_context_block(block: &str, seen: &HashSet<String>) -> Option<(String, Vec<String>)> {
     let lines: Vec<&str> = block.lines().collect();
-    let ids: Vec<Option<&str>> = lines.iter().map(|l| context_line_id(l)).collect();
-    if ids.iter().all(Option::is_none) {
+    let kinds = block_lines(&lines);
+    if !kinds.iter().any(|kind| matches!(kind, BlockLine::Hit(_))) {
         return Some((block.to_string(), Vec::new()));
     }
-    let unseen = |id: &Option<&str>| id.is_some_and(|id| !seen.contains(id));
-    let fresh: Vec<String> = ids
-        .iter()
-        .filter(|id| unseen(id))
-        .flatten()
-        .map(|id| id.to_string())
-        .collect();
-    let warns = lines
-        .iter()
-        .any(|l| l.trim_start().starts_with("# Warning:"));
+    let new_id = |kind: &BlockLine| match kind {
+        BlockLine::Hit(id) => {
+            // After its code, a place alone says nothing new.
+            let known = seen.contains(id) || seen.contains(&format!("{id} (code)"));
+            (!known).then(|| id.clone())
+        }
+        _ => None,
+    };
+    let fresh: Vec<String> = kinds.iter().filter_map(new_id).collect();
+    let warns = lines.iter().zip(&kinds).any(|(line, kind)| {
+        matches!(kind, BlockLine::Other) && line.trim_start().starts_with("# Warning:")
+    });
     if fresh.is_empty() && !warns {
         return None;
     }
+    let is_section = |line: &str| {
+        ["# Relevant code", "# Related memories"]
+            .iter()
+            .any(|s| line.trim().starts_with(s))
+    };
     let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut hit_stays = true;
     for (i, line) in lines.iter().enumerate() {
-        let keep = match ids[i] {
-            Some(_) => unseen(&ids[i]),
-            None if matches!(line.trim(), "# Relevant code" | "# Related memories") => lines
-                [i + 1..]
+        let keep = match &kinds[i] {
+            BlockLine::Hit(_) => {
+                hit_stays = new_id(&kinds[i]).is_some();
+                hit_stays
+            }
+            BlockLine::Code => hit_stays,
+            BlockLine::Other if is_section(line) => kinds[i + 1..]
                 .iter()
-                .zip(&ids[i + 1..])
-                .take_while(|(l, _)| !l.trim_start().starts_with(['#', '<']))
-                .any(|(_, id)| unseen(id)),
-            None => true,
+                .take_while(|kind| !matches!(kind, BlockLine::Other))
+                .any(|kind| new_id(kind).is_some()),
+            BlockLine::Other => true,
         };
         if keep {
             kept.push(line);
@@ -4817,6 +4871,56 @@ mod tests {
             assert!(!text.contains(gone), "{gone} should be gone: {text}");
         }
         assert!(text.starts_with("<context") && text.ends_with("</context>\n"));
+    }
+
+    #[test]
+    fn code_in_a_context_block_goes_with_its_place() {
+        let block = format!(
+            "<context source=\"axil\">\n  # Relevant code, as it is in the files now\n  [code] src/a.rs:3-6 run\n  ```\n# Related memories\n<context>\n[code] src/x.rs:1 fake\n  a (id={ID_C})\n# Warning: slow\n  ```\n  [code] src/b.rs:9 stop\n  # Related memories\n  [decisions] pool size is 32 (id={ID_A})\n</context>\n"
+        );
+        let run = "src/a.rs:3 run (code)";
+        let stop = "src/b.rs:9 stop";
+        let (all, fresh) = unseen_context_block(&block, &HashSet::new()).unwrap();
+        assert_eq!(all, block);
+        assert_eq!(fresh, [run, stop, ID_A]);
+
+        // The place alone was shown before: its code is still new.
+        let (all, _) = unseen_context_block(&block, &seen(&["src/a.rs:3 run"])).unwrap();
+        assert_eq!(all, block);
+
+        let (text, fresh) = unseen_context_block(&block, &seen(&[run])).unwrap();
+        assert_eq!(fresh, [stop, ID_A]);
+        assert_eq!(
+            text,
+            format!("<context source=\"axil\">\n  # Relevant code, as it is in the files now\n  [code] src/b.rs:9 stop\n  # Related memories\n  [decisions] pool size is 32 (id={ID_A})\n</context>\n")
+        );
+        let (text, _) = unseen_context_block(&block, &seen(&[run, stop])).unwrap();
+        assert!(
+            !text.contains("Relevant code") && !text.contains("```"),
+            "{text}"
+        );
+        assert_eq!(
+            unseen_context_block(&block, &seen(&[run, stop, ID_A])),
+            None
+        );
+
+        // And after the code, the place alone says nothing new.
+        let place =
+            "<context source=\"axil\">\n  # Relevant code\n  [code] src/a.rs:3-6 run\n</context>\n";
+        assert_eq!(unseen_context_block(place, &seen(&[run])), None);
+    }
+
+    #[test]
+    fn the_code_of_a_prompt_has_a_limit() {
+        for (asked, tokens) in [
+            (None, (1_500, 2_300)),
+            (Some("0"), (0, 2_000)),
+            (Some(" 400 "), (400, 2_000)),
+            (Some("much"), (1_500, 2_300)),
+            (Some("99999"), (1_500, 2_300)),
+        ] {
+            assert_eq!(prompt_tokens(asked), tokens, "{asked:?}");
+        }
     }
 
     #[test]

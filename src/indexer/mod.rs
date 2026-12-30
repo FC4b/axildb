@@ -20,6 +20,7 @@ pub mod code_recall_eval;
 pub mod config;
 pub mod config_sections;
 pub mod context_savings;
+pub mod excerpt;
 pub mod freshness;
 pub mod distill;
 pub mod impact;

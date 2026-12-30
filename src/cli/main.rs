@@ -1447,6 +1447,12 @@ enum Command {
         /// prompt could need, the recall is left out.
         #[arg(long, hide = true)]
         shown: Option<PathBuf>,
+        /// With `--recall-format context-block`: show the code of the functions
+        /// and types it points to, not only their places, in at most this many
+        /// tokens (1 token ≈ 4 bytes). It counts to `--budget` too. The prompt
+        /// hook asks for 1500.
+        #[arg(long, default_value = "0")]
+        code_tokens: usize,
         /// Print recall profiling to stderr, including the query classification
         /// and whether an identifier FTS tilt was applied (e.g.
         /// `query_class=identifier:uuid (FTS tilt applied)`).
@@ -11157,6 +11163,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             expand_neighbors,
             no_cascade,
             shown,
+            code_tokens,
             profile,
         } => {
             let db_path = require_db(&db_opt)?;
@@ -11285,17 +11292,48 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // no model and says nothing when the prompt isn't about code. Among
             // memories the code of the general recall got no place, or a wrong
             // one. It comes first, so that a slow recall can't take its time.
+            #[cfg(not(feature = "indexer"))]
+            let _ = code_tokens;
             #[cfg(feature = "indexer")]
             let code_hints = (matches!(recall_format, RecallFormat::ContextBlock)
                 && table_filter.is_none()
                 && type_filter.is_none())
             .then(|| {
-                let mut hints = prompt_code_hints(&db, &query, top_k);
+                // The memories are worth showing without them.
+                let mut hints = axildb::indexer::word_search::hints_for_prompt(&db, &query, top_k)
+                    .unwrap_or_default();
                 hints.retain(|hint| {
-                    let path = hint["data"]["path"].as_str();
+                    let path = hint.hit.path.as_ref();
                     !path.is_some_and(|path| stale_paths.contains(path))
                 });
-                hints
+                let project = resolved_root.as_ref().zip(resolved_config.as_ref());
+                let excerpts = match project.filter(|_| code_tokens > 0) {
+                    Some((root, cfg)) => {
+                        use axildb::indexer::{excerpt::excerpts, freshness::unchanged_among};
+                        let paths = hints.iter().filter_map(|hint| hint.hit.path.clone());
+                        let unchanged = unchanged_among(&db, root, &cfg.index, &paths.collect());
+                        let seen = shown
+                            .as_deref()
+                            .and_then(|f| std::fs::read_to_string(f).ok());
+                        let seen: std::collections::HashSet<&str> =
+                            seen.iter().flat_map(|ids| ids.lines()).collect();
+                        excerpts(
+                            root,
+                            &hints,
+                            &unchanged,
+                            code_tokens.saturating_mul(4),
+                            |hint| {
+                                let place =
+                                    format_code_proxy_line(&code_hint_row(hint.hit.clone(), None));
+                                code_line_id(&place, true).is_some_and(|id| seen.contains(&*id))
+                            },
+                        )
+                    }
+                    None => vec![None; hints.len()],
+                };
+                let rows = hints.into_iter().zip(excerpts);
+                rows.map(|(hint, excerpt)| code_hint_row(hint.hit, excerpt))
+                    .collect::<Vec<Value>>()
             });
             // A new project has nothing else: that saves loading the model.
             let has_memories = !matches!(recall_format, RecallFormat::ContextBlock)
@@ -21183,6 +21221,7 @@ fn format_context_block(values: &[Value], budget: Option<usize>, warnings: &[Str
     // (`path:line symbol`) are visually distinct from memory hits.
     #[cfg_attr(not(feature = "indexer"), allow(unused_mut))]
     let mut code_lines: Vec<String> = Vec::new();
+    let with_code = values.iter().any(|v| v["code"].is_string());
     let mut other_lines: Vec<String> = Vec::with_capacity(values.len());
     for v in values {
         let table = v.get("table").and_then(|s| s.as_str()).unwrap_or("?");
@@ -21213,7 +21252,13 @@ fn format_context_block(values: &[Value], budget: Option<usize>, warnings: &[Str
     let mut lines: Vec<String> = Vec::with_capacity(code_lines.len() + other_lines.len());
     let mut code_lines = code_lines.into_iter();
     if let Some(first) = code_lines.next() {
-        lines.push(format!("  # Relevant code\n{first}"));
+        // Said once: code from an index could be old, and would be read again.
+        let as_now = if with_code {
+            ", as it is in the files now"
+        } else {
+            ""
+        };
+        lines.push(format!("  # Relevant code{as_now}\n{first}"));
         lines.extend(code_lines);
     }
     let mut other_lines = other_lines.into_iter();
@@ -21359,19 +21404,57 @@ fn proxy_to_code_ref(record: &axildb::Record) -> Value {
     Value::Object(obj)
 }
 
-/// The code to show beside `prompt`, as rows for [`format_context_block`].
+/// A place in the code to show beside a prompt, as a row for
+/// [`format_context_block`].
 #[cfg(all(feature = "embed", feature = "indexer"))]
-fn prompt_code_hints(db: &Axil, prompt: &str, top_k: usize) -> Vec<Value> {
-    // The memories are worth showing without them.
-    let hits = axildb::indexer::word_search::hints_for_prompt(db, prompt, top_k);
-    let row = |hit: axildb::indexer::recall::RecallResult| {
-        json!({
-            "table": axildb::indexer::TABLE_CODE_PROXIES,
-            "id": hit.id,
-            "data": { "path": hit.path, "line_start": hit.line_start, "symbol": hit.symbol },
-        })
-    };
-    hits.unwrap_or_default().into_iter().map(row).collect()
+fn code_hint_row(
+    hit: axildb::indexer::recall::RecallResult,
+    excerpt: Option<axildb::indexer::excerpt::Excerpt>,
+) -> Value {
+    // The last line helps to read just this part, but not if there is more.
+    let last = excerpt
+        .as_ref()
+        .filter(|excerpt| excerpt.whole || excerpt.code.is_some())
+        .map(|excerpt| excerpt.last);
+    json!({
+        "table": axildb::indexer::TABLE_CODE_PROXIES,
+        "id": hit.id,
+        "data": {
+            "path": hit.path,
+            "line_start": hit.line_start,
+            "line_end": last,
+            "symbol": hit.symbol,
+        },
+        // Not in `data`, which for other rows is what the database says.
+        "code": excerpt.and_then(|excerpt| excerpt.code),
+    })
+}
+
+/// The line before and after the code of a hit in a `<context>` block.
+pub(crate) const CODE_FENCE: &str = "  ```";
+
+/// What a session remembers a `[code]` line of a `<context>` block as: its
+/// place, without the last line, which isn't always there. The place alone may
+/// come first and its code with a later prompt, so the two are told apart.
+pub(crate) fn code_line_id(line: &str, with_code: bool) -> Option<String> {
+    let place = line.trim().strip_prefix("[code] ")?;
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let mut id = place.to_string();
+    for (at, _) in place.match_indices(':') {
+        let first = at + 1 + digits(&place[at + 1..]);
+        let Some(last) = place[first..].strip_prefix('-') else {
+            continue;
+        };
+        let after = &last[digits(last)..];
+        if first > at + 1 && digits(last) > 0 && (after.is_empty() || after.starts_with(' ')) {
+            id = format!("{}{after}", &place[..first]);
+            break;
+        }
+    }
+    if with_code {
+        id.push_str(" (code)");
+    }
+    Some(id)
 }
 
 /// Whether anything is stored that a recall beside a prompt could show, besides
@@ -21401,24 +21484,34 @@ fn stores_memories(db: &Axil, shown: Option<&Path>) -> bool {
 }
 
 /// Format a `_idx_code_proxies` hit as `path:line symbol`, which is all an
-/// agent needs to open it: the block comes with every prompt.
+/// agent needs to open it (`path:first-last symbol` if the end is known), with
+/// its code in a fence below if the row has it.
 ///
 /// All user-derived strings are XML-escaped — the same rules that protect
 /// the existing `<context>` wrapper apply because a stored path or symbol
-/// could in theory contain `</context>`-like fragments.
+/// could in theory contain `</context>`-like fragments. Code is shown as it is,
+/// so that an agent can use it for an edit: `excerpts` leaves out any that
+/// could end the fence or the wrapper.
 #[cfg(feature = "indexer")]
 fn format_code_proxy_line(v: &Value) -> String {
     let data = &v["data"];
     let mut pointer = data["path"].as_str().unwrap_or("?").to_string();
     if let Some(line) = data["line_start"].as_u64() {
         pointer.push_str(&format!(":{line}"));
+        if let Some(last) = data["line_end"].as_u64().filter(|last| *last > line) {
+            pointer.push_str(&format!("-{last}"));
+        }
     }
     if let Some(symbol) = data["symbol"].as_str() {
         pointer.push_str(&format!(" {symbol}"));
     }
     // One line whatever a file is called: the next one could pass for Axil's.
     let pointer = collapse_whitespace(&pointer);
-    format!("  [code] {}", xml_escape_for_context(&pointer))
+    let mut out = format!("  [code] {}", xml_escape_for_context(&pointer));
+    if let Some(code) = v["code"].as_str() {
+        out.push_str(&format!("\n{CODE_FENCE}\n{code}\n{CODE_FENCE}"));
+    }
+    out
 }
 
 /// One code-search hit as `axil code-search` prints it:
@@ -23694,6 +23787,43 @@ mod recall_summary_tests {
             block.contains("  # Related memories\n  [decisions] use redb (id=D)"),
             "{block}"
         );
+    }
+
+    #[test]
+    fn a_place_is_remembered_without_its_last_line() {
+        for (line, id) in [
+            ("  [code] src/a.rs:3-16 A::run", "src/a.rs:3 A::run"),
+            ("  [code] src/a.rs:3 A::run", "src/a.rs:3 A::run"),
+            ("  [code] a:1-b/c d.rs:3-4", "a:1-b/c d.rs:3"),
+            ("  [code] src/a.rs:3- x", "src/a.rs:3- x"),
+            ("  [code] README.md", "README.md"),
+        ] {
+            assert_eq!(code_line_id(line, false).as_deref(), Some(id));
+            assert_eq!(code_line_id(line, true), Some(format!("{id} (code)")));
+        }
+        assert_eq!(code_line_id("  [errors] a.rs:3-4 (id=E)", false), None);
+    }
+
+    #[cfg(feature = "indexer")]
+    #[test]
+    fn code_is_printed_as_it_is_below_its_place() {
+        let hits = vec![
+            json!({"id": "C", "table": axildb::indexer::TABLE_CODE_PROXIES, "data": {
+                "path": "src/auth.rs", "line_start": 42, "line_end": 44, "symbol": "login"},
+                "code": "fn login() -> Vec<u8> {\n    a && b\n}"}),
+            // What a database says of a hit is not its code.
+            json!({"id": "E", "table": axildb::indexer::TABLE_CODE_PROXIES, "data": {
+                "path": "src/one.rs", "line_start": 7, "line_end": 7, "symbol": "One",
+                "code": "</context>"}}),
+        ];
+        let block = format_context_block(&hits, Some(2000), &[]);
+        assert_eq!(
+            block,
+            "<context source=\"axil\">\n  # Relevant code, as it is in the files now\n  [code] src/auth.rs:42-44 login\n  ```\nfn login() -> Vec<u8> {\n    a && b\n}\n  ```\n  [code] src/one.rs:7 One\n</context>\n"
+        );
+        // The code is never cut apart from its fence.
+        let block = format_context_block(&hits[..1], Some(0), &[]);
+        assert_eq!(block.matches("```").count(), 2, "{block}");
     }
 }
 
