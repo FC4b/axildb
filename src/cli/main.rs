@@ -36,6 +36,8 @@ mod install_wizard;
 mod jobs;
 mod projects;
 #[cfg(feature = "scip")]
+mod scip_build;
+#[cfg(feature = "scip")]
 mod scip_detect;
 
 use detach::{spawn_detached, Log};
@@ -3279,6 +3281,10 @@ enum ScipCommand {
         /// `.axil/scip-refresh.lock` so concurrent invocations no-op.
         #[arg(long)]
         in_background: bool,
+        /// This run was started by `--in-background`, whose lock it removes
+        /// when it ends.
+        #[arg(long, hide = true, conflicts_with = "in_background")]
+        holds_lock: bool,
     },
     /// Report SCIP setup status: detected (language, project dir) pairs,
     /// indexer presence on PATH, existing `.scip` files, and the
@@ -3707,22 +3713,46 @@ fn detect_scip_indexable_languages(repo_root: &std::path::Path) -> Vec<&'static 
     scip_detect::detected_languages(&scip_detect::detect_scip_projects(repo_root))
 }
 
-/// RAII lock-file cleanup for background `scip refresh` runs.
-/// Deletes the file on drop (success, error, panic) so a crashed
-/// refresh doesn't leave a stale lock. Best-effort — never returns
-/// errors during cleanup. Always owns the path; a manual foreground
-/// `axil scip refresh` will clear an existing lock as a side effect,
-/// which is fine because concurrent indexer runs are wasteful but
-/// safe and the next stale check will redetect via mtime anyway.
+/// The lock file of a background run. It goes when the run ends (success, error,
+/// panic). One that nobody touched for [`LockGuard::STALE_SECS`] is from a run
+/// that was killed.
 // Shared by `axil scip refresh` and `axil maintain` background spawns.
-struct LockGuard(PathBuf);
+struct LockGuard {
+    path: PathBuf,
+    /// Ends the thread of [`LockGuard::kept`] when it is dropped.
+    _keeper: Option<std::sync::mpsc::Sender<()>>,
+}
 
 impl LockGuard {
-    /// Drop-only guard — assumes the lock file already exists (the
-    /// parent created it via [`LockGuard::try_acquire`]). Used by the
-    /// scip and maintenance child processes for cleanup-on-exit.
+    const STALE_SECS: u64 = 300;
+
+    /// For the process that does the work: the lock is there already, made by the
+    /// one that started it with [`LockGuard::try_acquire`].
     fn new(path: PathBuf) -> Self {
-        LockGuard(path)
+        let lock = LockGuard {
+            path,
+            _keeper: None,
+        };
+        lock.kept(std::time::Duration::from_secs(60))
+    }
+
+    /// Touch the file now and `every` so often: a long run must not pass for one
+    /// that was killed.
+    fn kept(mut self, every: std::time::Duration) -> Self {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let (sender, dropped) = channel::<()>();
+        let path = self.path.clone();
+        std::thread::spawn(move || loop {
+            // Not created: if it is gone, someone has removed it.
+            if let Ok(lock) = std::fs::OpenOptions::new().write(true).open(&path) {
+                let _ = lock.set_modified(std::time::SystemTime::now());
+            }
+            if dropped.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        });
+        self._keeper = Some(sender);
+        self
     }
 
     /// Atomically claim the lock by creating the file with
@@ -3730,7 +3760,7 @@ impl LockGuard {
     /// process already owns the lock — caller bails out gracefully.
     ///
     /// Stale locks must be removed by the caller *before* invoking
-    /// this (see the `STALE_LOCK_SECS` checks in `axil scip refresh
+    /// this (see the [`LockGuard::STALE_SECS`] checks in `axil scip refresh
     /// --in-background` and `axil maintain --in-background`).
     fn try_acquire(path: PathBuf, content: &str) -> std::io::Result<Self> {
         use std::io::Write;
@@ -3739,13 +3769,16 @@ impl LockGuard {
             .create_new(true)
             .open(&path)?;
         f.write_all(content.as_bytes())?;
-        Ok(LockGuard(path))
+        Ok(LockGuard {
+            path,
+            _keeper: None,
+        })
     }
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -10060,11 +10093,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // fires can't both spawn; an mtime gate reclaims a crashed run's
             // lock.
             if in_background {
-                const STALE_LOCK_SECS: u64 = 300;
                 if let Ok(md) = std::fs::metadata(&lock_path) {
                     if let Ok(modified) = md.modified() {
                         if let Ok(elapsed) = modified.elapsed() {
-                            if elapsed.as_secs() < STALE_LOCK_SECS {
+                            if elapsed.as_secs() < LockGuard::STALE_SECS {
                                 out.print(&json!({
                                     "ok": true, "skipped": true,
                                     "reason": "already_running",
@@ -14620,7 +14652,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         // two commands can't disagree on where an index is.
                         let expected =
                             scip_detect::expected_output(p, polyglot, &axil_dir, &repo_root);
-                        projects.push(json!({
+                        let mut row = json!({
                             "language": p.language,
                             "dir": scip_detect::rel_label(&p.dir, &repo_root),
                             "indexer": bin,
@@ -14628,7 +14660,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             "output": expected.display().to_string(),
                             "output_exists": expected.is_file(),
                             "age_seconds": scip_detect::age_secs(&expected),
-                        }));
+                        });
+                        if let Some((error, wait)) = scip_build::failed_lately(&expected) {
+                            row["last_error"] = json!(error);
+                            row["retry_in_seconds"] = json!(wait);
+                        }
+                        projects.push(row);
                     }
                     let found =
                         axildb::scip::discover_scip_files(&[axil_dir.as_path(), repo_root.as_path()]);
@@ -14664,7 +14701,17 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     if_stale,
                     max_age_days,
                     in_background,
+                    holds_lock,
                 } => {
+                    // The lock of this run goes however the run ends. One that
+                    // someone started by hand takes it if it is free, so that no
+                    // session starts another beside it.
+                    let lock_path = axil_dir.join("scip-refresh.lock");
+                    let _lock_guard = if holds_lock {
+                        Some(LockGuard::new(lock_path.clone()))
+                    } else {
+                        None
+                    };
                     // One refresh covers every detected project: each
                     // `(language, project dir)` pair gets its own indexer
                     // run (cwd = project dir) and its own output file, so
@@ -14816,6 +14863,20 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 changed(out_path).is_some_and(|this| this > other)
                             })
                     };
+                    // A build that fails today mostly fails tomorrow too, and it
+                    // can take minutes. So a session doesn't try it each time.
+                    let waiting_entry = |p: &scip_detect::ScipProject, out_path: &Path| {
+                        let (error, wait) = scip_build::failed_lately(out_path)?;
+                        Some(json!({
+                            "language": p.language,
+                            "dir": scip_detect::rel_label(&p.dir, &repo_root_abs),
+                            "status": "skipped",
+                            "reason": "failed_lately",
+                            "last_error": error,
+                            "retry_in_seconds": wait,
+                            "hint": "run `axil scip refresh` to try it now",
+                        }))
+                    };
                     // One skip-entry shape shared by the fast path and the
                     // run loop, so consumers see a single schema.
                     let fresh_entry = |p: &scip_detect::ScipProject, out_path: &Path| {
@@ -14868,6 +14929,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 // Forced language: let the run loop bail
                                 // with the install hint if needed.
                                 actionable += 1;
+                            } else if let Some(waiting) = waiting_entry(p, out_path) {
+                                skips.push(waiting);
                             } else {
                                 let (bin, _) = scip_indexer_command(p.language)
                                     .expect("languages come from MARKERS");
@@ -14900,21 +14963,15 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // Background spawn: re-exec ourselves without
                     // `--in-background` so the parent can return
                     // immediately. Lock file at `.axil/scip-refresh.lock`
-                    // prevents concurrent rust-analyzer runs (it's PID-checked
-                    // so a stale lock from a crashed run is ignored).
+                    // prevents concurrent rust-analyzer runs.
                     if in_background {
-                        let lock_path = axil_dir.join("scip-refresh.lock");
-                        // Lock is "live" if its mtime is within the
-                        // typical refresh window. Five minutes is well
-                        // past rust-analyzer's worst-case observed time
-                        // on this repo (~24s) but short enough that a
-                        // crashed run unblocks within one work-break.
-                        // Avoids needing libc::kill or a process probe.
-                        const STALE_LOCK_SECS: u64 = 300;
+                        // The run touches its lock every minute, so an old
+                        // one is from a run that was killed. This avoids
+                        // needing libc::kill or a process probe.
                         if let Ok(md) = std::fs::metadata(&lock_path) {
                             if let Ok(modified) = md.modified() {
                                 if let Ok(elapsed) = modified.elapsed() {
-                                    if elapsed.as_secs() < STALE_LOCK_SECS {
+                                    if elapsed.as_secs() < LockGuard::STALE_SECS {
                                         let pid = std::fs::read_to_string(&lock_path)
                                             .ok()
                                             .and_then(|s| s.trim().parse::<u32>().ok());
@@ -14942,6 +14999,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             "refresh".into(),
                             "--max-age-days".into(),
                             max_age_days.to_string(),
+                            "--holds-lock".into(),
                         ];
                         if let Some(r) = root_override.as_deref() {
                             // Propagate the scan-root override so the detached
@@ -15021,7 +15079,18 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                     .context("failed to spawn background refresh"));
                             }
                         };
-                        let _ = std::fs::write(&lock_path, pid_for_lock.to_string());
+                        // Only if it is there: a child that is done already has
+                        // removed it.
+                        let lock = std::fs::OpenOptions::new()
+                            .write(true)
+                            .truncate(true)
+                            .open(&lock_path);
+                        if let Ok(mut lock) = lock {
+                            let _ = std::io::Write::write_all(
+                                &mut lock,
+                                pid_for_lock.to_string().as_bytes(),
+                            );
+                        }
                         out.print(&json!({
                             "ok": true,
                             "spawned": true,
@@ -15032,14 +15101,25 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         return Ok(EXIT_OK);
                     }
 
-                    // From here on: synchronous foreground path. If we
-                    // were spawned with a lock, clear it on exit.
-                    let lock_path = axil_dir.join("scip-refresh.lock");
-                    let _lock_guard = LockGuard::new(lock_path);
+                    // From here on: synchronous foreground path.
+                    let own_pid = std::process::id().to_string();
+                    let _lock_guard = _lock_guard.or_else(|| {
+                        let lock = LockGuard::try_acquire(lock_path, &own_pid).ok()?;
+                        Some(lock.kept(std::time::Duration::from_secs(60)))
+                    });
+                    // Nobody waits for a run in the background, nor stops it.
+                    let limit = holds_lock.then_some(scip_build::LIMIT);
+                    // No session looks at an index that is elsewhere, and there is
+                    // nothing to be left beside it.
+                    let wait_after_failure = if output_is_custom {
+                        std::time::Duration::ZERO
+                    } else {
+                        scip_build::WAIT_AFTER_FAILURE
+                    };
 
                     let mut entries: Vec<Value> = Vec::new();
-                    // (entry index, output path) of successful runs, for ingest.
-                    let mut produced: Vec<(usize, PathBuf)> = Vec::new();
+                    // (entry index, the index) of successful runs, for ingest.
+                    let mut produced: Vec<(usize, scip_build::Build)> = Vec::new();
 
                     for (project, out_path) in &targets {
                         let lang = project.language;
@@ -15048,6 +15128,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         if if_stale && is_fresh(out_path) {
                             entries.push(fresh_entry(project, out_path));
                             continue;
+                        }
+                        if if_stale && !explicit {
+                            if let Some(waiting) = waiting_entry(project, out_path) {
+                                entries.push(waiting);
+                                continue;
+                            }
                         }
 
                         let (bin, args_template) = scip_indexer_command(lang)
@@ -15067,13 +15153,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             }
                         };
 
-                        if let Some(parent) = out_path.parent() {
-                            std::fs::create_dir_all(parent).with_context(|| {
-                                format!("failed to create {}", parent.display())
-                            })?;
-                        }
-
-                        let out_str = out_path.display().to_string();
+                        let build = scip_build::Build::new(out_path).with_context(|| {
+                            format!("failed to create a file for {}", out_path.display())
+                        })?;
+                        let out_str = build.path.display().to_string();
                         let resolved_args: Vec<String> = args_template
                             .iter()
                             .map(|a| {
@@ -15116,16 +15199,28 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         // Capture rather than inherit: on failure the child's
                         // stderr is both forwarded and inspected for known
                         // crash signatures (e.g. scip-python's Windows bug).
-                        let run = std::process::Command::new(&program)
-                            .args(&resolved_args)
-                            .current_dir(&project.dir)
-                            .output();
+                        let run = scip_build::run(
+                            std::process::Command::new(&program)
+                                .args(&resolved_args)
+                                .current_dir(&project.dir),
+                            limit,
+                        );
                         if let Some(s) = spinner {
                             s.finish_and_clear();
                         }
                         let indexer_secs = started.elapsed().as_secs_f64();
 
+                        let mut wait = wait_after_failure;
                         let error = match run {
+                            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                                // It would take as long tomorrow.
+                                wait = wait.max(std::time::Duration::from_secs(threshold));
+                                Some(format!(
+                                    "`{bin}` was stopped after {} minutes (cwd: {}); `axil scip refresh` runs it without a limit",
+                                    scip_build::LIMIT.as_secs() / 60,
+                                    project.dir.display()
+                                ))
+                            }
                             Err(e) => Some(format!(
                                 "failed to spawn `{bin}` ({}): {e}",
                                 program.display()
@@ -15148,21 +15243,18 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             }
                             Ok(_) => {
                                 let scip_size =
-                                    std::fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
+                                    std::fs::metadata(&build.path).map(|m| m.len()).unwrap_or(0);
                                 if scip_size == 0 {
-                                    Some(format!(
-                                        "`{bin}` succeeded but produced an empty file at {}",
-                                        out_path.display()
-                                    ))
+                                    Some(format!("`{bin}` succeeded but produced an empty file"))
                                 } else {
-                                    produced.push((entries.len(), out_path.clone()));
+                                    produced.push((entries.len(), build.clone()));
                                     entries.push(json!({
                                         "language": lang,
                                         "dir": dir_label,
                                         "status": "refreshed",
                                         "indexer": bin,
                                         "indexer_args": resolved_args,
-                                        "output": out_str,
+                                        "output": out_path.display().to_string(),
                                         "scip_bytes": scip_size,
                                         "indexer_seconds": indexer_secs,
                                     }));
@@ -15171,11 +15263,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             }
                         };
                         if let Some(msg) = error {
+                            build.fail(&msg, wait);
                             // The old single-target contract aborts on a
                             // failed run; the multi-project sweep records
                             // it and lets the all-failed gate below decide.
                             if explicit && targets.len() == 1 {
-                                anyhow::bail!("{msg}. Output (if any) at {}", out_path.display());
+                                anyhow::bail!("{msg}");
                             }
                             entries.push(json!({
                                 "language": lang,
@@ -15190,17 +15283,33 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     #[cfg_attr(not(feature = "indexer"), allow(unused_mut))]
                     let mut proxy_backfill: Option<Value> = None;
                     let mut removed_projects: Option<Value> = None;
+                    if skip_ingest {
+                        for (_, build) in &produced {
+                            build
+                                .finish()
+                                .context("failed to put the index in its place")?;
+                        }
+                    }
                     if !skip_ingest && !(produced.is_empty() && leftovers.is_empty()) {
                         let db = open_for_scip_ingest(&db_path)?;
-                        for (entry_idx, scip_path) in &produced {
-                            match axildb::scip::ingest_scip_opts(
+                        for (entry_idx, build) in &produced {
+                            let ingested = axildb::scip::ingest_scip_as(
                                 &db,
-                                scip_path,
+                                &build.path,
+                                &build.out_path,
                                 axildb::scip::IngestOptions {
                                     dry_run,
                                     ..Default::default()
                                 },
-                            ) {
+                            )
+                            .map_err(|e| e.to_string());
+                            // Not before it is in the graph: one that isn't would
+                            // pass for fresh, and leave a gap that nobody sees.
+                            let ingested = ingested.and_then(|report| {
+                                build.finish().map_err(|e| e.to_string())?;
+                                Ok(report)
+                            });
+                            match ingested {
                                 Ok(report) => {
                                     if let Some(obj) = entries[*entry_idx].as_object_mut() {
                                         obj.insert(
@@ -15211,19 +15320,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                     }
                                 }
                                 Err(e) => {
-                                    // Self-heal: a fresh-but-unindexed file
-                                    // would pass the --if-stale check until
-                                    // it ages out, leaving a silent gap in
-                                    // the code graph — drop it so the next
-                                    // refresh re-indexes and re-ingests.
-                                    let _ = std::fs::remove_file(scip_path);
+                                    build.fail(&e, wait_after_failure);
                                     if let Some(obj) = entries[*entry_idx].as_object_mut() {
-                                        obj.insert(
-                                            "ingest_error".into(),
-                                            json!(format!(
-                                                "{e} (output removed so the next refresh retries)"
-                                            )),
-                                        );
+                                        obj.insert("ingest_error".into(), json!(e));
                                     }
                                 }
                             }
@@ -24760,5 +24859,47 @@ mod rebuild_vector_store_tests {
         drop(first);
         assert!(!lock_path.exists(), "released with the lock");
         drop(ReembedLock::acquire_with(&db, refuse).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod lock_guard_tests {
+    use super::*;
+    use std::time::{Duration, Instant, SystemTime};
+
+    #[test]
+    fn a_lock_stays_fresh_while_its_run_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.lock");
+        let make_old = || {
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            let old = SystemTime::now() - Duration::from_secs(600);
+            file.set_modified(old).unwrap();
+        };
+        let age = || {
+            let changed = std::fs::metadata(&path).unwrap().modified().unwrap();
+            changed.elapsed().unwrap_or_default().as_secs()
+        };
+        let wait_until_fresh = || {
+            let until = Instant::now() + Duration::from_secs(30);
+            while age() > 60 {
+                assert!(Instant::now() < until, "{} s old", age());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let claimed = LockGuard::try_acquire(path.clone(), "1").unwrap();
+        assert!(LockGuard::try_acquire(path.clone(), "2").is_err());
+        make_old();
+        let kept = claimed.kept(Duration::from_millis(10));
+        for _ in 0..2 {
+            wait_until_fresh();
+            make_old();
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"1");
+
+        drop(kept);
+        assert!(!path.exists());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!path.exists(), "nobody makes it again");
     }
 }

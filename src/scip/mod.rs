@@ -220,6 +220,18 @@ pub struct IngestOptions {
 }
 
 pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Result<IngestReport> {
+    ingest_scip_as(db, scip_path, scip_path, opts)
+}
+
+/// Like [`ingest_scip_opts`], for an index that is to be moved to `name`
+/// afterwards. One that doesn't say where its project is goes by its path, and
+/// replaces what the last index at that path brought in.
+pub fn ingest_scip_as(
+    db: &Axil,
+    scip_path: &Path,
+    name: &Path,
+    opts: IngestOptions,
+) -> Result<IngestReport> {
     // Library-side guard: SCIP ingest fundamentally writes call/ref/
     // implements/type_of edges. Without a graph plugin attached,
     // `relate_once` silently early-returns and the resulting
@@ -242,7 +254,7 @@ pub fn ingest_scip_opts(db: &Axil, scip_path: &Path, opts: IngestOptions) -> Res
         .map_err(|e| AxilError::plugin(format!("reading {}: {e}", scip_path.display())))?;
     let mut index =
         decode_index(&bytes).map_err(|e| AxilError::plugin(format!("SCIP decode failed: {e}")))?;
-    let source = source::of_index(&index, scip_path, &project_base(db.path()));
+    let source = source::of_index(&index, name, &project_base(db.path()));
     let mut documents: HashSet<String> = HashSet::new();
     documents.extend(index.documents.iter().map(source::document_path));
     source::use_repository_paths(&mut index, &source);

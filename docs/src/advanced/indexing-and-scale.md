@@ -75,11 +75,18 @@ The other two indexes have background refresh; source code doesn't.
 brain hook when a session starts. Mechanics:
 
 - Lockfile at `.axil/scip-refresh.lock` so concurrent agents don't
-  collide
+  collide. A run touches it every minute; one that nobody has touched for five
+  minutes is from a run that was killed
+- An indexer writes to `.axil/scip-unfinished/`. The index gets its name only when
+  it is complete and in the graph, so a run that is cut off leaves nothing that
+  passes for a fresh index
+- An indexer gets one hour. After a failure the next sessions leave that project
+  alone for a day, and after a timeout for `--max-age-days`. `axil scip status`
+  shows the error, and `axil scip refresh` by hand tries at once and has no limit
 - Child runs under `nohup` so it survives the parent shell exiting
 - Size+mtime stabilization gate prevents ingesting a half-written
   `.scip` file
-- `--max-age-days N` controls staleness threshold (default 1 day)
+- `--max-age-days N` controls staleness threshold (default 14 days)
 - Auto-detects language from repo markers (Cargo.toml, package.json,
   pyproject.toml, go.mod, pom.xml) and runs the right indexer
   (`scip-rust`, `scip-typescript`, `scip-python`, `scip-go`,
