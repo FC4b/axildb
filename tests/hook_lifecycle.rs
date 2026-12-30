@@ -380,6 +380,114 @@ fn a_prompt_does_not_repeat_the_rules_of_the_session_start() {
     assert!(shown.contains(rule), "{shown}");
 }
 
+/// Whether every database file was closed. redb keeps a mark in the tenth byte
+/// of a file while it is open; a later open has to repair a file with it.
+fn closed_cleanly(db: &Path) -> bool {
+    let files = std::fs::read_dir(db.parent().unwrap()).unwrap();
+    let mut seen = 0;
+    for file in files.flatten().map(|f| f.path()).filter(|f| f.is_file()) {
+        let bytes = std::fs::read(&file).unwrap();
+        if bytes.starts_with(b"redb") {
+            seen += 1;
+            if bytes[9] & 2 != 0 {
+                return false;
+            }
+        }
+    }
+    assert!(seen > 0);
+    true
+}
+
+/// The first prompt comes right after the session start, when Axil's own
+/// background work may hold the database.
+#[test]
+fn a_prompt_about_code_is_answered_right_after_the_session_start() {
+    let p = Project::searchable();
+    let src = p.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("session.py"),
+        "class SessionCookieStore:\n    def save(self, session):\n        pass\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("cart.py"), "def total_of(cart):\n    return 0\n").unwrap();
+    p.axil(&["index", &p.path().to_string_lossy()]);
+    let sid = "s-code";
+    let prompt = |text: &str| {
+        p.hook(json!({"hook_event_name": "UserPromptSubmit", "session_id": sid, "prompt": text}))
+    };
+
+    p.hook(json!({"hook_event_name": "SessionStart", "session_id": sid, "source": "startup"}));
+    // As a background job does, for longer than a lookup outside a hook waits.
+    let (path, (held, holds)) = (p.db.clone(), std::sync::mpsc::channel());
+    let job = std::thread::spawn(move || {
+        let mut db = None;
+        wait_for("the database", || {
+            db = Axil::open(&path).build().ok();
+            db.is_some()
+        });
+        held.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+    });
+    holds.recv().unwrap();
+    let shown = prompt("Where is the session cookie saved?");
+    job.join().unwrap();
+    assert!(
+        shown.contains("src/session.py:2 SessionCookieStore.save"),
+        "{shown}"
+    );
+    assert!(!shown.contains("cart.py"), "{shown}");
+
+    let shown = prompt("Thank you, write me a short poem about the sea");
+    assert!(shown.trim().is_empty(), "{shown}");
+}
+
+/// Maintenance holds the database, so it waits for the end of a turn.
+#[test]
+fn maintenance_starts_with_the_first_stop_of_a_session() {
+    let p = Project::new(true);
+    let sid = "s-maintain";
+    p.hook(json!({"hook_event_name": "SessionStart", "session_id": sid, "source": "startup"}));
+    p.wait_drained();
+    let runs = || {
+        let db = Axil::open(&p.db).build().ok()?;
+        db.count("_maintenance_runs").ok()
+    };
+    assert_eq!(runs().unwrap_or(0), 0, "none at the start");
+    p.stop(sid, false);
+    assert!(p.state(sid, "maintained").exists());
+    wait_for("the maintenance", || runs().is_some_and(|n| n > 0));
+}
+
+/// A checkpoint is stored in one of Axil's own tables, and is a memory too.
+#[test]
+fn a_prompt_brings_a_checkpoint_when_nothing_else_is_stored() {
+    let p = Project::searchable();
+    let goal = json!({"goal": "Round money to whole cents before a ledger write",
+        "state": "the ledger rounds twice", "next_steps": ["remove the second rounding"]});
+    p.axil(&["checkpoint", &goal.to_string()]);
+    let shown = p.hook(json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s-checkpoint",
+        "prompt": "How do we round money before a ledger write?",
+    }));
+    assert!(shown.contains("_checkpoint_records"), "{shown}");
+}
+
+#[test]
+fn a_recall_that_runs_out_of_time_closes_the_database() {
+    let p = Project::searchable();
+    for i in 0..5 {
+        let row = json!({"summary": format!("Ledger rule {i}: round money to whole cents")});
+        p.axil(&["store", "decisions", &row.to_string()]);
+    }
+    for time in ["1", "20", "60", "150"] {
+        let how = ["--recall-format", "context-block", "--timeout-ms", time];
+        p.axil(&[&["recall", "how is money rounded in the ledger?"], &how[..]].concat());
+        assert!(closed_cleanly(&p.db), "after {time} ms");
+    }
+}
+
 #[test]
 fn drain_never_retries_an_interrupted_job() {
     let p = Project::new(true);

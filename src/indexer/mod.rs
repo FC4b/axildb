@@ -34,6 +34,7 @@ pub mod rerank;
 pub mod rules;
 pub mod scanner;
 pub mod token;
+pub mod word_search;
 
 // Re-export IndexConfig from core for convenience.
 pub use analytics::{

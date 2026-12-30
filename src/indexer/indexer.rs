@@ -47,7 +47,7 @@ pub(crate) const WORDS_ONLY: &str = "words_only";
 /// What an index holds of a file. Raise it with every change to what is taken
 /// from a source file: an index of another format is made anew on the next run,
 /// and not only for the files that changed since.
-const INDEX_FORMAT: u64 = 3;
+const INDEX_FORMAT: u64 = 4;
 pub const TABLE_FILES: &str = "_idx_files";
 pub const TABLE_MODULES: &str = "_idx_modules";
 pub const TABLE_SYMBOLS: &str = "_idx_symbols";
@@ -176,6 +176,7 @@ struct StoredFile {
     id: RecordId,
     /// `None` if the file was not indexed, only named by the code graph.
     content_hash: Option<String>,
+    last_modified: String,
 }
 
 #[derive(Default)]
@@ -428,6 +429,7 @@ impl<'a> ProjectIndexer<'a> {
         let mut unchanged_count = 0usize;
         // Cache source strings to avoid double-reads
         let mut changed_sources: Vec<(&ScannedFile, String)> = Vec::new();
+        let mut touched: Vec<(RecordId, &ScannedFile)> = Vec::new();
 
         for (i, scanned) in current_files.iter().enumerate() {
             let source = match std::fs::read_to_string(&scanned.path) {
@@ -442,6 +444,9 @@ impl<'a> ProjectIndexer<'a> {
             let row = stored.by_path.get(&scanned.rel_path);
             let same = row.is_some_and(|row| row.content_hash.as_ref() == Some(&current_hash));
             if same && format_is_current {
+                if let Some(row) = row.filter(|row| row.last_modified != modified_text(scanned)) {
+                    touched.push((row.id.clone(), scanned));
+                }
                 unchanged_count += 1;
                 self.progress.file_indexed(i + 1, &scanned.rel_path);
                 continue;
@@ -450,6 +455,8 @@ impl<'a> ProjectIndexer<'a> {
             changed_sources.push((scanned, source));
             self.progress.file_indexed(i + 1, &scanned.rel_path);
         }
+
+        self.note_new_times(&touched)?;
 
         // Detect deleted files
         let current_paths: std::collections::HashSet<&str> =
@@ -802,6 +809,7 @@ impl<'a> ProjectIndexer<'a> {
             let row = StoredFile {
                 id: record.id.clone(),
                 content_hash: text("content_hash").map(String::from),
+                last_modified: text("last_modified").unwrap_or("").to_string(),
             };
             match stored.by_path.entry(path.to_string()) {
                 Entry::Vacant(entry) => {
@@ -821,6 +829,22 @@ impl<'a> ProjectIndexer<'a> {
             }
         }
         Ok(stored)
+    }
+
+    /// Keep the new time of files that were written again with the same
+    /// content, so that the freshness check needn't read them each time.
+    fn note_new_times(&self, files: &[(RecordId, &ScannedFile)]) -> crate::Result<()> {
+        let mut rows = Vec::new();
+        for (id, scanned) in files {
+            if let Some(mut row) = self.db.get(id)? {
+                row.data["last_modified"] = json!(modified_text(scanned));
+                row.updated_at = Utc::now();
+                rows.push(row);
+            }
+        }
+        // Only the record: its text and vector are what they were.
+        self.db.storage().replace_many(&rows, false)?;
+        Ok(())
     }
 
     /// Store the row of each file, in the place of the one there is, and embed
@@ -1836,19 +1860,23 @@ fn combine_summaries(summaries: &[&str], max_chars: usize) -> String {
     }
 }
 
-/// Build the JSON data for a file record.
-fn build_file_record(scanned: &ScannedFile, parsed: &ParsedFile, source: &str) -> Value {
-    let line_count = source.lines().count();
-    let modified = scanned
+/// When a file was last changed, as its record has it: as exact as the file
+/// system keeps it.
+pub(crate) fn modified_text(scanned: &ScannedFile) -> String {
+    scanned
         .modified
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map(|d| {
-            chrono::DateTime::from_timestamp(d.as_secs() as i64, 0)
+            chrono::DateTime::from_timestamp(d.as_secs() as i64, d.subsec_nanos())
                 .unwrap_or_default()
                 .to_rfc3339()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
+/// Build the JSON data for a file record.
+fn build_file_record(scanned: &ScannedFile, parsed: &ParsedFile, source: &str) -> Value {
+    let line_count = source.lines().count();
     let mut record = json!({
         "path": scanned.rel_path,
         "language": scanned.language.as_str(),
@@ -1860,7 +1888,7 @@ fn build_file_record(scanned: &ScannedFile, parsed: &ParsedFile, source: &str) -
         "key_types": parsed.key_types,
         "patterns": parsed.patterns,
         "complexity": complexity_label(line_count, parsed.symbols.len()),
-        "last_modified": modified,
+        "last_modified": modified_text(scanned),
         "content_hash": hash_content(source),
         "tokens": token::estimate_json_tokens(&json!({"summary": &parsed.summary})),
     });

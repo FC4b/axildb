@@ -8,15 +8,12 @@ use std::sync::LazyLock;
 
 use super::{ParsedFile, ParsedSymbol, SymbolKind};
 
-static RE_CLASS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^class\s+(\w+)(\([^)]*\))?:").unwrap());
+/// A class or function up to its name. What follows nests, so [`read_header`]
+/// reads it.
+static RE_CLASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^class\s+(\w+)").unwrap());
 
 static RE_DEF: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^def\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*(\S+))?\s*:").unwrap());
-
-static RE_ASYNC_DEF: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^async\s+def\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*(\S+))?\s*:").unwrap()
-});
+    LazyLock::new(|| Regex::new(r"(?m)^(async\s+)?def\s+(\w+)").unwrap());
 
 static RE_ALL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?m)^__all__\s*=\s*\[([^\]]*)\]"#).unwrap());
@@ -41,8 +38,11 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
             continue;
         }
         let m0 = cap.get(0).unwrap();
+        let Some(header) = read_header(source, m0.end()) else {
+            continue;
+        };
         let line = find_line(source, m0.start());
-        let doc = extract_docstring_after(source, m0.end());
+        let doc = extract_docstring_after(source, header.end);
 
         // Give the class proxy real matchable surface: its base classes and
         // a method-name digest. A no-docstring class would otherwise embed
@@ -50,8 +50,8 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
         // "url resolver resolve view" never rank it. Method names ARE the
         // concept terms (resolve, compile, as_sql, ...). See the context-ab
         // recall-quality experiment.
-        let bases = cap.get(2).map(|m| m.as_str()).unwrap_or("");
-        let members = extract_class_members(source, m0.start());
+        let bases = header.params.map_or(String::new(), |p| format!("({p})"));
+        let members = extract_class_members(source, m0.start(), header.end);
         let mut signature = format!("class {name}{bases}");
         if !members.is_empty() {
             let top: Vec<&str> = members.iter().take(12).map(String::as_str).collect();
@@ -70,71 +70,29 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
         });
     }
 
-    // Functions (sync)
+    // Functions
     for cap in RE_DEF.captures_iter(source) {
-        let name = cap[1].to_string();
+        let name = cap[2].to_string();
         if !include_private && name.starts_with('_') {
             continue;
         }
-        let params = cap[2].trim().to_string();
-        let ret = cap.get(3).map(|m| m.as_str().to_string());
-        let line = find_line(source, cap.get(0).unwrap().start());
-        let doc = extract_docstring_after(source, cap.get(0).unwrap().end());
-
-        // Check if this is a top-level function (not indented = not a method)
-        let line_start = &source[..cap.get(0).unwrap().start()];
-        let indent = line_start.len() - line_start.trim_end().len();
-        let is_method = indent > 0 && !line_start.ends_with('\n') || {
-            let last_line_start = line_start.rfind('\n').map(|p| p + 1).unwrap_or(0);
-            source[last_line_start..cap.get(0).unwrap().start()].starts_with([' ', '\t'])
-        };
-
-        if !is_method {
-            file.exports.push(name.clone());
-        }
-
-        let sig = match ret {
-            Some(r) => format!("def {name}({params}) -> {r}"),
-            None => format!("def {name}({params})"),
-        };
-
-        file.symbols.push(ParsedSymbol {
-            name,
-            kind: SymbolKind::Function,
-            line,
-            signature: sig,
-            doc,
-        });
-    }
-
-    // Async functions
-    for cap in RE_ASYNC_DEF.captures_iter(source) {
-        let name = cap[1].to_string();
-        if !include_private && name.starts_with('_') {
+        let m0 = cap.get(0).unwrap();
+        let Some(header) = read_def_header(source, m0.end()) else {
             continue;
-        }
-        let params = cap[2].trim().to_string();
-        let ret = cap.get(3).map(|m| m.as_str().to_string());
-        let line = find_line(source, cap.get(0).unwrap().start());
-        let doc = extract_docstring_after(source, cap.get(0).unwrap().end());
-
+        };
         file.exports.push(name.clone());
-        let sig = match ret {
-            Some(r) => format!("async def {name}({params}) -> {r}"),
-            None => format!("async def {name}({params})"),
-        };
         file.symbols.push(ParsedSymbol {
+            signature: header.signature(cap.get(1).is_some(), &name),
             name,
             kind: SymbolKind::Function,
-            line,
-            signature: sig,
-            doc,
+            line: find_line(source, m0.start()),
+            doc: extract_docstring_after(source, header.end),
         });
     }
 
     // Methods declared inside class bodies → `Class.method` symbols. The
-    // RE_DEF/RE_ASYNC_DEF passes above are column-anchored (`^def`) and so only
-    // ever see top-level functions; without this pass a method-level query like
+    // RE_DEF pass above is column-anchored (`^def`) and so only ever sees
+    // top-level functions; without this pass a method-level query like
     // `as_sql` never resolves `SQLCompiler.as_sql`. See `extract_methods` for the
     // scoping and visibility rules.
     file.symbols.extend(extract_methods(source, include_private));
@@ -242,7 +200,7 @@ fn extract_all_list(source: &str) -> Vec<String> {
 /// Scope is determined by indentation: lines more indented than the `class`
 /// line are the body; the first non-blank line at or below the class indent
 /// ends it.
-fn extract_class_members(source: &str, class_match_start: usize) -> Vec<String> {
+fn extract_class_members(source: &str, class_match_start: usize, body: usize) -> Vec<String> {
     let line_start = source[..class_match_start]
         .rfind('\n')
         .map(|p| p + 1)
@@ -254,8 +212,8 @@ fn extract_class_members(source: &str, class_match_start: usize) -> Vec<String> 
 
     let mut members = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut lines = source[class_match_start..].lines();
-    lines.next(); // skip the `class ...:` line itself
+    let mut lines = source[body..].lines();
+    lines.next(); // skip what is left of the header's last line
     for line in lines {
         let trimmed = line.trim_start();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -314,6 +272,7 @@ fn extract_methods(source: &str, include_private: bool) -> Vec<ParsedSymbol> {
 
     for raw in source.split_inclusive('\n') {
         line_no += 1;
+        let line_start = offset;
         offset += raw.len(); // now points at the start of the next line
 
         let line = raw.trim_end();
@@ -348,13 +307,19 @@ fn extract_methods(source: &str, include_private: bool) -> Vec<ParsedSymbol> {
         if let Some(class_name) = stack.last().and_then(|s| s.class_name.as_deref()) {
             let class_private = !include_private && class_name.starts_with('_');
             if !class_private && keep_method(&name, include_private) {
-                out.push(ParsedSymbol {
-                    name: format!("{class_name}.{name}"),
-                    kind: SymbolKind::Function,
-                    line: line_no,
-                    signature: method_signature(trimmed, is_async, &name),
-                    doc: extract_docstring_after(source, offset),
-                });
+                // The first `def` of the line is the keyword; the name follows.
+                let keyword = trimmed.find("def").unwrap_or(0) + "def".len();
+                let gap = trimmed[keyword..].len() - trimmed[keyword..].trim_start().len();
+                let after_name = line_start + indent + keyword + gap + name.len();
+                if let Some(header) = read_def_header(source, after_name) {
+                    out.push(ParsedSymbol {
+                        name: format!("{class_name}.{name}"),
+                        kind: SymbolKind::Function,
+                        line: line_no,
+                        signature: header.signature(is_async, &name),
+                        doc: extract_docstring_after(source, header.end),
+                    });
+                }
             }
         }
         // Push the def's own scope so a function nested inside it is not seen
@@ -419,25 +384,175 @@ fn keep_method(name: &str, include_private: bool) -> bool {
     true
 }
 
-/// Best-effort single-line method signature in the same shape the top-level
-/// passes emit (`def name(params)` / `... -> ret`). Params/return are captured
-/// from the header line only; a multi-line signature degrades to `name(...)` —
-/// the same naive capture the top-level `[^)]*` regex performs.
-fn method_signature(trimmed: &str, is_async: bool, name: &str) -> String {
-    let head = if is_async { "async def" } else { "def" };
-    let params = trimmed
-        .split_once('(')
-        .and_then(|(_, rest)| rest.split_once(')'))
-        .map(|(p, _)| p.trim());
-    let ret = trimmed
-        .split_once("->")
-        .map(|(_, r)| r.split(':').next().unwrap_or(r).trim())
-        .filter(|r| !r.is_empty());
-    match (params, ret) {
-        (Some(p), Some(r)) => format!("{head} {name}({p}) -> {r}"),
-        (Some(p), None) => format!("{head} {name}({p})"),
-        (None, _) => format!("{head} {name}(...)"),
+/// What stands between the name of a class or function and its colon.
+struct Header {
+    /// The parameters or base classes on one line, `None` without parentheses.
+    params: Option<String>,
+    /// The return type.
+    ret: Option<String>,
+    /// Where the body begins, just past the colon.
+    end: usize,
+}
+
+impl Header {
+    fn signature(&self, is_async: bool, name: &str) -> String {
+        let head = if is_async { "async def" } else { "def" };
+        let params = self.params.as_deref().unwrap_or("");
+        match &self.ret {
+            Some(ret) => format!("{head} {name}({params}) -> {ret}"),
+            None => format!("{head} {name}({params})"),
+        }
     }
+}
+
+/// Bytes of a parameter list or return type that a signature keeps. Some lists
+/// document every parameter in place and go on for pages.
+const MAX_HEADER_PART: usize = 400;
+
+/// [`read_header`] of a function, which always has parentheses.
+fn read_def_header(source: &str, from: usize) -> Option<Header> {
+    read_header(source, from).filter(|header| header.params.is_some())
+}
+
+/// Read the header whose name ends at `from`. Brackets nest in it (`x: int =
+/// Depends(get(1))`, `-> dict[str, int]`), and a bracket or colon in a string
+/// or a comment isn't one.
+///
+/// `None` if this is no header, but a sentence that begins with "class". Of one
+/// whose end isn't found (someone is still writing it) the parameters are `...`.
+fn read_header(source: &str, from: usize) -> Option<Header> {
+    let mut parts = [String::new(), String::new()];
+    let (mut params, mut has_params) = (false, false);
+    let (mut depth, mut arrow) = (0usize, false);
+    let mut at = from;
+    while let Some(c) = source[at..].chars().next() {
+        let next = at + c.len_utf8();
+        let part = &mut parts[usize::from(!params)];
+        // Outside of the brackets there is only the arrow with its type.
+        let fits = depth > 0
+            || match c {
+                ' ' | '\t' | ':' | '[' | '\\' => true,
+                '(' => arrow || !has_params,
+                '-' => arrow || source[next..].starts_with('>'),
+                '\n' => false,
+                _ => arrow,
+            };
+        if !fits {
+            return None;
+        }
+        // The next definition begins, so the bracket is never closed.
+        if c == '\n' && begins_definition(&source[next..]) {
+            break;
+        }
+        match c {
+            '\\' => {
+                // The line goes on in the next one.
+                let rest = &source[next..];
+                let line_end = ["\r\n", "\n"].into_iter().find(|e| rest.starts_with(e))?;
+                part.push(' ');
+                at = next + line_end.len();
+                continue;
+            }
+            '#' => {
+                at += source[at..].find('\n').unwrap_or(source.len() - at);
+                continue;
+            }
+            '"' | '\'' => {
+                let Some(end) = string_end(source, at) else {
+                    break;
+                };
+                // The text of a long one is documentation.
+                let text = &source[at..end];
+                let short = text.len() <= 40 && !text.contains('\n');
+                part.push_str(if short { text } else { "\"…\"" });
+                at = end;
+                continue;
+            }
+            ':' if depth == 0 => {
+                let [params, ret] = parts.map(|part| one_line(&part));
+                return Some(Header {
+                    params: has_params.then_some(params),
+                    ret: Some(ret).filter(|ret| arrow && !ret.is_empty()),
+                    end: next,
+                });
+            }
+            '(' if depth == 0 && !has_params && !arrow => (params, has_params) = (true, true),
+            ')' if depth == 1 && params => params = false,
+            '-' if depth == 0 && source[next..].starts_with('>') => {
+                // What stood before it were type parameters: `def f[T](x: T)`.
+                part.clear();
+                arrow = true;
+                at = next + 1;
+                continue;
+            }
+            _ => part.push(c),
+        }
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        at = next;
+    }
+    let line = source[from..].find('\n').map_or(source.len(), |n| from + n);
+    has_params.then(|| Header {
+        params: Some("...".to_string()),
+        ret: None,
+        end: line,
+    })
+}
+
+fn begins_definition(line: &str) -> bool {
+    let line = line.trim_start_matches([' ', '\t']);
+    ["def ", "class ", "async def "]
+        .iter()
+        .any(|keyword| line.starts_with(keyword))
+}
+
+/// Where the string that opens at `from` ends, just past its last quote.
+fn string_end(source: &str, from: usize) -> Option<usize> {
+    let rest = &source[from..];
+    let quote = &rest[..1];
+    let triple = quote.repeat(3);
+    let quote = if rest.starts_with(&triple) {
+        &triple
+    } else {
+        quote
+    };
+    let mut at = quote.len();
+    loop {
+        let c = rest[at..].chars().next()?;
+        if c == '\\' {
+            at += 1;
+            at += match rest[at..].strip_prefix("\r\n") {
+                Some(_) => 2,
+                None => rest[at..].chars().next()?.len_utf8(),
+            };
+        } else if rest[at..].starts_with(quote) {
+            return Some(from + at + quote.len());
+        } else if c == '\n' && quote.len() == 1 {
+            return None;
+        } else {
+            at += c.len_utf8();
+        }
+    }
+}
+
+/// `text` with single spaces and no trailing comma, at most
+/// [`MAX_HEADER_PART`] bytes.
+fn one_line(text: &str) -> String {
+    let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.ends_with(',') {
+        line.pop();
+    }
+    if line.len() > MAX_HEADER_PART {
+        let cut = (0..=MAX_HEADER_PART)
+            .rev()
+            .find(|&i| line.is_char_boundary(i));
+        line.truncate(cut.unwrap_or(0));
+        line.push('…');
+    }
+    line
 }
 
 fn extract_docstring_after(source: &str, offset: usize) -> Option<String> {
@@ -698,7 +813,6 @@ class Compiler:
 "#;
         let result = parse(src, false);
         let names: Vec<&str> = result.symbols.iter().map(|s| s.name.as_str()).collect();
-        // Multi-line signature is still captured (degrades to `(...)`).
         assert!(names.contains(&"Compiler.compile"), "{names:?}");
         // A function nested in a multi-line-signature method is not a method.
         assert!(
@@ -725,5 +839,149 @@ async def get_users():
 "#;
         let result = parse(src, false);
         assert!(result.patterns.contains(&"fastapi_route".to_string()));
+    }
+
+    #[test]
+    fn a_sentence_is_no_header_and_a_cut_one_keeps_its_name() {
+        let names = |source: &str| -> Vec<String> {
+            let found = signatures(source).into_iter();
+            found.map(|(_, signature, _)| signature).collect()
+        };
+        for text in [
+            "class notes here: read them\n",
+            "class action (see below) is a term: yes\n",
+            "def helper does this:\n",
+            "def wip\nif check(x):\n    pass\n",
+            "def nothing:\n    pass\n",
+            "class Cart\n    def add(self): pass\n",
+        ] {
+            assert!(
+                !names(text).iter().any(|s| s.starts_with("class")),
+                "{text}"
+            );
+            assert!(!names(text).iter().any(|s| !s.contains("add")), "{text}");
+        }
+        for cut in ["def cut(a, b", "def cut(a = \"x", "def cut(a, b\n\n"] {
+            assert_eq!(names(cut), ["def cut(...)"], "{cut}");
+        }
+        assert_eq!(names("class Cut(")[0], "class Cut(...)");
+        assert!(names("def broken)x:").is_empty());
+        assert_eq!(
+            names("async def cut(a='x\n\ndef next_one(b): pass\n"),
+            ["async def cut(...)", "def next_one(b)"]
+        );
+        // The line goes on behind a backslash, also with Windows line ends.
+        for end in ["\n", "\r\n"] {
+            let text = "def f(x='a\\\nb') \\\n        -> int:\n    return 1\n".replace('\n', end);
+            assert_eq!(names(&text), ["def f(x=\"…\") -> int"], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_class_header_on_several_lines_keeps_its_methods() {
+        let source =
+            "class Cart(\n    Base,\n    metaclass=Meta,\n):\n    def add(self):\n        pass\n";
+        let class = &signatures(source)[0].1;
+        assert!(
+            class.starts_with("class Cart(Base, metaclass=Meta)"),
+            "{class}"
+        );
+        assert!(class.contains("methods: add"), "{class}");
+    }
+
+    #[test]
+    fn a_header_that_never_ends_is_read_to_the_next_one_only() {
+        let line = "def f(x, y\n";
+        let source = line.repeat(20_000);
+        let started = std::time::Instant::now();
+        for i in 0..5_000 {
+            let header = read_header(&source, i * line.len() + "def f".len());
+            assert_eq!(header.unwrap().params.as_deref(), Some("..."));
+        }
+        // To the end of the file each time it would be 1,000 million letters.
+        let took = started.elapsed();
+        assert!(took.as_secs() < 5, "{took:?}");
+    }
+
+    fn signatures(source: &str) -> Vec<(String, String, Option<String>)> {
+        let symbols = parse(source, true).symbols.into_iter();
+        symbols.map(|s| (s.name, s.signature, s.doc)).collect()
+    }
+
+    #[test]
+    fn brackets_and_types_with_spaces_in_a_header() {
+        let source = r#"
+def solve(request, cache: dict = Depends(get(1)), *, path: str = "a:b)") -> dict[str, int]:
+    """Solve it."""
+
+async def total(
+    value: int | None,  # (the sum
+    other: Annotated[
+        int,
+        Doc("""
+            Goes on (and on):
+            """),
+    ] = 0,
+) -> tuple[int | None, str]:
+    """Add up."""
+
+def first[T: (int, str)](items: list[T]) -> T: return items[0]
+
+class Cart(Base[Item], metaclass=make(Meta)):
+    """All items."""
+
+    def add(
+        self,
+        item: Item = Item("(", 1),
+    ) -> "Cart":
+        """Add one."""
+
+class Empty: pass
+"#;
+        let row = |name: &str, signature: &str, doc: Option<&str>| {
+            (
+                name.to_string(),
+                signature.to_string(),
+                doc.map(String::from),
+            )
+        };
+        assert_eq!(
+            signatures(source),
+            [
+                row(
+                    "Cart",
+                    "class Cart(Base[Item], metaclass=make(Meta)) — methods: add",
+                    Some("All items.")
+                ),
+                row("Empty", "class Empty", None),
+                row(
+                    "solve",
+                    "def solve(request, cache: dict = Depends(get(1)), *, path: str = \"a:b)\") -> dict[str, int]",
+                    Some("Solve it.")
+                ),
+                row(
+                    "total",
+                    "async def total(value: int | None, other: Annotated[ int, Doc(\"…\"), ] = 0) -> tuple[int | None, str]",
+                    Some("Add up.")
+                ),
+                row("first", "def first(items: list[T]) -> T", None),
+                row(
+                    "Cart.add",
+                    "def add(self, item: Item = Item(\"(\", 1)) -> \"Cart\"",
+                    Some("Add one.")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_parameter_list_is_cut() {
+        let params: Vec<String> = (0..200).map(|i| format!("größe_{i}: int")).collect();
+        let source = format!("def many({}) -> int:\n    pass\n", params.join(",\n"));
+        let signature = &signatures(&source)[0].1;
+        assert!(
+            signature.ends_with("…) -> int") && signature.len() < 440,
+            "{signature}"
+        );
     }
 }

@@ -146,7 +146,7 @@ store, fails on the open handle as the one-shot command does), `worker
 run` (not in a build with the `decide` feature, whose review loads a model),
 `beliefs --generate`, `session-heal` (not `--dry-run`, and with an absolute
 `--problems-file` if any), `deps refresh` with an absolute `--path`, and
-`maintain` in the foreground, which is what the session start's
+`maintain` in the foreground, which is what the hook's
 `maintain --in-background` runs. Before running a step it doesn't run, the
 daemon lets go of the database as for a lease, one of its own (`leased to: the
 hook queue's own steps`). It then runs the step as `hook drain` would, in a

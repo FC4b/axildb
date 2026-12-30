@@ -753,6 +753,15 @@ pub fn search_code(db: &Axil, query: &str, top_k: usize) -> crate::Result<CodeHi
         Ok(hits)
     };
     let Some(name) = lone_name(query) else {
+        // The words of a question find more than their meaning does, as long
+        // as the code has them.
+        let by_words = super::word_search::search_by_words(db, query, top_k)?;
+        if by_words.is_clear() {
+            return Ok(CodeHits {
+                hits: by_words.hits,
+                unknown_name: false,
+            });
+        }
         let mut hits = proxies(query)?;
         hits.truncate(top_k);
         return Ok(CodeHits {
@@ -802,7 +811,7 @@ pub fn search_code(db: &Axil, query: &str, top_k: usize) -> crate::Result<CodeHi
 /// The name a query consists of, without its path (`Pool::get` → `get`), or
 /// `None` for words. A plain word (`login`, `sha256`) may be a topic, so it
 /// isn't one.
-fn lone_name(query: &str) -> Option<&str> {
+pub(super) fn lone_name(query: &str) -> Option<&str> {
     let query = query.trim().trim_end_matches("()");
     let is_name = query
         .chars()
@@ -829,7 +838,7 @@ fn lone_name(query: &str) -> Option<&str> {
     (is_name && starts_right && (has_path || several_words)).then_some(name)
 }
 
-const NAME_SEPARATORS: [char; 3] = [':', '.', '#'];
+pub(super) const NAME_SEPARATORS: [char; 3] = [':', '.', '#'];
 
 /// What follows the dot of a file rather than of a type.
 const FILE_EXTENSIONS: &[&str] = &[
@@ -840,7 +849,7 @@ const FILE_EXTENSIONS: &[&str] = &[
 ];
 
 /// The last part of a qualified name: `Class.method`, `Type::method`.
-fn last_name_part(name: &str) -> &str {
+pub(super) fn last_name_part(name: &str) -> &str {
     name.rsplit(NAME_SEPARATORS).next().unwrap_or(name)
 }
 
@@ -1006,7 +1015,7 @@ fn token_match(haystack: &str, q_lower: &str) -> bool {
 /// Deduplicate proxy hits that point at the same `(path, symbol)` or the
 /// same `proxy_id`. Keeps the highest-scoring entry. Non-proxy results pass
 /// through unchanged.
-fn dedupe_proxy_pointers(results: Vec<RecallResult>, top_k: usize) -> Vec<RecallResult> {
+pub(super) fn dedupe_proxy_pointers(results: Vec<RecallResult>, top_k: usize) -> Vec<RecallResult> {
     let mut seen_proxy_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut seen_path_symbol: std::collections::HashSet<(String, String)> =
         std::collections::HashSet::new();
@@ -1057,7 +1066,7 @@ fn is_index_table(source: &str) -> bool {
 
 /// Convert a single (Record, score) into a `RecallResult`. Returns `None`
 /// when the record is not from an index table we know about.
-fn record_to_recall_result(record: &crate::Record, score: f32) -> Option<RecallResult> {
+pub(super) fn record_to_recall_result(record: &crate::Record, score: f32) -> Option<RecallResult> {
     let id = record.id.to_string();
     let tokens = record
         .data

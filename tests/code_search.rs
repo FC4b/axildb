@@ -10,11 +10,15 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use axildb::fts::AxilBuilderFtsExt;
 use axildb::graph::AxilBuilderGraphExt;
 use axildb::indexer::recall::{search_code, CodeHits};
-use axildb::indexer::{IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES};
+use axildb::indexer::word_search::WHY_WORDS;
+use axildb::indexer::{
+    check_freshness, FreshnessStatus, IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES,
+};
 use axildb::{Axil, Record};
 use serde_json::json;
 
@@ -417,4 +421,105 @@ fn a_name_with_its_type_or_module_puts_that_one_first() {
     for file in ["AuthService.java", "Program.cs", "App.VUE"] {
         assert!(!search_code(&db, file, 5).unwrap().unknown_name, "{file}");
     }
+}
+
+/// A project whose files were changed 10 seconds ago, so that their times say
+/// whether they changed after the index run.
+fn settled_project() -> tempfile::TempDir {
+    let root = project();
+    for name in ["Cargo.toml", "src/lib.rs"] {
+        set_age(root.path(), name, 10);
+    }
+    root
+}
+
+fn set_age(root: &Path, name: &str, seconds: u64) {
+    let time = SystemTime::now() - Duration::from_secs(seconds);
+    set_time(root, name, time);
+}
+
+fn set_time(root: &Path, name: &str, time: SystemTime) {
+    let file = fs::File::options().write(true).open(root.join(name));
+    file.unwrap().set_modified(time).unwrap();
+}
+
+fn time_of(root: &Path, name: &str) -> SystemTime {
+    fs::metadata(root.join(name)).unwrap().modified().unwrap()
+}
+
+fn freshness(db: &Axil, root: &Path) -> FreshnessStatus {
+    check_freshness(db, root, &IndexConfig::default()).status
+}
+
+#[test]
+fn a_file_of_the_indexed_size_and_time_is_not_read_again() {
+    let (db, _dir) = temp_db();
+    let root = settled_project();
+    index(&db, root.path());
+    assert_eq!(freshness(&db, root.path()), FreshnessStatus::Fresh);
+
+    // Another text of the same length: only its time gives it away.
+    let time = time_of(root.path(), "src/lib.rs");
+    write(root.path(), "src/lib.rs", &LIB.replace("Orders", "Ordres"));
+    assert_eq!(freshness(&db, root.path()), FreshnessStatus::Stale);
+    set_time(root.path(), "src/lib.rs", time);
+    assert_eq!(freshness(&db, root.path()), FreshnessStatus::Fresh);
+
+    // Another length at the same time.
+    write(
+        root.path(),
+        "src/lib.rs",
+        &LIB.replace("Orders", "All orders"),
+    );
+    set_time(root.path(), "src/lib.rs", time);
+    assert_eq!(freshness(&db, root.path()), FreshnessStatus::Stale);
+}
+
+/// Some file systems keep the time in steps of a second or two, so a second
+/// change right after the index run can have the time of the first.
+#[test]
+fn a_change_within_the_second_of_the_index_run_is_seen() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+    let time = time_of(root.path(), "src/lib.rs");
+    write(root.path(), "src/lib.rs", &LIB.replace("Orders", "Ordres"));
+    set_time(root.path(), "src/lib.rs", time);
+    assert_eq!(freshness(&db, root.path()), FreshnessStatus::Stale);
+}
+
+/// A checkout or a formatter writes files again without a change.
+#[test]
+fn the_next_index_run_keeps_the_new_time_of_an_unchanged_file() {
+    let (db, _dir) = temp_db();
+    let root = settled_project();
+    index(&db, root.path());
+    let row = |db: &Axil| {
+        let rows = db.list("_idx_files").unwrap();
+        rows.into_iter()
+            .find(|r| r.data["path"] == "src/lib.rs")
+            .unwrap()
+    };
+    let before = row(&db);
+    let hits = |db: &Axil| db.search_text("orders", 10).unwrap().len();
+    let found = hits(&db);
+
+    set_age(root.path(), "src/lib.rs", 5);
+    assert_eq!(freshness(&db, root.path()), FreshnessStatus::Fresh);
+    index(&db, root.path());
+    let after = row(&db);
+    assert_ne!(before.data["last_modified"], after.data["last_modified"]);
+    assert_eq!(before.id, after.id);
+    assert_eq!(before.data["content_hash"], after.data["content_hash"]);
+    assert_eq!(hits(&db), found, "its text is still found");
+}
+
+#[test]
+fn a_question_finds_code_by_the_words_in_its_name() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+    let found = search_code(&db, "how are the stock levels checked?", 5).unwrap();
+    assert_eq!(symbols(&found)[0], "check_stock_level");
+    assert_eq!(found.hits[0].why.as_deref(), Some(WHY_WORDS));
 }

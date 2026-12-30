@@ -341,8 +341,9 @@ than 40% of it is in use, `maintain` gives the rest back to the filesystem. Unli
 this to a run without it, and reports it as skipped.
 
 The brain hook fires `axil maintain --if-stale --in-background --quiet`
-when a session starts, so the cadence is **automated for
-agent use with no cron**. `--in-background` re-execs a detached child —
+once per session, when the agent first ends a turn, so the cadence is
+**automated for agent use with no cron**. (Not when the session starts: the
+first prompt needs the database then.) `--in-background` re-execs a detached child —
 the lock at `.axil/maintain.lock` is claimed atomically (`O_CREAT|O_EXCL`)
 so two concurrent fires can't double-spawn — and it never blocks the
 agent; `--dry-run` prints what would run without doing it. An explicit

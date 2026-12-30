@@ -132,6 +132,45 @@ src/config.rs:88 parse_config — matched via full-text proxy
 With `--json` and in the MCP tool, an unknown name gives the similar names, or
 `[]`. `--trace-graph` doesn't filter by name.
 
+### Asking a question
+
+For a query of several words, the first search is for the words themselves, in
+the names, paths, signatures and descriptions of the index. Names count as the
+words they are made of, and simple English endings don't matter: "where is the
+session cookie saved?" finds `SessionCookieStore.save`. Tests, documentation
+and whole files rank lower, unless the query is about tests or documentation.
+This needs no embedding model. It reads the whole index, so an index of more than
+40,000 entries is searched the old way only.
+
+These hits are the answer if the best one has a word of the query in its name
+and one of these is true:
+
+- it has at least two of the query's words, and they are half of the query or
+  more. A rare word counts for more than a common one. Of a query of two or three
+  such words it must be three quarters
+- it has four of the query's words or more
+- it has three, and the query has all the words of its own name (two or more)
+
+If not, the search goes by meaning and full text. Words such as "how" and "where"
+don't count, nor does a word that most of the index has, such as the project's
+name in every path.
+
+If the text has sentences with a question mark, only these are searched for. So a
+story before the question, a pasted log or a wish such as "answer in two
+sentences" does no harm. Of a text without a question that has more than 32 words
+that count, only the last sentences are searched for.
+
+The words must be the code's words. A question in Thai, Russian or another script
+works if it has them ("session cookie ถูกเก็บไว้ที่ไหน"). One in German or Spanish
+mostly goes by meaning: its own words look like words that the code doesn't have.
+
+The prompt hook shows code by the same rule, but shows none when the rule isn't
+met: a wrong place costs the agent a wrong read. A function or type named in the
+prompt (`parse_config`, `URLResolver`, `Pool::get`, but not a plain word such as
+`Session`) is shown whatever else the prompt says, unless more than three have that
+name. `os.path.join` doesn't show a `join` of the project: before a plain word must
+stand its type or module.
+
 ### Flags
 
 | Flag | Default | Effect |

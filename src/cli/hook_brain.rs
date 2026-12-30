@@ -1008,7 +1008,6 @@ fn replaced_by_patch(patch: &str) -> Vec<(String, String)> {
 pub(crate) const HOOK_DEADLINE_ENV: &str = "AXIL_HOOK_DEADLINE_MS";
 
 /// In a hook's lookup child: how long until the hook must be done.
-#[cfg_attr(not(unix), allow(dead_code))] // read where a daemon may run
 pub(crate) fn hook_time_left() -> Option<Duration> {
     let until: u64 = std::env::var(HOOK_DEADLINE_ENV).ok()?.parse().ok()?;
     Some(Duration::from_millis(until.saturating_sub(epoch_ms())))
@@ -1761,6 +1760,8 @@ impl HookCtx {
             "1800",
             "--top-k",
             "5",
+            "--shown",
+            &self.sfile("injected").to_string_lossy(),
         ]) {
             if ctx.trim().is_empty() {
                 return Ok(());
@@ -1855,7 +1856,6 @@ impl HookCtx {
         // whole turn (observed with Antigravity's `agy`). Spawning with
         // null stdio and not waiting keeps the hook instant.
         self.spawn_fire_and_forget(&["scip", "refresh", "--if-stale", "--in-background", "--quiet"]);
-        self.spawn_fire_and_forget(&["maintain", "--if-stale", "--in-background", "--quiet"]);
 
         boot.filter(|b| !b.trim().is_empty())
     }
@@ -2394,6 +2394,12 @@ impl HookCtx {
 
         if !self.has_session_end_event() {
             self.flush_session(&self.files);
+        }
+        // Once per session, and not at its start: maintenance holds the
+        // database for a second or more, and the first prompt comes right
+        // after the start.
+        if self.claim("maintained") {
+            self.spawn_fire_and_forget(&["maintain", "--if-stale", "--in-background", "--quiet"]);
         }
         Ok(())
     }

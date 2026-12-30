@@ -6,12 +6,13 @@
 
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::Axil;
 
-use crate::indexer::indexer::{is_current_format, TABLE_FILES, TABLE_PROJECT};
+use crate::indexer::indexer::{is_current_format, modified_text, TABLE_FILES, TABLE_PROJECT};
 use crate::indexer::proxy::TABLE_CODE_PROXIES;
 use crate::indexer::scanner;
 
@@ -68,9 +69,9 @@ pub struct FreshnessReport {
 
 /// Check how fresh the index is compared to files on disk.
 ///
-/// This is a fast operation — it reads file content and computes hashes
-/// but does not parse or store anything. Designed to be called at the
-/// start of every agent session.
+/// This is a fast operation: it lists the project's files, and reads those
+/// whose size or time of change isn't the indexed one. It doesn't parse or
+/// store anything. Designed to be called at the start of every agent session.
 pub fn check_freshness(
     db: &Axil,
     project_root: &Path,
@@ -107,12 +108,12 @@ pub fn check_freshness(
     let new = drift.new_files.len();
     let deleted = drift.deleted.len();
 
-    let proxies = db.list(TABLE_CODE_PROXIES).unwrap_or_default();
-    let indexed_proxies = proxies.len();
+    let indexed_proxies = db.count(TABLE_CODE_PROXIES).unwrap_or(0);
     let stale_proxies = if total_drift == 0 {
         0
     } else {
-        proxies
+        db.list(TABLE_CODE_PROXIES)
+            .unwrap_or_default()
             .iter()
             .filter(|p| {
                 let path = match p.data.get("path").and_then(|v| v.as_str()) {
@@ -220,6 +221,29 @@ struct FileDrift {
     disk_count: usize,
 }
 
+/// What the index knows about a file.
+struct IndexedFile {
+    content_hash: String,
+    size_bytes: Option<u64>,
+    last_modified: String,
+    indexed_at: DateTime<Utc>,
+}
+
+impl IndexedFile {
+    /// Whether `file` can't have changed since, by its size and time of change:
+    /// reading every file takes many seconds in a large project whose files
+    /// aren't in memory. Some file systems keep the time in steps of up to two
+    /// seconds, so a file indexed right after a change may have had another one
+    /// with the same time.
+    fn is_untouched(&self, file: &scanner::ScannedFile) -> bool {
+        let settled = DateTime::parse_from_rfc3339(&self.last_modified)
+            .is_ok_and(|modified| self.indexed_at - modified.to_utc() >= TimeDelta::seconds(2));
+        settled
+            && self.size_bytes == Some(file.size_bytes)
+            && self.last_modified == modified_text(file)
+    }
+}
+
 /// Scan files on disk and compare against stored hashes to find drift: of
 /// every file, or with `only` of those, as if the project had no others.
 fn scan_file_drift(
@@ -229,7 +253,7 @@ fn scan_file_drift(
     only: Option<&std::collections::HashSet<String>>,
 ) -> FileDrift {
     let stored_files = db.list(TABLE_FILES).unwrap_or_default();
-    let mut stored_hashes: std::collections::HashMap<String, String> =
+    let mut indexed: std::collections::HashMap<String, IndexedFile> =
         std::collections::HashMap::new();
     for record in &stored_files {
         if let (Some(path), Some(hash)) = (
@@ -237,7 +261,14 @@ fn scan_file_drift(
             record.data.get("content_hash").and_then(|v| v.as_str()),
         ) {
             if only.is_none_or(|only| only.contains(path)) {
-                stored_hashes.insert(path.to_string(), hash.to_string());
+                let modified = record.data.get("last_modified").and_then(|v| v.as_str());
+                let file = IndexedFile {
+                    content_hash: hash.to_string(),
+                    size_bytes: record.data.get("size_bytes").and_then(|v| v.as_u64()),
+                    last_modified: modified.unwrap_or("").to_string(),
+                    indexed_at: record.updated_at,
+                };
+                indexed.insert(path.to_string(), file);
             }
         }
     }
@@ -256,13 +287,17 @@ fn scan_file_drift(
 
     for file in &current_files {
         seen.insert(file.rel_path.clone());
+        let known = indexed.get(&file.rel_path);
+        if known.is_some_and(|known| known.is_untouched(file)) {
+            continue;
+        }
         let source = match std::fs::read_to_string(&file.path) {
             Ok(s) => s,
             Err(_) => continue,
         };
         let current_hash = crate::indexer::indexer::hash_content(&source);
-        match stored_hashes.get(&file.rel_path) {
-            Some(stored_hash) if *stored_hash == current_hash => {}
+        match known {
+            Some(known) if known.content_hash == current_hash => {}
             Some(_) => {
                 changed.insert(file.rel_path.clone());
             }
@@ -272,7 +307,7 @@ fn scan_file_drift(
         }
     }
 
-    let deleted: std::collections::HashSet<String> = stored_hashes
+    let deleted: std::collections::HashSet<String> = indexed
         .keys()
         .filter(|p| !seen.contains(p.as_str()))
         .cloned()
@@ -283,7 +318,7 @@ fn scan_file_drift(
         new_files,
         deleted,
         // A row that only a SCIP ingest made is not of an indexed file.
-        indexed_count: stored_hashes.len(),
+        indexed_count: indexed.len(),
         disk_count: current_files.len(),
     }
 }
