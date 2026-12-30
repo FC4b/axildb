@@ -11300,27 +11300,27 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 && type_filter.is_none())
             .then(|| {
                 // The memories are worth showing without them.
-                let mut hints = axildb::indexer::word_search::hints_for_prompt(&db, &query, top_k)
-                    .unwrap_or_default();
+                use axildb::indexer::word_search::{hints_for_prompt, hints_with_files};
+                let project = resolved_root.as_ref().zip(resolved_config.as_ref());
+                let hints = match project {
+                    Some((root, cfg)) => hints_with_files(&db, root, &cfg.index, &query, top_k),
+                    None => hints_for_prompt(&db, &query, top_k),
+                };
+                let mut hints = hints.unwrap_or_default();
                 hints.retain(|hint| {
                     let path = hint.hit.path.as_ref();
                     !path.is_some_and(|path| stale_paths.contains(path))
                 });
-                let project = resolved_root.as_ref().zip(resolved_config.as_ref());
                 let excerpts = match project.filter(|_| code_tokens > 0) {
-                    Some((root, cfg)) => {
-                        use axildb::indexer::{excerpt::excerpts, freshness::unchanged_among};
-                        let paths = hints.iter().filter_map(|hint| hint.hit.path.clone());
-                        let unchanged = unchanged_among(&db, root, &cfg.index, &paths.collect());
+                    Some((root, _)) => {
                         let seen = shown
                             .as_deref()
                             .and_then(|f| std::fs::read_to_string(f).ok());
                         let seen: std::collections::HashSet<&str> =
                             seen.iter().flat_map(|ids| ids.lines()).collect();
-                        excerpts(
+                        axildb::indexer::excerpt::excerpts(
                             root,
                             &hints,
-                            &unchanged,
                             code_tokens.saturating_mul(4),
                             |hint| {
                                 let place =

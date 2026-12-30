@@ -6,7 +6,7 @@
 //! body in braces ends with the brace that stands as far left as the
 //! definition, any other before the next line that does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use super::recall::last_name_part;
@@ -33,13 +33,11 @@ pub struct Excerpt {
 
 /// The excerpts of `hints`, in their order: with code while `most_bytes` last,
 /// the others with their lines alone. `None` for a hint that is no function or
-/// type, and for a file that isn't in `unchanged` (see
-/// [`unchanged_among`](super::freshness::unchanged_among)): the index has other
-/// lines of it. Code the reader `has` leaves its room to the others.
+/// type, and for one whose file isn't `unchanged`: the index has other lines
+/// of it. Code the reader `has` leaves its room to the others.
 pub fn excerpts(
     root: &Path,
     hints: &[Hint],
-    unchanged: &HashSet<String>,
     most_bytes: usize,
     has: impl Fn(&Hint) -> bool,
 ) -> Vec<Option<Excerpt>> {
@@ -50,7 +48,7 @@ pub fn excerpts(
     for hint in hints {
         let path = hint.hit.path.as_deref().unwrap_or("");
         let symbol = hint.hit.symbol.as_deref().unwrap_or("");
-        if !hint.is_code || !unchanged.contains(path) {
+        if !hint.is_code || !hint.unchanged {
             all.push(None);
             continue;
         }
@@ -94,6 +92,42 @@ fn ends_block(code: &str) -> bool {
 /// `None` if that line doesn't have the name.
 fn cut(source: &str, first: usize, symbol: &str, next: Option<usize>) -> Option<Excerpt> {
     let lines: Vec<&str> = source.lines().collect();
+    let Extent {
+        last,
+        header_end,
+        goes_on,
+    } = extent(&lines, first, symbol, next)?;
+    let mut code = without_long_texts(&lines[first - 1..last]);
+    if goes_on {
+        code.push_str("\n…");
+    }
+    // The name of a type alone says no more than its place.
+    let says_more = !goes_on || last > header_end;
+    Some(Excerpt {
+        first,
+        last,
+        whole: !goes_on,
+        code: Some(code).filter(|_| says_more),
+    })
+}
+
+/// How far a definition goes.
+pub(super) struct Extent {
+    /// Its last line, or that before the first definition in it.
+    pub last: usize,
+    header_end: usize,
+    /// Whether there is more of it after `last`.
+    goes_on: bool,
+}
+
+/// The lines of the definition of `symbol` that begins in line `first`, as in
+/// [`cut`].
+pub(super) fn extent(
+    lines: &[&str],
+    first: usize,
+    symbol: &str,
+    next: Option<usize>,
+) -> Option<Extent> {
     let start = *lines.get(first.checked_sub(1)?)?;
     let name = last_name_part(symbol);
     if name.is_empty() || !start.contains(name) {
@@ -187,17 +221,10 @@ fn cut(source: &str, first: usize, symbol: &str, next: Option<usize>) -> Option<
             last -= 1;
         }
     }
-    let mut code = without_long_texts(&lines[first - 1..last]);
-    if goes_on {
-        code.push_str("\n…");
-    }
-    // The name of a type alone says no more than its place.
-    let says_more = !goes_on || last > header_end;
-    Some(Excerpt {
-        first,
+    Some(Extent {
         last,
-        whole: !goes_on,
-        code: Some(code).filter(|_| says_more),
+        header_end,
+        goes_on,
     })
 }
 
@@ -532,21 +559,25 @@ select 1
             },
             is_code: true,
             next: None,
+            unchanged: false,
         };
         let mut hints = vec![
             hint("a.py", "big", 1),
             hint("a.py", "small", 55),
             hint("a.py", "small", 55),
             hint("b.py", "fence", 1),
-            hint("../a.py", "big", 1),
             hint("gone.py", "big", 1),
             hint("a.py", "Page", 1),
         ];
-        hints[6].is_code = false;
+        hints[5].is_code = false;
         let shown = |unchanged: &[&str], most: usize, has: &str| -> Vec<Option<(usize, bool)>> {
-            let unchanged = unchanged.iter().map(|p| p.to_string()).collect();
+            let of_file = |hint: &Hint| unchanged.contains(&hint.hit.path.as_deref().unwrap());
+            let mut hints = hints.clone();
+            for hint in &mut hints {
+                hint.unchanged = of_file(hint);
+            }
             let has = |hint: &Hint| hint.hit.symbol.as_deref() == Some(has);
-            let all = excerpts(dir.path(), &hints, &unchanged, most, has).into_iter();
+            let all = excerpts(dir.path(), &hints, most, has).into_iter();
             all.map(|e| e.map(|e| (e.last, e.code.is_some()))).collect()
         };
         let both = ["a.py", "b.py", "gone.py"];
@@ -555,7 +586,7 @@ select 1
         let fence = Some((2, false));
         assert_eq!(
             shown(&both, 200, ""),
-            [Some((51, false)), small, again, fence, None, None, None]
+            [Some((51, false)), small, again, fence, None, None]
         );
         assert_eq!(shown(&both, 2_000, "")[0], Some((51, true)));
         assert_eq!(shown(&both, 0, "")[1], again);
