@@ -155,9 +155,10 @@ If not, the search goes by meaning and full text. Words such as "how" and "where
 don't count, nor does a word that most of the index has, such as the project's
 name in every path.
 
-Of a long text, with more than 32 words that count, only the sentences with a
-question mark are searched for, or its last sentences if there are none. So a
-pasted log or a story before the question does no harm.
+If the text has sentences with a question mark, only these are searched for. So a
+story before the question, a pasted log or a wish such as "answer in two
+sentences" does no harm. Of a text without a question that has more than 32 words
+that count, only the last sentences are searched for.
 
 The words must be the code's words. A question in Thai, Russian or another script
 works if it has them ("session cookie ถูกเก็บไว้ที่ไหน"). One in German or Spanish

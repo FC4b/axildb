@@ -35,8 +35,8 @@ const TEST_WEIGHT: f32 = 0.5;
 const DOCS_WEIGHT: f32 = 0.5;
 const WHOLE_FILE_WEIGHT: f32 = 0.7;
 
-/// A text of more words than this tells a story, or a log is pasted in it.
-/// Only its question is searched for: see [`words_to_ask`].
+/// A text of more words than this tells a story, or a log is pasted in it. It
+/// isn't searched for as a whole: see [`words_to_ask`].
 const MAX_WORDS: usize = 32;
 /// If a long text has no question, what is wanted mostly comes last: as many of
 /// its last sentences as have this many words.
@@ -384,27 +384,26 @@ fn fields(record: &Record) -> [&str; 3] {
     [name, path, text]
 }
 
-/// The words to search for. Of a long text these are only its questions, or its
-/// last sentences if there are none: the story before them has words of
-/// everything.
-fn words_to_ask(question: &str) -> Vec<String> {
-    let words = question_words(question);
-    if words.len() <= MAX_WORDS {
-        return words;
-    }
+/// The words to search for: those of the questions in the text if it has any.
+/// What stands beside them ("Answer in two sentences. Name each file.") says
+/// how to answer, and a story before them has words of everything.
+///
+/// Of a long text without a question only the last sentences.
+fn words_to_ask(text: &str) -> Vec<String> {
     let is_question = |sentence: &&str| sentence.ends_with(['?', '？', '؟']);
-    let questions: Vec<&str> = sentences(question)
-        .into_iter()
-        .filter(is_question)
-        .collect();
+    let questions: Vec<&str> = sentences(text).into_iter().filter(is_question).collect();
     let mut words = question_words(&questions.join(" "));
     words.truncate(MAX_WORDS);
     if words.len() >= 2 {
         return words;
     }
+    let mut words = question_words(text);
+    if words.len() <= MAX_WORDS {
+        return words;
+    }
     // A log can be one sentence without end, so only so many letters of it.
-    let last = question.char_indices().rev().nth(1_000);
-    let last = &question[last.map_or(0, |(at, _)| at)..];
+    let last = text.char_indices().rev().nth(1_000);
+    let last = &text[last.map_or(0, |(at, _)| at)..];
     let mut from = last.len();
     for sentence in sentences(last).into_iter().rev() {
         from -= sentence.len();
@@ -661,7 +660,8 @@ mod tests {
         };
         let money_back = "Give the money of a broken item back.";
         // Its whole name, and one word more.
-        let question = format!("{story} Where do we refund the order so that the amount is right?");
+        let question =
+            format!("{story} Find where we refund the order so that the amount is right.");
         let hits = found(refund("The amount goes to the card."), &question);
         assert_eq!(names(&hits)[0], "refund_order");
         assert_eq!((hits.matched, hits.whole_name), (3, true), "{hits:?}");
@@ -669,7 +669,7 @@ mod tests {
         // Four of its words, but not the whole name.
         let hits = found(
             refund(money_back),
-            &format!("{story} Is the refund right if only one item is broken?"),
+            &format!("{story} Check that the refund is right if only one item is broken."),
         );
         assert!(!hits.whole_name && hits.matched >= 4, "{hits:?}");
         assert!(hits.is_clear(), "{hits:?}");
@@ -678,7 +678,7 @@ mod tests {
         // One word of a name is not the name.
         let hits = found(
             shop(vec![]),
-            &format!("{story} How long is the rotate log?"),
+            &format!("{story} Check how long the rotate log is."),
         );
         assert!(!hits.whole_name && !hits.is_clear(), "{hits:?}");
     }
@@ -716,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn of_a_long_text_only_the_question_counts() {
+    fn of_a_text_with_a_question_only_that_counts() {
         let story: String = (0..60)
             .map(|i| {
                 let letter = |n: usize| char::from(b'a' + (n % 26) as u8);
@@ -746,8 +746,15 @@ mod tests {
         assert_eq!(words_to_ask(&story.replace('.', ",")).len(), MAX_WORDS / 2);
         // Letters of several bytes aren't cut.
         assert!(!asked(&"ที่ไหน มีอะไร ".repeat(400)).is_empty());
-        // A short text counts as a whole.
+        // A short text counts as a whole if its question alone says nothing.
         assert_eq!(asked("Orders are lost. Why?"), "order lost");
+        assert_eq!(
+            asked("Repair the cookie. Keep it short."),
+            "repair cooky keep short"
+        );
+        let with_wishes =
+            format!("{question} Name each file and function. Write at most 100 words.");
+        assert_eq!(asked(&with_wishes), "session cooky sav");
     }
 
     #[test]
