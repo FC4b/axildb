@@ -129,36 +129,108 @@ impl Language {
     }
 }
 
-/// Directories that are always skipped.
+/// Directories with installed packages or compiled files, whatever is in them.
+/// Hidden ones (`.git`, `.venv`, `.next`) need no entry: the walk skips them
+/// all.
 const SKIP_DIRS: &[&str] = &[
     "node_modules",
-    "target",
-    ".git",
+    "bower_components",
+    "site-packages",
     "__pycache__",
-    ".mypy_cache",
-    ".pytest_cache",
-    "dist",
-    "build",
-    ".next",
-    ".nuxt",
-    "vendor",
-    ".venv",
-    "venv",
-    "env",
-    ".tox",
-    ".eggs",
-    "coverage",
-    ".coverage",
-    ".nyc_output",
 ];
+
+/// Directories that tools fill, but whose names projects also use for code of
+/// their own: skipped only with a sign that a tool filled this one. `dist` has
+/// a rule of its own, [`is_delivered`].
+const GENERATED_DIRS: &[GeneratedDir] = &[
+    GeneratedDir {
+        names: &["target"],
+        inside: &["CACHEDIR.TAG"], // written by cargo
+        beside: &["pom.xml"],
+    },
+    GeneratedDir {
+        names: &["build"],
+        inside: &["CMakeCache.txt"],
+        beside: &["build.gradle", "build.gradle.kts"],
+    },
+    GeneratedDir {
+        names: &["vendor"],
+        inside: &["modules.txt", "autoload.php"],
+        beside: &[],
+    },
+    GeneratedDir {
+        names: &["venv", "env", "virtualenv"],
+        inside: &["pyvenv.cfg"],
+        beside: &[],
+    },
+    GeneratedDir {
+        names: &["coverage"],
+        inside: &["lcov-report", "lcov.info"],
+        beside: &[],
+    },
+];
+
+/// One entry of [`GENERATED_DIRS`]: a directory with one of `names` that has
+/// one of `inside` in it or one of `beside` next to it.
+struct GeneratedDir {
+    names: &'static [&'static str],
+    inside: &'static [&'static str],
+    beside: &'static [&'static str],
+}
+
+/// Whether `dir` holds what a tool put there and not the project's own code.
+fn is_foreign_dir(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    // On Windows and macOS, `Build` is where a tool finds its `build`.
+    let is_one_of = |names: &[&str]| names.iter().any(|one| one.eq_ignore_ascii_case(name));
+    let has = |dir: &Path, files: &[&str]| files.iter().any(|file| dir.join(file).exists());
+    let parent = dir.parent();
+    is_one_of(SKIP_DIRS)
+        || is_one_of(&["dist"]) && parent.is_some_and(is_delivered)
+        || GENERATED_DIRS.iter().any(|generated| {
+            is_one_of(generated.names)
+                && (has(dir, generated.inside)
+                    || parent.is_some_and(|parent| has(parent, generated.beside)))
+        })
+}
+
+/// Whether the `package.json` in `package` names its `dist` as what the
+/// package delivers. A `package.json` alone is no sign: projects in other
+/// languages have one for their tools.
+fn is_delivered(package: &Path) -> bool {
+    let text = std::fs::read_to_string(package.join("package.json")).unwrap_or_default();
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    fn names_dist(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::String(path) => {
+                path.trim_start_matches("./").split('/').next() == Some("dist")
+            }
+            serde_json::Value::Array(all) => all.iter().any(names_dist),
+            serde_json::Value::Object(all) => all.values().any(names_dist),
+            _ => false,
+        }
+    }
+    [
+        "main", "module", "browser", "types", "typings", "exports", "bin", "files",
+    ]
+    .iter()
+    .any(|field| manifest.get(field).is_some_and(names_dist))
+}
 
 /// File extensions for binary/generated files to skip.
 const SKIP_EXTENSIONS: &[&str] = &[
     "exe", "dll", "so", "dylib", "o", "a", "lib", "png", "jpg", "jpeg", "gif", "bmp", "ico", "svg",
     "webp", "mp3", "mp4", "wav", "avi", "mov", "zip", "tar", "gz", "bz2", "xz", "7z", "rar",
     "wasm", "pyc", "pyo", "class", "lock", // lockfiles are not useful for understanding
-    "min.js", "min.css", "map", // source maps
+    "map",  // source maps
 ];
+
+/// Endings of code that a tool made short: nobody reads or edits it.
+const MINIFIED: &[&str] = &[".min.js", ".min.mjs", ".min.cjs"];
 
 /// Detect the primary project type from marker files.
 pub fn detect_project_type(root: &Path) -> ProjectType {
@@ -339,10 +411,11 @@ impl DatabaseFiles {
 
 /// Scan a project directory for source files.
 ///
-/// Respects `.gitignore` and `.axilignore`. Skips binary files,
-/// generated files, and directories listed in [`SKIP_DIRS`]. Given the
-/// database the scan is for, also skips that database's own files, wherever
-/// in the tree it lives.
+/// Respects `.gitignore` (also in a project that isn't a git repository) and
+/// `.axilignore`. Skips binary files, minified ones, and directories with
+/// installed packages or build output ([`SKIP_DIRS`], [`GENERATED_DIRS`]).
+/// Given the database the scan is for, also skips that database's own files,
+/// wherever in the tree it lives.
 ///
 /// Files over `max_file_size_kb` are not indexed and not printed about: they
 /// come back in [`Scan::skipped_large`], so a read path that only checks
@@ -379,9 +452,8 @@ fn scan(
     db_path: Option<&Path>,
     wanted: Option<&HashSet<String>>,
 ) -> Scan {
-    let skip_dirs: HashSet<&str> = SKIP_DIRS.iter().copied().collect();
     let skip_exts: HashSet<&str> = SKIP_EXTENSIONS.iter().copied().collect();
-    let max_size = config.max_file_size_kb * 1024;
+    let max_size = config.max_file_size_kb.saturating_mul(1024);
 
     // Build additional ignore patterns from config
     let extra_ignores: Vec<&str> = config.ignore.iter().map(|s| s.as_str()).collect();
@@ -390,6 +462,8 @@ fn scan(
     walker
         .hidden(true) // skip hidden files/dirs
         .git_ignore(true) // respect .gitignore
+        // Also in a downloaded archive, or before the first `git init`.
+        .require_git(false)
         .git_global(false)
         .git_exclude(true)
         // The index root is the ignore boundary. Without this, a project
@@ -412,17 +486,19 @@ fn scan(
             .map(|path| path.to_string_lossy().replace('\\', "/"))
             .collect()
     });
-    if db_files.is_some() || leads_to_wanted.is_some() {
-        let root = root.to_path_buf();
-        walker.filter_entry(move |entry| {
-            leads_to_wanted
+    let base = root.to_path_buf();
+    walker.filter_entry(move |entry| {
+        leads_to_wanted
+            .as_ref()
+            .is_none_or(|paths| paths.contains(&relative(entry.path(), &base)))
+            && !db_files
                 .as_ref()
-                .is_none_or(|paths| paths.contains(&relative(entry.path(), &root)))
-                && !db_files
-                    .as_ref()
-                    .is_some_and(|files| files.contains(entry.path()))
-        });
-    }
+                .is_some_and(|files| files.contains(entry.path()))
+            // The project itself may be a directory called `dist`.
+            && !(entry.depth() > 0
+                && entry.file_type().is_some_and(|kind| kind.is_dir())
+                && is_foreign_dir(entry.path()))
+    });
 
     let mut files = Vec::new();
     let mut skipped_large: Vec<SkippedFile> = Vec::new();
@@ -430,13 +506,7 @@ fn scan(
     for entry in walker.build().flatten() {
         let path = entry.path();
 
-        // Skip directories in skip list
         if path.is_dir() {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if skip_dirs.contains(name) {
-                    continue;
-                }
-            }
             continue;
         }
 
@@ -463,7 +533,8 @@ fn scan(
 
         // Skip by extension
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if skip_exts.contains(ext) {
+        let minified = |rel: &str| MINIFIED.iter().any(|ending| rel.ends_with(ending));
+        if skip_exts.contains(ext) || minified(&rel.to_ascii_lowercase()) {
             continue;
         }
 
@@ -588,6 +659,94 @@ mod tests {
     }
 
     #[test]
+    fn a_gitignore_counts_without_a_git_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("made/deep")).unwrap();
+        std::fs::write(root.join(".gitignore"), "made/\n").unwrap();
+        std::fs::write(root.join("made/deep/a.py"), "x = 1\n").unwrap();
+        std::fs::write(root.join("b.py"), "x = 1\n").unwrap();
+        assert_eq!(rels(root), ["b.py"]);
+    }
+
+    /// The paths that a scan of `root` with the usual settings lists.
+    fn rels(root: &Path) -> Vec<String> {
+        let files = scan_files(root, &IndexConfig::default(), None).files;
+        files.into_iter().map(|file| file.rel_path).collect()
+    }
+
+    #[test]
+    fn code_of_others_and_build_output_are_left_out() {
+        // The project's directory itself has one of the names.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("dist");
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("../package.json", r#"{"main": "dist/web/admin.js"}"#);
+        write(
+            "web/package.json",
+            r#"{"exports": {".": {"import": "./dist/made.js"}}}"#,
+        );
+        write(
+            "tools/package.json",
+            r#"{"main": "distance.js", "scripts": {"send": "python dist/send.py"}}"#,
+        );
+
+        let foreign = [
+            "node_modules/lib/index.js",
+            "web/node_modules/lib/index.js",
+            "tools/Lib/site-packages/lib.py",
+            "rust/target/debug/build/made.rs",
+            "java/target/Made.java",
+            "web/dist/made.js",
+            "native/Build/made.rs",
+            "gradle/build/Made.java",
+            "go/vendor/lib/lib.go",
+            "venv/bin/activate_this.py",
+            "web/coverage/sorter.js",
+            "web/lib.min.js",
+            "web/Other.Min.js",
+        ];
+        // The same names without a sign of a tool are the project's own.
+        let own = [
+            "code/build/steps.py",
+            "code/coverage/report.py",
+            "code/dist/send.py",
+            "code/env/read.py",
+            "code/target/aim.py",
+            "code/vendor/shop.py",
+            "python/dist/send.py",
+            "python/setup.py",
+            "tools/dist/send.py",
+            "web/admin.js",
+        ];
+        foreign
+            .iter()
+            .chain(&own)
+            .for_each(|rel| write(rel, "x = 1\n"));
+        for sign in [
+            "rust/target/CACHEDIR.TAG",
+            "java/pom.xml",
+            "native/Build/CMakeCache.txt",
+            "gradle/build.gradle",
+            "go/vendor/modules.txt",
+            "venv/pyvenv.cfg",
+            "web/coverage/lcov.info",
+        ] {
+            write(sign, "");
+        }
+        let listed = rels(&root);
+        let code: Vec<&String> = listed
+            .iter()
+            .filter(|rel| !rel.ends_with(".json"))
+            .collect();
+        assert_eq!(code, own.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
     fn scan_respects_config() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src");
@@ -674,6 +833,9 @@ mod tests {
             "src/deep/hidden.rs",
             "src/big.rs",
             "generated/c.rs",
+            "node_modules/lib/d.js",
+            "vendor/lib/e.go",
+            "vendor/modules.txt",
             "data/memory.axil.ts",
             "picture.png",
         ] {
@@ -699,6 +861,8 @@ mod tests {
             "src/deep/hidden.rs",
             "src/big.rs",
             "generated/c.rs",
+            "node_modules/lib/d.js",
+            "vendor/lib/e.go",
             "data/memory.axil.ts",
             "picture.png",
             "src/gone.rs",

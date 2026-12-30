@@ -22,8 +22,9 @@ own drift-detection and refresh strategy:
 
 `axil index` runs **incremental by default**. The pipeline:
 
-1. Walk the project respecting `.gitignore` and `.axilignore`
-   ([src/indexer/scanner.rs:282](../../../src/indexer/scanner.rs#L282))
+1. Walk the project respecting `.gitignore` and `.axilignore`, without
+   installed packages, build output and minified files
+   ([what is left out](#what-is-left-out))
 2. For each file: read bytes, hash, compare against the
    `content_hash` stored in `_idx_files`. Unchanged files do
    **zero** downstream work — no parse, no embed, no FTS update
@@ -38,6 +39,31 @@ own drift-detection and refresh strategy:
 Force a full rebuild with `axil index --full`. Use this after schema
 changes, embedding model swaps, or if the hash table itself gets out of
 sync.
+
+#### What is left out
+
+- What `.gitignore` or `.axilignore` name, also in a folder that isn't a git
+  repository. Only the files at or below the project's folder count, not those of
+  a repository around it
+- Hidden files and folders
+- `node_modules`, `bower_components`, `site-packages` and `__pycache__`, at any
+  depth
+- Folders that a tool filled, when there is a sign of it. Without the sign the
+  folder is taken as your own code:
+
+  | Folder | Sign |
+  |---|---|
+  | `target` | a `CACHEDIR.TAG` in it (Cargo), or a `pom.xml` beside it |
+  | `dist` | the `package.json` beside it names it as what the package delivers (`main`, `exports`, `files` …) |
+  | `build` | a `CMakeCache.txt` in it, or a `build.gradle` or `build.gradle.kts` beside it |
+  | `vendor` | a `modules.txt` (Go) or `autoload.php` (PHP) in it |
+  | `venv`, `env`, `virtualenv` | a `pyvenv.cfg` in it |
+  | `coverage` | an `lcov-report` or `lcov.info` in it |
+
+- Minified code: `*.min.js`, `*.min.mjs`, `*.min.cjs`
+
+After an update from a version that indexed such files, the next `axil index`
+removes them.
 
 **There is no file-watcher yet** for source code — you have to invoke
 `axil index` (a pre-commit hook or editor save hook is the usual pattern).
@@ -157,16 +183,14 @@ still index immediately to preserve interactive responsiveness.
 8b.3) cuts per-call overhead substantially. Use the batch insert path
 for bulk loads.
 
-**5. Aggressive `.axilignore`.** This is the second-biggest win. Most
-"1M LOC" repos are 70%+ vendored code (node_modules, target, vendor,
-.venv). Same syntax as `.gitignore`:
+**5. An `.axilignore` for code of others.** Large repositories often hold
+generated code and copies of other projects. Installed packages and build
+output are [left out already](#what-is-left-out); name the rest. Same syntax as
+`.gitignore`:
 
 ```
 # .axilignore
-node_modules/
-target/
-vendor/
-.venv/
+third_party/
 **/generated/
 **/*.pb.go
 fixtures/
