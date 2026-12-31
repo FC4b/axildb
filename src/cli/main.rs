@@ -14632,6 +14632,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             return Ok(EXIT_OK);
                         }
                     };
+                    // The same for all projects of this user. A build in the
+                    // background waits for it here, before it looks at the project:
+                    // meanwhile someone can build by hand or switch the branch.
+                    let turn = holds_lock.then(scip_build::Turn::wait);
                     // One refresh covers every detected project: each
                     // `(language, project dir)` pair gets its own indexer
                     // run (cwd = project dir) and its own output file, so
@@ -14988,13 +14992,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     let _run_lock = run_lock.or_else(|| RunLock::claim(&lock_path).ok());
                     // Nobody waits for a run in the background, nor stops it.
                     let limit = holds_lock.then_some(scip_build::LIMIT);
-                    // The same for all projects of this user. Taken before the look
-                    // at what is stale: a run by hand can be done in the meantime.
-                    let _turn = if holds_lock {
-                        scip_build::Turn::wait()
-                    } else {
-                        scip_build::Turn::if_free()
-                    };
+                    // Whoever builds by hand doesn't wait, but others wait for it.
+                    let _turn = turn.unwrap_or_else(scip_build::Turn::if_free);
 
                     let mut entries: Vec<Value> = Vec::new();
                     // (entry index, the index) of successful runs, for ingest.

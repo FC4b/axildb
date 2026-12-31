@@ -1407,29 +1407,27 @@ impl Axil {
         Self::writer_text(record).map(|(_, text)| text)
     }
 
-    /// Whether a lookup can find a record of `table` that `wanted` accepts. Most
-    /// internal tables are logs that are in no index, so no text leads to their
-    /// rows. Only those that their writers embed count ([`EMBEDDED_TABLES`]), and
-    /// any other row that has a vector.
+    /// Whether `table` has a record that `wanted` accepts and that is there to be
+    /// looked up. In a table of the user that is any record. Most internal tables
+    /// (`_…`) are logs that no text leads to: of those a row counts when its writer
+    /// embeds it, with a vector or not yet, or when it has been given a vector.
+    /// One that only the full text has doesn't count.
     pub fn finds_any(&self, table: &str, wanted: impl Fn(&Record) -> bool) -> Result<bool> {
         if !table.starts_with('_') {
-            return self.storage.any(table, None, wanted);
+            return self.storage.any(table, None, |_| true, wanted);
         }
         let Some(entry) = EMBEDDED_TABLES.iter().find(|entry| entry.table == table) else {
             let Some(vectors) = &self.vector_index else {
                 return Ok(false);
             };
-            let is_embedded = |record: &Record| vectors.contains(&record.id);
-            return self
-                .storage
-                .any(table, None, |record| is_embedded(record) && wanted(record));
+            let has_vector = |id: &RecordId| vectors.contains(id);
+            return self.storage.any(table, None, has_vector, wanted);
         };
         let key = match entry.text {
             EmbeddedText::Field(key) | EmbeddedText::Labeled { body: key, .. } => key,
         };
-        self.storage.any(table, Some(key), |record| {
-            Self::writer_text(record).is_some() && wanted(record)
-        })
+        let is_wanted = |record: &Record| Self::writer_text(record).is_some() && wanted(record);
+        self.storage.any(table, Some(key), |_| true, is_wanted)
     }
 
     /// Embed `record` into the default vector index from the text it is

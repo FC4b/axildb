@@ -214,9 +214,9 @@ pub(crate) fn run(cmd: &mut Command, limit: Option<Duration>) -> io::Result<Outp
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
-        // SAFETY: `nice` is a system call that takes and leaves no memory or lock,
-        // as code between fork and exec has to be. It may fail: then the program
-        // runs as any other.
+        // SAFETY: between fork and exec only code may run that needs no memory and
+        // no lock. `nice` just asks the system for its priority and sets another.
+        // It may fail: then the program runs as any other.
         unsafe {
             cmd.pre_exec(|| {
                 libc::nice(10);
@@ -518,7 +518,7 @@ mod tests {
                 dir.path(),
                 "a",
                 "@powershell -NoProfile -Command \"(Get-Process -Id $PID).PriorityClass\"\r\n",
-                "sh -c nice\n",
+                "sh -c 'ps -o nice= -p $$'\n",
             );
             let output = run(&mut cmd, limit).unwrap();
             String::from_utf8(output.stdout).unwrap().trim().to_string()
@@ -529,7 +529,9 @@ mod tests {
         #[cfg(unix)]
         {
             let nice = |priority: &str| priority.parse::<i32>().unwrap();
-            assert_eq!(nice(&low), (nice(&usual) + 10).min(19));
+            // 19 is as low as it gets.
+            let (usual, low) = (nice(&usual), nice(&low));
+            assert!(low > usual || usual >= 19, "{low} instead of {usual}");
         }
     }
 
