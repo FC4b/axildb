@@ -159,10 +159,23 @@ The ranges hold 90% of 4,000 draws of the questions with replacement. The two
 rows of bug reports share their 24 runs without Axil. That 4.6.0 saves more than
 4.5.0 is not proven: the difference in tokens is within the noise.
 
-Time didn't improve. The everyday questions took 10.7 s with and without Axil,
-the bug reports 17.0 s without and 22.0 s with it.
+**Time.** The everyday questions took 10.7 s with and without Axil. The bug
+reports took 17.0 s without and 22.0 s with it, because Axil was indexing the code
+of up to six projects at once in the background, and the whole PC had to wait for
+that. Since then such builds take turns and let other programs go first. On
+2026-12-31 the bug reports were asked again with that repair, one at a time and
+with the code graphs already built:
 
-Not covered: other languages than Python, other models, long sessions. The first
+| 12 bug reports, 48 runs each | Seconds | Tool calls | All tokens | Expected places named |
+|---|---|---|---|---|
+| Claude Sonnet 5.6 | 11.9 → 11.2 (−6%, −13 to +1) | 3.4 → 1.9 (**−44%**, −57 to −32) | 96,902 → 81,721 (**−16%**, −26 to −7) | 48 → 49 of 52 |
+| Claude Sonnet 5.5 | 8.5 → 8.2 (−3%, −12 to +7) | 2.5 → 1.1 (**−56%**, −76 to −32) | 81,299 → 60,000 (**−26%**, −42 to −10) | 42 → 39 of 52 |
+
+So Axil no longer makes the answers slower, but that it makes them quicker is not
+proven: both ranges include no change. While a graph is being built in the
+background, everything can still take longer.
+
+Not covered: other languages than Python, models other than Sonnet, long sessions. The first
 version of this test, on 2026-12-29 with 4.2.0, found that Axil *cost* tokens
 (+61%, part of it a fault of the test): its installed instructions were long and
 asked for a note after each question. That was repaired in 4.3.0.

@@ -15,6 +15,8 @@ tokens are counted, not only those of the search.
   `task`, and the folder of the project as `project`.
 - [`../results/agent-ab-2026-12-30.json`](../results/agent-ab-2026-12-30.json): every
   run that was counted, without the texts of the answers.
+- [`../results/agent-ab-2026-12-31.json`](../results/agent-ab-2026-12-31.json): the bug
+  reports once more, to measure the time, with Claude Sonnet 5.6 and 5.5.
 
 The figures in the README come from
 
@@ -49,6 +51,12 @@ few questions alone say little: look at the range that the script prints.
 - The everyday questions ran once per group, twelve with a build shortly before
   4.4.0 and twelve with a later one. The first twelve did better than the second:
   −19% and −13% of all tokens.
-- The bug reports ran twice per group, up to three at a time. In the second round the
-  PC was busy, and two hints came too late to be used.
+- The bug reports ran twice per group, up to three at a time. In the second round
+  Axil itself kept the PC busy: it was building the code graphs of up to six projects
+  at once. Two hints came too late to be used, and the times of that round say nothing
+  about a quiet PC.
+- On 31 December they ran one at a time, with the graphs already built and a build of
+  Axil in which such builds take turns.
+- `--model sonnet` can be another model from one day to the next. Give the full name,
+  such as `claude-sonnet-5-6`; each run records which one answered.
 - An answer that names the expected places is not proven right, only likely so.
