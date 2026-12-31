@@ -793,6 +793,15 @@ fn shipping(order: u64) -> i64 {
         compared two laptops, without any difference between them whatsoever.";
     let environment = "Environment: Linux 6.1, Chrome 131, build 4412, region Europe west.";
     let report = |title: &str, more: &str| format!("{title}\n\n{story}\n{more}\n\n{environment}");
+    // The form for a report links to a page whose headings are in every report.
+    let guide = "# Issues\n\nHow to report issues.\n\n## Bugs\n\nWhere to report bugs.\n";
+    write(root.path(), "CONTRIBUTING.md", guide);
+    index(&db, root.path());
+    let form =
+        "I have read the [guide on issues](https://git.example/shop/CONTRIBUTING.md#issues). \
+        Bugs that others report: none.";
+    assert_eq!(first(&report("Issues and bugs", form)), None);
+
     let title = "Refund of an order gives the shipping costs back";
     assert_eq!(first(&report(title, "")), Some(("refund".into(), true)));
     // A story about nothing here brings nothing, whatever it ends with.

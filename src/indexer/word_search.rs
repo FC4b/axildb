@@ -198,7 +198,8 @@ fn hints(
     if top_k == 0 || no_question || db.count(TABLE_CODE_PROXIES)? > MAX_PROXIES {
         return Ok(Vec::new());
     }
-    let proxies = db.list(TABLE_CODE_PROXIES)?;
+    let mut proxies = db.list(TABLE_CODE_PROXIES)?;
+    proxies.retain(|proxy| !is_about_the_work(text_of(proxy, "path")));
     let prompt = without_project(prompt, &proxies);
     // `rank` takes the proxies, and the hits are known only after it.
     let mut starts: Starts = HashMap::new();
@@ -672,6 +673,20 @@ fn is_test(path: &str) -> bool {
 
 fn is_docs(path: &str) -> bool {
     ends_in(path, &["md", "mdx", "rst", "txt"])
+}
+
+/// Whether a file tells of the work on the project and not of what it does. The
+/// form for a bug report links to such a file, and its headings, such as "Issues"
+/// and "Bug Fixes", have words of every report. Beside a prompt they are no help.
+fn is_about_the_work(path: &str) -> bool {
+    let (dir, file) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+    let stem = file.split('.').next().unwrap_or("").to_lowercase();
+    let anywhere = ["changelog", "contributing", "code_of_conduct"];
+    // Elsewhere these can be pages about a part of the program.
+    let at_the_root = ["changes", "history", "releases"];
+    is_docs(path)
+        && (anywhere.contains(&stem.as_str())
+            || (dir.is_empty() && at_the_root.contains(&stem.as_str())))
 }
 
 fn is_settings(path: &str) -> bool {
@@ -1618,6 +1633,14 @@ mod tests {
         let ranked = rank(places, Vec::new(), &written, 5, Some(&mut nothing));
         assert_eq!(names(&ranked.by_words), ["save"]);
         assert!(ranked.is_clear() && ranked.worth.is_finite(), "{ranked:?}");
+    }
+
+    #[test]
+    fn files_about_the_work_are_told_from_documentation() {
+        let work = ["CONTRIBUTING.md", "packages/a/CHANGELOG.md", "History.md"];
+        assert!(work.iter().all(|path| is_about_the_work(path)));
+        let others = ["docs/history.md", "src/changelog.rs", "README.md", "a.md"];
+        assert!(!others.iter().any(|path| is_about_the_work(path)));
     }
 
     #[test]
