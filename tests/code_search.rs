@@ -21,13 +21,24 @@ use axildb::indexer::word_search::{
 use axildb::indexer::{
     check_freshness, FreshnessStatus, IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES,
 };
-use axildb::{Axil, Record};
+use axildb::{Axil, Direction, Record};
 use serde_json::json;
+
+thread_local! {
+    /// Whether the embedder stops the program at a text that says so.
+    static CUT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 struct OneVector;
 
 impl axildb::TextEmbedder for OneVector {
     fn embed(&self, text: &str) -> axildb::Result<Vec<f32>> {
+        if text.contains("Refuse this one") {
+            return Err(axildb::AxilError::InvalidQuery("refused".into()));
+        }
+        if CUT_OFF.with(|cut_off| cut_off.get()) && text.contains("Cut off here") {
+            panic!("the run is cut off");
+        }
         Ok(vec![1.0, text.len() as f32 / 1000.0, 0.0, 1.0])
     }
 }
@@ -153,6 +164,103 @@ fn many_private_functions_all_get_their_full_text() {
     assert_eq!(lost, Vec::<String>::new());
 }
 
+/// `many` files with a public function each; the one of number `at` has `doc`.
+fn shelves(root: &Path, many: usize, at: usize, doc: &str) {
+    for i in 0..many {
+        let doc = if i == at {
+            doc
+        } else {
+            "Counts what is there."
+        };
+        let code = format!("/// {doc}\npub fn shelf_{i:03}() {{}}\n");
+        write(root, &format!("src/shelf_{i:03}.rs"), &code);
+    }
+}
+
+fn without_vector(db: &Axil) -> Vec<String> {
+    let mut without = Vec::new();
+    for row in proxies(db) {
+        if row.data["symbol"].is_string() && db.get_vector(&row.id).unwrap().is_none() {
+            without.push(row.data["symbol"].as_str().unwrap().to_string());
+        }
+    }
+    without.sort();
+    without
+}
+
+#[test]
+fn a_text_the_model_refuses_costs_no_other_its_vector() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    shelves(root.path(), 50, 20, "Refuse this one.");
+    index(&db, root.path());
+    assert_eq!(without_vector(&db), ["check_stock_level", "shelf_020"]);
+    // Every function hangs on its file, whichever write they came with.
+    for row in proxies(&db) {
+        let edges = db.edges(&row.id, None, Direction::Both).unwrap();
+        assert!(
+            !edges.is_empty() || row.data["path"] == "Cargo.toml",
+            "{row:?}"
+        );
+    }
+}
+
+#[test]
+fn a_run_that_was_cut_off_is_made_good_by_the_next() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+    shelves(root.path(), 100, 70, "Cut off here.");
+    CUT_OFF.with(|cut_off| cut_off.set(true));
+    let run = std::panic::AssertUnwindSafe(|| index(&db, root.path()));
+    assert!(std::panic::catch_unwind(run).is_err());
+    CUT_OFF.with(|cut_off| cut_off.set(false));
+    let of_shelves = || {
+        let symbol = |r: &Record| r.data["symbol"].as_str().unwrap_or("").to_string();
+        let symbols = proxies(&db).iter().map(symbol).collect::<Vec<_>>();
+        symbols.iter().filter(|s| s.starts_with("shelf_")).count()
+    };
+    let before = of_shelves();
+    assert!(before > 0 && before < 100, "{before}");
+    index(&db, root.path());
+    assert_eq!(of_shelves(), 100);
+    assert_eq!(without_vector(&db), ["check_stock_level"]);
+    for i in [0, 69, 70, 99] {
+        let name = format!("shelf_{i:03}");
+        assert!(!search_code(&db, &name, 5).unwrap().unknown_name, "{name}");
+    }
+}
+
+#[test]
+fn a_run_adds_no_edge_a_second_time() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+    // From the file to each function, and between the public ones.
+    let edges = || {
+        let mut all = Vec::new();
+        for row in proxies(&db) {
+            let of_row = db.edges(&row.id, None, Direction::Out).unwrap();
+            all.extend(of_row.into_iter().map(|e| (e.edge_type, e.from, e.to)));
+        }
+        all.sort_by_key(|edge| format!("{edge:?}"));
+        all
+    };
+    let first = edges();
+    assert!(!first.is_empty());
+    // The functions stay, a line further down.
+    write(root.path(), "src/lib.rs", &format!("//! Shop.\n{LIB}"));
+    index(&db, root.path());
+    assert_eq!(edges(), first);
+    let public = LIB.replace("\nfn check_stock_level", "\npub fn check_stock_level");
+    write(root.path(), "src/lib.rs", &public);
+    index(&db, root.path());
+    let mut distinct = edges();
+    distinct.dedup();
+    assert_eq!(distinct, edges());
+    assert!(distinct.len() > first.len());
+}
+
 #[test]
 fn a_missing_vector_of_a_private_function_is_not_a_problem_to_heal() {
     let (db, _dir) = temp_db();
@@ -259,14 +367,14 @@ fn a_run_after_one_that_lost_texts_brings_them_back() {
 
 #[test]
 fn functions_with_the_same_name_in_one_file_each_keep_their_entry() {
-    const TWO: &str = "pub struct Shelf;\nimpl Shelf {\n    pub fn label(&self) -> u8 {\n        1\n    }\n}\npub struct Box;\nimpl Box {\n    pub fn label(&self) -> u8 {\n        2\n    }\n}\n";
+    const TWO: &str = "pub struct Shelf<T>(T);\nimpl Shelf<u8> {\n    pub fn label(&self) -> u8 {\n        1\n    }\n}\n\nimpl Shelf<u16> {\n    pub fn label(&self) -> u8 {\n        2\n    }\n}\n";
     let (db, _dir) = temp_db();
     let root = project();
     write(root.path(), "src/label.rs", TWO);
     index(&db, root.path());
     let lines = || {
         let labels = proxies(&db);
-        let labels = labels.iter().filter(|r| r.data["symbol"] == "label");
+        let labels = labels.iter().filter(|r| r.data["symbol"] == "Shelf::label");
         let mut lines: Vec<_> = labels.map(|r| r.data["line_start"].as_u64()).collect();
         lines.sort();
         lines
@@ -278,7 +386,7 @@ fn functions_with_the_same_name_in_one_file_each_keep_their_entry() {
 
     // An older version gave both the same id, and kept only one up to date.
     let labels = proxies(&db);
-    let mut labels = labels.iter().filter(|r| r.data["symbol"] == "label");
+    let mut labels = labels.iter().filter(|r| r.data["symbol"] == "Shelf::label");
     let (first, second) = (labels.next().unwrap(), labels.next().unwrap());
     let mut data = second.data.clone();
     data["proxy_id"] = first.data["proxy_id"].clone();
@@ -289,7 +397,7 @@ fn functions_with_the_same_name_in_one_file_each_keep_their_entry() {
 
     // The same, for two that lose their vectors with this change.
     let labels = proxies(&db);
-    let mut labels = labels.iter().filter(|r| r.data["symbol"] == "label");
+    let mut labels = labels.iter().filter(|r| r.data["symbol"] == "Shelf::label");
     let (first, second) = (labels.next().unwrap(), labels.next().unwrap());
     let mut data = second.data.clone();
     data["proxy_id"] = first.data["proxy_id"].clone();

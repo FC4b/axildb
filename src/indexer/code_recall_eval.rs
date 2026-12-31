@@ -367,7 +367,8 @@ fn match_symbol_or_section(expected: &ExpectedPointer, result: &RecallResult) ->
         _ => false,
     };
     let symbol_ok = match (&expected.symbol, &result.symbol) {
-        (Some(e), Some(r)) => e == r,
+        // `open` is as good as `Store::open`.
+        (Some(e), Some(r)) => e == r || r.rsplit("::").next() == Some(e),
         (None, _) => true,
         _ => false,
     };

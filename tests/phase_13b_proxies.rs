@@ -292,6 +292,117 @@ fn pointer_attached_memories_match_by_proxy_id() {
     assert!(related[0].summary.contains("RRF"));
 }
 
+/// Two types that both have an `open`, the second with a comment above it.
+const TWO_STORES: &str = "\
+pub struct Disk;
+pub struct Memory;
+
+impl Disk {
+    pub fn open() -> Self {
+        Disk
+    }
+}
+
+impl Memory {
+    /// Opens one that forgets everything.
+    ///
+    /// For tests.
+    pub fn open() -> Self {
+        Memory
+    }
+}
+";
+
+fn proxy_of(db: &Axil, symbol: &str) -> axildb::Record {
+    let proxies = db.list(TABLE_CODE_PROXIES).unwrap();
+    let found = proxies.into_iter().find(|r| r.data["symbol"] == symbol);
+    found.unwrap_or_else(|| panic!("no proxy for {symbol}"))
+}
+
+#[test]
+fn a_memory_about_a_methods_former_name_is_still_found() {
+    let (db, dir) = temp_db();
+    write_rust_fixture(dir.path());
+    fs::write(dir.path().join("src/store.rs"), TWO_STORES).unwrap();
+    ProjectIndexer::new(&db, IndexConfig::default())
+        .index_full(dir.path())
+        .unwrap();
+    // As stored before the type was a part of the name, and with it.
+    for (summary, symbol) in [("of old", "open"), ("of the disk", "Disk::open")] {
+        let code_ref = json!({"proxy_id": "gone", "path": "src/store.rs", "symbol": symbol});
+        let memory = json!({"summary": summary, "code_refs": [code_ref]});
+        db.insert("decisions", memory).unwrap();
+    }
+    let related = |symbol: &str| {
+        let hit = RecallResult {
+            source: "proxy".to_string(),
+            path: Some("src/store.rs".to_string()),
+            symbol: Some(symbol.to_string()),
+            ..Default::default()
+        };
+        let mut found: Vec<String> = related_memories_for_proxies(&db, &[hit], 5)
+            .unwrap()
+            .into_iter()
+            .map(|memory| memory.summary)
+            .collect();
+        found.sort();
+        found.join(", ")
+    };
+    assert_eq!(related("Disk::open"), "of old, of the disk");
+    assert_eq!(related("Memory::open"), "of old");
+    assert_eq!(related("Memory::close"), "");
+}
+
+#[test]
+fn a_method_is_matched_with_the_code_graph_by_its_type() {
+    let (db, dir) = temp_db();
+    write_rust_fixture(dir.path());
+    fs::write(dir.path().join("src/store.rs"), TWO_STORES).unwrap();
+    let index = || {
+        ProjectIndexer::new(&db, IndexConfig::default())
+            .index_full(dir.path())
+            .unwrap();
+    };
+    index();
+    assert!(proxy_of(&db, "Memory::open").data["canonical_id"].is_null());
+
+    // The graph begins a function with the comment above it.
+    for (id, first, last) in [
+        ("ra cargo x 0.1.0 store/impl#[Disk]open().", 5, 7),
+        ("ra cargo x 0.1.0 store/impl#[Memory]open().", 11, 16),
+    ] {
+        let place = json!({
+            "name": "open", "canonical_id": id, "source_text": "scip",
+            "def_path": "src/store.rs", "def_line_start": first, "def_line_end": last,
+        });
+        db.insert("_entities", place).unwrap();
+        let alias = json!({"alias": "open", "scope": "file:src/store.rs", "canonical_id": id});
+        db.insert(axildb::SCIP_ALIAS_TABLE, alias).unwrap();
+    }
+    let id_of = |symbol: &str| {
+        let id = proxy_of(&db, symbol).data["canonical_id"].clone();
+        id.as_str().unwrap_or_default().to_string()
+    };
+    let report = axildb::indexer::proxy::backfill_canonical_ids_from_scip(&db).unwrap();
+    assert_eq!((report.upgraded, report.ambiguous), (2, 0));
+    assert!(id_of("Disk::open").contains("[Disk]"));
+    assert!(id_of("Memory::open").contains("[Memory]"));
+
+    // The same for an index that is built with the graph there. A proxy still
+    // begins with the function itself, where its name is.
+    index();
+    assert!(id_of("Disk::open").contains("[Disk]"));
+    let memory = proxy_of(&db, "Memory::open").data;
+    assert!(memory["canonical_id"]
+        .as_str()
+        .unwrap()
+        .contains("[Memory]"));
+    assert_eq!(
+        (&memory["line_start"], &memory["line_end"]),
+        (&json!(14), &json!(16))
+    );
+}
+
 #[test]
 fn scip_backfill_reaches_the_text_index() {
     let dir = tempfile::tempdir().unwrap();
