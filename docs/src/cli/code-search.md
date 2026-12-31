@@ -217,10 +217,16 @@ that were changed for them.
 | Texts | Blocks shown | With a right place | The same with Axil 4.6.1 |
 |---|---|---|---|
 | 71 bug reports of eleven Python projects, not used in making the rule | 57 | 31 | 29 of 55 |
-| 409 bug reports of eight Python projects, used in making it | 366 | 218 | 214 of 359 |
-| 62 bug reports of TypeScript, JavaScript and Rust projects, used in making it | 49 | 23 | 19 of 42 |
-| 2,482 commit messages of six TypeScript and JavaScript projects, used in making it | 1,636 | 1,146 | 840 of 1,405 |
-| 1,965 commit messages of six Rust projects, used in making it | 1,424 | 929 | 787 of 1,274 |
+| 409 bug reports of eight Python projects, used in making it | 365 | 218 | 214 of 359 |
+| 24 bug reports of TypeScript, JavaScript and Rust projects, not used in making it | 16 | 5 | not measured |
+| 62 bug reports of such projects, used in making it | 51 | 25 | 19 of 42 |
+| 2,482 commit messages of six TypeScript and JavaScript projects, used in making it | 1,640 | 1,149 | 840 of 1,405 |
+| 1,965 commit messages of six Rust projects, used in making it | 1,447 | 944 | 787 of 1,274 |
+
+So for a bug report of a TypeScript, JavaScript or Rust project, take a block as a first
+guess. The 24 were asked before the last repair, which leaves out files such as
+`CHANGELOG.md` and `CONTRIBUTING.md`: forms for bug reports link to them, and their
+headings have words of every report.
 
 The Python bug reports are those of [SWE-bench Verified](https://www.swebench.com/)
 whose repair changed a function. The others are of

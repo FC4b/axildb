@@ -34,7 +34,7 @@ END = {
     "everyday": "\n\nAnswer in at most 120 words. Name each file and function.",
     "bug-reports": "\n\n---\nWhich functions, methods or classes of this project have to be "
     "changed to fix this? Only find them; change nothing. Answer in at most 120 words: at most "
-    "5 places, the most likely first, each as `path/file.py:Class.method`.",
+    "5 places, the most likely first, each as `path/file:Class.method`.",
 }
 
 
@@ -68,7 +68,7 @@ def reset(project, start_states):
 
 def is_named(place, answer):
     """A place is one of several texts, or `path/file.py:Class.method`, of which
-    the file and the last name count."""
+    the file and the last name count. In `path/file.py:` it is the file alone."""
     answer = answer.replace("\\", "/").lower()
     for text in place:
         path, _, name = text.lower().partition(":")
@@ -147,7 +147,8 @@ def main():
         questions = [q for q in questions if q["id"] == args.only]
     if any("task" not in q for q in questions):
         sys.exit("a question has no `task`: see benchmarks/agent-ab/README.md")
-    end = END.get(args.questions.stem, END["everyday"])
+    kind = "bug-reports" if args.questions.stem.startswith("bug-reports") else "everyday"
+    end = END[kind]
     done = set()
     if args.out.exists():
         for line in args.out.read_text(encoding="utf-8").splitlines():

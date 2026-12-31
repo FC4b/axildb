@@ -13,7 +13,7 @@
 
 *A memory that compounds: every session it learns, links, and prunes — so your agent starts tomorrow smarter than it ended today.*
 
-**Built in Rust · local-first · single binary · vector + graph + full-text + time-series · MCP · about 40% fewer tool calls and 11–16% fewer tokens for the same questions ([measured](#token-savings--real-savings))**
+**Built in Rust · local-first · single binary · vector + graph + full-text + time-series · MCP · in Python projects about 40% fewer tool calls and 11–16% fewer tokens for the same questions ([measured](#token-savings--real-savings))**
 
 [![CI](https://github.com/FC4b/axildb/actions/workflows/ci.yml/badge.svg)](https://github.com/FC4b/axildb/actions/workflows/ci.yml)
 [![License: PolyForm NC](https://img.shields.io/badge/license-PolyForm--NC-blue.svg)](LICENSE)
@@ -29,7 +29,7 @@
 
 Your coding agent is brilliant and amnesiac. Every session it re-reads the same files, re-learns the same architecture, repeats the same mistakes — and **burns tokens (your money) doing it.** Axil is the second brain that fixes this: it remembers your decisions, gotchas, and code structure across sessions, then hands the agent the *right* memory at the right moment instead of dumping the whole repo into context. When your agent outgrows a markdown notes file, the next step isn't a cloud platform — it's a smarter file.
 
-> **Your agent stops searching and starts answering.** Axil puts the right code beside your prompt before the agent goes looking for it. Asked the same questions about open-source projects, Claude Code with Axil made **about 40% fewer tool calls** and used **11–16% fewer tokens in total**, and its answers named the right places just as often. → [the numbers & caveats](#token-savings--real-savings)
+> **Your agent stops searching and starts answering.** Axil puts the right code beside your prompt before the agent goes looking for it. Asked the same questions about open-source Python projects, Claude Code with Axil made **about 40% fewer tool calls** and used **11–16% fewer tokens in total**, and its answers named the right places just as often. In TypeScript, JavaScript and Rust projects it made 29% fewer calls; fewer tokens in total are not proven there. → [the numbers & caveats](#token-savings--real-savings)
 
 <div align="center">
   <picture>
@@ -220,10 +220,15 @@ The honest version — what you'd otherwise reach for, what it costs you, and wh
 | **12 bug reports** from SWE-bench Verified, two runs each | tool calls | 3.8 | 2.3 | **−40%** (−55 to −26) |
 | | all tokens | 102,100 | 90,600 | **−11%** (−24 to 0) |
 | | expected places named | 46 of 52 | 49 of 52 | |
+| **24 bug reports** of TypeScript, JavaScript and Rust projects from SWE-bench Multilingual, two runs each | tool calls | 3.7 | 2.6 | **−29%** (−42 to −14) |
+| | all tokens | 97,700 | 92,300 | −6% (−13 to +4), not proven |
+| | expected places named | 89 of 104 | 80 of 104 | |
+
+The first two groups are Python projects. In TypeScript, JavaScript and Rust projects Axil saves calls, but a saving of all tokens isn't proven. The first place an answer named was right about as often (39 of 48 answers with Axil, 40 without), but the answers with Axil named fewer of the other places.
 
 **Where it comes from:** when your prompt is about code that Axil knows, the code is already there, and the agent doesn't have to look for it. When no place in the project stands out, Axil shows nothing. The tokens fall less than the calls because the agent reads its own instructions again at every step, and no memory can make those smaller.
 
-> ⚠️ **What this doesn't show.** Python projects, one model, single questions rather than hours of work, all on one PC. The everyday questions ran with builds from around 4.4.0, the bug reports with the hints of 4.6.0. Axil saves tokens, not time: the everyday questions took 11 s with and without it, and the bug reports 11 s with and 12 s without, when we asked them again with a build after 4.6.0. (In the runs of the table they took 22 s instead of 17 s: several projects were being indexed at once, which slowed the whole PC. Now they take turns.) Your project will differ, so measure it: questions, script and every run are in [`benchmarks/agent-ab/`](benchmarks/agent-ab/README.md).
+> ⚠️ **What this doesn't show.** Other languages, other models, hours of work instead of single questions, another PC. The everyday questions ran with builds from around 4.4.0, the Python bug reports with the hints of 4.6.0, the others with a build after 4.6.1. Axil doesn't save time: the everyday questions took 11 s with and without it, the Python bug reports 11 s with and 12 s without, when we asked them again with a build after 4.6.0, and the others 14 s with and 13 s without. (In the runs of the table the Python bug reports took 22 s instead of 17 s: several projects were being indexed at once, which slowed the whole PC. Now they take turns.) Your project will differ, so measure it: questions, script and every run are in [`benchmarks/agent-ab/`](benchmarks/agent-ab/README.md).
 
 ### Search text only (v2.1.1, July 2026)
 
