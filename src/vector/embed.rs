@@ -409,7 +409,7 @@ impl Embedder {
     ///
     /// Texts are tokenized together and split into calls of similar length,
     /// so short texts are not padded to a long one, each call under a cap on
-    /// attention memory and on padded tokens (16 texts of 512 tokens); a text
+    /// attention memory and on padded tokens (see [`BatchLimits`]); a text
     /// over a cap runs alone. Results come back in input order.
     #[cfg(feature = "embed")]
     pub fn embed_batch_impl(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
@@ -581,11 +581,25 @@ struct BatchLimits {
 
 #[cfg(any(feature = "embed", test))]
 impl BatchLimits {
-    /// 16 texts of 512 tokens per call, by either cap. A single text over a
-    /// cap still runs, alone.
-    const DEFAULT: Self = Self {
+    /// A single text over a cap still runs, alone.
+    const DEFAULT: Self = match cfg!(any(feature = "cuda", feature = "directml")) {
+        true => Self::FOR_GPU,
+        false => Self::FOR_CPU,
+    };
+
+    /// 16 texts of 512 tokens per call, by either cap.
+    const FOR_GPU: Self = Self {
         attention: 16 * 512 * 512,
         padded_tokens: 16 * 512,
+    };
+
+    /// One text of 512 tokens per call, or 16 of 128. A processor gains
+    /// nothing from more, and the session keeps the memory of its largest
+    /// call: indexing axum took 640 MB and 29 s with [`Self::FOR_GPU`], 305 MB
+    /// and 23 s with this.
+    const FOR_CPU: Self = Self {
+        attention: 512 * 512,
+        padded_tokens: 4 * 512,
     };
 }
 
@@ -1089,6 +1103,8 @@ mod tests {
 mod batch_plan_tests {
     use super::{plan_batches, BatchLimits};
 
+    const LIMITS: BatchLimits = BatchLimits::FOR_GPU;
+
     fn padded(lengths: &[usize], group: &[usize]) -> usize {
         group.len() * group.iter().map(|&i| lengths[i]).max().unwrap()
     }
@@ -1110,7 +1126,7 @@ mod batch_plan_tests {
         // 20 × 400² ≤ 16 × 512² attention), so only padding splits them.
         let mut lengths = vec![12, 30, 400, 18, 9, 25, 60, 80, 45, 14];
         lengths.extend([20, 22, 35, 70, 90, 110, 16, 28, 40, 55]);
-        let groups = plan_batches(&lengths, BatchLimits::DEFAULT);
+        let groups = plan_batches(&lengths, LIMITS);
         assert_partition(&groups, lengths.len());
         let long = groups.iter().find(|g| g.contains(&2)).unwrap();
         assert_eq!(long, &vec![2], "the long text runs on its own");
@@ -1127,7 +1143,7 @@ mod batch_plan_tests {
         // 40 × 300 tokens is under the attention cap (40 × 300² ≤ 16 × 512²)
         // and pads nothing, but runs over more positions than the cap allows.
         let lengths = vec![300; 40];
-        let groups = plan_batches(&lengths, BatchLimits::DEFAULT);
+        let groups = plan_batches(&lengths, LIMITS);
         assert_partition(&groups, lengths.len());
         assert_eq!(groups.len(), 2);
         for g in &groups {
@@ -1139,7 +1155,7 @@ mod batch_plan_tests {
     fn a_text_over_the_budget_runs_alone() {
         // 8,192 tokens (nomic, bge-m3) is over the attention cap on its own.
         let lengths = vec![8192, 20, 8192, 24, 22];
-        let groups = plan_batches(&lengths, BatchLimits::DEFAULT);
+        let groups = plan_batches(&lengths, LIMITS);
         assert_partition(&groups, lengths.len());
         for long in [0, 2] {
             let g = groups.iter().find(|g| g.contains(&long)).unwrap();
@@ -1156,13 +1172,22 @@ mod batch_plan_tests {
         // 20 × 1,024² is over the attention cap; the padded-token cap alone
         // would allow 8 of them per call, the attention cap 4.
         let lengths = vec![1024; 20];
-        let groups = plan_batches(&lengths, BatchLimits::DEFAULT);
+        let groups = plan_batches(&lengths, LIMITS);
         assert_partition(&groups, lengths.len());
         assert!(groups.iter().all(|g| g.len() == 4));
     }
 
     #[test]
+    fn a_processor_gets_few_long_texts_at_once() {
+        for (length, texts) in [(512, 1), (256, 4), (128, 16), (32, 64)] {
+            let groups = plan_batches(&vec![length; 128], BatchLimits::FOR_CPU);
+            assert_partition(&groups, 128);
+            assert!(groups.iter().all(|g| g.len() == texts), "{length} tokens");
+        }
+    }
+
+    #[test]
     fn no_texts_plan_no_calls() {
-        assert!(plan_batches(&[], BatchLimits::DEFAULT).is_empty());
+        assert!(plan_batches(&[], LIMITS).is_empty());
     }
 }

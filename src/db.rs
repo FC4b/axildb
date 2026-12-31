@@ -2651,8 +2651,8 @@ impl Axil {
     /// chunks costs a handful of fsyncs instead of one per chunk. Callers that
     /// already hold the text (e.g. dep-docs chunk ingest) should prefer this
     /// over a loop of [`Axil::embed_text`]. Records are assumed to exist —
-    /// pass ids from records you just inserted. A no-op when no vector index or
-    /// embedder is configured.
+    /// pass ids of records that are stored, or are about to be. A no-op when
+    /// no vector index or embedder is configured.
     pub fn embed_fields_batch(&self, entries: &[(&RecordId, &str)]) -> Result<()> {
         if entries.is_empty() || !self.has_vector_index() || self.embedder.is_none() {
             return Ok(());
