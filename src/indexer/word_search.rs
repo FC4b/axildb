@@ -664,8 +664,8 @@ fn is_ticked(line: &str) -> bool {
     item.is_some_and(|item| item.starts_with("[x]") || item.starts_with("[X]"))
 }
 
-/// `line` without its web addresses, except in quotation marks, where they are mostly
-/// a part of code. Of one that says which code is meant, the file and the line stay:
+/// `line` without its web addresses, except right after a quotation mark, where they
+/// are mostly a part of code. Of one that says which code is meant, the file and the line stay:
 /// `https://…/blob/main/src/cart.rs#L12`, as GitHub and GitLab write them, and
 /// `http://localhost:5173/src/cart.ts:12:5` in the trace of a browser.
 fn without_addresses(line: &str) -> String {
@@ -684,9 +684,11 @@ fn without_addresses(line: &str) -> String {
         };
         text.push_str(left);
         let is_end = |c: char| c.is_whitespace() || ")>]}\"'`".contains(c);
-        let (address, after) = after.split_at(after.find(is_end).unwrap_or(after.len()));
+        let address = &after[..after.find(is_end).unwrap_or(after.len())];
+        // The mark at the end of a sentence isn't a part of the address in it.
+        let address = address.trim_end_matches(['.', ',', ';', ':', '!', '?']);
         text.push_str(&file_of_address(address));
-        rest = after;
+        rest = &after[address.len()..];
     }
     text.push_str(rest);
     text
@@ -694,14 +696,15 @@ fn without_addresses(line: &str) -> String {
 
 /// The file that `address` names, with the line if it has one, or nothing.
 fn file_of_address(address: &str) -> String {
-    let in_repository = address.split_once("/blob/");
+    let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+    let path = path.find('/').map_or("", |host| &path[host..]);
+    let line = line_at_start(query).map(|line| format!(":{line}"));
+    let written = format!("{path}{}", line.unwrap_or_default());
+    let in_repository = written.split_once("/blob/");
     if let Some((_branch, file)) = in_repository.and_then(|(_, file)| file.split_once('/')) {
-        let (file, query) = file.split_once('?').unwrap_or((file, ""));
-        let line = query.split_once('#').map(|(_, line)| format!("#{line}"));
-        return format!("{file}{}", line.unwrap_or_default());
+        return file.to_string();
     }
-    let path = address.split_once('/').map_or("", |(_host, path)| path);
-    let line = lines_in(path).into_iter().next();
+    let line = lines_in(written.trim_start_matches('/')).into_iter().next();
     line.map_or_else(String::new, |(file, line)| format!("{file}:{line}"))
 }
 
@@ -1971,8 +1974,9 @@ mod tests {
         for (address, left) in [
             (repository.to_string(), "src/price.rs"),
             (format!("{repository}?plain=1"), "src/price.rs"),
-            (format!("{repository}#L12-L14"), "src/price.rs#L12-L14"),
-            (format!("{repository}?ref_type=heads#L6"), "src/price.rs#L6"),
+            (format!("{repository}#L12-L14"), "src/price.rs:12"),
+            (format!("{repository}?ref_type=heads#L6"), "src/price.rs:6"),
+            (format!("{repository}#how_to_start"), "src/price.rs"),
             (
                 "https://example.org/blob/main/src/price.rs".into(),
                 "src/price.rs",
@@ -1989,10 +1993,19 @@ mod tests {
                 "http://localhost:5173/src/price.rs:9".into(),
                 "src/price.rs:9",
             ),
+            (
+                "http://localhost:5173/@fs/D:/shop/price.ts:9:1".into(),
+                "/shop/price.ts:9",
+            ),
             ("http://localhost:5173/cart".into(), ""),
+            ("https://example.org/?q=/blob/main/src/price.rs".into(), ""),
+            ("https://example.org/proxy?to=db.internal:5432".into(), ""),
         ] {
             let line = |address: &str| format!("  at total ({address}) in");
             assert_eq!(without_addresses(&line(&address)), line(left), "{address}");
+            let question = |address: &str| format!("Is it {address}?");
+            let asked = without_addresses(&question(&address));
+            assert_eq!(asked, question(left), "{address}");
         }
     }
 

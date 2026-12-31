@@ -199,9 +199,10 @@ count, but not equally:
 
 From the second line on, some things don't count, because forms for bug reports are full
 of them: a hidden comment that begins its line (`<!-- … -->`), ticked lines (`- [x] I
-searched for similar reports`), and web addresses that aren't in quotation marks. Of a
-link to a file in a repository (`…/blob/main/src/cart.rs#L12`) and of an address with a
-file and a line (`http://localhost:5173/src/cart.ts:12:5`), the file and the line stay.
+searched for similar reports`), and web addresses, except right after a quotation mark.
+Of a link to a file in a repository (`…/blob/main/src/cart.rs#L12`) and of an address
+with a file and a line (`http://localhost:5173/src/cart.ts:12:5`), the file and the line
+stay.
 
 If the prompt has more than 24 words that count, the 24 that say most are searched
 for, of those that the index has in a name, a path or a description.
