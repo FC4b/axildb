@@ -13,7 +13,7 @@
 
 *A memory that compounds: every session it learns, links, and prunes — so your agent starts tomorrow smarter than it ended today.*
 
-**Built in Rust · local-first · single binary · vector + graph + full-text + time-series · MCP · up to ~94% fewer context tokens on real-repo workloads**
+**Built in Rust · local-first · single binary · vector + graph + full-text + time-series · MCP · about 40% fewer tool calls and 11–16% fewer tokens for the same questions ([measured](#token-savings--real-savings))**
 
 [![CI](https://github.com/FC4b/axildb/actions/workflows/ci.yml/badge.svg)](https://github.com/FC4b/axildb/actions/workflows/ci.yml)
 [![License: PolyForm NC](https://img.shields.io/badge/license-PolyForm--NC-blue.svg)](LICENSE)
@@ -29,12 +29,12 @@
 
 Your coding agent is brilliant and amnesiac. Every session it re-reads the same files, re-learns the same architecture, repeats the same mistakes — and **burns tokens (your money) doing it.** Axil is the second brain that fixes this: it remembers your decisions, gotchas, and code structure across sessions, then hands the agent the *right* memory at the right moment instead of dumping the whole repo into context. When your agent outgrows a markdown notes file, the next step isn't a cloud platform — it's a smarter file.
 
-> **In a real, equal-correctness A/B test (v2.1.1, Opus agents, 39 counted task-runs pooled over two runs), Axil answered the same "where/how" coding questions with 53–94% fewer context tokens — and fewer steps — on every repo tested (Django, FastAPI, even tiny Flask).** → [the numbers & caveats](#token-savings--real-savings)
+> **Your agent stops searching and starts answering.** Axil puts the right code beside your prompt before the agent goes looking for it. Asked the same questions about open-source projects, Claude Code with Axil made **about 40% fewer tool calls** and used **11–16% fewer tokens in total**, and its answers named the right places just as often. → [the numbers & caveats](#token-savings--real-savings)
 
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-benchmarks-dark.png">
-    <img alt="Axil v2.1.x measured three ways on Flask, FastAPI, and Django: 53–94% fewer context tokens for the same answer, 10–43% fewer steps to finish, and the correct answer file surfaced by the agent's Axil lookups in 75–100% of tasks (Django 100%) — no LLM, no server." src="assets/hero-benchmarks-light.png" width="920">
+    <img alt="The same questions to Claude Code without and with Axil. Tool calls per question: 3.5 and 2.0 for 24 everyday questions, 3.8 and 2.3 for 12 bug reports. All tokens: 98k and 82k, 102k and 91k. Expected places named in the answers: 100% and 98%, 88% and 94%." src="assets/hero-benchmarks-light.png" width="920">
   </picture>
 </div>
 
@@ -210,19 +210,32 @@ The honest version — what you'd otherwise reach for, what it costs you, and wh
 
 ## Token savings = real savings
 
-**Same questions, same correct answers — fewer context tokens *and* fewer steps.** Not a synthetic estimate — a real, end-to-end A/B test on **axil v2.1.1**: clone a public repo into two identical sandboxes, give an agent the same "where is X / how does Y work" tasks in each — one restricted to `grep` + file reads, the other to Axil only — and count the context tokens **and** the tool round-trips each burns **to reach a verified-correct answer**. Both agents are Opus 4.8; only tasks *both* answer correctly are counted.
+**We count everything the agent reads and writes, not only the search.** The same questions went to Claude Code (Claude Sonnet 5.6) in two copies of each project: one plain, one with Axil installed. In both, the agent could use all its own tools.
 
-| Corpus | Repo size | Context-token reduction | Steps to finish |
+| Questions | | Without Axil | With Axil | Change (90% range) |
+|---|---|---:|---:|---:|
+| **24 everyday questions** about Flask, FastAPI and Django | tool calls | 3.5 | 2.0 | **−42%** (−53 to −29) |
+| | all tokens | 97,500 | 81,800 | **−16%** (−26 to −5) |
+| | expected places named | 48 of 48 | 47 of 48 | |
+| **12 bug reports** from SWE-bench Verified, two runs each | tool calls | 3.8 | 2.3 | **−40%** (−55 to −26) |
+| | all tokens | 102,100 | 90,600 | **−11%** (−24 to 0) |
+| | expected places named | 46 of 52 | 49 of 52 | |
+
+**Where it comes from:** when your prompt is about code that Axil knows, the code is already there, and the agent doesn't have to look for it. When no place in the project stands out, Axil shows nothing. The tokens fall less than the calls because the agent reads its own instructions again at every step, and no memory can make those smaller.
+
+> ⚠️ **What this doesn't show.** Python projects, one model, single questions rather than hours of work, all on one PC. The everyday questions ran with builds from around 4.4.0, the bug reports with the hints of 4.6.0. Time didn't improve: the everyday questions took as long as without Axil (11 s), the bug reports longer (22 s instead of 17 s). Your project will differ, so measure it: questions, script and every run are in [`benchmarks/agent-ab/`](benchmarks/agent-ab/README.md).
+
+### Search text only (v2.1.1, July 2026)
+
+An earlier test counted just the text that searching brings into the context, and gave each agent one way to search: `grep` and file reads, or Axil. That shows how compact Axil's answers are. It is **not** what your whole use goes down by.
+
+| Corpus | Repo size | Less search text | Fewer steps |
 |--------|-----------|------------------------:|----------------:|
-| **FastAPI** | mid-size | **~94%** *(~78% excl. one outlier — see note)* | **43% fewer** |
-| **Django** | 906 source files | **~75%** | **39% fewer** |
-| **Flask** | 24 source files | **~53%** | **10% fewer** |
+| **FastAPI** | mid-size | ~94% *(~78% without one outlier)* | 43% |
+| **Django** | 906 source files | ~75% | 39% |
+| **Flask** | 24 source files | ~53% | 10% |
 
-The win explodes when unaided discovery hits **large files**: answering "where does FastAPI run sync endpoints in a threadpool?", the grep-only agent read `routing.py` (253 KB) *whole* — **63,311 tokens** against Axil's **94** for the same verified answer. On Django, the template engine's `Variable.resolve` cost **11,161 → 180**; the URL dispatcher **1,522 → 186**. Even on tiny Flask, where a tight `grep`+range-read is nearly free, Axil still halves the bill. The aggregates include honest per-task losses (e.g. FastAPI's `APIRouter`, where `grep` won), so they're measured, not cherry-picked.
-
-The third hero panel — **"finds the right code"** — is a mechanical check on the same tasks: replay every Axil lookup the agent actually ran and test whether the ground-truth answer file surfaced (Flask **91%**, FastAPI **75%**, Django **100%**; [`code-recall artifacts`](benchmarks/results/context-ab/)). Running this benchmark caught **three real index bugs**, all fixed in `axil-indexer 2.2.0` / `axildb 2.1.2`: a 100 KB file cap that silently skipped FastAPI's `routing.py` (now 512 KB + a loud warning), missing method-level symbols (the index now mints `Class.method` proxies — `code-search "as_sql"` resolves `SQLCompiler.as_sql`), and a parent-`.gitignore` leak that hid Django's entire `db/models/` from nested checkouts. Django's perfect score is those fixes compounding; FastAPI's dip from 83% is honest **ranking dilution** (~4× more symbol proxies now compete for the top-5) — result diversification is the tracked follow-up.
-
-> ⚠️ **A specific experiment, not a guarantee.** Three open-source Python repos, two pooled same-day runs (39 task-runs counted at equal correctness: Flask *n*=20, FastAPI *n*=19, Django *n*=20), disciplined agents, v2.1.1 structural index. **Sensitivity:** FastAPI's ~94% includes the 63k-token whole-file read above; excluding that single pair it's ~78%. Discovery costs are heavy-tailed — per-run reductions ranged 42–69% (Flask), 75–98% (FastAPI), 72–78% (Django). Savings depend on repo size and question type; smallest on tiny repos where `grep` is already cheap. Committed data: [`benchmarks/results/context-ab/`](benchmarks/results/context-ab/); task sets + harness: [`benchmarks/context-ab/`](benchmarks/context-ab/), [`scripts/context-ab.workflow.js`](scripts/context-ab.workflow.js), [`scripts/context-ab-score.py`](scripts/context-ab-score.py). Full methodology: [Context Economics](docs/src/advanced/context-economics.md).
+39 task-runs that both agents (Opus 4.8) answered correctly. The outlier: for one question the agent without Axil read `routing.py` (253 KB) whole, 63,311 tokens, where Axil's answer had 94. Data: [`benchmarks/results/context-ab/`](benchmarks/results/context-ab/). Method and earlier runs: [Context Economics](docs/src/advanced/context-economics.md).
 
 ## What you get
 

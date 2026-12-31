@@ -1,138 +1,105 @@
 #!/usr/bin/env python3
-"""make-hero-chart.py — render the README hero benchmark figure.
+"""make-hero-chart.py — render the README's benchmark figure.
 
-Three self-contained panels, each a single-metric magnitude comparison
-(no dual-axis), measured on axil v2.1.1:
+An agent with and without Axil, in three panels with one measure each: tool
+calls, all tokens, and how many of the expected places its answers name. Every
+bar is computed from benchmarks/results/agent-ab-2026-12-30.json, as
+scripts/agent-ab-score.py does it.
 
-  1. Fewer context tokens  — % reduction to reach the SAME correct answer,
-     per repo, sorted by size (benchmarks/results/context-ab/...).
-  2. Fewer steps to finish — % fewer tool roundtrips, same A/B.
-  3. Finds the right code — per-repo retrieval recall on the same tasks:
-     ground-truth answer file surfaced by the agents' recorded Axil lookups
-     (mechanical replay, index cap 512 KB).
-
-Every bar traces to a committed artifact (numbers-integrity policy):
-  - tokens/steps: benchmarks/results/context-ab/context-ab-2026-07-13.json
-  - recall replay: benchmarks/results/context-ab/code-recall-agent-queries-512k-2026-07-13.json
-    (default-config run + verbatim-question diagnostic committed alongside)
-
-Renders light + dark PNGs for a GitHub <picture> element.
-Palette = dataviz skill validated defaults (blue slot-1, red slot-6 diverging).
+Renders light and dark PNGs for a GitHub <picture> element.
 """
 import json
 import os
+from statistics import mean
+
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ART = os.path.join(ROOT, "benchmarks/results/context-ab/context-ab-2026-07-13.json")
-RECALL_ART = os.path.join(
-    ROOT, "benchmarks/results/context-ab/code-recall-agent-queries-methodproxies-2026-07-14.json")
+DATA = os.path.join(ROOT, "benchmarks/results/agent-ab-2026-12-30.json")
 OUT_DIR = os.path.join(ROOT, "assets")
-
-# --- data (traceable to committed artifacts) ---
-art = json.load(open(ART))
-order = ["flask", "fastapi", "django"]  # small -> large: bars grow with repo size
-by = {r["corpus"]: r for r in art["per_repo"]}
-repo_label = {"flask": "Flask\n24 files",
-              "fastapi": "FastAPI\nmid-size",
-              "django": "Django\n906 files"}
-tokens = [(repo_label[c], by[c]["token_reduction_pct"]) for c in order]
-steps = [(repo_label[c], by[c]["step_reduction_pct"]) for c in order]
-# Per-repo retrieval recall on the SAME tasks: did the ground-truth answer
-# file surface in the agents' recorded Axil lookups (mechanical replay)?
-recall_art = json.load(open(RECALL_ART))
-recall_by = {c["corpus"]: c for c in recall_art["per_corpus"]}
-recall = [(repo_label[c], recall_by[c]["recall"] * 100) for c in order]
-recall_n = " / ".join(str(recall_by[c]["tasks_scored"]) for c in order)
-
+TESTS = [
+    ("everyday", "axil", "24 everyday\nquestions"),
+    ("bug-reports", "axil-4.6.0", "12 bug\nreports"),
+]
 THEMES = {
-    "light": dict(surface="#fcfcfb", ink="#0b0b0b", sec="#52514e", muted="#898781",
-                  grid="#e1e0d9", accent="#2a78d6", loss="#e34948", neutral="#b6b5ae"),
-    "dark": dict(surface="#1a1a19", ink="#ffffff", sec="#c3c2b7", muted="#898781",
-                 grid="#2c2c2a", accent="#3987e5", loss="#e66767", neutral="#55554f"),
+    "light": dict(surface="#fcfcfb", ink="#0b0b0b", sec="#52514e", muted="#6f6d67",
+                  axis="#b6b5ae", accent="#2a78d6", neutral="#b6b5ae"),
+    "dark": dict(surface="#1a1a19", ink="#ffffff", sec="#c3c2b7", muted="#a3a198",
+                 axis="#55554f", accent="#3987e5", neutral="#6a6a63"),
 }
 
 
-def panel(ax, data, t, heading, subtitle, *, xmin, xmax,
-          highlight=None, decimals=0):
-    labels = [d[0] for d in data]
-    vals = [d[1] for d in data]
-    y = list(range(len(data)))[::-1]  # first item on top
-    colors = []
-    for i, v in enumerate(vals):
-        if highlight is not None:
-            colors.append(t["accent"] if labels[i] == highlight else t["neutral"])
-        else:
-            colors.append(t["loss"] if v < 0 else t["accent"])
-    ax.barh(y, vals, height=0.60, color=colors, zorder=3)
-
-    ax.set_yticks(y)
-    ax.set_yticklabels(labels, fontsize=10, color=t["sec"])
-    ax.set_xlim(xmin, xmax)
-    ax.axvline(0, color=t["muted"], lw=1.0, zorder=2)
-    ax.xaxis.grid(True, color=t["grid"], lw=0.8, zorder=0)
-    ax.set_axisbelow(True)
-    for s in ("top", "right", "left", "bottom"):
-        ax.spines[s].set_visible(False)
-    ax.tick_params(axis="x", colors=t["muted"], labelsize=8, length=0)
-    ax.tick_params(axis="y", length=0)
-    ax.set_xticklabels([])  # values are direct-labeled; axis ticks are noise
-
-    span = xmax - xmin
-    off = span * 0.02
-    for yi, v in zip(y, vals):
-        txt = f"−{abs(v):.{decimals}f}%" if v < 0 else f"{v:.{decimals}f}%"
-        if v >= 0:
-            # label just past the bar tip
-            ax.text(v + off, yi, txt, va="center", ha="left",
-                    fontsize=12, fontweight="bold", color=t["ink"])
-        else:
-            # negative bar grows left; place label in the clear space right of 0
-            ax.text(off, yi, txt, va="center", ha="left",
-                    fontsize=12, fontweight="bold", color=t["loss"])
-
-    ax.text(0.0, 1.15, heading, transform=ax.transAxes, fontsize=12.5,
-            fontweight="bold", color=t["ink"], ha="left")
-    ax.text(0.0, 1.04, subtitle, transform=ax.transAxes, fontsize=8.2,
-            color=t["muted"], ha="left")
+def tokens(run):
+    kinds = ("input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens")
+    return sum(run[kind] for kind in kinds)
 
 
-def render(mode):
+def share_named(runs):
+    return 100 * sum(r["found"] for r in runs) / sum(r["expected"] for r in runs)
+
+
+PANELS = [
+    ("Tool calls", "searches and reads per question",
+     lambda runs: mean(r["tool_calls"] for r in runs), lambda v: f"{v + 1e-9:.1f}", True),
+    ("All tokens", "everything the agent reads and writes",
+     lambda runs: mean(map(tokens, runs)), lambda v: f"{v / 1000:.0f}k", True),
+    ("Answers", "expected places that the answers name",
+     share_named, lambda v: f"{v:.0f}%", False),
+]
+
+
+def panel(ax, t, tests, heading, subtitle, measure, show, with_change):
+    top = 0
+    for i, (name, group, _) in enumerate(TESTS):
+        for k, (who, color) in enumerate((("without", t["neutral"]), (group, t["accent"]))):
+            runs = [r for r in tests[name]["runs"] if r["group"] == who]
+            value = measure(runs)
+            top = max(top, value)
+            y = -i - (0.17 if k else -0.17)
+            ax.barh(y, value, height=0.29, color=color, zorder=3)
+            text = show(value)
+            if k and with_change:
+                text += f"   −{100 * (1 - value / before):.0f}%"
+            ax.annotate(text, (value, y), (6, 0), textcoords="offset points", va="center",
+                        fontsize=11, fontweight="bold" if k else "normal", color=t["ink"])
+            before = value
+    ax.set_xlim(0, top * 1.32)
+    ax.set_ylim(-1.55, 0.55)
+    ax.set_yticks([0, -1], [label for *_, label in TESTS], fontsize=10, color=t["sec"])
+    ax.set_xticks([])
+    ax.tick_params(axis="y", length=0, pad=8)
+    for side in ("top", "right", "bottom"):
+        ax.spines[side].set_visible(False)
+    ax.spines["left"].set_color(t["axis"])
+    ax.text(0, 1.13, heading, transform=ax.transAxes, fontsize=13, fontweight="bold",
+            color=t["ink"])
+    ax.text(0, 1.03, subtitle, transform=ax.transAxes, fontsize=9, color=t["muted"])
+
+
+def render(mode, tests):
     t = THEMES[mode]
     plt.rcParams["font.family"] = ["Segoe UI", "DejaVu Sans", "sans-serif"]
-    fig, axes = plt.subplots(1, 3, figsize=(12.6, 4.6))
+    fig, axes = plt.subplots(1, 3, figsize=(12.6, 4.5))
     fig.patch.set_facecolor(t["surface"])
-    for ax in axes:
+    for ax, spec in zip(axes, PANELS):
         ax.set_facecolor(t["surface"])
-
-    panel(axes[0], tokens, t, "①  Fewer tokens",
-          "% fewer context tokens for the same answer  ·  pooled over two runs",
-          xmin=0, xmax=108)
-    panel(axes[1], steps, t, "②  Fewer steps",
-          "% fewer tool roundtrips to finish  ·  Axil wins on every repo",
-          xmin=0, xmax=55)
-    panel(axes[2], recall, t, "③  Finds the right code",
-          "answer file surfaced by the agent's Axil lookups (replay)",
-          xmin=0, xmax=118)
-
-    fig.suptitle("What Axil buys your agent — measured on v2.1.x",
-                 x=0.012, y=0.975, ha="left", fontsize=14.5, fontweight="bold",
-                 color=t["ink"])
-    n_str = " / ".join(str(by[c]["tasks_counted"]) for c in order)
-    fig.text(0.012, 0.055,
-             "①② Equal-correctness coding A/B on v2.1.1 (2026-07-13): grep-only vs Axil-only Opus agents, identical "
-             f"sandboxes, same questions; only both-correct tasks counted (n = {n_str}).",
-             fontsize=7.4, color=t["muted"], ha="left")
-    fig.text(0.012, 0.022,
-             f"③ Mechanical replay of the agents' recorded queries (n = {recall_n}) on the released index "
-             "(axil-indexer 2.2.0: method-level proxies, 512 KB default, ignore-boundary fix).   "
-             "Method + data: benchmarks/context-ab/ · benchmarks/results/",
-             fontsize=7.4, color=t["muted"], ha="left")
-
-    fig.subplots_adjust(left=0.075, right=0.985, top=0.74, bottom=0.16, wspace=0.5)
-    os.makedirs(OUT_DIR, exist_ok=True)
+        panel(ax, t, tests, *spec)
+    fig.text(0.012, 0.925, "The same questions, with and without Axil", fontsize=15,
+             fontweight="bold", color=t["ink"])
+    keys = [plt.Rectangle((0, 0), 1, 1, color=t[c]) for c in ("neutral", "accent")]
+    fig.legend(keys, ["without Axil", "with Axil"], loc="upper right", ncols=2, frameon=False,
+               bbox_to_anchor=(0.99, 0.995), fontsize=11, labelcolor=t["sec"],
+               handlelength=1, handleheight=1)
+    fig.text(0.012, 0.03,
+             "Claude Code with Claude Sonnet 5.6, 30 December 2026, open-source Python projects. "
+             "Mean per question; both groups could use all their search tools.\n"
+             "With another choice of questions the tokens would range from −26 to −5 % (everyday) "
+             "and −24 to 0 % (bug reports), 90 % range. Data: benchmarks/agent-ab/",
+             fontsize=8.5, color=t["muted"], linespacing=1.5)
+    fig.subplots_adjust(left=0.085, right=0.99, top=0.71, bottom=0.17, wspace=0.38)
     out = os.path.join(OUT_DIR, f"hero-benchmarks-{mode}.png")
     fig.savefig(out, dpi=200, facecolor=t["surface"])
     plt.close(fig)
@@ -140,5 +107,7 @@ def render(mode):
 
 
 if __name__ == "__main__":
-    for m in ("light", "dark"):
-        render(m)
+    with open(DATA, encoding="utf-8") as file:
+        data = json.load(file)["tests"]
+    for theme in THEMES:
+        render(theme, data)
