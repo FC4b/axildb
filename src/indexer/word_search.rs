@@ -46,7 +46,7 @@ const B: f32 = 0.55;
 
 /// What a written name counts in the order, beside a word that only this place has.
 /// The names in a report are also those of what was called, not only of what is
-/// wrong. Whether to show a hint at all it decides in full.
+/// wrong. In what a hint is worth, it counts in full.
 const WRITTEN: f32 = 0.7;
 /// What a name with a capital letter counts, mostly a type. A function that does
 /// something with it is wanted more often. To tell React's components from types,
@@ -57,8 +57,8 @@ const TYPE_WEIGHT: f32 = 0.8;
 /// function of one line mostly only passes something on.
 const LENGTH: f32 = 0.13;
 const COMMON_CODE_WORDS: f32 = 60.0;
-/// The part of the best other score in its file that a place gets: a file with
-/// several places that fit is about the question.
+/// The part of the best other score in its file that a function or type gets: a file
+/// with several that fit is about the question.
 const COMPANY: f32 = 0.15;
 
 /// A test, a page of documentation and a whole file say where to read about
@@ -90,10 +90,10 @@ const MOST_OF_ONE_NAME: usize = 3;
 /// A hint is shown if its words are worth so much: 1 is a word that no other
 /// place has. A place without one of them in its name needs more.
 ///
-/// These numbers and [`LEAD`] are from bug reports, whose repair says which
-/// functions were meant, and commit messages: 409 and 1,545 of Python projects,
-/// 62 and 4,447 of TypeScript, JavaScript and Rust ones. A hint worth 0.9 to 1
-/// is right about every second time, one worth 0.8 to 0.9 every third.
+/// These numbers and [`LEAD`] are from texts for which it is known which functions
+/// were meant: bug reports (480 of Python projects, 273 of TypeScript, JavaScript
+/// and Rust ones), 1,080 commit messages and 60 questions about code. A hint worth
+/// 0.8 to 1 is right in two of five cases, one worth 0.6 to 0.8 in one of four.
 const WORTH: f32 = 0.8;
 const WORTH_WITHOUT_NAME: f32 = 1.15;
 /// Of a text of no more words than this, and without a written name, the best place
@@ -521,6 +521,7 @@ fn rank(
     };
     let mut scored = best_first(candidates);
     let mut others = Vec::new();
+    let is_read = read.is_some();
     if let Some(read) = read {
         // One symbol can have two proxies, and two symbols of a file one name.
         let mut seen = HashSet::new();
@@ -565,7 +566,11 @@ fn rank(
     let is_elsewhere = |(_, c): &(f32, &Candidate)| text_of(&c.record, "path") != own;
     // One large file can have all the places whose code was read. The others have no
     // company in their score, so it is left out of all.
-    let looked_into = scored.iter().map(|(_, c)| (score(c), c));
+    let alone = |(with_company, c): &(f32, Candidate)| match is_read {
+        true => score(c),
+        false => *with_company,
+    };
+    let looked_into = scored.iter().map(|hit| (alone(hit), &hit.1));
     let elsewhere = looked_into.chain(others.iter().map(|(score, c)| (*score, c)));
     let elsewhere = elsewhere.filter(is_elsewhere).map(|(score, _)| score);
     let mut elsewhere: Vec<f32> = elsewhere.collect();
@@ -595,7 +600,7 @@ fn rank(
             whole_name,
         },
         worth: (best_score + rest_of_written) / rarity(total, 1.0),
-        lead: score(best) / fourth.max(f32::MIN_POSITIVE),
+        lead: alone(&scored[0]) / fourth.max(f32::MIN_POSITIVE),
         is_written: best.written > 0.0,
         is_short,
         is_question: false,
@@ -604,13 +609,14 @@ fn rank(
 }
 
 /// Adds to each score its [`COMPANY`]. `scored` is sorted, the best first, and stays so.
+/// What the index has of the whole file or a part of a document confirms nothing.
 fn add_company(scored: &mut [(f32, Candidate)]) {
     let mut of_file: HashMap<String, Vec<f32>> = HashMap::new();
-    for (score, candidate) in scored.iter() {
+    for (score, candidate) in scored.iter().filter(|(_, c)| is_symbol(&c.record)) {
         let path = text_of(&candidate.record, "path").to_string();
         of_file.entry(path).or_default().push(*score);
     }
-    for (score, candidate) in scored.iter_mut() {
+    for (score, candidate) in scored.iter_mut().filter(|(_, c)| is_symbol(&c.record)) {
         let scores = &of_file[text_of(&candidate.record, "path")];
         let is_best = *score == scores[0];
         let best_other = scores.get(usize::from(is_best)).copied();
@@ -623,26 +629,67 @@ fn add_company(scored: &mut [(f32, Candidate)]) {
 /// for reports have them to tell how to fill them in, ticked lines ("I searched for
 /// similar reports", or what is done of a list), and [web addresses](without_addresses).
 ///
-/// The first line stays as it is. It is the title, or all there is.
+/// The first line stays as it is. It is the title, or all there is. So does a block
+/// of code, where such a comment or address is a part of what the text is about.
 fn without_form(prompt: &str) -> String {
-    let Some((title, mut rest)) = prompt.split_once('\n') else {
+    let Some((title, rest)) = prompt.split_once('\n') else {
         return prompt.to_string();
     };
-    let mut shown = String::with_capacity(rest.len());
-    while let Some((before, comment)) = rest.split_once("<!--") {
-        let Some((_, after)) = comment.split_once("-->") else {
-            break;
-        };
-        shown.push_str(before);
-        rest = after;
-    }
-    shown.push_str(rest);
     let mut text = title.to_string();
-    for line in shown.lines().filter(|line| !is_ticked(line)) {
+    let mut in_code = false;
+    for line in without_comments(rest).lines() {
         text.push('\n');
-        text.push_str(&without_addresses(line));
+        if is_fence(line) {
+            in_code = !in_code;
+        }
+        if in_code || is_fence(line) {
+            text.push_str(line);
+        } else if !is_ticked(line) {
+            text.push_str(&without_addresses(line));
+        }
     }
     text
+}
+
+/// `text` without the `<!-- … -->` outside of code. One that has no end stays.
+fn without_comments(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut in_code = false;
+    // Where the comment begins that is open, if one is.
+    let mut open: Option<usize> = None;
+    for line in text.split_inclusive('\n') {
+        let mut line = line;
+        if open.is_none() && is_fence(line) {
+            in_code = !in_code;
+        }
+        while !in_code {
+            let mark = if open.is_some() { "-->" } else { "<!--" };
+            let Some((before, after)) = line.split_once(mark) else {
+                break;
+            };
+            shown.push_str(before);
+            let is_quoted = before.ends_with(['`', '"', '\'']);
+            match open.take() {
+                Some(start) => shown.truncate(start),
+                None => {
+                    open = (!is_quoted).then_some(shown.len());
+                    shown.push_str(mark);
+                }
+            }
+            line = after;
+        }
+        shown.push_str(line);
+    }
+    shown
+}
+
+/// Whether `line` begins or ends a block of code in Markdown.
+fn is_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    let after = line.strip_prefix("```").map(|after| (after, "```"));
+    let after = after.or_else(|| line.strip_prefix("~~~").map(|after| (after, "~~~")));
+    // Code can also stand between two of them in one line.
+    after.is_some_and(|(after, fence)| !after.contains(fence))
 }
 
 /// Whether `line` is a done item of a Markdown list: `- [x] …`.
@@ -652,26 +699,31 @@ fn is_ticked(line: &str) -> bool {
     item.is_some_and(|item| item.starts_with("[x]") || item.starts_with("[X]"))
 }
 
-/// `line` without its web addresses. One of a file in a repository, as GitHub and
-/// GitLab write them (`https://…/blob/main/src/cart.rs#L12`), says which code is
-/// meant, so its file and line stay.
+/// `line` without its web addresses. Of one that says which code is meant, the file
+/// and the line stay: `https://…/blob/main/src/cart.rs#L12`, as GitHub and GitLab
+/// write them, and `http://localhost:5173/src/cart.ts:12:5` in the trace of a browser.
 fn without_addresses(line: &str) -> String {
     let mut text = String::with_capacity(line.len());
     let mut rest = line;
     while let Some((before, after)) = rest.split_once("://") {
         let without_scheme = before.strip_suffix("https");
-        let Some(before) = without_scheme.or_else(|| before.strip_suffix("http")) else {
+        let without_scheme = without_scheme.or_else(|| before.strip_suffix("http"));
+        // `git+https` is another scheme.
+        let is_whole = |b: &&str| !b.ends_with(|c: char| c.is_alphanumeric() || "+-._".contains(c));
+        let Some(before) = without_scheme.filter(is_whole) else {
             text.push_str(before);
             text.push_str("://");
             rest = after;
             continue;
         };
         text.push_str(before);
-        let is_end = |c: char| c.is_whitespace() || ")>]\"'`".contains(c);
+        let is_end = |c: char| c.is_whitespace() || ")>]}\"'`".contains(c);
         let (address, after) = after.split_at(after.find(is_end).unwrap_or(after.len()));
-        let file = address.split_once("/blob/").map_or("", |(_, file)| file);
-        let file = file.split_once('/').map_or("", |(_branch, file)| file);
-        text.push_str(file.split('?').next().unwrap_or(""));
+        let (_host, path) = address.split_once('/').unwrap_or((address, ""));
+        let file = path.split_once("/blob/").map(|(_, file)| file);
+        let file = file.map(|file| file.split_once('/').map_or("", |(_branch, file)| file));
+        let with_line = Some(path).filter(|path| !lines_in(path).is_empty());
+        text.push_str(file.or(with_line).unwrap_or(""));
         rest = after;
     }
     text.push_str(rest);
@@ -770,7 +822,7 @@ impl About {
         let symbol = text_of(record, "symbol");
         if symbol.is_empty() {
             weight *= WHOLE_FILE_WEIGHT;
-        } else if last_name_part(symbol).starts_with(char::is_uppercase) {
+        } else if is_symbol(record) && last_name_part(symbol).starts_with(char::is_uppercase) {
             weight *= TYPE_WEIGHT;
         }
         if !is_docs(path) && is_beside_the_program(path) {
@@ -1832,6 +1884,12 @@ mod tests {
         ];
         let hits = found(places, "how does the refund of an order work?");
         assert_eq!(names(&hits), ["Refund::order", "Refund::Order"]);
+        // The heading of a document isn't a type.
+        let mut heading = proxy("a/refund.md", "Refund an order", "");
+        heading.data["kind"] = json!("section");
+        let places = vec![heading, proxy("b/refund.rs", "refund_an_order", "")];
+        let hits = found(places, "which doc explains how to refund an order?");
+        assert_eq!(names(&hits), ["Refund an order", "refund_an_order"]);
     }
 
     #[test]
@@ -1853,7 +1911,7 @@ mod tests {
         assert_eq!(first(30, 1), "src/a.rs");
         assert_eq!(first(1, 30), "src/b.rs");
         // One whose code can't be read is neither.
-        assert_eq!(first(0, 1), "src/a.rs");
+        assert_eq!(first(1, 0), "src/b.rs");
         assert_eq!(first(0, 30), "src/b.rs");
     }
 
@@ -1872,7 +1930,9 @@ mod tests {
             (4.0, candidate("src/twins.rs", "d")),
             (4.0, candidate("src/twins.rs", "e")),
             (2.0, candidate("src/cart.rs", "f")),
+            (1.0, candidate("src/alone.rs", "whole file")),
         ];
+        scored[6].1.record.data["kind"] = json!("file");
         add_company(&mut scored);
         let of = |(score, c): &(f32, Candidate)| (text_of(&c.record, "symbol").to_string(), *score);
         let scores: Vec<(String, f32)> = scored.iter().map(of).collect();
@@ -1883,6 +1943,7 @@ mod tests {
             ("d", 4.0 + COMPANY * 4.0),
             ("e", 4.0 + COMPANY * 4.0),
             ("f", 2.0 + COMPANY * 9.0),
+            ("whole file", 1.0),
         ];
         assert_eq!(
             scores,
@@ -1895,26 +1956,70 @@ mod tests {
         let title = "Fix <!-- axil --> and https://shop.example/cart";
         assert_eq!(without_form(title), title);
         let report = "Cart is empty\n\
-            <!-- Describe it.\nUse `code` marks. -->It fails.<!-- And how? -->\n\
+            <!-- Describe it.\nUse `code` marks. -->It fails.<!-- And how? -->\r\n\
             - [x] I searched for similar reports\n\
-            \t* [X] I read the guide\n\
             - [ ] repair the price\n\
             See <https://shop.example/cart?id=1#top>, http://a.example/b and\n\
-            [this](https://git.example/o/r/blob/main/src/cart.rs?plain=1) or\n\
-            https://git.example/o/r/blob/0a1b/src/price.rs#L12-L14\n\
-            file://cart.txt <!-- open\n";
+            {http://a.example/b} git+https://a.example file://cart.txt <!-- open\n";
         let left = "Cart is empty\n\
             It fails.\n\
+            \n\
             - [ ] repair the price\n\
             See <>,  and\n\
-            [this](src/cart.rs) or\n\
-            src/price.rs#L12-L14\n\
-            file://cart.txt <!-- open";
+            {} git+https://a.example file://cart.txt <!-- open";
         assert_eq!(without_form(report), left);
-        assert_eq!(lines_in(left), [("src/price.rs", 12)]);
+        assert!(is_ticked("\t* [X] I read the guide") && !is_ticked("[x] of a table"));
         // Nothing but the start of an address, and letters of more than one byte.
         assert_eq!(without_form("a\nhttps://\nhttps://é/blob/x"), "a\n\n");
-        assert_eq!(without_form("a\nüberhttp://é ü://http"), "a\nüber ü://http");
+        assert_eq!(without_form("a\n–http://é ü://http\n"), "a\n– ü://http");
+        assert_eq!(without_form("\n"), "");
+    }
+
+    #[test]
+    fn code_in_a_report_stays_as_it_is() {
+        let report = "The lexer skips too much\n\
+            `<!--` hangs in `skip_comment`. <!-- Steps -->\n\
+            ```rust\n\
+            if text.starts_with(\"<!--\") { skip_comment(text, \"-->\"); }\n\
+            - [x] fetch(\"http://localhost:8080/api/refund_order\")\n\
+            ```\n\
+            ```one line``` <!-- hidden -->\n\
+            ~~~\n\
+            <!-- shown -->";
+        let left = report.replace(" <!-- Steps -->", " ");
+        assert_eq!(without_form(report), left.replace(" <!-- hidden -->", " "));
+        // A fence in a comment begins nothing.
+        let hidden = "a\n<!-- such as\n```\n-->\nb <!-- c -->";
+        assert_eq!(without_form(hidden), "a\n\nb ");
+    }
+
+    #[test]
+    fn an_address_of_code_keeps_its_file_and_line() {
+        let left = |line: &str| without_addresses(line);
+        let repository = "https://git.example/o/r/blob/0a1b/src/price.rs";
+        assert_eq!(
+            left(&format!("[this]({repository})")),
+            "[this](src/price.rs)"
+        );
+        for (address, line) in [
+            (format!("{repository}#L12-L14"), 12),
+            (format!("{repository}?ref_type=heads#L6"), 6),
+            (
+                "https://git.example/o/r/blame/main/src/price.rs#L5".into(),
+                5,
+            ),
+            ("http://localhost:5173/src/price.rs?t=1767:12:5".into(), 12),
+            ("http://localhost:5173/src/price.rs:9".into(), 9),
+        ] {
+            let text = left(&format!("  at total ({address})"));
+            let found = lines_in(&text);
+            assert!(!text.contains("//"), "{text}");
+            assert!(
+                matches!(found[..], [(file, l)] if file.ends_with("src/price.rs") && l == line),
+                "{text}"
+            );
+        }
+        assert_eq!(left("at http://localhost:5173/cart and"), "at  and");
     }
 
     #[test]
@@ -1972,10 +2077,14 @@ mod tests {
             "config/orders.yaml",
             "types/orders.d.ts",
             "types/orders.d.cts",
-            "website/orders.ts",
-            "packages/shop/scripts/orders.ts",
         ] {
             assert_eq!(first(other, question), "src/orders.ts", "{other}");
+        }
+        // By its place alone, the other would come first: as many words, earlier letters.
+        for other in ["docs/orders.ts", "scripts/orders.ts", "tools/orders.ts"] {
+            let of = |path: &str| proxy(path, "refund_order", "fn refund_order(id: u64)");
+            let hits = found(vec![of(other), of("web/orders.ts")], question).hits;
+            assert_eq!(hits[0].path.as_deref(), Some("web/orders.ts"), "{other}");
         }
         // A folder's name, not a part of one or of the file.
         for other in ["lib/demography/orders.ts", "lib/example.ts"] {
