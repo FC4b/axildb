@@ -460,6 +460,46 @@ fn a_build_in_the_background_is_the_only_one() {
     assert_eq!(starts.lines().count(), 1, "{starts}");
 }
 
+/// An indexer takes gigabytes. With a session in each of some projects, all of
+/// them would start one at once.
+#[test]
+fn builds_of_several_projects_take_turns() {
+    let (first, second) = (Repo::new(), Repo::new());
+    for repo in [&first, &second] {
+        repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+    }
+    first.write_script(
+        "scip-typescript",
+        "@echo start>> starts\r\n:wait\r\n@ping -n 2 127.0.0.1 >nul\r\n\
+         @if not exist end goto wait\r\n@copy /y made.scip %3 >nul",
+        "echo start >> starts\nwhile [ ! -e end ]; do sleep 0.1; done\ncp made.scip \"$3\"",
+    );
+    // Both are of the same user.
+    let of_second = |args: &[&str]| {
+        let mut run = second.command(&[&["refresh"], args].concat());
+        let home = first.dir.path();
+        let out = run.env("HOME", home).env("USERPROFILE", home).output();
+        serde_json::from_slice::<Value>(&out.unwrap().stdout).unwrap()
+    };
+    first.refresh(&["--in-background"]);
+    wait_for(|| first.path("web/starts").exists());
+    // Someone waits for a build by hand, so it doesn't wait itself.
+    assert_eq!(of_second(&[])["refreshed"], 1);
+    let index = second.path(".axil/index.scip");
+    std::fs::remove_file(&index).unwrap();
+
+    assert_eq!(of_second(&["--in-background"])["spawned"], true);
+    std::thread::sleep(Duration::from_secs(2));
+    let lock = second.path(".axil/scip-refresh.lock");
+    assert!(lock.exists() && !index.exists());
+    std::fs::write(first.path("web/end"), "").unwrap();
+    for repo in [&first, &second] {
+        wait_for(|| !repo.path(".axil/scip-refresh.lock").exists());
+        assert_eq!(repo.symbols(), [pair(SHOW, "web/src/a.ts")]);
+    }
+    assert!(index.exists());
+}
+
 /// A build that was killed left its lock. Someone builds by hand, and a session
 /// starts meanwhile: the lock is that of the build by hand then.
 #[test]

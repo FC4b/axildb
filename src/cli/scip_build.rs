@@ -5,6 +5,7 @@
 //! index. So it writes to a file of its own, which gets the name of the index
 //! only when the index is complete and in the graph.
 
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -165,8 +166,46 @@ fn is_awaited(path: &Path) -> bool {
     failure.is_some_and(|failure| failure["retry_at"].as_u64() > Some(now()))
 }
 
+/// The turn to run indexers. One process of this user has it at a time: an indexer
+/// takes gigabytes, and with one for each open project all else on the computer
+/// waits, the agent too. It goes with the process, however it ends.
+#[derive(Debug)]
+pub(crate) struct Turn {
+    _file: Option<File>,
+}
+
+impl Turn {
+    /// Wait until nobody else has it. Where there can be no lock, nobody waits.
+    pub(crate) fn wait() -> Self {
+        Self::take(|file| file.lock().is_ok())
+    }
+
+    /// Take it if nobody has it. Whoever runs an indexer by hand doesn't wait.
+    pub(crate) fn if_free() -> Self {
+        Self::take(|file| !matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    }
+
+    fn take(lock: impl FnOnce(&File) -> bool) -> Self {
+        let file = turn_file().and_then(|path| {
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            let mut options = File::options();
+            let file = options.create(true).truncate(false).write(true).open(path);
+            file.ok()
+        });
+        Self {
+            _file: file.filter(lock),
+        }
+    }
+}
+
+/// Beside the models, which all projects share as well.
+fn turn_file() -> Option<PathBuf> {
+    Some(axildb::home_dir()?.join(".axil").join("indexer.lock"))
+}
+
 /// Run `cmd` to its end and return what it wrote. After `limit` it is stopped
-/// with all it has started, and the error is [`io::ErrorKind::TimedOut`].
+/// with all it has started, and the error is [`io::ErrorKind::TimedOut`]. With a
+/// limit nobody waits for it, so it lets other programs go first.
 pub(crate) fn run(cmd: &mut Command, limit: Option<Duration>) -> io::Result<Output> {
     let Some(limit) = limit else {
         return cmd.output();
@@ -175,6 +214,22 @@ pub(crate) fn run(cmd: &mut Command, limit: Option<Duration>) -> io::Result<Outp
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        // SAFETY: `nice` is a system call that takes and leaves no memory or lock,
+        // as code between fork and exec has to be. It may fail: then the program
+        // runs as any other.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::nice(10);
+                Ok(())
+            });
+        }
+    }
+    // What the program starts gets the same.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        cmd.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
     }
     let cmd = cmd.stdin(Stdio::null());
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -451,6 +506,31 @@ mod tests {
         assert_eq!(output.status.code(), Some(3));
         assert_eq!(output.stdout.split(|b| *b == b'\n').count(), 9_001);
         assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "no memory");
+    }
+
+    /// A start by the program itself, as most indexers from npm have, gets the
+    /// same as the program.
+    #[test]
+    fn a_run_nobody_waits_for_lets_others_go_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let priority = |limit| {
+            let mut cmd = script(
+                dir.path(),
+                "a",
+                "@powershell -NoProfile -Command \"(Get-Process -Id $PID).PriorityClass\"\r\n",
+                "sh -c nice\n",
+            );
+            let output = run(&mut cmd, limit).unwrap();
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        let (usual, low) = (priority(None), priority(Some(Duration::from_secs(60))));
+        #[cfg(windows)]
+        assert!(low == "BelowNormal", "{low} instead of {usual}");
+        #[cfg(unix)]
+        {
+            let nice = |priority: &str| priority.parse::<i32>().unwrap();
+            assert_eq!(nice(&low), (nice(&usual) + 10).min(19));
+        }
     }
 
     /// A build server goes on and has the pipes open.

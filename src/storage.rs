@@ -1765,6 +1765,39 @@ impl Storage {
         Ok(results)
     }
 
+    /// Whether `wanted` accepts a record of `table` that has `key` somewhere in
+    /// its data. Without a `key`, any record. Reads no further than the first one
+    /// it accepts. The key is looked for in the stored text, which is much quicker
+    /// than parsing it: a table can have tens of thousands of rows without one.
+    pub(crate) fn any(
+        &self,
+        table: &str,
+        key: Option<&str>,
+        wanted: impl Fn(&Record) -> bool,
+    ) -> Result<bool> {
+        let txn = self.begin_read()?;
+        let ids = self.listed_ids(&txn, table, 0, usize::MAX)?;
+        let records = txn.open_table(RECORDS)?;
+        // A sealed record is no text.
+        #[cfg(feature = "encryption")]
+        let key = key.filter(|_| self.cipher.is_none());
+        let key = key.map(|key| format!("\"{key}\":"));
+        for id in ids {
+            let Some(guard) = records.get(id.as_str())? else {
+                continue;
+            };
+            let bytes: &[u8] = guard.value();
+            let lacks = |key| std::str::from_utf8(bytes).is_ok_and(|text| !text.contains(key));
+            if key.as_deref().is_some_and(lacks) {
+                continue;
+            }
+            if wanted(&self.decode_body(id.as_str(), bytes)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The newest `limit` records of a table, newest first: the end of
     /// [`Storage::list`]'s order, reversed, skipping listed ids whose record
     /// is gone. Reads only that tail.
