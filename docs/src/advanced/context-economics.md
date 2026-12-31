@@ -177,8 +177,34 @@ background, everything can still take longer.
 
 **TypeScript, JavaScript and Rust.** On 2026-12-31 the same was asked about 24 bug
 reports of SWE-bench Multilingual, 12 of TypeScript and JavaScript projects and 12 of
-Rust projects, drawn at random and not looked at before. Axil was a build after 4.6.1,
-without code graphs:
+Rust projects, drawn at random and not looked at before. Axil was a build after 4.7.0,
+whose hints at a prompt find the right place more often, without code graphs:
+
+| 24 bug reports, 96 runs | Tool calls | All tokens | Seconds | Expected places named |
+|---|---|---|---|---|
+| all | 4.1 → 2.6 (**−36%**, −47 to −24) | 105,017 → 97,537 (**−7%**, −14 to 0) | 12.2 → 12.7 (+4%, −1 to +10) | 71 → 69 of 82 |
+| TypeScript and JavaScript | 4.7 → 3.1 (**−34%**, −50 to −17) | 112,194 → 104,252 (−7%, −17 to +4) | 13.0 → 14.0 (+7%, 0 to +13) | 29 → 28 of 40 |
+| Rust | 3.6 → 2.2 (**−40%**, −53 to −25) | 97,840 → 90,822 (−7%, −16 to +2) | 11.4 → 11.5 (+1%, −7 to +10) | 42 → 41 of 42 |
+
+The saving of tokens is only just more than chance: its range ends at 0. What it depends
+on is the code beside the prompt:
+
+| Code beside the prompt | Reports | Tool calls | All tokens |
+|---|---|---|---|
+| with a place that the repair changed | 9 | 3.8 → 2.1 (−44%, −65 to −24) | 101,411 → 84,241 (−17%, −31 to +1) |
+| without one | 7 | 3.9 → 2.6 (−31%, −46 to −13) | 103,652 → 99,734 (−4%, −10 to +4) |
+| none shown | 8 | 4.8 → 3.2 (−33%, −50 to −10) | 110,268 → 110,574 (0%, −6 to +8) |
+
+The first place that an answer named was an expected one in 36 of 48 answers with Axil
+and 34 of 48 without.
+
+**Against 4.7.0.** For 13 of the 24 reports, 4.7.0 shows other code. It was asked those
+too: 3.1 → 2.4 tool calls (−22%, −44 to +5), 105,032 → 92,763 tokens (−12%, −24 to +3)
+and 13.0 → 12.0 seconds (**−8%**, −14 to −2) from 4.7.0 to the new build. Against no
+Axil, 4.7.0 took as many tokens for these 13.
+
+**An earlier test, with other reports.** 24 other reports of such projects were asked
+on the same day with a build after 4.6.1:
 
 | 24 bug reports, 96 runs | Tool calls | All tokens | Seconds | Expected places named |
 |---|---|---|---|---|
@@ -186,7 +212,7 @@ without code graphs:
 | TypeScript and JavaScript | 3.7 → 2.4 (**−36%**, −55 to −10) | 94,618 → 90,421 (−4%, −13 to +6) | 12.8 → 15.0 (+17%, +4 to +29) | 33 → 31 of 40 |
 | Rust | 3.7 → 2.8 (**−23%**, −38 to −6) | 100,726 → 94,173 (−7%, −19 to +9) | 12.5 → 13.0 (+4%, −10 to +22) | 56 → 49 of 64 |
 
-There a saving of all tokens is not proven. Two reasons can be seen in the runs:
+There a saving of all tokens was not proven. Two reasons could be seen in the runs:
 
 - The agent sends its own instructions with each request, about 26,000 tokens here. It
   often puts several calls into one request, so 29% fewer calls were only 9% fewer
@@ -197,7 +223,8 @@ There a saving of all tokens is not proven. Two reasons can be seen in the runs:
   more (from −29% to +80%), and the 8 without a block 7% fewer.
 
 The first place that an answer named was an expected one in 39 of 48 answers with Axil
-and 40 of 48 without. With Axil they named fewer further places.
+and 40 of 48 without. With Axil they named fewer further places. The hints were improved
+after this test, with these reports among others, so they can't be asked again.
 
 Not covered: other languages than these, models other than Sonnet, long sessions. The first
 version of this test, on 2026-12-29 with 4.2.0, found that Axil *cost* tokens

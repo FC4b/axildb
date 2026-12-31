@@ -18,12 +18,17 @@ tokens are counted, not only those of the search.
   and JavaScript projects and 12 of Rust projects, drawn at random from those not used in
   making Axil's rules. `expect` was settled before the first run: the functions and types
   that the real repair changed, without tests. Where it only added some, it is the file.
+- `bug-reports-ts-rust-2.json`: 24 others, drawn in the same way from 156 that were kept
+  closed until the rules were ready. The first 24 had been used by then to improve them.
 - [`../results/agent-ab-2026-12-30.json`](../results/agent-ab-2026-12-30.json): every
   run that was counted, without the texts of the answers.
 - [`../results/agent-ab-2026-12-31.json`](../results/agent-ab-2026-12-31.json): the bug
   reports once more, to measure the time, with Claude Sonnet 5.6 and 5.5.
 - [`../results/agent-ab-2026-12-31-ts-rust.json`](../results/agent-ab-2026-12-31-ts-rust.json):
   the reports of TypeScript, JavaScript and Rust projects.
+- [`../results/agent-ab-2026-12-31-ts-rust-2.json`](../results/agent-ab-2026-12-31-ts-rust-2.json):
+  the second 24. The group `axil-4.7.0` has only the 13 reports for which that version
+  shows other code at the prompt than the new build.
 
 The figures in the README come from
 
@@ -67,7 +72,9 @@ few questions alone say little: look at the range that the script prints.
 - The reports of TypeScript, JavaScript and Rust projects ran one at a time on 31
   December, without code graphs: no indexer for these languages was on the `PATH`.
   rust-analyzer would have run the build scripts of the projects. For these runs the
-  request at the end of each report lost its `.py`, in both groups.
+  request at the end of each report lost its `.py`, in both groups. So it was for the
+  second 24, which ran in the evening of the same day. The runs of three groups came
+  from a small script around the functions of `agent-ab.py`.
 - `--model sonnet` can be another model from one day to the next. Give the full name,
   such as `claude-sonnet-5-6`; each run records which one answered.
 - An answer that names the expected places is not proven right, only likely so.

@@ -1,0 +1,269 @@
+[
+ {
+  "id": "prettier-3616",
+  "instance": "prettier__prettier-3616",
+  "expect": [
+   [
+    "src/language-js/printer-estree.js:printFunctionParams"
+   ]
+  ]
+ },
+ {
+  "id": "prettier-9563",
+  "instance": "prettier__prettier-9563",
+  "expect": [
+   [
+    "src/language-js/printer-estree.js:printPathNoParens"
+   ]
+  ]
+ },
+ {
+  "id": "prettier-10323",
+  "instance": "prettier__prettier-10323",
+  "expect": [
+   [
+    "src/common/util.js:printString"
+   ]
+  ]
+ },
+ {
+  "id": "serverless-6447",
+  "instance": "serverless__serverless-6447",
+  "expect": [
+   [
+    "lib/plugins/aws/lib/validate.js:validate"
+   ]
+  ]
+ },
+ {
+  "id": "serverless-5723",
+  "instance": "serverless__serverless-5723",
+  "expect": [
+   [
+    "lib/classes/Variables.js:Variables.warnIfNotFound"
+   ]
+  ]
+ },
+ {
+  "id": "serverless-2624",
+  "instance": "serverless__serverless-2624",
+  "expect": [
+   [
+    "lib/classes/Utils.js:Utils.logStat"
+   ]
+  ]
+ },
+ {
+  "id": "tailwindcss-211",
+  "instance": "tailwindlabs__tailwindcss-211",
+  "expect": [
+   [
+    "src/generators/spacing.js:defineMargin"
+   ],
+   [
+    "src/generators/spacing.js:defineNegativeMargin"
+   ],
+   [
+    "src/generators/spacing.js:definePadding"
+   ]
+  ]
+ },
+ {
+  "id": "tailwindcss-116",
+  "instance": "tailwindlabs__tailwindcss-116",
+  "expect": [
+   [
+    "src/generators/borderWidths.js:defaultBorder"
+   ],
+   [
+    "src/generators/borderWidths.js:module.exports"
+   ],
+   [
+    "src/generators/borderWidths.js:sizedBorder"
+   ]
+  ]
+ },
+ {
+  "id": "github-readme-stats-721",
+  "instance": "anuraghazra__github-readme-stats-721",
+  "expect": [
+   [
+    "src/cards/stats-card.js:renderStatsCard"
+   ]
+  ]
+ },
+ {
+  "id": "github-readme-stats-1378",
+  "instance": "anuraghazra__github-readme-stats-1378",
+  "expect": [
+   [
+    "src/cards/repo-card.js:renderRepoCard"
+   ],
+   [
+    "src/common/utils.js:wrapTextMultiline"
+   ]
+  ]
+ },
+ {
+  "id": "code-server-4430",
+  "instance": "coder__code-server-4430",
+  "expect": [
+   [
+    "src/node/routes/errors.ts:errorHandler"
+   ]
+  ]
+ },
+ {
+  "id": "code-server-3304",
+  "instance": "coder__code-server-3304",
+  "expect": [
+   [
+    "src/node/socket.ts:SocketProxyProvider"
+   ],
+   [
+    "src/node/socket.ts:SocketProxyProvider.startProxyServer"
+   ],
+   [
+    "src/node/util.ts:Paths"
+   ],
+   [
+    "src/node/util.ts:getEnvPaths"
+   ]
+  ]
+ },
+ {
+  "id": "clap-2930",
+  "instance": "clap-rs__clap-2930",
+  "expect": [
+   [
+    "clap_derive/src/derives/args.rs:gen_augment"
+   ],
+   [
+    "clap_derive/src/derives/subcommand.rs:gen_augment"
+   ]
+  ]
+ },
+ {
+  "id": "clap-4077",
+  "instance": "clap-rs__clap-4077",
+  "expect": [
+   [
+    "src/builder/command.rs:Command._check_help_and_version"
+   ]
+  ]
+ },
+ {
+  "id": "clap-5527",
+  "instance": "clap-rs__clap-5527",
+  "expect": [
+   [
+    "clap_builder/src/error/format.rs:write_dynamic_context"
+   ]
+  ]
+ },
+ {
+  "id": "clap-2696",
+  "instance": "clap-rs__clap-2696",
+  "expect": [
+   [
+    "src/parse/parser.rs:Parser.remove_overrides"
+   ]
+  ]
+ },
+ {
+  "id": "tracing-1619",
+  "instance": "tokio-rs__tracing-1619",
+  "expect": [
+   [
+    "tracing-subscriber/src/filter/layer_filters.rs:Filtered.downcast_raw"
+   ]
+  ]
+ },
+ {
+  "id": "tracing-2883",
+  "instance": "tokio-rs__tracing-2883",
+  "expect": [
+   [
+    "tracing/src/macros.rs:debug"
+   ],
+   [
+    "tracing/src/macros.rs:error"
+   ],
+   [
+    "tracing/src/macros.rs:info"
+   ],
+   [
+    "tracing/src/macros.rs:trace"
+   ],
+   [
+    "tracing/src/macros.rs:warn"
+   ]
+  ]
+ },
+ {
+  "id": "tracing-1233",
+  "instance": "tokio-rs__tracing-1233",
+  "expect": [
+   [
+    "tracing-attributes/src/lib.rs:gen_body"
+   ]
+  ]
+ },
+ {
+  "id": "fd-658",
+  "instance": "sharkdp__fd-658",
+  "expect": [
+   [
+    "src/app.rs:build_app"
+   ],
+   [
+    "src/main.rs:run"
+   ],
+   [
+    "src/options.rs:Options"
+   ],
+   [
+    "src/walk.rs:spawn_senders"
+   ]
+  ]
+ },
+ {
+  "id": "fd-1394",
+  "instance": "sharkdp__fd-1394",
+  "expect": [
+   [
+    "src/cli.rs:Opts"
+   ]
+  ]
+ },
+ {
+  "id": "fd-1079",
+  "instance": "sharkdp__fd-1079",
+  "expect": [
+   [
+    "src/main.rs:extract_search_paths"
+   ],
+   [
+    "src/main.rs:run"
+   ]
+  ]
+ },
+ {
+  "id": "bytes-643",
+  "instance": "tokio-rs__bytes-643",
+  "expect": [
+   [
+    "src/bytes.rs:Vtable"
+   ]
+  ]
+ },
+ {
+  "id": "rayon-986",
+  "instance": "rayon-rs__rayon-986",
+  "expect": [
+   [
+    "src/vec.rs:Drain.drop"
+   ]
+  ]
+ }
+]
