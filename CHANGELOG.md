@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.6.1](https://github.com/FC4b/axildb/compare/axildb-v4.6.0...axildb-v4.6.1) - 2026-12-31
+
+### Fixed
+
+- a build in the background looks at the project when its turn has come
+- a row that has a vector counts as a memory, whatever its table
+- background work that made the AI tool wait
+
+### Other
+
+- the time that bug reports take with Axil, measured again
+
 ## [4.6.0](https://github.com/FC4b/axildb/compare/axildb-v4.5.0...axildb-v4.6.0) - 2026-12-31
 
 ### Added
