@@ -223,7 +223,7 @@ The honest version — what you'd otherwise reach for, what it costs you, and wh
 
 **Where it comes from:** when your prompt is about code that Axil knows, the code is already there, and the agent doesn't have to look for it. When no place in the project stands out, Axil shows nothing. The tokens fall less than the calls because the agent reads its own instructions again at every step, and no memory can make those smaller.
 
-> ⚠️ **What this doesn't show.** Python projects, one model, single questions rather than hours of work, all on one PC. The everyday questions ran with builds from around 4.4.0, the bug reports with the hints of 4.6.0. Time didn't improve: the everyday questions took as long as without Axil (11 s), the bug reports longer (22 s instead of 17 s). Your project will differ, so measure it: questions, script and every run are in [`benchmarks/agent-ab/`](benchmarks/agent-ab/README.md).
+> ⚠️ **What this doesn't show.** Python projects, one model, single questions rather than hours of work, all on one PC. The everyday questions ran with builds from around 4.4.0, the bug reports with the hints of 4.6.0. Axil saves tokens, not time: the everyday questions took 11 s with and without it, and the bug reports 11 s with and 12 s without, when we asked them again with a build after 4.6.0. (In the runs of the table they took 22 s instead of 17 s: several projects were being indexed at once, which slowed the whole PC. Now they take turns.) Your project will differ, so measure it: questions, script and every run are in [`benchmarks/agent-ab/`](benchmarks/agent-ab/README.md).
 
 ### Search text only (v2.1.1, July 2026)
 

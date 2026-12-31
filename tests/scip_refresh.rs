@@ -5,7 +5,7 @@
 #![cfg(feature = "scip")]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axildb::{Axil, Direction};
@@ -156,6 +156,15 @@ impl Repo {
         }
         symbols.sort();
         symbols
+    }
+
+    /// Wait until the run in the background that `spawned` tells of has its lock,
+    /// and give it two seconds more to start an indexer, if it does.
+    fn wait_for_start(&self, spawned: &Value) {
+        let pid = spawned["pid"].to_string();
+        let lock = self.path(".axil/scip-refresh.lock");
+        wait_for(|| std::fs::read_to_string(&lock).is_ok_and(|text| text == pid));
+        std::thread::sleep(Duration::from_secs(2));
     }
 
     fn index_files(&self) -> Vec<String> {
@@ -458,6 +467,91 @@ fn a_build_in_the_background_is_the_only_one() {
     assert_eq!(repo.symbols(), [pair(SHOW, "web/src/a.ts")]);
     let starts = std::fs::read_to_string(repo.path("web/starts")).unwrap();
     assert_eq!(starts.lines().count(), 1, "{starts}");
+}
+
+/// An indexer takes gigabytes. With a session in each of some projects, all of
+/// them would start one at once.
+#[test]
+fn builds_of_several_projects_take_turns() {
+    for first_args in [&["refresh", "--in-background"][..], &["refresh"]] {
+        let (first, second) = (Repo::new(), Repo::new());
+        for repo in [&first, &second] {
+            repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+        }
+        first.write_script(
+            "scip-typescript",
+            "@echo start>> starts\r\n:wait\r\n@ping -n 2 127.0.0.1 >nul\r\n\
+             @if not exist end goto wait\r\n@copy /y made.scip %3 >nul",
+            "echo start >> starts\nwhile [ ! -e end ]; do sleep 0.1; done\ncp made.scip \"$3\"",
+        );
+        second.write_script(
+            "scip-typescript",
+            "@echo start>> starts\r\n@copy /y made.scip %3 >nul",
+            "echo start >> starts\ncp made.scip \"$3\"",
+        );
+        // Both are of the same user.
+        let of_second = |args: &[&str]| {
+            let mut run = second.command(&[&["refresh"], args].concat());
+            let home = first.dir.path();
+            let out = run.env("HOME", home).env("USERPROFILE", home).output();
+            serde_json::from_slice::<Value>(&out.unwrap().stdout).unwrap()
+        };
+        // So that the first one ends when this test fails, too.
+        let end = Ends(first.path("web/end"));
+        let mut run = first.command(first_args).stdout(Stdio::null()).spawn();
+        wait_for(|| first.path("web/starts").exists());
+        // Someone waits for a build by hand, so it doesn't wait itself.
+        assert_eq!(of_second(&[])["refreshed"], 1);
+        let (index, starts) = (second.path(".axil/index.scip"), second.path("web/starts"));
+        for made in [&index, &starts] {
+            std::fs::remove_file(made).unwrap();
+        }
+
+        second.wait_for_start(&of_second(&["--in-background"]));
+        assert!(!starts.exists(), "it didn't wait for {first_args:?}");
+        drop(end);
+        for repo in [&first, &second] {
+            wait_for(|| !repo.path(".axil/scip-refresh.lock").exists());
+            assert_eq!(repo.symbols(), [pair(SHOW, "web/src/a.ts")]);
+        }
+        assert!(index.exists() && starts.exists());
+        assert!(run.as_mut().unwrap().wait().unwrap().success());
+    }
+}
+
+/// The file that lets a stand-in for an indexer end, written when this goes.
+struct Ends(PathBuf);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.0, "");
+    }
+}
+
+/// A build in the background has waited for its turn. The project it finds then
+/// isn't the one it was started for.
+#[test]
+fn a_build_that_waited_looks_at_the_project_again() {
+    let repo = Repo::new();
+    repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+    let turn = std::fs::File::create(repo.path(".axil/indexer.lock")).unwrap();
+    turn.lock().unwrap();
+    repo.wait_for_start(&repo.refresh(&["--in-background"]));
+    // Another branch, which has a second project.
+    repo.project(
+        "client",
+        "pyproject.toml",
+        "scip-python",
+        "client.py",
+        FETCH,
+    );
+    drop(turn);
+    wait_for(|| !repo.path(".axil/scip-refresh.lock").exists());
+    assert_eq!(
+        repo.symbols(),
+        [pair(FETCH, "client/client.py"), pair(SHOW, "web/src/a.ts")]
+    );
+    assert_eq!(repo.refresh(&["--if-stale"])["reason"], "fresh");
 }
 
 /// A build that was killed left its lock. Someone builds by hand, and a session

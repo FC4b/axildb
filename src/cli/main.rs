@@ -14632,6 +14632,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             return Ok(EXIT_OK);
                         }
                     };
+                    // The same for all projects of this user. A build in the
+                    // background waits for it here, before it looks at the project:
+                    // meanwhile someone can build by hand or switch the branch.
+                    let turn = holds_lock.then(scip_build::Turn::wait);
                     // One refresh covers every detected project: each
                     // `(language, project dir)` pair gets its own indexer
                     // run (cwd = project dir) and its own output file, so
@@ -14988,6 +14992,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     let _run_lock = run_lock.or_else(|| RunLock::claim(&lock_path).ok());
                     // Nobody waits for a run in the background, nor stops it.
                     let limit = holds_lock.then_some(scip_build::LIMIT);
+                    // Whoever builds by hand doesn't wait, but others wait for it.
+                    let _turn = turn.unwrap_or_else(scip_build::Turn::if_free);
 
                     let mut entries: Vec<Value> = Vec::new();
                     // (entry index, the index) of successful runs, for ingest.
@@ -21128,16 +21134,66 @@ fn stores_memories(db: &Axil, shown: Option<&Path>) -> bool {
         *count > 0 && !table.starts_with("_idx_") && !table.starts_with("_scip_")
     });
     let internal = |table: &str| table == "rules" || table.starts_with('_');
-    // Most of Axil's own tables are logs, with nothing to show.
-    let has_new = |table: &str| {
-        db.list(table).map_or(true, |rows| {
-            rows.iter().any(|row| {
-                !shown.contains(&row.id.as_str()) && context_line(table, Some(&row.data)).is_some()
-            })
-        })
+    let is_new = |row: &axildb::Record| {
+        !shown.contains(&row.id.as_str()) && context_line(&row.table, Some(&row.data)).is_some()
     };
     tables.iter().any(|(table, _)| !internal(table))
-        || tables.iter().any(|(table, _)| has_new(table))
+        || tables
+            .iter()
+            .any(|(table, _)| db.finds_any(table, is_new).unwrap_or(true))
+}
+
+#[cfg(all(test, feature = "embed"))]
+mod stores_memories_tests {
+    use super::*;
+
+    /// What every project has before anyone stores a memory. Each prompt would
+    /// load the model for it.
+    #[test]
+    fn rows_that_no_lookup_finds_are_no_memories() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("memory.axil")).build().unwrap();
+        let rule = json!({"rule": "Axil has this project's decisions."});
+        let rule = db.insert("rules", rule).unwrap().id;
+        let shown = dir.path().join("shown");
+        std::fs::write(&shown, format!("{rule}\n")).unwrap();
+        for (table, data) in [
+            ("_idx_files", json!({"path": "a.py", "summary": "a file"})),
+            (
+                "_health_reports",
+                json!({"score": 85, "summary": "Healthy."}),
+            ),
+            ("_maintenance_runs", json!({"task": "snapshot"})),
+            ("_entities", json!({"entity": "a", "description": "code"})),
+        ] {
+            db.insert(table, data).unwrap();
+        }
+        assert!(!stores_memories(&db, Some(&shown)));
+        assert!(stores_memories(&db, None), "the rule isn't shown yet");
+
+        let fact = json!({"entity": "ledger", "fact": "rounds to cents"});
+        let fact = db.insert("_entities", fact).unwrap().id;
+        assert!(stores_memories(&db, Some(&shown)));
+        db.delete(&fact).unwrap();
+        assert!(!stores_memories(&db, Some(&shown)));
+        db.insert("decisions", json!({"summary": "use redb"}))
+            .unwrap();
+        assert!(stores_memories(&db, Some(&shown)));
+    }
+
+    /// Such as those of a plugin, or one that someone has embedded by hand.
+    #[test]
+    fn a_row_with_a_vector_is_a_memory_whatever_its_table() {
+        use axildb::vector::AxilBuilderVectorExt;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("memory.axil")).with_vector(4);
+        let db = db.unwrap().build().unwrap();
+        let row = json!({"summary": "a note of a plugin"});
+        let row = db.insert("_plug_notes", row).unwrap().id;
+        assert!(!stores_memories(&db, None));
+        db.add_vector(&row, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        assert!(stores_memories(&db, None));
+    }
 }
 
 /// Format a `_idx_code_proxies` hit as `path:line symbol`, which is all an

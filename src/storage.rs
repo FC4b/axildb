@@ -1765,6 +1765,41 @@ impl Storage {
         Ok(results)
     }
 
+    /// Whether `wanted` accepts a record of `table`. Reads no further than the
+    /// first one it accepts. `among` and `key` only save it the parsing of others,
+    /// since a table can have tens of thousands: it skips the ids that `among`
+    /// refuses, and rows whose stored text doesn't have `key` as the name of a
+    /// field, wherever in the text. So `wanted` still has to look for the field.
+    pub(crate) fn any(
+        &self,
+        table: &str,
+        key: Option<&str>,
+        among: impl Fn(&RecordId) -> bool,
+        wanted: impl Fn(&Record) -> bool,
+    ) -> Result<bool> {
+        let txn = self.begin_read()?;
+        let ids = self.listed_ids(&txn, table, 0, usize::MAX)?;
+        let records = txn.open_table(RECORDS)?;
+        // A sealed record is no text.
+        #[cfg(feature = "encryption")]
+        let key = key.filter(|_| self.cipher.is_none());
+        let key = key.map(|key| format!("\"{key}\":"));
+        for id in ids.iter().filter(|id| among(id)) {
+            let Some(guard) = records.get(id.as_str())? else {
+                continue;
+            };
+            let bytes: &[u8] = guard.value();
+            let lacks = |key| std::str::from_utf8(bytes).is_ok_and(|text| !text.contains(key));
+            if key.as_deref().is_some_and(lacks) {
+                continue;
+            }
+            if wanted(&self.decode_body(id.as_str(), bytes)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The newest `limit` records of a table, newest first: the end of
     /// [`Storage::list`]'s order, reversed, skipping listed ids whose record
     /// is gone. Reads only that tail.

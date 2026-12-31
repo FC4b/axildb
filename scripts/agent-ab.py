@@ -90,9 +90,11 @@ def ask(claude, question, end, project, env, model):
     result = next((e for e in events if e.get("type") == "result"), {})
     parts = {"assistant": [], "user": []}
     for event in events:
-        content = event.get("message", {}).get("content")
-        if event.get("type") in parts and isinstance(content, list):
-            parts[event["type"]] += content
+        message = event.get("message")
+        if isinstance(message, str):  # a notice of the agent, not a turn
+            print(f"  notice ({event.get('type')}, {event.get('subtype')}): {message[:300]}", flush=True)
+        elif event.get("type") in parts and isinstance((message or {}).get("content"), list):
+            parts[event["type"]] += message["content"]
     shown = [p.get("content") for p in parts["user"] if p.get("type") == "tool_result"]
     used = result.get("modelUsage", {}).values()
     tokens = {
@@ -105,7 +107,8 @@ def ask(claude, question, end, project, env, model):
         )
     }
     limits = [e.get("rate_limit_info", {}) for e in events if e.get("type") == "rate_limit_event"]
-    key = next((e.get("apiKeySource") for e in events if e.get("subtype") == "init"), None)
+    start = next((e for e in events if e.get("subtype") == "init"), {})
+    key = start.get("apiKeySource")
     stop = key not in ("none", None) or any(
         i.get("isUsingOverage") or i.get("status") not in ("allowed", "allowed_warning", None)
         for i in limits
@@ -114,6 +117,8 @@ def ask(claude, question, end, project, env, model):
         return None, stop, done.stderr[-500:] or str(result.get("result"))
     answer = result.get("result") or ""
     row = {
+        # A short name such as `sonnet` can be another model tomorrow.
+        "model": start.get("model"),
         **tokens,
         "tool_calls": sum(p.get("type") == "tool_use" for p in parts["assistant"]),
         "tool_result_chars": sum(len(s if isinstance(s, str) else json.dumps(s)) for s in shown),
@@ -131,7 +136,7 @@ def main():
     parser.add_argument("--with", dest="with_", type=Path, required=True)
     parser.add_argument("--axil", type=Path, required=True, help="the program to test")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--model", default="sonnet")
+    parser.add_argument("--model", default="sonnet", help="best with its full name")
     parser.add_argument("--runs", type=int, default=1, help="per question and group")
     parser.add_argument("--only", help="the id of one question")
     args = parser.parse_args()

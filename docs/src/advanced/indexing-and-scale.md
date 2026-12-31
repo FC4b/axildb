@@ -78,6 +78,9 @@ brain hook when a session starts. Mechanics:
   collide. The run holds a lock of the operating system on it, which goes with the
   process: a build keeps it however long it takes. One that was killed is in the
   way for five minutes from its start at most
+- An indexer can take gigabytes of memory, so projects take turns: a build in the
+  background waits while another project of the same user is being indexed (the lock
+  is `~/.axil/indexer.lock`), and it runs at low priority. One by hand doesn't wait
 - An indexer writes to `.axil/scip-unfinished/`. The index gets its name only when
   it is complete and in the graph, so a run that is cut off leaves nothing that
   passes for a fresh index

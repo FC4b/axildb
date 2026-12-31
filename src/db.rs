@@ -1407,6 +1407,29 @@ impl Axil {
         Self::writer_text(record).map(|(_, text)| text)
     }
 
+    /// Whether `table` has a record that `wanted` accepts and that is there to be
+    /// looked up. In a table of the user that is any record. Most internal tables
+    /// (`_…`) are logs that no text leads to: of those a row counts when its writer
+    /// embeds it, with a vector or not yet, or when it has been given a vector.
+    /// One that only the full text has doesn't count.
+    pub fn finds_any(&self, table: &str, wanted: impl Fn(&Record) -> bool) -> Result<bool> {
+        if !table.starts_with('_') {
+            return self.storage.any(table, None, |_| true, wanted);
+        }
+        let Some(entry) = EMBEDDED_TABLES.iter().find(|entry| entry.table == table) else {
+            let Some(vectors) = &self.vector_index else {
+                return Ok(false);
+            };
+            let has_vector = |id: &RecordId| vectors.contains(id);
+            return self.storage.any(table, None, has_vector, wanted);
+        };
+        let key = match entry.text {
+            EmbeddedText::Field(key) | EmbeddedText::Labeled { body: key, .. } => key,
+        };
+        let is_wanted = |record: &Record| Self::writer_text(record).is_some() && wanted(record);
+        self.storage.any(table, Some(key), |_| true, is_wanted)
+    }
+
     /// Embed `record` into the default vector index from the text it is
     /// embedded from ([`Axil::embedding_text`]). Writers of internal tables
     /// embed their rows through this, so a rebuild under another model,
@@ -8968,6 +8991,39 @@ mod tests {
         let path = dir.path().join("test.axil");
         let db = Axil::open(&path).build().unwrap();
         (db, dir)
+    }
+
+    #[test]
+    fn only_rows_in_an_index_are_found() {
+        let (db, _dir) = temp_db();
+        let any = |table: &str| db.finds_any(table, |_| true).unwrap();
+        db.insert("notes", json!({"n": 5})).unwrap();
+        db.insert("_health_reports", json!({"summary": "Healthy."}))
+            .unwrap();
+        // The word is in it, but not as the name of a field.
+        db.insert("_entities", json!({"entity": "fact", "name": "\"fact\":"}))
+            .unwrap();
+        db.insert("_entities", json!({"entity": "ledger", "fact": ""}))
+            .unwrap();
+        assert!(any("notes") && !any("_health_reports") && !any("_entities"));
+        assert!(!any("_checkpoint_records"));
+        let fact = json!({"entity": "ledger", "fact": "rounds to cents"});
+        let fact = db.insert("_entities", fact).unwrap();
+        assert!(any("_entities"));
+        let other = |record: &Record| record.id != fact.id;
+        assert!(!db.finds_any("_entities", other).unwrap());
+    }
+
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn sealed_rows_are_found_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let cipher = crate::crypto::Cipher::from_key_bytes(&[7; 32]).unwrap();
+        let db = Axil::open(dir.path().join("test.axil")).with_cipher(cipher);
+        let db = db.build().unwrap();
+        let fact = json!({"entity": "ledger", "fact": "rounds to cents"});
+        db.insert("_entities", fact).unwrap();
+        assert!(db.finds_any("_entities", |_| true).unwrap());
     }
 
     /// The text each embedding writer embeds, spelled out, so a change to a
