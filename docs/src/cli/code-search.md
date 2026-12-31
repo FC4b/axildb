@@ -105,6 +105,13 @@ axil code-search "RRF fusion" --json
 - Files, and the functions and types in them (Rust, TypeScript, JavaScript,
   Python; other languages have their files only). Each has its name,
   signature and description, but not its code.
+- A method has the name of its type too: `Store::open` in Rust, `Store.open` in
+  Python, TypeScript and JavaScript.
+- In TypeScript and JavaScript also the functions that an object or an assignment
+  gives a name: `routes.remove` of `const routes = { remove() {…} }`,
+  `Server.listen` of `Server.prototype.listen = function …`, `close` of
+  `exports.close = …`. The functions inside another function are there only if that
+  one has 100 lines or more (`setup.patch`).
 - Private functions and types too. They are found by their names and words;
   no vector is made for them, so they cost little time and public ones rank
   first. `index_private = false` under `[index]` leaves them out.
@@ -137,9 +144,11 @@ With `--json` and in the MCP tool, an unknown name gives the similar names, or
 For a query of several words, the first search is for the words themselves, in
 the names, paths, signatures and descriptions of the index. Names count as the
 words they are made of, and simple English endings don't matter: "where is the
-session cookie saved?" finds `SessionCookieStore.save`. Tests, documentation
-and whole files rank lower, unless the query is about tests or documentation.
-This needs no embedding model. It reads the whole index, so an index of more than
+session cookie saved?" finds `SessionCookieStore.save`. Whole files, settings
+(JSON, TOML, YAML) and type declarations (`.d.ts`) rank lower. So do
+documentation, tests, and the folders for examples, demos, mocks and benchmarks,
+unless the query is about documentation or about tests, demos, mocks or
+benchmarks. This needs no embedding model. It reads the whole index, so an index of more than
 40,000 entries is searched the old way only.
 
 These hits are the answer if the best one has a word of the query in its name
@@ -192,8 +201,8 @@ for, of those that the index has in a name, a path or a description.
 A wrong place costs the agent a wrong read, so there is no code at all unless the
 best place meets both of these:
 
-- Its words are worth at least one word that only this place has, or 1.3 such words
-  if none of them is in its name
+- Its words are worth at least 0.9 of a word that only this place has, or 1.3 such
+  words if none of them is in its name
 - It stands out: its score is at least 1.15 times that of the fourth best place in
   other files. If places all over the project fit about equally, the words don't say
   which is meant
@@ -205,15 +214,18 @@ written line, is shown in any case, and first.
 How well this works was measured on texts whose right answer is known: the functions
 that were changed for them.
 
-| Texts | Blocks shown | With a right place | The same with Axil 4.5.0 |
+| Texts | Blocks shown | With a right place | The same with Axil 4.6.1 |
 |---|---|---|---|
-| 71 bug reports of eleven Python projects, not used in making the rule | 55 | 29 | 11 of 40 |
-| 409 bug reports of eight Python projects, used in making it | 359 | 214 | 162 of 343 |
-| 754 commit messages of ripgrep and Vite without a function's name | 249 | 138 | 131 of 250 |
+| 71 bug reports of eleven Python projects, not used in making the rule | 57 | 31 | 29 of 55 |
+| 409 bug reports of eight Python projects, used in making it | 366 | 218 | 214 of 359 |
+| 62 bug reports of TypeScript, JavaScript and Rust projects, used in making it | 49 | 23 | 19 of 42 |
+| 2,482 commit messages of six TypeScript and JavaScript projects, used in making it | 1,636 | 1,146 | 840 of 1,405 |
+| 1,965 commit messages of six Rust projects, used in making it | 1,424 | 929 | 787 of 1,274 |
 
-The bug reports are those of [SWE-bench Verified](https://www.swebench.com/) whose
-repair changed a function. A block can be of use without a changed function in it, so
-this is no measure of how many are useful.
+The Python bug reports are those of [SWE-bench Verified](https://www.swebench.com/)
+whose repair changed a function. The others are of
+[SWE-bench Multilingual](https://www.swebench.com/multilingual.html). A block can be
+of use without a changed function in it, so this is no measure of how many are useful.
 
 ### The code beside a prompt
 
