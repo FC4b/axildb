@@ -444,9 +444,13 @@ fn a_build_in_the_background_is_the_only_one() {
     file.set_modified(past).unwrap();
     drop(file);
     let again = repo.refresh(&background);
+    // One that was started before, and comes to it only now.
+    let late = repo.refresh(&["--if-stale", "--holds-lock"]);
     std::fs::write(repo.path("web/end"), "").unwrap();
-    assert_eq!(again["reason"], "already_running", "{again}");
-    assert_eq!(again["lock_pid"], result["pid"], "{again}");
+    for other in [again, late] {
+        assert_eq!(other["reason"], "already_running", "{other}");
+        assert_eq!(other["lock_pid"], result["pid"], "{other}");
+    }
 
     wait_for(|| !lock.exists());
     assert_eq!(repo.refresh(&background)["reason"], "fresh");
@@ -485,6 +489,61 @@ fn a_build_in_the_background_finds_the_database() {
     wait_for(|| !repo.path(".axil/scip-refresh.lock").exists());
     assert_eq!(repo.index_files(), ["index.scip"]);
     assert_eq!(repo.symbols(), [pair(SHOW, "web/src/a.ts")]);
+}
+
+/// `axil --db notes.axil`: a path that names no directory, and one that isn't
+/// `.axil`. The projects are the ones beside it, not those a level higher.
+#[test]
+fn a_build_in_the_background_looks_where_it_was_started() {
+    let repo = Repo::new();
+    repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+    let mut run = repo.command_for("notes.axil", &["refresh", "--in-background"]);
+    let web = repo.path("web");
+    std::fs::create_dir(repo.path("api")).unwrap();
+    std::fs::write(repo.path("api/pyproject.toml"), "").unwrap();
+    let out = run.current_dir(&web).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    wait_for(|| !web.join("scip-refresh.lock").exists());
+    let log = std::fs::read_to_string(web.join("scip-refresh.log")).unwrap_or_default();
+    // With the Python project it would be one of two, and named after it.
+    assert!(web.join("index.scip").exists(), "{log}");
+}
+
+/// The next session tries it, whatever has become of other runs.
+#[test]
+fn only_a_real_build_of_the_own_project_puts_it_off() {
+    let repo = Repo::new();
+    repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("package.json"), "").unwrap();
+    let other = other.path().to_str().unwrap();
+    let last_error = || repo.scip(&["status"]).1["projects"][0]["last_error"].clone();
+    let fails = |word: &str| {
+        let (windows, unix) = (format!("@exit /b {word}"), format!("exit {word}"));
+        repo.write_script("scip-typescript", &windows, &unix);
+    };
+
+    fails("3");
+    assert!(!repo.scip(&["refresh", "--dry-run"]).0);
+    assert!(!repo.scip(&["refresh", "--root", other]).0);
+    assert!(!repo.scip(&["refresh", "--language", "python"]).0);
+    assert_eq!(last_error(), Value::Null);
+    assert!(!repo.path(".axil/scip-unfinished").exists());
+
+    // Nor do they take away why it waits.
+    assert!(!repo.scip(&["refresh"]).0);
+    let error = last_error();
+    assert!(error.as_str().unwrap().contains('3'), "{error}");
+    fails("4");
+    assert!(!repo.scip(&["refresh", "--dry-run"]).0);
+    assert!(!repo.scip(&["refresh", "--root", other]).0);
+    assert_eq!(last_error(), error);
+    // `axil reindex` names the repository itself.
+    let own = repo.dir.path().to_str().unwrap();
+    let result = repo.refresh(&["--if-stale", "--root", own]);
+    assert_eq!(result["projects"][0]["reason"], "failed_lately", "{result}");
+    assert!(!repo.scip(&["refresh", "--root", own]).0);
+    assert!(last_error().as_str().unwrap().contains('4'));
 }
 
 /// Nothing is in the graph after a dry run, so nothing is fresh.

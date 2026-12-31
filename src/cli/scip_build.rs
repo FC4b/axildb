@@ -56,9 +56,12 @@ impl Build {
         if let Some(dir) = self.out_path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        if let Err(error) = std::fs::rename(&self.path, &self.out_path) {
-            // The place of an index can be on another disk.
-            std::fs::copy(&self.path, &self.out_path).map_err(|_| error)?;
+        match std::fs::rename(&self.path, &self.out_path) {
+            // The user can want the index on another disk.
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                copy_whole(&self.path, &self.out_path)?;
+            }
+            done => done?,
         }
         if let Some(note) = &self.note {
             let _ = std::fs::remove_file(&note.path);
@@ -120,6 +123,19 @@ impl Note {
         let error = failure["error"].as_str().unwrap_or_default().to_string();
         (wait > 0 && failure["project"] == self.project.as_str()).then_some((error, wait))
     }
+}
+
+/// Copy `from` to `to`, where the old file stays until all of the new one is
+/// there.
+fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
+    let mut part = to.as_os_str().to_os_string();
+    part.push(format!(".{}.part", std::process::id()));
+    let part = PathBuf::from(part);
+    let copied = std::fs::copy(from, &part).and_then(|_| std::fs::rename(&part, to));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    copied
 }
 
 fn now() -> u64 {
@@ -204,7 +220,14 @@ impl Written {
         std::thread::spawn(move || {
             let _sender = sender;
             let mut part = [0; 8192];
-            while let Ok(size @ 1..) = pipe.read(&mut part) {
+            loop {
+                let size = match pipe.read(&mut part) {
+                    Ok(0) => return,
+                    Ok(size) => size,
+                    // A signal came. The process is still writing.
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return,
+                };
                 let Ok(mut text) = copy.lock() else { return };
                 text.extend_from_slice(&part[..size]);
             }
@@ -312,6 +335,35 @@ mod tests {
         drop(build);
         assert_eq!(std::fs::read(&place).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(dir.join(".axil")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_replaces_the_index_only_when_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.scip"), dir.path().join("b.scip"));
+        std::fs::write(&to, "old").unwrap();
+        assert!(copy_whole(&from, &to).is_err());
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        std::fs::write(&from, "new").unwrap();
+        copy_whole(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_signal_does_not_end_the_reading() {
+        struct Pipe(Vec<io::Result<&'static [u8]>>);
+        impl io::Read for Pipe {
+            fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+                let part = self.0.pop().unwrap_or(Ok(b""))?;
+                to[..part.len()].copy_from_slice(part);
+                Ok(part.len())
+            }
+        }
+        let signal = Err(io::ErrorKind::Interrupted.into());
+        let pipe = Pipe(vec![Ok(b"memory"), signal, Ok(b"no ")]);
+        let until = Instant::now() + Duration::from_secs(60);
+        assert_eq!(Written::new(pipe).until(until), b"no memory");
     }
 
     #[test]

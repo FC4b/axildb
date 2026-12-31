@@ -42,7 +42,7 @@ mod scip_build;
 mod scip_detect;
 
 use detach::{spawn_detached, Log};
-use run_lock::{NotClaimed, RunLock};
+use run_lock::RunLock;
 
 #[cfg(feature = "vector")]
 use axildb::vector::AxilBuilderVectorExt;
@@ -10009,7 +10009,17 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let lock_path = axil_dir.join("maintain.lock");
             // A lock claimed for this run goes however the run ends; any other
             // is another run's.
-            let _run_lock = holds_lock.then(|| RunLock::take_over(&lock_path));
+            let _run_lock = match holds_lock.then(|| RunLock::take_over(&lock_path)) {
+                Some(Err(other)) => {
+                    out.print(
+                        &other
+                            .skipped()
+                            .context("failed to take the maintain lock")?,
+                    );
+                    return Ok(EXIT_OK);
+                }
+                lock => lock,
+            };
 
             // Opportunistic mode honors the [maintenance] auto switch; an
             // explicit `axil maintain` (no --if-stale) always runs.
@@ -10027,16 +10037,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             if in_background {
                 let lock = match RunLock::claim(&lock_path) {
                     Ok(lock) => lock,
-                    Err(NotClaimed::Taken { age_secs, .. }) => {
-                        out.print(&json!({
-                            "ok": true, "skipped": true,
-                            "reason": "already_running",
-                            "lock_age_seconds": age_secs,
-                        }));
+                    Err(other) => {
+                        out.print(&other.skipped().context("failed to claim maintain lock")?);
                         return Ok(EXIT_OK);
-                    }
-                    Err(NotClaimed::Failed(e)) => {
-                        return Err(anyhow::Error::new(e).context("failed to claim maintain lock"));
                     }
                 };
                 let exe =
@@ -14620,7 +14623,15 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 } => {
                     // The lock of this run goes however the run ends.
                     let lock_path = axil_dir.join("scip-refresh.lock");
-                    let run_lock = holds_lock.then(|| RunLock::take_over(&lock_path));
+                    let run_lock = match holds_lock.then(|| RunLock::take_over(&lock_path)) {
+                        None => None,
+                        Some(Ok(lock)) => Some(lock),
+                        Some(Err(other)) => {
+                            let skipped = other.skipped();
+                            out.print(&skipped.context("failed to take the scip-refresh lock")?);
+                            return Ok(EXIT_OK);
+                        }
+                    };
                     // One refresh covers every detected project: each
                     // `(language, project dir)` pair gets its own indexer
                     // run (cwd = project dir) and its own output file, so
@@ -14774,9 +14785,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     };
                     // A build that fails today mostly fails tomorrow too, and it
                     // can take minutes. So a session doesn't try it each time.
-                    // Nobody looks for an index that is to go elsewhere.
+                    // It looks after the projects of this repository. Any other
+                    // must not take the place of their notes.
+                    let is_elsewhere = root_override.is_some()
+                        && !scip_detect::is_same_dir(&repo_root_abs, &repo_root);
                     let note_of = |p: &scip_detect::ScipProject, out_path: &Path| {
-                        (!output_is_custom).then(|| {
+                        let is_own = !is_elsewhere && all_projects.contains(p);
+                        (is_own && !output_is_custom).then(|| {
                             scip_build::Note::new(&axil_dir_abs, out_path, p.language, &p.dir)
                         })
                     };
@@ -14884,36 +14899,31 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         // sessions that begin at once can't both start one.
                         let lock = match RunLock::claim(&lock_path) {
                             Ok(lock) => lock,
-                            Err(NotClaimed::Taken { pid, age_secs }) => {
-                                out.print(&json!({
-                                    "ok": true,
-                                    "skipped": true,
-                                    "reason": "already_running",
-                                    "lock_pid": pid,
-                                    "lock_age_seconds": age_secs,
-                                }));
+                            Err(other) => {
+                                let skipped = other.skipped();
+                                out.print(&skipped.context("failed to claim scip-refresh lock")?);
                                 return Ok(EXIT_OK);
-                            }
-                            Err(NotClaimed::Failed(e)) => {
-                                return Err(anyhow::Error::new(e)
-                                    .context("failed to claim scip-refresh lock"));
                             }
                         };
                         let exe = std::env::current_exe()
                             .context("failed to resolve current executable")?;
+                        // Absolute, since the child runs in another directory.
+                        let db_abs = std::path::absolute(&db_path)?;
                         let mut child_args: Vec<String> = vec![
-                            // Absolute, since the child runs in another directory.
                             "--db".into(),
-                            std::path::absolute(&db_path)?.display().to_string(),
+                            db_abs.display().to_string(),
                             "scip".into(),
                             "refresh".into(),
                             "--max-age-days".into(),
                             max_age_days.to_string(),
                             "--holds-lock".into(),
                         ];
-                        if root_override.is_some() {
-                            // Propagate the scan-root override so the detached
-                            // worker scans the same tree this parent detected.
+                        // The child has to scan the tree this parent did, which
+                        // `notes.axil` alone leads to and its full path doesn't.
+                        let child_root = db_abs.ancestors().nth(2).unwrap_or(&db_abs);
+                        if root_override.is_some()
+                            || !scip_detect::is_same_dir(child_root, &repo_root_abs)
+                        {
                             child_args.push("--root".into());
                             child_args.push(repo_root_abs.display().to_string());
                         }
@@ -14937,7 +14947,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         if if_stale {
                             // Propagate so the child refreshes only the
                             // stale subset of projects. No mtime race:
-                            // the lock claimed below makes this refresh
+                            // the lock claimed above makes this refresh
                             // the only writer of these files.
                             child_args.push("--if-stale".into());
                         }
@@ -14975,9 +14985,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // From here on: synchronous foreground path.
                     // One that someone started by hand takes the lock if it is free,
                     // so that no session starts another beside it.
-                    let _run_lock = run_lock
-                        .and_then(Result::ok)
-                        .or_else(|| RunLock::claim(&lock_path).ok());
+                    let _run_lock = run_lock.or_else(|| RunLock::claim(&lock_path).ok());
                     // Nobody waits for a run in the background, nor stops it.
                     let limit = holds_lock.then_some(scip_build::LIMIT);
 
@@ -15017,7 +15025,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             }
                         };
 
-                        let note = note_of(project, out_path);
+                        // A dry run says it to the one who asked for it.
+                        let note = note_of(project, out_path).filter(|_| !dry_run);
                         let build = scip_build::Build::new(&axil_dir_abs, out_path, note)
                             .with_context(|| {
                                 format!("failed to create a file for {}", out_path.display())

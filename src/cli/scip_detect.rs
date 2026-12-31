@@ -74,6 +74,12 @@ pub fn absolutize(p: &Path) -> PathBuf {
     }
 }
 
+/// Whether both paths lead to the same directory.
+pub fn is_same_dir(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(absolutize(p));
+    matches!((real(a), real(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Walk `repo_root` and return every `(language, project dir)` pair.
 ///
 /// Breadth-first, so shallower projects come first; within one directory,

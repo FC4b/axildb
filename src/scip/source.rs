@@ -34,8 +34,14 @@ pub(crate) fn of_index(index: &proto::Index, scip_path: &Path, base: &Path) -> S
         .unwrap_or_default();
     let language = language_of_tool(tool);
     match metadata.and_then(|m| project_dir(&m.project_root)) {
-        Some(dir) => format!("{language}:{}", place(&dir, base)),
-        None => format!("{language}:file={}", place(scip_path, base)),
+        Some(dir) => {
+            let found = std::fs::canonicalize(&dir).ok();
+            format!("{language}:{}", place(&dir, found, base))
+        }
+        None => {
+            let found = place_to_be(scip_path);
+            format!("{language}:file={}", place(scip_path, found, base))
+        }
     }
 }
 
@@ -152,27 +158,33 @@ fn percent_decoded(text: &str) -> String {
     String::from_utf8(decoded).unwrap_or_else(|_| text.to_string())
 }
 
+/// What [`std::fs::canonicalize`] will say about `path` once there is a file.
+/// The directory for it may still be missing too.
+fn place_to_be(path: &Path) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    if let Ok(found) = std::fs::canonicalize(&path) {
+        return Some(found);
+    }
+    path.ancestors().skip(1).find_map(|dir| {
+        let missing = path.strip_prefix(dir).ok()?;
+        Some(std::fs::canonicalize(dir).ok()?.join(missing))
+    })
+}
+
 /// `path` with `/` separators: relative to `base` if it is under it (`.` for
 /// `base` itself), else as it is.
-fn place(path: &Path, base: &Path) -> String {
-    // Compared as they are if the path doesn't exist, and otherwise by what
-    // links lead to and in the letter case the disk has.
-    let found = |p: &Path| {
-        // A file that is still to come has the name it will have then.
-        std::fs::canonicalize(p).or_else(|error| match (p.parent(), p.file_name()) {
-            (Some(dir), Some(name)) => Ok(std::fs::canonicalize(dir)?.join(name)),
-            _ => Err(error),
-        })
-    };
-    let real = |p: &Path| found(p).unwrap_or_else(|_| p.to_path_buf());
-    let inside = match found(path) {
-        Ok(path) => path.strip_prefix(real(base)).map(Path::to_path_buf),
-        Err(_) => path.strip_prefix(base).map(Path::to_path_buf),
-    };
-    match inside {
+///
+/// Compared by where links lead to and in the letter case the disk has, which
+/// is `found`, and just as they are if the path doesn't exist.
+fn place(path: &Path, found: Option<PathBuf>, base: &Path) -> String {
+    let real_base = found
+        .as_ref()
+        .and_then(|_| std::fs::canonicalize(base).ok());
+    let path = found.as_deref().unwrap_or(path);
+    match path.strip_prefix(real_base.as_deref().unwrap_or(base)) {
         Ok(inside) if inside.as_os_str().is_empty() => ".".into(),
-        Ok(inside) => with_slashes(&inside),
-        Err(_) => with_slashes(&real(path)),
+        Ok(inside) => with_slashes(inside),
+        Err(_) => with_slashes(path),
     }
 }
 
@@ -330,11 +342,38 @@ mod tests {
         let (repo, link) = (dir.path().join("repo"), dir.path().join("link"));
         std::fs::create_dir(&repo).unwrap();
         std::os::unix::fs::symlink(&repo, &link).unwrap();
-        let path = link.join("a.scip");
-        let name = || of_index(&index("scip-go", ""), &path, &repo);
-        assert_eq!(name(), "go:file=a.scip");
-        std::fs::write(&path, b"").unwrap();
-        assert_eq!(name(), "go:file=a.scip");
+        for file in ["a.scip", "new/folder/a.scip"] {
+            let path = link.join(file);
+            let name = || of_index(&index("scip-go", ""), &path, &repo);
+            assert_eq!(name(), format!("go:file={file}"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            assert_eq!(name(), format!("go:file={file}"));
+        }
+    }
+
+    /// The current directory is that of the package.
+    #[test]
+    fn an_index_named_without_a_directory_is_in_the_current_one() {
+        let base = std::env::current_dir().unwrap();
+        for (file, base, name) in [
+            ("none.scip", base.as_path(), "none.scip"),
+            ("none.scip", base.parent().unwrap(), "/none.scip"),
+            ("none/a.scip", base.as_path(), "none/a.scip"),
+            ("Cargo.toml", base.as_path(), "Cargo.toml"),
+        ] {
+            let source = of_index(&index("scip-go", ""), Path::new(file), base);
+            assert!(
+                source.starts_with("go:file=") && source.ends_with(name),
+                "{source}"
+            );
+            assert!(dir_is_relative(&source), "{source}");
+        }
+    }
+
+    fn dir_is_relative(source: &str) -> bool {
+        let path = source.split_once("file=").unwrap().1;
+        !path.starts_with('/') && !path.contains(':')
     }
 
     #[test]
