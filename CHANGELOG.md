@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.6.0](https://github.com/FC4b/axildb/compare/axildb-v4.5.0...axildb-v4.6.0) - 2026-12-31
+
+### Added
+
+- show the right code for long prompts such as bug reports
+
+### Fixed
+
+- leave the lock to the run that has it, and other small faults
+- hold a real lock while a background run works
+- one build of the call graph at a time, and none that is cut off
+- read the names and lines of a prompt more exactly
+- answer prompts that begin with a dash or are very long
+
+### Other
+
+- say what Axil saves of the whole use, not only of the search
+
 ## [4.5.0](https://github.com/FC4b/axildb/compare/axildb-v4.4.0...axildb-v4.5.0) - 2026-12-30
 
 ### Added
