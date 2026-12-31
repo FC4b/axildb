@@ -13,10 +13,17 @@ tokens are counted, not only those of the search.
   not used in making Axil's rules. `expect` names what the real repair changed.
   The text of a report is the `problem_statement` of its `instance` there; add it as
   `task`, and the folder of the project as `project`.
+- `bug-reports-ts-rust.json`: 24 bug reports of
+  [SWE-bench Multilingual](https://www.swebench.com/multilingual.html), 12 of TypeScript
+  and JavaScript projects and 12 of Rust projects, drawn at random from those not used in
+  making Axil's rules. `expect` was settled before the first run: the functions and types
+  that the real repair changed, without tests. Where it only added some, it is the file.
 - [`../results/agent-ab-2026-12-30.json`](../results/agent-ab-2026-12-30.json): every
   run that was counted, without the texts of the answers.
 - [`../results/agent-ab-2026-12-31.json`](../results/agent-ab-2026-12-31.json): the bug
   reports once more, to measure the time, with Claude Sonnet 5.6 and 5.5.
+- [`../results/agent-ab-2026-12-31-ts-rust.json`](../results/agent-ab-2026-12-31-ts-rust.json):
+  the reports of TypeScript, JavaScript and Rust projects.
 
 The figures in the README come from
 
@@ -57,6 +64,10 @@ few questions alone say little: look at the range that the script prints.
   about a quiet PC.
 - On 31 December they ran one at a time, with the graphs already built and a build of
   Axil in which such builds take turns.
+- The reports of TypeScript, JavaScript and Rust projects ran one at a time on 31
+  December, without code graphs: no indexer for these languages was on the `PATH`.
+  rust-analyzer would have run the build scripts of the projects. For these runs the
+  request at the end of each report lost its `.py`, in both groups.
 - `--model sonnet` can be another model from one day to the next. Give the full name,
   such as `claude-sonnet-5-6`; each run records which one answered.
 - An answer that names the expected places is not proven right, only likely so.

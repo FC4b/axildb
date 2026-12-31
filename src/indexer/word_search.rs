@@ -42,10 +42,12 @@ const K1: f32 = 1.2;
 const B: f32 = 0.6;
 
 /// A test, a page of documentation and a whole file say where to read about
-/// something. The question is mostly where it is done.
+/// something, and so do an example, a settings file and TypeScript's
+/// declarations. The question is mostly where it is done.
 const TEST_WEIGHT: f32 = 0.5;
 const DOCS_WEIGHT: f32 = 0.5;
 const WHOLE_FILE_WEIGHT: f32 = 0.7;
+const DECLARATION_WEIGHT: f32 = 0.7;
 
 /// A text of more words than this tells a story, or a log is pasted in it. What
 /// it asks for is a part of it: see [`words_to_ask`].
@@ -66,10 +68,11 @@ const MOST_OF_ONE_NAME: usize = 3;
 /// A hint is shown if its words are worth so much: 1 is a word that no other
 /// place has. A place without one of them in its name needs more.
 ///
-/// These numbers and [`LEAD`] are from 409 bug reports of eight projects, whose
-/// repair says which functions were meant, and 1,545 commit messages. On 71 other
-/// reports the rule shows a right function for 29, the one before it for 11.
-const WORTH: f32 = 1.0;
+/// These numbers and [`LEAD`] are from bug reports, whose repair says which
+/// functions were meant, and commit messages: 409 and 1,545 of Python projects,
+/// 62 and 4,447 of TypeScript, JavaScript and Rust ones. A hint worth 0.9 to 1
+/// is right about every second time, one worth 0.8 to 0.9 every third.
+const WORTH: f32 = 0.9;
 const WORTH_WITHOUT_NAME: f32 = 1.3;
 /// The best place must have so many times the score of the fourth in other
 /// files. If places all over the project fit about equally, the words don't say
@@ -195,7 +198,8 @@ fn hints(
     if top_k == 0 || no_question || db.count(TABLE_CODE_PROXIES)? > MAX_PROXIES {
         return Ok(Vec::new());
     }
-    let proxies = db.list(TABLE_CODE_PROXIES)?;
+    let mut proxies = db.list(TABLE_CODE_PROXIES)?;
+    proxies.retain(|proxy| !is_about_the_work(text_of(proxy, "path")));
     let prompt = without_project(prompt, &proxies);
     // `rank` takes the proxies, and the hits are known only after it.
     let mut starts: Starts = HashMap::new();
@@ -600,8 +604,9 @@ impl About {
     fn of(words: &[String]) -> Self {
         let about = |what: &str| words.iter().any(|word| word.contains(what));
         // As `reduce` leaves "readme" and "guide".
+        let tests = ["test", "e2e", "mock", "bench", "demo", "playground"];
         Self {
-            tests: about("test"),
+            tests: tests.into_iter().any(about),
             docs: about("doc") || about("readm") || about("guid"),
         }
     }
@@ -618,10 +623,20 @@ impl About {
         if text_of(record, "symbol").is_empty() {
             weight *= WHOLE_FILE_WEIGHT;
         }
+        if is_settings(path) {
+            weight *= DOCS_WEIGHT;
+        }
+        if [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|end| path.ends_with(end))
+        {
+            weight *= DECLARATION_WEIGHT;
+        }
         weight
     }
 }
 
+/// Whether a file only tries out what others do: a test, a benchmark, an example.
 fn is_test(path: &str) -> bool {
     let path = path.to_lowercase();
     let mut parts = path.split(['/', '\\']);
@@ -630,7 +645,24 @@ fn is_test(path: &str) -> bool {
     parts.any(|dir| {
         matches!(
             dir,
-            "test" | "tests" | "__tests__" | "spec" | "testdata" | "fixtures" | "benches"
+            "test"
+                | "tests"
+                | "__tests__"
+                | "spec"
+                | "testdata"
+                | "fixtures"
+                | "e2e"
+                | "mocks"
+                | "__mocks__"
+                | "benches"
+                | "benchmark"
+                | "benchmarks"
+                | "demo"
+                | "demos"
+                | "example"
+                | "examples"
+                | "playground"
+                | "playgrounds"
         )
     }) || stem.starts_with("test_")
         || stem.ends_with("_test")
@@ -640,10 +672,30 @@ fn is_test(path: &str) -> bool {
 }
 
 fn is_docs(path: &str) -> bool {
+    ends_in(path, &["md", "mdx", "rst", "txt"])
+}
+
+/// Whether a file tells of the work on the project and not of what it does. The
+/// form for a bug report links to such a file, and its headings, such as "Issues"
+/// and "Bug Fixes", have words of every report. Beside a prompt they are no help.
+fn is_about_the_work(path: &str) -> bool {
+    let (dir, file) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+    let stem = file.split('.').next().unwrap_or("").to_lowercase();
+    let anywhere = ["changelog", "contributing", "code_of_conduct"];
+    // Elsewhere these can be pages about a part of the program.
+    let at_the_root = ["changes", "history", "releases"];
+    is_docs(path)
+        && (anywhere.contains(&stem.as_str())
+            || (dir.is_empty() && at_the_root.contains(&stem.as_str())))
+}
+
+fn is_settings(path: &str) -> bool {
+    ends_in(path, &["json", "toml", "yaml", "yml"])
+}
+
+fn ends_in(path: &str, endings: &[&str]) -> bool {
     let ending = path.rsplit('.').next().unwrap_or("");
-    ["md", "mdx", "rst", "txt"]
-        .iter()
-        .any(|docs| ending.eq_ignore_ascii_case(docs))
+    endings.iter().any(|one| ending.eq_ignore_ascii_case(one))
 }
 
 /// The proxies that have one of `names`, for each name those of the type or
@@ -1226,7 +1278,7 @@ mod tests {
             ranked.is_clear()
         };
         assert!(clear(true, false, 1.1, 1.2) && clear(false, true, 1.1, 1.2));
-        assert!(!clear(true, false, 1.1, 1.1) && !clear(true, false, 0.9, 1.2));
+        assert!(!clear(true, false, 1.1, 1.1) && !clear(true, false, 0.8, 1.2));
         // None of the words is in its name, so they must be worth more.
         assert!(!clear(false, false, 1.1, 1.2) && clear(false, false, 1.4, 1.2));
         // The same in five files: none of them is the one meant. In one file
@@ -1584,6 +1636,14 @@ mod tests {
     }
 
     #[test]
+    fn files_about_the_work_are_told_from_documentation() {
+        let work = ["CONTRIBUTING.md", "packages/a/CHANGELOG.md", "History.md"];
+        assert!(work.iter().all(|path| is_about_the_work(path)));
+        let others = ["docs/history.md", "src/changelog.rs", "README.md", "a.md"];
+        assert!(!others.iter().any(|path| is_about_the_work(path)));
+    }
+
+    #[test]
     fn tests_and_docs_come_later_unless_asked_for() {
         let proxies = || {
             vec![
@@ -1610,6 +1670,35 @@ mod tests {
         );
         let asked = found(proxies(), "which test covers the refund of an order?");
         assert_eq!(names(&asked)[0], "refund_of_an_order");
+    }
+
+    #[test]
+    fn what_only_shows_a_thing_comes_after_what_does_it() {
+        let first = |other: &str, question: &str| {
+            let of = |path: &str| proxy(path, "refund_order", "fn refund_order(id: u64)");
+            let hits = found(vec![of(other), of("src/orders.ts")], question).hits;
+            hits[0].path.clone().unwrap()
+        };
+        let question = "how is an order refunded?";
+        for other in [
+            "examples/orders.ts",
+            "packages/shop/playground/orders.ts",
+            "e2e/orders.ts",
+            "src/__mocks__/orders.ts",
+            "benchmarks/orders.ts",
+            "config/orders.json",
+            "config/orders.yaml",
+            "types/orders.d.ts",
+            "types/orders.d.cts",
+        ] {
+            assert_eq!(first(other, question), "src/orders.ts", "{other}");
+        }
+        // A folder's name, not a part of one or of the file.
+        for other in ["lib/demography/orders.ts", "lib/example.ts"] {
+            assert!(!is_test(other), "{other}");
+        }
+        let asked = "why is the benchmark that refunds an order slow?";
+        assert_eq!(first("benchmarks/orders.ts", asked), "benchmarks/orders.ts");
     }
 
     #[test]

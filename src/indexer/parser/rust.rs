@@ -30,6 +30,14 @@ static RE_TRAIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^[ \t]*(pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(\w+)").unwrap()
 });
 
+/// Where a block of methods begins: `impl`, or a trait with its name (group 1).
+static RE_METHODS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^[ \t]*(?:unsafe\s+)?(?:impl\b|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(\w+))",
+    )
+    .unwrap()
+});
+
 /// The head of a module of unit tests; group 1 is its condition.
 static RE_TEST_MOD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -127,15 +135,29 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
         (public || include_private) && !tests.iter().any(|range| range.contains(&at))
     };
 
+    let owners = owners(code);
+    // Of the functions around this place, where each body begins and ends.
+    let mut around: Vec<std::ops::Range<usize>> = Vec::new();
     for cap in RE_FN.captures_iter(code) {
         let (start, name) = (cap.get(0).unwrap().start(), cap[2].to_string());
         let public = cap.get(1).is_some();
+        let head = read_fn_head(source, code, cap.get(0).unwrap().end());
+        around.retain(|body| body.contains(&start));
+        // The innermost block: a function can have an `impl` in it.
+        let owner = owners.iter().filter(|(range, _)| range.contains(&start));
+        let owner = owner.min_by_key(|(range, _)| range.len());
+        // One in a method is not of the type.
+        let owner = owner.filter(|(range, _)| around.iter().all(|body| body.start < range.start));
+        if let Some((_, _, open)) = head {
+            let body = brace_match_body(code, open);
+            around.push(open..body.map_or(open, |body| open + body.len()));
+        }
         let is_method = code[start..].starts_with([' ', '\t']);
         let is_standard = is_method && !public && STANDARD_METHODS.contains(&name.as_str());
         if !wanted(public, start) || is_standard {
             continue;
         }
-        let Some((params, ret)) = read_fn_head(source, code, cap.get(0).unwrap().end()) else {
+        let Some((params, ret, _)) = head else {
             continue;
         };
         let line = line_starts.partition_point(|&at| at <= start);
@@ -144,7 +166,7 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
         }
         file.symbols.push(ParsedSymbol {
             signature: format_fn_sig(&name, params, ret),
-            name,
+            name: owner.map_or(name.clone(), |(_, owner)| format!("{owner}::{name}")),
             kind: SymbolKind::Function,
             line,
             doc: doc_map.get(&line).cloned(),
@@ -263,6 +285,106 @@ pub fn parse(source: &str, include_private: bool) -> ParsedFile {
     file
 }
 
+/// The blocks of methods in `code`, each with the type or trait they belong to.
+fn owners(code: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    let mut owners = Vec::new();
+    for head in RE_METHODS.captures_iter(code) {
+        let whole = head.get(0).unwrap();
+        // `-> impl Iterator` on a line of its own.
+        if code[..whole.start()]
+            .trim_end()
+            .ends_with(['>', ':', ',', '=', '&', '+', '<'])
+        {
+            continue;
+        }
+        let open = end_of_head(code, whole.end());
+        let Some(open) = open.filter(|at| code[*at..].starts_with('{')) else {
+            continue;
+        };
+        let owner = match head.get(1) {
+            Some(name) => Some(name.as_str()),
+            None => impl_type(&code[whole.end()..open]),
+        };
+        if let (Some(owner), Some(body)) = (owner, brace_match_body(code, open)) {
+            owners.push((open..open + body.len() + 2, owner));
+        }
+    }
+    owners
+}
+
+/// The brace or semicolon that ends the head of an item, which goes on from
+/// `from`. Not one in brackets: `Key<{ N + 1 }>`, `[u8; 4]`.
+fn end_of_head(code: &str, from: usize) -> Option<usize> {
+    let (mut angles, mut others, mut before) = (0i32, 0i32, ' ');
+    for (at, c) in code[from..].char_indices() {
+        match c {
+            '{' | ';' if angles <= 0 && others <= 0 => return Some(from + at),
+            '{' | '[' | '(' => others += 1,
+            '}' | ']' | ')' => others -= 1,
+            // `[u8; 1 << 4]`
+            _ if others > 0 => {}
+            '<' => angles += 1,
+            '>' if before != '-' => angles -= 1,
+            _ => {}
+        }
+        before = c;
+    }
+    None
+}
+
+/// The type an `impl` is for, going by what stands between the word and the
+/// brace: `<T: Into<String>> Store<T> for &'a mut session::Cart<T> where …`.
+pub(in crate::indexer) fn impl_type(head: &str) -> Option<&str> {
+    let is_word = |text: &str, word: &str| {
+        let rest = text.strip_prefix(word);
+        rest.is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    };
+    let (mut angles, mut others, mut before) = (0i32, 0i32, ' ');
+    let (mut from, mut to) = (0, head.len());
+    let mut names_lifetimes = false;
+    for (at, c) in head.char_indices() {
+        match c {
+            '(' | '[' | '{' => others += 1,
+            ')' | ']' | '}' => others -= 1,
+            _ if others > 0 => {}
+            '<' => {
+                if angles == 0 {
+                    // `dyn for<'a> Service<'a>`
+                    names_lifetimes = head[from..at].split_whitespace().last() == Some("for");
+                }
+                angles += 1;
+            }
+            '>' if before == '-' => {}
+            '>' => {
+                angles -= 1;
+                // What stands right after `impl`.
+                let is_first = || head[from..=at].trim_start().starts_with('<');
+                if angles == 0 && (names_lifetimes || is_first()) {
+                    from = at + 1;
+                }
+            }
+            _ if angles > 0 || !before.is_whitespace() => {}
+            _ if is_word(&head[at..], "for") => from = at + "for".len(),
+            _ if is_word(&head[at..], "where") => {
+                to = at;
+                break;
+            }
+            _ => {}
+        }
+        before = c;
+    }
+    let of_type = head[from..to].split(['<', '(', '[', '+']).next()?.trim();
+    let path = of_type.rsplit([' ', '\t', '\n', '\r', '&', '*']).next()?;
+    let name = path.rsplit("::").next()?;
+    // An array, a tuple and a function have no name.
+    let has_name = name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && !matches!(
+            name,
+            "mut" | "const" | "dyn" | "fn" | "for" | "extern" | "unsafe"
+        );
+    has_name.then_some(name)
+}
+
 /// The byte ranges of the unit tests in `code`, which has no comments and
 /// strings. A module that never closes goes on to the end of the file.
 fn test_modules(code: &str) -> Vec<std::ops::Range<usize>> {
@@ -279,28 +401,19 @@ fn test_modules(code: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 /// The parameters and the return type (with any `where` clause) of a function
-/// whose name ends at `from`. `None` for a declaration without a body. `code`
-/// is `source` without its comments and strings.
+/// whose name ends at `from`, and the brace that opens its body. `None` for a
+/// declaration without a body. `code` is `source` without its comments and
+/// strings.
 fn read_fn_head<'a>(
     source: &'a str,
     code: &str,
     from: usize,
-) -> Option<(&'a str, Option<&'a str>)> {
+) -> Option<(&'a str, Option<&'a str>, usize)> {
     let (params, end) = read_params(code, from)?;
-    let mut brackets = 0i32;
-    let body = code[end..].char_indices().find_map(|(at, c)| {
-        match c {
-            '[' => brackets += 1,
-            ']' => brackets -= 1,
-            '{' => return Some(Some(end + at)),
-            // Not the one of an array type, `[u8; 4]`.
-            ';' if brackets == 0 => return Some(None),
-            _ => {}
-        }
-        None
-    })??;
+    let body = end_of_head(code, end).filter(|at| code[*at..].starts_with('{'))?;
     let ret = source[end..body].trim().strip_prefix("->").map(str::trim);
-    Some((source[end - 1 - params.len()..end - 1].trim(), ret))
+    let params = source[end - 1 - params.len()..end - 1].trim();
+    Some((params, ret, body))
 }
 
 fn format_fn_sig(name: &str, params: &str, ret: Option<&str>) -> String {
@@ -503,6 +616,85 @@ pub fn validate_token(token: &str, secret: &[u8]) -> Result<Claims, AuthError> {
         let index = "impl Index<u8> for A {\n    fn index(&self, i: u8) -> &u8 {\n        &self.0\n    }\n}\n";
         assert!(names(index, true).is_empty());
         assert_eq!(names("fn index() {}\n", true), ["index"]);
+    }
+
+    #[test]
+    fn a_method_has_the_name_of_its_type() {
+        let src = "pub struct Store;\nimpl Store {\n    pub fn open() {}\n    fn close(&self) {}\n}\nimpl<'a, T: Fn(u8) -> bool> Iterator for Walk<'a, T>\nwhere\n    T: Clone,\n{\n    fn advance(&mut self) -> Option<u8> {\n        None\n    }\n}\nimpl Digest for Key<[u8; 4]> {\n    fn digest(&self) {}\n}\npub trait Engine {\n    fn name(&self) -> &str;\n    fn ready(&self) -> bool {\n        true\n    }\n}\nimpl crate::Engine for &mut a::Disk {\n    fn name(&self) -> &str {\n        \"disk\"\n    }\n}\nmod inner {\n    impl super::Store {\n        pub fn sync(&self) {}\n    }\n}\npub fn open() {}\n";
+        let all = names(src, true);
+        for name in [
+            "Store::open",
+            "Store::close",
+            "Walk::advance",
+            "Key::digest",
+            "Engine::ready",
+            "Disk::name",
+            "Store::sync",
+            "open",
+        ] {
+            assert!(all.contains(&name.to_string()), "{name} is not in {all:?}");
+        }
+        let file = parse(src, true);
+        // Whether a name is public goes by the name alone.
+        assert!(
+            file.exports.contains(&"sync".to_string()),
+            "{:?}",
+            file.exports
+        );
+        assert!(!file.exports.iter().any(|name| name.contains("::")));
+    }
+
+    #[test]
+    fn a_function_belongs_to_the_type_of_its_own_block() {
+        for (src, expected) in [
+            // A return type on its own line is no block of methods.
+            (
+                "pub fn iter(&self) ->\n    impl Iterator<Item = u8>\n{\n    fn step() {}\n}\n",
+                vec!["iter", "step"],
+            ),
+            (
+                "trait Feed {\n    fn items(&self) ->\n        impl Iterator<Item = u8>;\n}\nfn after() {}\n",
+                vec!["after", "Feed"],
+            ),
+            // One in a method is not of the type, one in an `impl` there is.
+            (
+                "impl Store {\n    fn parse(&self) {\n        fn helper() {}\n        impl Inner {\n            fn deep() {}\n        }\n    }\n    fn last() {}\n}\n",
+                vec!["Store::parse", "helper", "Inner::deep", "Store::last"],
+            ),
+            (
+                "impl<const N: usize> Buf<{ N + 1 }> {\n    fn size() {}\n}\n",
+                vec!["Buf::size"],
+            ),
+            (
+                "impl<const N: usize> Buf<{ N > 0 }, { 1 << N }> {\n    fn grow() -> Buf<{ N + 2 }> {\n        fn helper() {}\n    }\n}\n",
+                vec!["Buf::grow", "helper"],
+            ),
+            (
+                "impl Read for Buf<[u8; 1 << 8]> {\n    fn fill<T: Block<[u8; 1 << 4]>>(t: T) {}\n}\n",
+                vec!["Buf::fill"],
+            ),
+        ] {
+            assert_eq!(names(src, true), expected, "{src}");
+        }
+        for (head, of_type) in [
+            (
+                "<T> LongTrait<T> for\n    a::LongType<T>\n",
+                Some("LongType"),
+            ),
+            (" Trait for &mut\tStore ", Some("Store")),
+            (" dyn Engine + Send + 'static ", Some("Engine")),
+            (" where_clause::Builder ", Some("Builder")),
+            (" Trait<[u8; 1 << 8]> for Buf ", Some("Buf")),
+            (" dyn for<'a> Service<'a> + Send ", Some("Service")),
+            (" Trait for for<'a> fn(&'a str) ", None),
+            (" Trait for &'a mut [u8] ", None),
+            (" Trait for *const [T] ", None),
+            (" Trait for (A, B) ", None),
+            (" Trait for fn(u8) -> u8 ", None),
+            (" From<u8> for $ty ", None),
+        ] {
+            assert_eq!(impl_type(head), of_type, "{head}");
+        }
     }
 
     #[test]

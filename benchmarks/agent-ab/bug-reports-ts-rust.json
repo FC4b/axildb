@@ -1,0 +1,302 @@
+[
+ {
+  "id": "ruff-15356",
+  "instance": "astral-sh__ruff-15356",
+  "expect": [
+   [
+    "crates/ruff_linter/src/rules/pycodestyle/rules/logical_lines/mod.rs:DefinitionState.visit_token_kind"
+   ]
+  ]
+ },
+ {
+  "id": "ruff-15626",
+  "instance": "astral-sh__ruff-15626",
+  "expect": [
+   [
+    "crates/ruff_linter/src/rules/flake8_simplify/rules/ast_unary_op.rs:negation_with_equal_op"
+   ],
+   [
+    "crates/ruff_linter/src/rules/flake8_simplify/rules/ast_unary_op.rs:negation_with_not_equal_op"
+   ]
+  ]
+ },
+ {
+  "id": "axios-5085",
+  "instance": "axios__axios-5085",
+  "expect": [
+   [
+    "index.d.ts:AxiosHeaders"
+   ],
+   [
+    "lib/core/AxiosHeaders.js:normalizeValue"
+   ],
+   [
+    "lib/core/AxiosHeaders.js:set.setHeader"
+   ],
+   [
+    "lib/core/AxiosHeaders.js:toJSON"
+   ]
+  ]
+ },
+ {
+  "id": "axios-6539",
+  "instance": "axios__axios-6539",
+  "expect": [
+   [
+    "lib/helpers/isAbsoluteURL.js:isAbsoluteURL"
+   ]
+  ]
+ },
+ {
+  "id": "babel-13928",
+  "instance": "babel__babel-13928",
+  "expect": [
+   [
+    "packages/babel-parser/src/parser/expression.js:"
+   ]
+  ]
+ },
+ {
+  "id": "babel-15649",
+  "instance": "babel__babel-15649",
+  "expect": [
+   [
+    "packages/babel-traverse/src/scope/lib/renamer.ts:"
+   ]
+  ]
+ },
+ {
+  "id": "docusaurus-8927",
+  "instance": "facebook__docusaurus-8927",
+  "expect": [
+   [
+    "packages/docusaurus-utils/src/markdownLinks.ts:replaceMarkdownLinks"
+   ]
+  ]
+ },
+ {
+  "id": "docusaurus-9183",
+  "instance": "facebook__docusaurus-9183",
+  "expect": [
+   [
+    "packages/docusaurus-theme-classic/src/theme/CodeBlock/Content/String.tsx:CodeBlockString"
+   ],
+   [
+    "website/docusaurus.config.js:module.exports"
+   ]
+  ]
+ },
+ {
+  "id": "three_js-25687",
+  "instance": "mrdoob__three.js-25687",
+  "expect": [
+   [
+    "src/core/Object3D.js:Object3D.toJSON"
+   ],
+   [
+    "src/loaders/ObjectLoader.js:ObjectLoader.parseObject"
+   ]
+  ]
+ },
+ {
+  "id": "three_js-27395",
+  "instance": "mrdoob__three.js-27395",
+  "expect": [
+   [
+    "src/math/Sphere.js:Sphere.constructor"
+   ]
+  ]
+ },
+ {
+  "id": "nushell-12950",
+  "instance": "nushell__nushell-12950",
+  "expect": [
+   [
+    "crates/nu-command/src/system/run_external.rs:expand_glob"
+   ]
+  ]
+ },
+ {
+  "id": "nushell-13831",
+  "instance": "nushell__nushell-13831",
+  "expect": [
+   [
+    "crates/nu-command/src/strings/split/column.rs:Arguments"
+   ],
+   [
+    "crates/nu-command/src/strings/split/column.rs:SubCommand.examples"
+   ],
+   [
+    "crates/nu-command/src/strings/split/column.rs:SubCommand.run"
+   ],
+   [
+    "crates/nu-command/src/strings/split/column.rs:SubCommand.run_const"
+   ],
+   [
+    "crates/nu-command/src/strings/split/column.rs:SubCommand.signature"
+   ],
+   [
+    "crates/nu-command/src/strings/split/column.rs:split_column"
+   ],
+   [
+    "crates/nu-command/src/strings/split/column.rs:split_column_helper"
+   ]
+  ]
+ },
+ {
+  "id": "preact-3345",
+  "instance": "preactjs__preact-3345",
+  "expect": [
+   [
+    "hooks/src/index.js:invokeCleanup"
+   ],
+   [
+    "hooks/src/index.js:options.unmount"
+   ]
+  ]
+ },
+ {
+  "id": "preact-4245",
+  "instance": "preactjs__preact-4245",
+  "expect": [
+   [
+    "hooks/src/index.js:"
+   ]
+  ]
+ },
+ {
+  "id": "bat-2201",
+  "instance": "sharkdp__bat-2201",
+  "expect": [
+   [
+    "src/bin/bat/clap_app.rs:build_app"
+   ]
+  ]
+ },
+ {
+  "id": "bat-3108",
+  "instance": "sharkdp__bat-3108",
+  "expect": [
+   [
+    "src/bin/bat/app.rs:App.config"
+   ],
+   [
+    "src/bin/bat/clap_app.rs:build_app"
+   ]
+  ]
+ },
+ {
+  "id": "axum-1934",
+  "instance": "tokio-rs__axum-1934",
+  "expect": [
+   [
+    "axum/src/routing/mod.rs:Router"
+   ],
+   [
+    "axum/src/routing/mod.rs:SuperFallback"
+   ],
+   [
+    "axum/src/routing/path_router.rs:PathRouter"
+   ],
+   [
+    "axum/src/routing/path_router.rs:PathRouter.call_with_state"
+   ],
+   [
+    "axum/src/routing/path_router.rs:PathRouter.layer"
+   ],
+   [
+    "axum/src/routing/path_router.rs:PathRouter.merge"
+   ],
+   [
+    "axum/src/routing/path_router.rs:PathRouter.nest"
+   ],
+   [
+    "axum/src/routing/path_router.rs:PathRouter.with_state"
+   ]
+  ]
+ },
+ {
+  "id": "axum-2096",
+  "instance": "tokio-rs__axum-2096",
+  "expect": [
+   [
+    "axum/src/routing/mod.rs:Router.merge"
+   ],
+   [
+    "axum/src/routing/path_router.rs:PathRouter.merge"
+   ],
+   [
+    "axum/src/routing/path_router.rs:PathRouter.set_fallback"
+   ]
+  ]
+ },
+ {
+  "id": "tokio-4384",
+  "instance": "tokio-rs__tokio-4384",
+  "expect": [
+   [
+    "tokio/src/io/poll_evented.rs:"
+   ]
+  ]
+ },
+ {
+  "id": "tokio-6603",
+  "instance": "tokio-rs__tokio-6603",
+  "expect": [
+   [
+    "tokio/src/sync/mpsc/block.rs:Block.has_value"
+   ]
+  ]
+ },
+ {
+  "id": "coreutils-6377",
+  "instance": "uutils__coreutils-6377",
+  "expect": [
+   [
+    "src/uu/env/src/env.rs:EnvAppData.run_env"
+   ],
+   [
+    "src/uu/env/src/env.rs:Options"
+   ],
+   [
+    "src/uu/env/src/env.rs:make_options"
+   ],
+   [
+    "src/uu/env/src/env.rs:uu_app"
+   ]
+  ]
+ },
+ {
+  "id": "coreutils-6690",
+  "instance": "uutils__coreutils-6690",
+  "expect": [
+   [
+    "src/uu/cp/src/cp.rs:uu_app"
+   ]
+  ]
+ },
+ {
+  "id": "core-11739",
+  "instance": "vuejs__core-11739",
+  "expect": [
+   [
+    "packages/compiler-sfc/src/script/utils.ts:getEscapedCssVarName"
+   ],
+   [
+    "packages/runtime-core/src/hydration.ts:resolveCssVars"
+   ],
+   [
+    "packages/shared/src/escapeHtml.ts:escapeHtmlComment"
+   ]
+  ]
+ },
+ {
+  "id": "core-11899",
+  "instance": "vuejs__core-11899",
+  "expect": [
+   [
+    "packages/compiler-sfc/src/style/pluginScoped.ts:rewriteSelector"
+   ]
+  ]
+ }
+]

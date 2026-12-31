@@ -27,7 +27,7 @@ const MAX_SCANNED_FILES: usize = 20_000;
 pub fn scan_project_imports(root: &Path, ecosystem: Ecosystem) -> HashSet<String> {
     let extensions: &[&str] = match ecosystem {
         Ecosystem::Cargo => &["rs"],
-        Ecosystem::Npm => &["js", "jsx", "ts", "tsx", "mjs", "cjs"],
+        Ecosystem::Npm => &["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"],
         Ecosystem::Python | Ecosystem::Go | Ecosystem::Java => return HashSet::new(),
     };
     let mut found = HashSet::new();

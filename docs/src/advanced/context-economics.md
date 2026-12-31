@@ -175,7 +175,31 @@ So Axil no longer makes the answers slower, but that it makes them quicker is no
 proven: both ranges include no change. While a graph is being built in the
 background, everything can still take longer.
 
-Not covered: other languages than Python, models other than Sonnet, long sessions. The first
+**TypeScript, JavaScript and Rust.** On 2026-12-31 the same was asked about 24 bug
+reports of SWE-bench Multilingual, 12 of TypeScript and JavaScript projects and 12 of
+Rust projects, drawn at random and not looked at before. Axil was a build after 4.6.1,
+without code graphs:
+
+| 24 bug reports, 96 runs | Tool calls | All tokens | Seconds | Expected places named |
+|---|---|---|---|---|
+| all | 3.7 → 2.6 (**−29%**, −42 to −14) | 97,672 → 92,297 (−6%, −13 to +4) | 12.6 → 14.0 (+11%, 0 to +21) | 89 → 80 of 104 |
+| TypeScript and JavaScript | 3.7 → 2.4 (**−36%**, −55 to −10) | 94,618 → 90,421 (−4%, −13 to +6) | 12.8 → 15.0 (+17%, +4 to +29) | 33 → 31 of 40 |
+| Rust | 3.7 → 2.8 (**−23%**, −38 to −6) | 100,726 → 94,173 (−7%, −19 to +9) | 12.5 → 13.0 (+4%, −10 to +22) | 56 → 49 of 64 |
+
+There a saving of all tokens is not proven. Two reasons can be seen in the runs:
+
+- The agent sends its own instructions with each request, about 26,000 tokens here. It
+  often puts several calls into one request, so 29% fewer calls were only 9% fewer
+  requests (3.17 → 2.90). Axil adds about 830 tokens to each, and the code beside the
+  prompt.
+- Axil showed code beside 16 of the 24 reports, and only for 5 of them a place that the
+  repair changed. Those 5 took 24% fewer tokens than without Axil, the 11 others 4%
+  more (from −29% to +80%), and the 8 without a block 7% fewer.
+
+The first place that an answer named was an expected one in 39 of 48 answers with Axil
+and 40 of 48 without. With Axil they named fewer further places.
+
+Not covered: other languages than these, models other than Sonnet, long sessions. The first
 version of this test, on 2026-12-29 with 4.2.0, found that Axil *cost* tokens
 (+61%, part of it a fault of the test): its installed instructions were long and
 asked for a note after each question. That was repaired in 4.3.0.

@@ -17980,7 +17980,7 @@ fn imports_in_file(path: &Path) -> Vec<String> {
                     }
                 }
             }
-            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => {
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => {
                 if let Some(pkg) = js_import_target(line) {
                     out.push(pkg);
                 }

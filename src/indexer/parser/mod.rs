@@ -196,8 +196,8 @@ fn blank_text_of(source: &str, is_rust: bool, has_templates: bool) -> Option<Str
         if was_in_text {
             blank(at, end);
         } else if end > at + 1 {
-            // A string that the end of the file cuts off has no quote there.
-            let has_quote = source.is_char_boundary(end - 1);
+            // One that the end of the file cuts off has none.
+            let has_quote = bytes[end - 1] == rest[0];
             blank(at + 1, if has_quote { end - 1 } else { end });
         }
         at = end;
@@ -322,13 +322,18 @@ fn regex_may_start(code: &str) -> bool {
     if code.ends_with("=>") {
         return true;
     }
+    if code.ends_with("++") || code.ends_with("--") {
+        return false;
+    }
     let word = code
         .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
         .next()
         .unwrap_or("");
+    let is_name = code[..code.len() - word.len()].ends_with(['.', '$']);
     match code.chars().next_back() {
         None => true,
         Some(c) if "(,=:[!&|?{};+-*%~^".contains(c) => true,
+        Some(_) if is_name => false,
         Some(_) => matches!(
             word,
             "return"
@@ -357,12 +362,25 @@ fn end_of_regex(bytes: &[u8], from: usize) -> usize {
             b'\n' => break,
             b'[' => in_class = true,
             b']' => in_class = false,
-            b'/' if !in_class => return at + 1,
+            b'/' if !in_class && !is_in_tag(bytes, from, at) => return at + 1,
             _ => {}
         }
         at += 1;
     }
     from + 1
+}
+
+/// Whether the slash at `at` is the one of `<br />` or `</b>`: then what began
+/// at `from` was no regular expression but a slash in the text of a page, or a
+/// division.
+fn is_in_tag(bytes: &[u8], from: usize, at: usize) -> bool {
+    let rest = &bytes[at + 1..];
+    let is_name = |byte: &&u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_');
+    let name = match at > from + 1 && bytes[at - 1] == b'<' {
+        true => rest.iter().take_while(is_name).count(),
+        false => 0,
+    };
+    rest.get(name) == Some(&b'>')
 }
 
 /// The parameter list that opens at or after `from`, and the offset just past
@@ -372,10 +390,18 @@ fn end_of_regex(bytes: &[u8], from: usize) -> usize {
 pub(super) fn read_params(source: &str, from: usize) -> Option<(&str, usize)> {
     let mut open = None;
     let (mut angles, mut parens) = (0usize, 0usize);
+    // Of brackets among the generic parameters. What stands in them can have a
+    // less-than sign: `T: Block<[u8; 1 << 4]>`.
+    let mut inner = 0usize;
     let mut before = ' ';
     for (i, c) in source[from..].char_indices() {
         let at = from + i;
         match c {
+            '{' | '[' if angles > 0 => inner += 1,
+            '}' | ']' if angles > 0 => inner = inner.checked_sub(1)?,
+            _ if inner > 0 => {}
+            // It was a less-than sign, or a tag.
+            ';' if angles > 0 => return None,
             '(' if angles == 0 => {
                 if parens == 0 {
                     open = Some(at + 1);
@@ -556,7 +582,11 @@ pub(crate) fn is_private(symbol: &ParsedSymbol, file: &ParsedFile, language: Lan
             .name
             .split('.')
             .any(|part| part.starts_with('_') && !part.ends_with("__")),
-        _ => !file.exports.contains(&symbol.name),
+        Language::TypeScript | Language::JavaScript => typescript::is_private(symbol, file),
+        _ => {
+            let name = symbol.name.rsplit("::").next().unwrap_or(&symbol.name);
+            !file.exports.iter().any(|known| known == name)
+        }
     }
 }
 

@@ -18,7 +18,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::indexer::definitions::{Definitions, Match};
 use crate::indexer::token;
 
 pub const TABLE_CODE_PROXIES: &str = "_idx_code_proxies";
@@ -333,12 +335,10 @@ pub struct BackfillReport {
 /// more: it contains the package's version, so a release gives every symbol
 /// another.
 ///
-/// Lookup key: for each symbol proxy without a current `canonical_id`, find a
-/// `_scip_aliases` row whose `alias == proxy.symbol` and
-/// `scope == "file:{proxy.path}"`. The file-scope is unambiguous because
-/// SCIP emits one alias per `(symbol-name, file)` pair on definition. If
-/// more than one alias matches, the proxy is left alone (ambiguous), so
-/// no silent canonical-id collisions.
+/// A proxy without a current `canonical_id` gets that of the symbol its file
+/// defines by its name: for a method the one of its type, and among several
+/// the one around its line. If that still leaves more than one, the proxy is
+/// left alone, so no two symbols silently become one.
 ///
 /// `proxy_id` is recomputed using the existing identity rule (project,
 /// path, kind, canonical_id, signature_hash). The old proxy is updated
@@ -347,57 +347,22 @@ pub struct BackfillReport {
 /// pointed at the regex-only proxy_id continue to work via path/symbol
 /// fallback in `related_memories_for_proxies`.
 pub fn backfill_canonical_ids_from_scip(db: &crate::Axil) -> crate::Result<BackfillReport> {
-    use std::collections::{HashMap, HashSet};
-
-    let aliases = db.list(crate::SCIP_ALIAS_TABLE).unwrap_or_default();
-    if aliases.is_empty() {
-        return Ok(BackfillReport::default());
-    }
-    // Index aliases by `(file_path, symbol_name)` -> Vec<canonical_id>.
-    // We only consider `file:` scoped aliases — `lang:` and `global` scopes
-    // span multiple files and cannot uniquely identify a proxy.
-    let mut by_file_name: HashMap<(String, String), Vec<String>> = HashMap::new();
-    // The symbols of each file. An id that is known, but not as one of the
-    // proxy's file, is of an earlier version that another project still uses.
-    let mut defined: HashSet<(String, String)> = HashSet::new();
-    for row in db.list("_entities")? {
-        let text = |field| row.data.get(field).and_then(|v| v.as_str());
-        if let (Some(path), Some(cid)) = (text("def_path"), text("canonical_id")) {
-            defined.insert((path.to_string(), cid.to_string()));
-        }
-    }
-    for r in &aliases {
-        let alias = match r.data.get("alias").and_then(|v| v.as_str()) {
-            Some(s) => s,
-            None => continue,
-        };
-        let scope = match r.data.get("scope").and_then(|v| v.as_str()) {
-            Some(s) => s,
-            None => continue,
-        };
-        let cid = match r.data.get("canonical_id").and_then(|v| v.as_str()) {
-            Some(s) => s,
-            None => continue,
-        };
-        let path = match scope.strip_prefix("file:") {
-            Some(p) => p,
-            None => continue,
-        };
-        defined.insert((path.to_string(), cid.to_string()));
-        by_file_name
-            .entry((path.to_string(), alias.to_string()))
-            .or_default()
-            .push(cid.to_string());
-    }
-
-    if by_file_name.is_empty() {
+    let mut definitions = Definitions::read(db)?;
+    // Several rows for each symbol: not kept any longer than this.
+    definitions.add_aliases(&db.list(crate::SCIP_ALIAS_TABLE).unwrap_or_default());
+    // An id that is known, but not as one of the proxy's file, is of an
+    // earlier version that another project still uses.
+    let defined = definitions.ids();
+    if defined.is_empty() {
         return Ok(BackfillReport::default());
     }
 
     let proxies = db.list(TABLE_CODE_PROXIES)?;
     let mut report = BackfillReport::default();
-    let mut upgraded: Vec<crate::Record> = Vec::new();
-    for mut proxy in proxies {
+    // Those of a file are looked up together, as no two may get the same id.
+    let mut by_path: BTreeMap<String, Vec<crate::Record>> = BTreeMap::new();
+    let mut taken: HashMap<String, HashSet<String>> = HashMap::new();
+    for proxy in proxies {
         if proxy.data.get("kind").and_then(|v| v.as_str()) != Some(ProxyKind::Symbol.as_str()) {
             continue;
         }
@@ -413,28 +378,41 @@ pub fn backfill_canonical_ids_from_scip(db: &crate::Axil) -> crate::Result<Backf
             .get("canonical_id")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty() && !s.starts_with("provisional:"))
-            .is_some_and(|s| defined.contains(&(path.clone(), s.to_string())));
-        if already {
+            .filter(|s| defined.contains(&(path.as_str(), *s)))
+            .map(String::from);
+        if let Some(id) = already {
+            taken.entry(path).or_default().insert(id);
             continue;
         }
         report.examined += 1;
-        let symbol = match proxy.data.get("symbol").and_then(|v| v.as_str()) {
-            Some(s) => s.to_string(),
-            None => continue,
-        };
-        let candidates = match by_file_name.get(&(path.clone(), symbol.clone())) {
-            Some(c) => c,
-            None => continue,
-        };
-        if candidates.len() != 1 {
-            // Ambiguous — leave the proxy alone rather than picking one
-            // arbitrarily and silently collapsing two distinct symbols.
-            report.ambiguous += 1;
-            continue;
+        if proxy.data.get("symbol").is_some_and(|v| v.is_string()) {
+            by_path.entry(path).or_default().push(proxy);
         }
-        let canonical = &candidates[0];
+    }
+    let mut found: Vec<(String, crate::Record, &str)> = Vec::new();
+    for (path, proxies) in by_path {
+        let places: Vec<(&str, Option<usize>)> = proxies
+            .iter()
+            .map(|proxy| {
+                let line = proxy.data.get("line_start").and_then(|v| v.as_u64());
+                let symbol = proxy.data["symbol"].as_str().unwrap_or("");
+                (symbol, line.map(|line| line as usize))
+            })
+            .collect();
+        let taken = taken.remove(&path).unwrap_or_default();
+        let matches = definitions.find_all(&path, &places, &taken);
+        for (proxy, one) in proxies.into_iter().zip(matches) {
+            match one {
+                Match::One(one) => found.push((path.clone(), proxy, &one.canonical_id)),
+                Match::Ambiguous => report.ambiguous += 1,
+                Match::None => {}
+            }
+        }
+    }
+    let mut upgraded: Vec<crate::Record> = Vec::new();
+    for (path, mut proxy, canonical) in found {
         let mut new_data = proxy.data.clone();
-        new_data["canonical_id"] = serde_json::Value::String(canonical.clone());
+        new_data["canonical_id"] = serde_json::Value::String(canonical.to_string());
 
         // Recompute proxy_id using the same identity rule as build_proxy.
         let project = new_data

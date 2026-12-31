@@ -114,7 +114,7 @@ impl Language {
     pub fn from_extension(ext: &str) -> Self {
         match ext {
             "rs" => Self::Rust,
-            "ts" | "tsx" => Self::TypeScript,
+            "ts" | "tsx" | "mts" | "cts" => Self::TypeScript,
             "js" | "jsx" | "mjs" | "cjs" => Self::JavaScript,
             "py" | "pyi" => Self::Python,
             "go" => Self::Go,
@@ -562,10 +562,8 @@ fn scan(
                 || lower.contains("_test.")
                 || lower.ends_with("_test.rs")
                 || lower.ends_with("_test.py")
-                || lower.ends_with(".test.ts")
-                || lower.ends_with(".test.js")
-                || lower.ends_with(".spec.ts")
-                || lower.ends_with(".spec.js")
+                || lower.contains(".test.")
+                || lower.contains(".spec.")
             {
                 continue;
             }
@@ -617,6 +615,8 @@ mod tests {
         assert_eq!(Language::from_extension("rs"), Language::Rust);
         assert_eq!(Language::from_extension("ts"), Language::TypeScript);
         assert_eq!(Language::from_extension("tsx"), Language::TypeScript);
+        assert_eq!(Language::from_extension("mts"), Language::TypeScript);
+        assert_eq!(Language::from_extension("cts"), Language::TypeScript);
         assert_eq!(Language::from_extension("py"), Language::Python);
         assert_eq!(Language::from_extension("go"), Language::Go);
         assert_eq!(Language::from_extension("xyz"), Language::Other);

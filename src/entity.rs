@@ -916,12 +916,12 @@ fn push_file(x: &mut Extraction<'_>, path: &str) {
 /// is a file without a slash (`db.rs`, `axil.toml`, `memory.axil.ts`);
 /// any other dotted word (`crates.io`, `e.g`, `v1.2`) is not.
 const FILE_EXTENSIONS: &[&str] = &[
-    "axil", "bash", "bin", "c", "cc", "cfg", "cjs", "conf", "cpp", "css", "csv", "db", "dll",
-    "dylib", "exe", "fts", "gif", "go", "graph", "gz", "h", "hpp", "html", "ini", "ipynb", "java",
-    "jpg", "js", "json", "jsonl", "jsx", "kt", "lock", "log", "md", "mjs", "mv2", "onnx",
-    "parquet", "pdf", "php", "png", "proto", "py", "rb", "rs", "scip", "scss", "sh", "so", "sql",
-    "svelte", "svg", "swift", "tar", "toml", "ts", "tsv", "tsx", "txt", "vec", "vue", "wasm",
-    "wit", "xml", "yaml", "yml", "zip", "zsh",
+    "axil", "bash", "bin", "c", "cc", "cfg", "cjs", "conf", "cpp", "css", "csv", "cts", "db",
+    "dll", "dylib", "exe", "fts", "gif", "go", "graph", "gz", "h", "hpp", "html", "ini", "ipynb",
+    "java", "jpg", "js", "json", "jsonl", "jsx", "kt", "lock", "log", "md", "mjs", "mts", "mv2",
+    "onnx", "parquet", "pdf", "php", "png", "proto", "py", "rb", "rs", "scip", "scss", "sh", "so",
+    "sql", "svelte", "svg", "swift", "tar", "toml", "ts", "tsv", "tsx", "txt", "vec", "vue",
+    "wasm", "wit", "xml", "yaml", "yml", "zip", "zsh",
 ];
 
 /// Dot-files named without a stem, sorted.

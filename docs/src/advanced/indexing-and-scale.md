@@ -28,12 +28,13 @@ own drift-detection and refresh strategy:
 2. For each file: read bytes, hash, compare against the
    `content_hash` stored in `_idx_files`. Unchanged files do
    **zero** downstream work — no parse, no embed, no FTS update
-   ([src/indexer/indexer.rs:268-335](../../../src/indexer/indexer.rs#L268))
+   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs))
 3. For each changed file: re-parse, then run the proxy pipeline through
    `ProxyDedupCache` — a symbol whose `proxy_text` AND nav metadata are
    identical to the stored version skips the (expensive) ONNX embed +
-   FTS index calls. Pure line shifts call `db.update` for nav fields
-   only ([src/indexer/indexer.rs:87](../../../src/indexer/indexer.rs#L87))
+   FTS index calls. After a pure line shift only the row is written again
+   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)). Rows, vectors
+   and edges are written many at once
 4. Detect deleted files; prune their proxies + reverse refs
 
 Force a full rebuild with `axil index --full`. Use this after schema

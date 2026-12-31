@@ -378,6 +378,14 @@ pub fn related_memories_for_proxies(
         ) {
             wanted_keys.insert(key);
         }
+        if let (Some(path), Some(name)) = (p.path.as_deref(), former_name(p)) {
+            wanted_keys.extend(crate::code_refs::proxy_match_keys(
+                None,
+                None,
+                Some(path),
+                Some(name),
+            ));
+        }
     }
 
     let index_rows = db.list(TABLE_CODE_REFS_INDEX).unwrap_or_default();
@@ -488,6 +496,7 @@ fn related_memories_fallback_scan(
         match (&p.path, &p.symbol) {
             (Some(pa), Some(sy)) => {
                 path_symbol.insert((pa.clone(), sy.clone()));
+                path_symbol.extend(former_name(p).map(|name| (pa.clone(), name.to_string())));
             }
             (Some(pa), None) => {
                 path_only.insert(pa.clone());
@@ -668,6 +677,7 @@ pub fn recall(db: &Axil, query: &str, top_k: usize) -> crate::Result<Vec<RecallR
 
             let exact = path.eq_ignore_ascii_case(q_trim)
                 || symbol.eq_ignore_ascii_case(q_trim)
+                || last_name_part(symbol).eq_ignore_ascii_case(q_trim)
                 || canonical.eq_ignore_ascii_case(q_trim);
             if exact {
                 entry.score += 0.10;
@@ -842,11 +852,18 @@ pub(super) const NAME_SEPARATORS: [char; 3] = [':', '.', '#'];
 
 /// What follows the dot of a file rather than of a type.
 const FILE_EXTENSIONS: &[&str] = &[
-    "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "csv", "dart", "go", "h", "hpp", "html",
-    "ini", "java", "js", "json", "jsx", "kt", "lock", "lua", "md", "mdx", "mjs", "mod", "php",
-    "proto", "py", "pyi", "rb", "rs", "scala", "sh", "sql", "sum", "svelte", "svg", "swift",
-    "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml",
+    "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "csv", "cts", "dart", "go", "h", "hpp",
+    "html", "ini", "java", "js", "json", "jsx", "kt", "lock", "lua", "md", "mdx", "mjs", "mod",
+    "mts", "php", "proto", "py", "pyi", "rb", "rs", "scala", "sh", "sql", "sum", "svelte", "svg",
+    "swift", "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml",
 ];
+
+/// What a Rust method was called before its type became a part of the name.
+/// Older memories point at it by that.
+fn former_name(proxy: &RecallResult) -> Option<&str> {
+    let (_, name) = proxy.symbol.as_deref()?.rsplit_once("::")?;
+    Some(name)
+}
 
 /// The last part of a qualified name: `Class.method`, `Type::method`.
 pub(super) fn last_name_part(name: &str) -> &str {

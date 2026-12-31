@@ -15,9 +15,10 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{Axil, Record, RecordId};
+use crate::{Axil, Direction, Record, RecordId};
 
 use crate::indexer::config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
+use crate::indexer::definitions::{split_owner, Definitions, Match};
 use crate::indexer::markdown::{section_canonical_id, split_sections};
 use crate::indexer::parser::{self, ParsedFile};
 use crate::indexer::progress::{IndexProgress, NoopProgress};
@@ -47,7 +48,7 @@ pub(crate) const WORDS_ONLY: &str = "words_only";
 /// What an index holds of a file. Raise it with every change to what is taken
 /// from a source file: an index of another format is made anew on the next run,
 /// and not only for the files that changed since.
-const INDEX_FORMAT: u64 = 4;
+const INDEX_FORMAT: u64 = 5;
 pub const TABLE_FILES: &str = "_idx_files";
 pub const TABLE_MODULES: &str = "_idx_modules";
 pub const TABLE_SYMBOLS: &str = "_idx_symbols";
@@ -71,20 +72,6 @@ pub struct IndexResult {
     #[serde(skip)]
     pub skipped_large: Vec<SkippedFile>,
 }
-
-/// SCIP definition match for a `(path, symbol)` pair. Carries the
-/// canonical id plus precise lines from the SCIP enclosing range when
-/// the indexer recorded them on `_entities` (`def_line_start`/`def_line_end`).
-#[derive(Clone)]
-struct ScipDefHit {
-    canonical_id: String,
-    line_start: Option<usize>,
-    line_end: Option<usize>,
-}
-
-/// `(path, symbol_name) -> ScipDefHit` lookup. Built once per index pass
-/// from `_entities` so per-symbol proxy creation stays O(1).
-type ScipDefMap = HashMap<(String, String), ScipDefHit>;
 
 /// Cached navigation metadata for an existing proxy. Stored alongside
 /// `proxy_text` so the dedupe path can detect line moves and changed
@@ -159,7 +146,7 @@ fn number_repeated_id(proxy: &mut CodeProxy, ids_in_file: &mut HashMap<String, u
 /// `existing` lets the dedupe path skip the (expensive) `embed_text` +
 /// `index_text` calls when both `proxy_text` AND navigation metadata
 /// are unchanged. Pure line moves (proxy_text identical, line range
-/// shifted) refresh navigation fields via `db.update` without re-embed.
+/// shifted) write the row again without a new vector.
 /// `touched` records ids emitted during the pass so the post-pass prune
 /// loop can drop survivors whose symbol/section was removed.
 #[derive(Default)]
@@ -195,13 +182,36 @@ impl StoredFiles {
     }
 }
 
+/// An edge to be made: from, type, to, properties.
+type NewEdge = (RecordId, String, RecordId, Value);
+
+/// What a run has ready for the stores. A write waits until it is safe on the
+/// disk, and with one per row or edge that was nearly all of the time of a run. So
+/// it is collected here and written many at once.
+#[derive(Default)]
+struct Pending {
+    /// Proxies, new or in place of the one there is.
+    rows: Vec<Record>,
+    /// The text of each of `rows` that is to get a vector.
+    to_embed: Vec<(RecordId, String)>,
+    edges: Vec<NewEdge>,
+    /// Texts of proxies that wait for [`ProjectIndexer::flush_texts`].
+    texts: Vec<(RecordId, &'static str, String)>,
+}
+
+fn new_edge(from: &RecordId, edge_type: &str, to: &RecordId) -> NewEdge {
+    (from.clone(), edge_type.into(), to.clone(), json!({}))
+}
+
+/// So many texts the model takes at once.
+const EMBED_BATCH: usize = 32;
+
 /// The main project indexer.
 pub struct ProjectIndexer<'a> {
     db: &'a Axil,
     config: IndexConfig,
     progress: Box<dyn IndexProgress>,
-    /// Texts of proxies that wait for [`Self::flush_texts`].
-    texts: Mutex<Vec<(RecordId, &'static str, String)>>,
+    pending: Mutex<Pending>,
 }
 
 impl<'a> ProjectIndexer<'a> {
@@ -210,7 +220,7 @@ impl<'a> ProjectIndexer<'a> {
             db,
             config,
             progress: Box::new(NoopProgress),
-            texts: Mutex::default(),
+            pending: Mutex::default(),
         }
     }
 
@@ -224,7 +234,8 @@ impl<'a> ProjectIndexer<'a> {
 
     /// Run a full index of the project at `root`.
     pub fn index_full(&self, root: &Path) -> crate::Result<IndexResult> {
-        self.texts.lock().clear();
+        // What a run that failed left behind.
+        *self.pending.lock() = Pending::default();
         // Detect project
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
@@ -324,7 +335,7 @@ impl<'a> ProjectIndexer<'a> {
                 .push((sym, sym_record));
         }
         self.progress.phase("code proxies");
-        let scip_defs = self.build_scip_def_map();
+        let definitions = Definitions::read(self.db).unwrap_or_default();
         for (scanned, parsed, source, file_record) in &file_meta {
             let empty: Vec<(parser::ParsedSymbol, RecordId)> = Vec::new();
             let syms = symbols_by_file.get(&scanned.rel_path).unwrap_or(&empty);
@@ -337,10 +348,12 @@ impl<'a> ProjectIndexer<'a> {
                 file_record,
                 syms,
                 &project_name,
-                &scip_defs,
+                &definitions,
                 None,
             )?;
+            self.flush_if_many()?;
         }
+        self.flush_rows()?;
         self.flush_texts()?;
 
         // Index dependencies
@@ -410,7 +423,7 @@ impl<'a> ProjectIndexer<'a> {
     /// Parent modules and the project overview are regenerated.
     pub fn index_incremental(&self, root: &Path) -> crate::Result<IndexResult> {
         // What a run that failed left behind.
-        self.texts.lock().clear();
+        *self.pending.lock() = Pending::default();
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
 
@@ -471,7 +484,8 @@ impl<'a> ProjectIndexer<'a> {
             .collect();
         outdated.extend(stored.repeated.iter().cloned());
 
-        if changed_count == 0 && outdated.is_empty() {
+        // One that was cut off without files goes on to what comes after them.
+        if changed_count == 0 && outdated.is_empty() && format_is_current {
             // No indexed file changed, but the run may still have been made
             // from another root, or found other files too large to index.
             self.refresh_project_record(root, &skipped_large)?;
@@ -555,7 +569,7 @@ impl<'a> ProjectIndexer<'a> {
                 .or_default()
                 .push((sym, sym_record));
         }
-        let scip_defs = self.build_scip_def_map();
+        let definitions = Definitions::read(self.db).unwrap_or_default();
         let mut dedup = ProxyDedupCache {
             write_texts_again: !format_is_current,
             ..Default::default()
@@ -595,10 +609,12 @@ impl<'a> ProjectIndexer<'a> {
                 file_record,
                 syms,
                 &project_name,
-                &scip_defs,
+                &definitions,
                 Some(&mut dedup),
             )?;
+            self.flush_if_many()?;
         }
+        self.flush_rows()?;
         self.flush_texts()?;
         // Prune proxies whose symbol/section was removed from a changed
         // file, plus all proxies owned by deleted files. Untouched proxies
@@ -632,10 +648,7 @@ impl<'a> ProjectIndexer<'a> {
         self.clear_graph_edges()?;
 
         // Regenerate modules from stored record data (no file re-reads)
-        let old_modules = self.db.list(TABLE_MODULES)?;
-        for m in &old_modules {
-            let _ = self.db.delete(&m.id);
-        }
+        self.delete_all(TABLE_MODULES)?;
 
         let mut all_file_records = self.db.list(TABLE_FILES)?;
         // Not those that only the code graph knows, such as generated files.
@@ -660,10 +673,7 @@ impl<'a> ProjectIndexer<'a> {
         self.create_graph_edges(&full_records)?;
 
         // Regenerate deps and project overview
-        let old_deps = self.db.list(TABLE_DEPS)?;
-        for d in &old_deps {
-            let _ = self.db.delete(&d.id);
-        }
+        self.delete_all(TABLE_DEPS)?;
         let dep_count = self.index_dependencies(root, project_type)?;
 
         let old_projects = self.db.list(TABLE_PROJECT)?;
@@ -871,11 +881,37 @@ impl<'a> ProjectIndexer<'a> {
             })
             .collect();
         self.db.replace_internal_batch(&rows)?;
-        for row in &rows {
-            // For vector search. Silently skipped without an embedder.
-            let _ = self.db.embed_field(&row.id, "summary");
-        }
+        self.embed_summaries(&rows);
         Ok(rows.into_iter().map(|row| row.id).collect())
+    }
+
+    fn delete_all(&self, table: &str) -> crate::Result<()> {
+        let ids: Vec<RecordId> = self.db.list(table)?.into_iter().map(|row| row.id).collect();
+        self.db.delete_internal_batch(&ids)?;
+        Ok(())
+    }
+
+    /// For vector search. Silently skipped without an embedder.
+    fn embed_summaries(&self, rows: &[Record]) {
+        let summary = |row: &Record| row.data.get("summary")?.as_str().map(String::from);
+        let texts = rows
+            .iter()
+            .filter_map(|row| Some((row.id.clone(), summary(row)?)));
+        self.embed_all(texts.filter(|(_, text)| !text.is_empty()).collect());
+    }
+
+    /// Give each record the vector of its text. One that fails has none, as
+    /// without an embedder.
+    fn embed_all(&self, texts: Vec<(RecordId, String)>) {
+        let entries: Vec<(&RecordId, &str)> =
+            texts.iter().map(|(id, text)| (id, text.as_str())).collect();
+        for entries in entries.chunks(EMBED_BATCH) {
+            if self.db.embed_fields_batch(entries).is_err() {
+                for one in entries.chunks(1) {
+                    let _ = self.db.embed_fields_batch(one);
+                }
+            }
+        }
     }
 
     /// Insert a `CodeProxy` and explicitly embed + FTS-index it.
@@ -891,8 +927,8 @@ impl<'a> ProjectIndexer<'a> {
     /// skipped — the dominant cost on incremental re-index. The cache's
     /// `touched` set records the id either way so the caller can prune
     /// removed symbols afterwards. A failure to embed is silently ignored
-    /// (matches existing `embed_field` style elsewhere in this file); the
-    /// texts are written later, by [`Self::flush_texts`].
+    /// (matches existing `embed_field` style elsewhere in this file). All of it
+    /// is written later, by [`Self::flush_rows`] and [`Self::flush_texts`].
     ///
     /// An unchanged proxy with no stored vector (written while the vector
     /// store was unavailable) is deliberately left without one: restoring
@@ -918,7 +954,8 @@ impl<'a> ProjectIndexer<'a> {
         };
         let embed = |id: &RecordId| {
             if !words_only {
-                let _ = self.db.embed_text(id, &proxy.proxy_text);
+                let text = (id.clone(), proxy.proxy_text.clone());
+                self.pending.lock().to_embed.push(text);
             }
         };
         if let Some(cache) = dedup {
@@ -952,7 +989,14 @@ impl<'a> ProjectIndexer<'a> {
                 // (line_start/line_end/source_record) shifted, e.g. on a
                 // pure line move or after the underlying _idx_files /
                 // _idx_symbols row got a new RecordId.
-                self.db.update(&id, to_row())?;
+                let row = self.db.get(&id)?;
+                // Deleted since the run began, with its vector and text.
+                let text_matches = text_matches && row.is_some();
+                let mut row = row.unwrap_or_else(|| Record::new(TABLE_CODE_PROXIES, json!({})));
+                row.id = id.clone();
+                row.data = to_row();
+                row.updated_at = Utc::now();
+                self.pending.lock().rows.push(row);
                 if !text_matches {
                     embed(&id);
                 }
@@ -973,10 +1017,80 @@ impl<'a> ProjectIndexer<'a> {
                 return Ok(id);
             }
         }
-        let record = self.db.insert(TABLE_CODE_PROXIES, to_row())?;
-        embed(&record.id);
-        self.fts_index_proxy(&record.id, proxy);
-        Ok(record.id)
+        let row = Record::new(TABLE_CODE_PROXIES, to_row());
+        let id = row.id.clone();
+        self.pending.lock().rows.push(row);
+        embed(&id);
+        self.fts_index_proxy(&id, proxy);
+        Ok(id)
+    }
+
+    /// Write what is collected if it is worth a write: as much as the model takes
+    /// at once, or as many rows as take about as long as the write itself.
+    fn flush_if_many(&self) -> crate::Result<()> {
+        let is_much = {
+            let pending = self.pending.lock();
+            let embeds = self.db.has_embedder() && pending.to_embed.len() >= EMBED_BATCH;
+            embeds || pending.rows.len() >= 1_000 || pending.edges.len() >= 10_000
+        };
+        if is_much {
+            self.flush_rows()?;
+        }
+        Ok(())
+    }
+
+    /// Write the proxies collected so far, with their vectors and edges.
+    fn flush_rows(&self) -> crate::Result<()> {
+        let (rows, to_embed, edges) = {
+            let mut pending = self.pending.lock();
+            (
+                std::mem::take(&mut pending.rows),
+                std::mem::take(&mut pending.to_embed),
+                std::mem::take(&mut pending.edges),
+            )
+        };
+        // The vectors first. When a run is cut off here, the next one makes these
+        // rows anew. The other way round it would find rows without a vector, and
+        // leave them so.
+        self.embed_all(to_embed);
+        // Only the records: the texts follow, and a row that keeps its text keeps
+        // its vector.
+        self.db.storage().replace_many(&rows, false)?;
+        self.relate_all(edges);
+        Ok(())
+    }
+
+    /// Make edges between records that are there. Silently skipped without a graph.
+    fn relate_all(&self, mut edges: Vec<NewEdge>) {
+        let Some(graph) = self.db.graph_index_ref() else {
+            return;
+        };
+        if let Some(limit) = graph.edge_limit() {
+            edges.truncate(limit.saturating_sub(graph.edge_count()));
+        }
+        if graph.relate_batch(edges.clone()).is_err() {
+            // One that can't be made costs no other.
+            for (from, edge_type, to, props) in edges {
+                let _ = graph.relate(from, &edge_type, to, props);
+            }
+        }
+    }
+
+    /// Take out the edges that are there: a row that a run keeps still has its
+    /// own, and the graph would take each a second time.
+    fn retain_new(&self, edges: &mut Vec<NewEdge>) {
+        let Some(graph) = self.db.graph_index_ref() else {
+            return;
+        };
+        let mut known: HashMap<RecordId, HashSet<(String, RecordId)>> = HashMap::new();
+        edges.retain(|(from, edge_type, to, _)| {
+            let known = known.entry(from.clone()).or_insert_with(|| {
+                let edges = graph.edges(from.clone(), None, Direction::Out);
+                let edges = edges.unwrap_or_default().into_iter();
+                edges.map(|edge| (edge.edge_type, edge.to)).collect()
+            });
+            !known.contains(&(edge_type.clone(), to.clone()))
+        });
     }
 
     fn fts_index_proxy(&self, id: &RecordId, proxy: &CodeProxy) {
@@ -991,13 +1105,13 @@ impl<'a> ProjectIndexer<'a> {
         let texts = fields
             .into_iter()
             .filter_map(|(field, text)| Some((id.clone(), field, text?.clone())));
-        self.texts.lock().extend(texts);
+        self.pending.lock().texts.extend(texts);
     }
 
     /// Write the texts collected so far to the full-text index: one commit per
     /// field, where a commit per text would be most of the time of a run.
     fn flush_texts(&self) -> crate::Result<()> {
-        let texts = std::mem::take(&mut *self.texts.lock());
+        let texts = std::mem::take(&mut self.pending.lock().texts);
         // Older versions also wrote the other fields of a changed row.
         let rows: HashSet<&RecordId> = texts.iter().map(|(id, _, _)| id).collect();
         self.db
@@ -1010,59 +1124,6 @@ impl<'a> ProjectIndexer<'a> {
             self.db.index_text_batch(field, &entries)?;
         }
         Ok(())
-    }
-
-    /// Build a `(path, symbol_name) -> ScipDefHit` lookup table from
-    /// `_entities` in a single pass. Empty when SCIP data is absent.
-    ///
-    /// Replaces a per-symbol full table scan with one O(entities) read at
-    /// the start of an index pass — keeps `create_file_proxies` O(symbols)
-    /// instead of O(symbols × entities).
-    fn build_scip_def_map(&self) -> ScipDefMap {
-        let rows = match self.db.list("_entities") {
-            Ok(r) => r,
-            Err(_) => return ScipDefMap::default(),
-        };
-        let mut map: ScipDefMap = HashMap::with_capacity(rows.len());
-        for row in rows {
-            let cid = match row.data.get("canonical_id").and_then(|v| v.as_str()) {
-                Some(c) if !c.starts_with("provisional:") => c.to_string(),
-                _ => continue,
-            };
-            let name = row
-                .data
-                .get("name")
-                .and_then(|v| v.as_str())
-                .or_else(|| row.data.get("symbol").and_then(|v| v.as_str()));
-            let path = row
-                .data
-                .get("def_path")
-                .and_then(|v| v.as_str())
-                .or_else(|| row.data.get("path").and_then(|v| v.as_str()))
-                .or_else(|| row.data.get("file").and_then(|v| v.as_str()));
-            let (Some(name), Some(path)) = (name, path) else {
-                continue;
-            };
-            let line_start = row
-                .data
-                .get("def_line_start")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            let line_end = row
-                .data
-                .get("def_line_end")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            map.insert(
-                (path.to_string(), name.to_string()),
-                ScipDefHit {
-                    canonical_id: cid,
-                    line_start,
-                    line_end,
-                },
-            );
-        }
-        map
     }
 
     /// Build proxies for a single file: one file proxy + N symbol proxies
@@ -1082,7 +1143,7 @@ impl<'a> ProjectIndexer<'a> {
         file_record: &RecordId,
         inserted_symbols: &[(parser::ParsedSymbol, RecordId)],
         project_name: &str,
-        scip_defs: &ScipDefMap,
+        definitions: &Definitions,
         dedup: Option<&mut ProxyDedupCache>,
     ) -> crate::Result<usize> {
         if scanned.language == Language::Json && !is_settings_json(&scanned.rel_path) {
@@ -1133,17 +1194,26 @@ impl<'a> ProjectIndexer<'a> {
         // borrow without giving up the outer Option. Needed because
         // `Option<&mut T>` doesn't implement Copy.
         let mut dedup = dedup;
+        let has_earlier = dedup.is_some();
         let mut ids_in_file: HashMap<String, usize> = HashMap::new();
         let file_proxy_id =
             self.store_proxy_with_dedupe(&file_proxy, false, dedup.as_deref_mut())?;
         count += 1;
 
         // ── Symbol proxies ───────────────────────────────────────────
-        for (sym, sym_record) in inserted_symbols {
-            let scip_hit = scip_defs.get(&(scanned.rel_path.clone(), sym.name.clone()));
-            let canonical = scip_hit.map(|h| h.canonical_id.as_str());
-            let line_start = scip_hit.and_then(|h| h.line_start).unwrap_or(sym.line);
-            let line_end = scip_hit.and_then(|h| h.line_end);
+        let places: Vec<(&str, Option<usize>)> = inserted_symbols
+            .iter()
+            .map(|(sym, _)| (sym.name.as_str(), Some(sym.line)))
+            .collect();
+        let found = definitions.find_all(&scanned.rel_path, &places, &HashSet::new());
+        for ((sym, sym_record), found) in inserted_symbols.iter().zip(found) {
+            let definition = match found {
+                Match::One(definition) => Some(definition),
+                Match::None | Match::Ambiguous => None,
+            };
+            let canonical = definition.map(|d| d.canonical_id.as_str());
+            // Its first line is not used: it can be that of the comment above.
+            let line_end = definition.and_then(|d| d.end_of(sym.line));
             let mut proxy = build_proxy(ProxyInput {
                 kind: ProxyKind::Symbol,
                 project: Some(project_name),
@@ -1156,7 +1226,7 @@ impl<'a> ProjectIndexer<'a> {
                 language: Some(language),
                 symbol: Some(sym.name.as_str()),
                 signature: Some(sym.signature.as_str()),
-                line_start: Some(line_start),
+                line_start: Some(sym.line),
                 line_end,
                 canonical_id: canonical,
                 summary: None,
@@ -1226,15 +1296,16 @@ impl<'a> ProjectIndexer<'a> {
         // MAX_PAIR_SYMBOLS_PER_FILE pair edges; above the cap the
         // file-proxy hub keeps the graph still useful (one extra hop).
         const MAX_PAIR_SYMBOLS_PER_FILE: usize = 32; // ≈ 496 pair edges max
+        let mut edges: Vec<NewEdge> = Vec::new();
         if self.db.has_graph_index() {
             let public = symbol_proxy_ids.iter().map(|(_, pid)| pid);
             for pid in public.chain(&private_proxy_ids) {
-                let _ = self.db.relate(&file_proxy_id, "same_file", pid, None);
+                edges.push(new_edge(&file_proxy_id, "same_file", pid));
             }
             if symbol_proxy_ids.len() <= MAX_PAIR_SYMBOLS_PER_FILE {
                 for (i, (_, a)) in symbol_proxy_ids.iter().enumerate() {
                     for (_, b) in symbol_proxy_ids.iter().skip(i + 1) {
-                        let _ = self.db.relate(a, "same_file", b, None);
+                        edges.push(new_edge(a, "same_file", b));
                     }
                 }
             }
@@ -1246,20 +1317,26 @@ impl<'a> ProjectIndexer<'a> {
         // prefix and look up a sibling symbol proxy by name in this file.
         // Cross-file resolution is left for the SCIP graph layer.
         if self.db.has_graph_index() && looks_like_test_path(&scanned.rel_path) {
-            let by_name: HashMap<&str, &RecordId> = symbol_proxy_ids
-                .iter()
-                .map(|(n, p)| (n.as_str(), p))
-                .collect();
+            // `None` for a name that several have.
+            let mut by_name: HashMap<&str, Option<&RecordId>> = HashMap::new();
+            for (name, pid) in &symbol_proxy_ids {
+                let of_name = by_name.entry(split_owner(name).1);
+                of_name.and_modify(|one| *one = None).or_insert(Some(pid));
+            }
             for (sym_name, pid) in &symbol_proxy_ids {
-                if let Some(target) = test_target_name(sym_name) {
-                    if let Some(target_pid) = by_name.get(target) {
+                if let Some(target) = test_target_name(split_owner(sym_name).1) {
+                    if let Some(Some(target_pid)) = by_name.get(target) {
                         if *target_pid != pid {
-                            let _ = self.db.relate(pid, "tests", target_pid, None);
+                            edges.push(new_edge(pid, "tests", target_pid));
                         }
                     }
                 }
             }
         }
+        if has_earlier {
+            self.retain_new(&mut edges);
+        }
+        self.pending.lock().edges.extend(edges);
 
         Ok(count)
     }
@@ -1280,7 +1357,7 @@ impl<'a> ProjectIndexer<'a> {
             dir_files.entry(dir).or_default().push(entry);
         }
 
-        let mut count = 0;
+        let mut modules: Vec<Value> = Vec::new();
         for (dir_path, entries) in &dir_files {
             let module_name = Path::new(dir_path)
                 .file_name()
@@ -1372,12 +1449,12 @@ impl<'a> ProjectIndexer<'a> {
                 module_data["confident_summary"] = json!(c);
             }
 
-            let module_record = self.db.insert(TABLE_MODULES, module_data)?;
-            let _ = self.db.embed_field(&module_record.id, "summary");
-            count += 1;
+            modules.push(module_data);
         }
 
-        Ok(count)
+        let rows = self.db.insert_batch(TABLE_MODULES, modules)?;
+        self.embed_summaries(&rows);
+        Ok(rows.len())
     }
 
     /// Insert one `_idx_symbols` record per parsed symbol and return the
@@ -1388,9 +1465,9 @@ impl<'a> ProjectIndexer<'a> {
         &self,
         symbols: &[(String, parser::ParsedSymbol)],
     ) -> crate::Result<Vec<(String, parser::ParsedSymbol, RecordId)>> {
-        let mut out = Vec::with_capacity(symbols.len());
+        let mut rows = Vec::with_capacity(symbols.len());
         for (file_path, sym) in symbols {
-            let data = json!({
+            rows.push(json!({
                 "name": sym.name,
                 "kind": sym.kind.as_str(),
                 "file": file_path,
@@ -1400,11 +1477,13 @@ impl<'a> ProjectIndexer<'a> {
                 "tokens": token::estimate_tokens(
                     &format!("{} {} {}", sym.name, sym.signature, sym.doc.as_deref().unwrap_or(""))
                 ),
-            });
-            let record = self.db.insert(TABLE_SYMBOLS, data)?;
-            out.push((file_path.clone(), sym.clone(), record.id));
+            }));
         }
-        Ok(out)
+        let rows = self.db.insert_batch(TABLE_SYMBOLS, rows)?;
+        let symbols = symbols.iter().cloned().zip(rows);
+        Ok(symbols
+            .map(|((file, sym), row)| (file, sym, row.id))
+            .collect())
     }
 
     /// Create graph edges: module →contains→ file, module →depends_on→ module.
@@ -1434,6 +1513,7 @@ impl<'a> ProjectIndexer<'a> {
             })
             .collect();
 
+        let mut edges: Vec<NewEdge> = Vec::new();
         // module →contains→ file
         for module in &modules {
             let module_path = match module.data.get("path").and_then(|v| v.as_str()) {
@@ -1451,7 +1531,7 @@ impl<'a> ProjectIndexer<'a> {
                             format!("{}{}", module_path, name)
                         };
                         if let Some(file_id) = file_id_map.get(&file_path) {
-                            let _ = self.db.relate(&module.id, "contains", file_id, None);
+                            edges.push(new_edge(&module.id, "contains", file_id));
                         }
                     }
                 }
@@ -1463,7 +1543,7 @@ impl<'a> ProjectIndexer<'a> {
                     if let Some(dep_name) = dep.as_str() {
                         if let Some(target_id) = module_name_map.get(dep_name) {
                             if *target_id != module.id {
-                                let _ = self.db.relate(&module.id, "depends_on", target_id, None);
+                                edges.push(new_edge(&module.id, "depends_on", target_id));
                             }
                         }
                     }
@@ -1471,26 +1551,25 @@ impl<'a> ProjectIndexer<'a> {
             }
         }
 
+        self.relate_all(edges);
         Ok(())
     }
 
     /// Remove graph edges created by the indexer.
     /// Used during incremental re-indexing before recreating edges.
     fn clear_graph_edges(&self) -> crate::Result<()> {
-        if !self.db.has_graph_index() {
+        let Some(graph) = self.db.graph_index_ref() else {
             return Ok(());
-        }
+        };
 
         // Remove edges originating from module records
-        let modules = self.db.list(TABLE_MODULES)?;
-        for module in &modules {
+        let mut outdated: Vec<RecordId> = Vec::new();
+        for module in self.db.list(TABLE_MODULES)? {
             if let Ok(edges) = self.db.edges(&module.id, None, crate::Direction::Out) {
-                for edge in &edges {
-                    let _ = self.db.unrelate(&edge.id);
-                }
+                outdated.extend(edges.into_iter().map(|edge| edge.id));
             }
         }
-
+        let _ = graph.unrelate_batch(&outdated);
         Ok(())
     }
 
@@ -1500,12 +1579,7 @@ impl<'a> ProjectIndexer<'a> {
         project_type: ProjectType,
     ) -> crate::Result<usize> {
         let deps = parse_dependencies(root, project_type);
-        let mut count = 0;
-        for dep in deps {
-            self.db.insert(TABLE_DEPS, dep)?;
-            count += 1;
-        }
-        Ok(count)
+        Ok(self.db.insert_batch(TABLE_DEPS, deps)?.len())
     }
 
     #[allow(clippy::too_many_arguments)]
