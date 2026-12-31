@@ -157,8 +157,15 @@ fn percent_decoded(text: &str) -> String {
 fn place(path: &Path, base: &Path) -> String {
     // Compared as they are if the path doesn't exist, and otherwise by what
     // links lead to and in the letter case the disk has.
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let inside = match std::fs::canonicalize(path) {
+    let found = |p: &Path| {
+        // A file that is still to come has the name it will have then.
+        std::fs::canonicalize(p).or_else(|error| match (p.parent(), p.file_name()) {
+            (Some(dir), Some(name)) => Ok(std::fs::canonicalize(dir)?.join(name)),
+            _ => Err(error),
+        })
+    };
+    let real = |p: &Path| found(p).unwrap_or_else(|_| p.to_path_buf());
+    let inside = match found(path) {
         Ok(path) => path.strip_prefix(real(base)).map(Path::to_path_buf),
         Err(_) => path.strip_prefix(base).map(Path::to_path_buf),
     };
@@ -316,11 +323,30 @@ mod tests {
         assert!(sibling.ends_with("-2") && sibling.len() > 10, "{sibling}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_index_has_one_name_before_and_after_it_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, link) = (dir.path().join("repo"), dir.path().join("link"));
+        std::fs::create_dir(&repo).unwrap();
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        let path = link.join("a.scip");
+        let name = || of_index(&index("scip-go", ""), &path, &repo);
+        assert_eq!(name(), "go:file=a.scip");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(name(), "go:file=a.scip");
+    }
+
     #[test]
     fn an_index_without_a_project_root_stands_for_itself() {
         let repo = tempfile::tempdir().unwrap();
         for file in ["a.scip", "b.scip"] {
             let path = repo.path().join(file);
+            // Before there is a file with that name, and after.
+            assert_eq!(
+                of_index(&index("scip-go", ""), &path, repo.path()),
+                format!("go:file={file}")
+            );
             std::fs::write(&path, b"").unwrap();
             assert_eq!(
                 of_index(&proto::Index::default(), &path, repo.path()),

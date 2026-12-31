@@ -8,7 +8,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -19,23 +19,25 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(60 * 60);
 /// After a failure a session start doesn't try again for so long.
 pub(crate) const WAIT_AFTER_FAILURE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Beside the indexes.
+/// Beside the database.
 const FOLDER: &str = "scip-unfinished";
 
-/// An index in the making.
-#[derive(Debug, Clone)]
+/// An index in the making. What there is of it goes when this is dropped.
+#[derive(Debug)]
 pub(crate) struct Build {
     /// Where the index belongs.
     pub(crate) out_path: PathBuf,
     /// Where the indexer writes. The name is that of the index: `scip-java` goes
     /// by its ending.
     pub(crate) path: PathBuf,
+    note: Option<Note>,
 }
 
 impl Build {
-    /// Of the index at `out_path`. Another process has another file.
-    pub(crate) fn new(out_path: &Path) -> io::Result<Self> {
-        let folder = folder(out_path);
+    /// Of the index at `out_path`. Another process has another file. Without a
+    /// `note`, nobody hears of a failure later.
+    pub(crate) fn new(axil_dir: &Path, out_path: &Path, note: Option<Note>) -> io::Result<Self> {
+        let folder = axil_dir.join(FOLDER);
         remove_abandoned(&folder);
         let own = folder.join(std::process::id().to_string());
         std::fs::create_dir_all(&own)?;
@@ -45,57 +47,79 @@ impl Build {
         Ok(Self {
             out_path: out_path.to_path_buf(),
             path,
+            note,
         })
     }
 
     /// The index is complete: from now on it is the one of its project.
     pub(crate) fn finish(&self) -> io::Result<()> {
-        std::fs::rename(&self.path, &self.out_path)?;
-        let _ = std::fs::remove_file(note(&self.out_path));
-        self.clean();
+        if let Some(dir) = self.out_path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if let Err(error) = std::fs::rename(&self.path, &self.out_path) {
+            // The place of an index can be on another disk.
+            std::fs::copy(&self.path, &self.out_path).map_err(|_| error)?;
+        }
+        if let Some(note) = &self.note {
+            let _ = std::fs::remove_file(&note.path);
+        }
         Ok(())
     }
 
     /// There is no new index, for the reason `error`. The old one stays. Until
-    /// `wait` is over, [`failed_lately`] says so.
+    /// `wait` is over, [`Note::failed_lately`] says so.
     pub(crate) fn fail(&self, error: &str, wait: Duration) {
-        let _ = std::fs::remove_file(&self.path);
-        if wait.is_zero() {
-            let _ = std::fs::remove_file(note(&self.out_path));
-        } else {
+        if let Some(note) = &self.note {
             let retry_at = now().saturating_add(wait.as_secs());
-            let failure = json!({ "error": error, "retry_at": retry_at });
-            let _ = std::fs::write(note(&self.out_path), failure.to_string());
+            let failure = json!({
+                "project": note.project,
+                "error": error,
+                "retry_at": retry_at,
+            });
+            let _ = std::fs::write(&note.path, failure.to_string());
         }
-        self.clean();
     }
+}
 
-    /// The folders, unless something else is in them.
-    fn clean(&self) {
+impl Drop for Build {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        // The folders, unless something else is in them.
         for folder in self.path.ancestors().skip(1).take(2) {
             let _ = std::fs::remove_dir(folder);
         }
     }
 }
 
-/// Why the index at `out_path` isn't to be tried again yet, if the last run for
-/// it failed: the error, and the seconds until then.
-pub(crate) fn failed_lately(out_path: &Path) -> Option<(String, u64)> {
-    let failure = std::fs::read(note(out_path)).ok()?;
-    let failure: Value = serde_json::from_slice(&failure).ok()?;
-    let wait = failure["retry_at"].as_u64()?.checked_sub(now())?;
-    let error = failure["error"].as_str().unwrap_or_default().to_string();
-    (wait > 0).then_some((error, wait))
+/// Where it is written down that the last build of an index failed.
+#[derive(Debug)]
+pub(crate) struct Note {
+    path: PathBuf,
+    project: String,
 }
 
-fn folder(out_path: &Path) -> PathBuf {
-    out_path.with_file_name(FOLDER)
-}
+impl Note {
+    /// For the index at `out_path` of the `language` project in `dir`. Other
+    /// projects can have had their index at the same place.
+    pub(crate) fn new(axil_dir: &Path, out_path: &Path, language: &str, dir: &Path) -> Self {
+        let mut name = out_path.file_name().unwrap_or_default().to_os_string();
+        name.push(".failed.json");
+        // One directory has many paths.
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        Self {
+            path: axil_dir.join(FOLDER).join(name),
+            project: format!("{language} {}", dir.display()),
+        }
+    }
 
-fn note(out_path: &Path) -> PathBuf {
-    let mut name = out_path.file_name().unwrap_or_default().to_os_string();
-    name.push(".failed.json");
-    folder(out_path).join(name)
+    /// Why the index isn't to be tried again yet, if the last build failed: the
+    /// error, and the seconds until then.
+    pub(crate) fn failed_lately(&self) -> Option<(String, u64)> {
+        let failure: Value = serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()?;
+        let wait = failure["retry_at"].as_u64()?.checked_sub(now())?;
+        let error = failure["error"].as_str().unwrap_or_default().to_string();
+        (wait > 0 && failure["project"] == self.project.as_str()).then_some((error, wait))
+    }
 }
 
 fn now() -> u64 {
@@ -103,15 +127,26 @@ fn now() -> u64 {
     now.map_or(0, |now| now.as_secs())
 }
 
-/// Remove what runs that were cut off have left in `folder`. No run takes a day.
+/// Remove what runs that were cut off have left in `folder`, and the notes that
+/// nobody goes by any more. No run takes a day.
 fn remove_abandoned(folder: &Path) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let age = super::scip_detect::age_secs(&entry.path());
+        let path = entry.path();
+        let age = super::scip_detect::age_secs(&path);
         let is_old = age.is_some_and(|age| age > WAIT_AFTER_FAILURE.as_secs());
-        if is_old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if is_old && path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        } else if is_old && !is_awaited(&path) {
+            let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// Whether the note at `path` still keeps a project from being tried.
+fn is_awaited(path: &Path) -> bool {
+    let failure = std::fs::read(path).ok();
+    let failure = failure.and_then(|failure| serde_json::from_slice::<Value>(&failure).ok());
+    failure.is_some_and(|failure| failure["retry_at"].as_u64() > Some(now()))
 }
 
 /// Run `cmd` to its end and return what it wrote. After `limit` it is stopped
@@ -128,8 +163,8 @@ pub(crate) fn run(cmd: &mut Command, limit: Option<Duration>) -> io::Result<Outp
     let cmd = cmd.stdin(Stdio::null());
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // Read while it runs: a program waits when nobody empties a full pipe.
-    let stdout = child.stdout.take().map(read_all);
-    let stderr = child.stderr.take().map(read_all);
+    let stdout = child.stdout.take().map(Written::new);
+    let stderr = child.stderr.take().map(Written::new);
     let until = Instant::now() + limit;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -145,136 +180,241 @@ pub(crate) fn run(cmd: &mut Command, limit: Option<Duration>) -> io::Result<Outp
     };
     // A process that it leaves behind, such as a build server, can keep the pipes
     // open for ever.
-    let written = |output: Option<mpsc::Receiver<Vec<u8>>>| {
-        let output = output.and_then(|output| output.recv_timeout(Duration::from_secs(5)).ok());
-        output.unwrap_or_default()
-    };
+    let until = Instant::now() + Duration::from_secs(5);
+    let all = |written: Option<Written>| written.map(|w| w.until(until)).unwrap_or_default();
     Ok(Output {
         status,
-        stdout: written(stdout),
-        stderr: written(stderr),
+        stdout: all(stdout),
+        stderr: all(stderr),
     })
 }
 
-fn read_all(mut pipe: impl io::Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut all = Vec::new();
-        let _ = pipe.read_to_end(&mut all);
-        let _ = sender.send(all);
-    });
-    receiver
+/// What a process writes to a pipe.
+struct Written {
+    text: Arc<Mutex<Vec<u8>>>,
+    /// Closed when the pipe is.
+    end: mpsc::Receiver<()>,
+}
+
+impl Written {
+    fn new(mut pipe: impl io::Read + Send + 'static) -> Self {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let (sender, end) = mpsc::channel();
+        let copy = Arc::clone(&text);
+        std::thread::spawn(move || {
+            let _sender = sender;
+            let mut part = [0; 8192];
+            while let Ok(size @ 1..) = pipe.read(&mut part) {
+                let Ok(mut text) = copy.lock() else { return };
+                text.extend_from_slice(&part[..size]);
+            }
+        });
+        Self { text, end }
+    }
+
+    /// All of it, or what there is at `until`.
+    fn until(self, until: Instant) -> Vec<u8> {
+        let _ = self
+            .end
+            .recv_timeout(until.saturating_duration_since(Instant::now()));
+        let text = self.text.lock().map(|mut text| std::mem::take(&mut *text));
+        text.unwrap_or_default()
+    }
 }
 
 /// Stop the process `id` and those it has started. An indexer from npm is a
 /// script that starts the real one, which would go on without it.
+#[cfg(unix)]
 fn stop(id: u32) {
-    #[cfg(windows)]
+    if let Ok(group @ 2..) = libc::pid_t::try_from(id) {
+        // SAFETY: sends a signal and touches no memory. The process leads a group
+        // of its own, and isn't waited for yet, so its id is no other's.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+}
+
+#[cfg(windows)]
+fn stop(id: u32) {
     let mut cmd = Command::new("taskkill");
-    #[cfg(windows)]
-    cmd.args(["/T", "/F", "/PID", &id.to_string()]);
-    #[cfg(not(windows))]
-    let mut cmd = Command::new("kill");
-    #[cfg(not(windows))]
-    cmd.args(["-KILL", "--", &format!("-{id}")]);
+    let cmd = cmd.args(["/T", "/F", "/PID", &id.to_string()]);
     let cmd = cmd.stdin(Stdio::null()).stdout(Stdio::null());
     let _ = cmd.stderr(Stdio::null()).status();
 }
+
+#[cfg(not(any(unix, windows)))]
+fn stop(_id: u32) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn note(dir: &Path) -> Note {
+        Note::new(dir, &dir.join("index.scip"), "go", dir)
+    }
+
+    fn build(dir: &Path) -> Build {
+        Build::new(dir, &dir.join("index.scip"), Some(note(dir))).unwrap()
+    }
+
     #[test]
     fn an_index_gets_its_name_only_when_it_is_complete() {
         let dir = tempfile::tempdir().unwrap();
-        let out_path = dir.path().join("index.scip");
-        let build = Build::new(&out_path).unwrap();
-        assert_eq!(build.path.file_name(), out_path.file_name());
-        std::fs::write(&build.path, "half").unwrap();
+        let dir = dir.path();
+        let out_path = dir.join("index.scip");
+        let first = build(dir);
+        assert_eq!(first.path.file_name(), out_path.file_name());
+        std::fs::write(&first.path, "half").unwrap();
         assert!(!out_path.exists());
-
-        build.fail("no memory", Duration::from_secs(100));
-        assert!(!out_path.exists() && !build.path.exists());
-        let (error, wait) = failed_lately(&out_path).unwrap();
-        assert!(error == "no memory" && (90..=100).contains(&wait), "{wait}");
-        build.fail("no memory", Duration::ZERO);
-        assert_eq!(failed_lately(&out_path), None);
-        assert!(!folder(&out_path).exists());
+        drop(first);
+        assert!(!out_path.exists() && !dir.join(FOLDER).exists());
 
         // An index of before stays until there is a new one.
         std::fs::write(&out_path, "old").unwrap();
-        let build = Build::new(&out_path).unwrap();
-        build.fail("no memory", Duration::from_secs(100));
+        let second = build(dir);
+        std::fs::write(&second.path, "half").unwrap();
+        second.fail("no memory", Duration::from_secs(100));
+        drop(second);
         assert_eq!(std::fs::read(&out_path).unwrap(), b"old");
-        let build = Build::new(&out_path).unwrap();
-        std::fs::write(&build.path, "new").unwrap();
-        build.finish().unwrap();
+        let (error, wait) = note(dir).failed_lately().unwrap();
+        assert!(error == "no memory" && (90..=100).contains(&wait), "{wait}");
+
+        let third = build(dir);
+        std::fs::write(&third.path, "new").unwrap();
+        third.finish().unwrap();
+        drop(third);
         assert_eq!(std::fs::read(&out_path).unwrap(), b"new");
-        assert_eq!(failed_lately(&out_path), None);
-        assert!(!folder(&out_path).exists());
+        assert_eq!(note(dir).failed_lately(), None);
+        assert!(!dir.join(FOLDER).exists());
     }
 
     #[test]
-    fn what_a_run_that_was_cut_off_has_left_goes_after_a_day() {
+    fn a_failure_counts_for_its_project_alone_and_for_a_while() {
         let dir = tempfile::tempdir().unwrap();
-        let out_path = dir.path().join("index.scip");
-        let left = folder(&out_path).join("0");
-        std::fs::create_dir_all(&left).unwrap();
-        std::fs::write(left.join("index.scip"), "half").unwrap();
-        Build::new(&out_path).unwrap();
-        assert!(left.exists(), "it may still run");
-        #[cfg(unix)]
-        {
-            let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
-            std::fs::File::open(&left)
-                .unwrap()
-                .set_modified(old)
-                .unwrap();
-            Build::new(&out_path).unwrap();
-            assert!(!left.exists());
+        let dir = dir.path();
+        build(dir).fail("no memory", Duration::from_secs(100));
+        assert!(note(dir).failed_lately().is_some());
+        let out_path = dir.join("index.scip");
+        for (language, project) in [("rust", dir.to_path_buf()), ("go", dir.join("api"))] {
+            let other = Note::new(dir, &out_path, language, &project);
+            assert_eq!(other.failed_lately(), None, "{language}");
         }
+        build(dir).fail("no memory", Duration::ZERO);
+        assert_eq!(note(dir).failed_lately(), None);
+
+        // An index that belongs elsewhere leaves nothing behind.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let place = elsewhere.path().join("sub").join("my.scip");
+        let build = Build::new(&dir.join(".axil"), &place, None).unwrap();
+        build.fail("no memory", Duration::from_secs(100));
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+        std::fs::write(&build.path, "new").unwrap();
+        build.finish().unwrap();
+        drop(build);
+        assert_eq!(std::fs::read(&place).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.join(".axil")).unwrap().count(), 0);
     }
 
-    /// Writes `said`, then goes on for ten seconds in a process of its own.
-    fn slow(said: &str) -> Command {
-        #[cfg(windows)]
-        let (shell, script) = ("cmd", format!("echo {said}& ping -n 11 127.0.0.1"));
-        #[cfg(windows)]
-        let flag = "/c";
-        #[cfg(not(windows))]
-        let (shell, script) = ("sh", format!("echo {said}; sleep 10; true"));
-        #[cfg(not(windows))]
-        let flag = "-c";
+    #[test]
+    fn what_was_left_behind_goes_after_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let left = dir.join(FOLDER).join("0");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("index.scip"), "half").unwrap();
+        let (gone, awaited) = (dir.join(FOLDER).join("a"), dir.join(FOLDER).join("b"));
+        std::fs::write(&gone, r#"{"retry_at":1}"#).unwrap();
+        std::fs::write(&awaited, format!(r#"{{"retry_at":{}}}"#, now() + 1000)).unwrap();
+        drop(build(dir));
+        assert!(left.exists(), "it may still run");
+        assert!(gone.exists());
+
+        let old = SystemTime::now() - 2 * WAIT_AFTER_FAILURE;
+        for path in [&gone, &awaited] {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        // Windows doesn't open a folder like that.
+        #[cfg(unix)]
+        std::fs::File::open(&left)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        drop(build(dir));
+        assert!(!gone.exists() && awaited.exists());
+        #[cfg(unix)]
+        assert!(!left.exists());
+    }
+
+    /// A script in `dir` that does `windows` or `unix`.
+    fn script(dir: &Path, name: &str, windows: &str, unix: &str) -> Command {
+        let (shell, flag, text, end) = if cfg!(windows) {
+            ("cmd", "/c", windows, ".cmd")
+        } else {
+            ("sh", "-e", unix, ".sh")
+        };
+        let path = dir.join(format!("{name}{end}"));
+        std::fs::write(&path, text).unwrap();
         let mut cmd = Command::new(shell);
-        cmd.args([flag, &script]);
+        cmd.arg(flag).arg(path).current_dir(dir);
         cmd
     }
 
     #[test]
     fn a_run_that_takes_too_long_is_stopped_with_all_it_started() {
-        let started = Instant::now();
-        let error = run(&mut slow("hello"), Some(Duration::from_millis(300))).unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        // The one that is started writes to a file when three seconds are over.
+        script(
+            dir,
+            "inner",
+            "@ping -n 4 127.0.0.1 >nul\r\n@echo x> end\r\n",
+            "sleep 3\necho x > end\n",
+        );
+        let mut outer = script(
+            dir,
+            "outer",
+            "@cmd /c .\\inner.cmd\r\n",
+            "sh inner.sh\ntrue\n",
+        );
+        let error = run(&mut outer, Some(Duration::from_secs(1))).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(started.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(!dir.join("end").exists(), "it went on");
+        // So that the test can tell: without a limit it gets there.
+        assert!(run(&mut outer, None).unwrap().status.success());
+        assert!(dir.join("end").exists());
     }
 
     #[test]
     fn a_run_within_its_time_returns_what_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
         // More than a pipe holds.
-        #[cfg(windows)]
-        let mut cmd = Command::new("cmd");
-        #[cfg(windows)]
-        cmd.args(["/c", "(for /l %i in (1,1,9000) do @echo line %i)& exit 3"]);
-        #[cfg(not(windows))]
-        let mut cmd = Command::new("sh");
-        #[cfg(not(windows))]
-        cmd.args([
-            "-c",
-            "i=0; while [ $i -lt 9000 ]; do echo line $i; i=$((i+1)); done; exit 3",
-        ]);
+        let mut cmd = script(
+            dir.path(),
+            "a",
+            "@for /l %%i in (1,1,9000) do @echo line %%i\r\n@echo no memory 1>&2\r\n@exit 3\r\n",
+            "i=0\nwhile [ $i -lt 9000 ]; do echo line $i; i=$((i+1)); done\necho no memory >&2\nexit 3\n",
+        );
         let output = run(&mut cmd, Some(Duration::from_secs(60))).unwrap();
         assert_eq!(output.status.code(), Some(3));
         assert_eq!(output.stdout.split(|b| *b == b'\n').count(), 9_001);
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "no memory");
+    }
+
+    /// A build server goes on and has the pipes open.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_run_wrote_counts_though_something_it_started_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = script(
+            dir.path(),
+            "a",
+            "",
+            "sleep 20 &\necho no memory >&2\nexit 3\n",
+        );
+        let started = Instant::now();
+        let output = run(&mut cmd, Some(Duration::from_secs(60))).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(15));
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "no memory");
     }
 }

@@ -35,12 +35,14 @@ mod install_wizard;
 #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
 mod jobs;
 mod projects;
+mod run_lock;
 #[cfg(feature = "scip")]
 mod scip_build;
 #[cfg(feature = "scip")]
 mod scip_detect;
 
 use detach::{spawn_detached, Log};
+use run_lock::{NotClaimed, RunLock};
 
 #[cfg(feature = "vector")]
 use axildb::vector::AxilBuilderVectorExt;
@@ -3281,8 +3283,8 @@ enum ScipCommand {
         /// `.axil/scip-refresh.lock` so concurrent invocations no-op.
         #[arg(long)]
         in_background: bool,
-        /// This run was started by `--in-background`, whose lock it removes
-        /// when it ends.
+        /// This run was started by `--in-background`, whose lock it takes over.
+        /// Nobody waits for it, so an indexer that takes too long is stopped.
         #[arg(long, hide = true, conflicts_with = "in_background")]
         holds_lock: bool,
     },
@@ -3711,75 +3713,6 @@ enum ScheduleOp {
 #[cfg(feature = "scip")]
 fn detect_scip_indexable_languages(repo_root: &std::path::Path) -> Vec<&'static str> {
     scip_detect::detected_languages(&scip_detect::detect_scip_projects(repo_root))
-}
-
-/// The lock file of a background run. It goes when the run ends (success, error,
-/// panic). One that nobody touched for [`LockGuard::STALE_SECS`] is from a run
-/// that was killed.
-// Shared by `axil scip refresh` and `axil maintain` background spawns.
-struct LockGuard {
-    path: PathBuf,
-    /// Ends the thread of [`LockGuard::kept`] when it is dropped.
-    _keeper: Option<std::sync::mpsc::Sender<()>>,
-}
-
-impl LockGuard {
-    const STALE_SECS: u64 = 300;
-
-    /// For the process that does the work: the lock is there already, made by the
-    /// one that started it with [`LockGuard::try_acquire`].
-    fn new(path: PathBuf) -> Self {
-        let lock = LockGuard {
-            path,
-            _keeper: None,
-        };
-        lock.kept(std::time::Duration::from_secs(60))
-    }
-
-    /// Touch the file now and `every` so often: a long run must not pass for one
-    /// that was killed.
-    fn kept(mut self, every: std::time::Duration) -> Self {
-        use std::sync::mpsc::{channel, RecvTimeoutError};
-        let (sender, dropped) = channel::<()>();
-        let path = self.path.clone();
-        std::thread::spawn(move || loop {
-            // Not created: if it is gone, someone has removed it.
-            if let Ok(lock) = std::fs::OpenOptions::new().write(true).open(&path) {
-                let _ = lock.set_modified(std::time::SystemTime::now());
-            }
-            if dropped.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
-                break;
-            }
-        });
-        self._keeper = Some(sender);
-        self
-    }
-
-    /// Atomically claim the lock by creating the file with
-    /// `O_CREAT|O_EXCL`. Returns `Err(AlreadyExists)` if another
-    /// process already owns the lock — caller bails out gracefully.
-    ///
-    /// Stale locks must be removed by the caller *before* invoking
-    /// this (see the [`LockGuard::STALE_SECS`] checks in `axil scip refresh
-    /// --in-background` and `axil maintain --in-background`).
-    fn try_acquire(path: PathBuf, content: &str) -> std::io::Result<Self> {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        f.write_all(content.as_bytes())?;
-        Ok(LockGuard {
-            path,
-            _keeper: None,
-        })
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
 }
 
 /// Indexer invocation for `axil scip refresh`. Returns
@@ -10076,7 +10009,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let lock_path = axil_dir.join("maintain.lock");
             // A lock claimed for this run goes however the run ends; any other
             // is another run's.
-            let _lock_guard = holds_lock.then(|| LockGuard::new(lock_path.clone()));
+            let _run_lock = holds_lock.then(|| RunLock::take_over(&lock_path));
 
             // Opportunistic mode honors the [maintenance] auto switch; an
             // explicit `axil maintain` (no --if-stale) always runs.
@@ -10089,44 +10022,20 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             // Background: re-exec detached so the brain hook never blocks.
-            // The lock is claimed atomically (O_CREAT|O_EXCL) so two concurrent
-            // fires can't both spawn; an mtime gate reclaims a crashed run's
-            // lock.
+            // The lock is claimed first, so that two concurrent fires can't both
+            // spawn.
             if in_background {
-                if let Ok(md) = std::fs::metadata(&lock_path) {
-                    if let Ok(modified) = md.modified() {
-                        if let Ok(elapsed) = modified.elapsed() {
-                            if elapsed.as_secs() < LockGuard::STALE_SECS {
-                                out.print(&json!({
-                                    "ok": true, "skipped": true,
-                                    "reason": "already_running",
-                                    "lock_age_seconds": elapsed.as_secs(),
-                                }));
-                                return Ok(EXIT_OK);
-                            }
-                            // Stale (prior run crashed) — reclaim it.
-                            let _ = std::fs::remove_file(&lock_path);
-                        }
-                    }
-                }
-                if let Some(parent) = lock_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                // Atomically claim the lock BEFORE spawning (shared
-                // `LockGuard::try_acquire`, same as scip-refresh). If a racing
-                // invocation created it between our mtime check and here, bail
-                // the guard a plain `fs::write` would miss.
-                let pid = std::process::id().to_string();
-                let lock = match LockGuard::try_acquire(lock_path, &pid) {
+                let lock = match RunLock::claim(&lock_path) {
                     Ok(lock) => lock,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(NotClaimed::Taken { age_secs, .. }) => {
                         out.print(&json!({
                             "ok": true, "skipped": true,
-                            "reason": "already_running_race",
+                            "reason": "already_running",
+                            "lock_age_seconds": age_secs,
                         }));
                         return Ok(EXIT_OK);
                     }
-                    Err(e) => {
+                    Err(NotClaimed::Failed(e)) => {
                         return Err(anyhow::Error::new(e).context("failed to claim maintain lock"));
                     }
                 };
@@ -10149,10 +10058,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     args.push("--dry-run".to_string());
                 }
                 let log = axil_dir.join("maintain.log");
-                spawn_detached(&exe, &args, axil_dir, Log::Errors(&log))
-                    .context("failed to spawn background maintain")?;
-                // The lock is the child's now, which removes it on exit.
-                std::mem::forget(lock);
+                lock.hand_over();
+                if let Err(e) = spawn_detached(&exe, &args, axil_dir, Log::Errors(&log)) {
+                    let _ = std::fs::remove_file(axil_dir.join("maintain.lock"));
+                    return Err(
+                        anyhow::Error::new(e).context("failed to spawn background maintain")
+                    );
+                }
                 out.print(&json!({ "ok": true, "spawned": true }));
                 return Ok(EXIT_OK);
             }
@@ -14637,6 +14549,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             match action {
                 ScipCommand::Status => {
+                    let axil_dir_abs = scip_detect::absolutize(&axil_dir);
                     let detected = scip_detect::detect_scip_projects(&repo_root);
                     let langs = scip_detect::detected_languages(&detected);
                     let polyglot = detected.len() > 1;
@@ -14661,7 +14574,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             "output_exists": expected.is_file(),
                             "age_seconds": scip_detect::age_secs(&expected),
                         });
-                        if let Some((error, wait)) = scip_build::failed_lately(&expected) {
+                        let note =
+                            scip_build::Note::new(&axil_dir_abs, &expected, p.language, &p.dir);
+                        if let Some((error, wait)) = note.failed_lately() {
                             row["last_error"] = json!(error);
                             row["retry_in_seconds"] = json!(wait);
                         }
@@ -14703,15 +14618,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     in_background,
                     holds_lock,
                 } => {
-                    // The lock of this run goes however the run ends. One that
-                    // someone started by hand takes it if it is free, so that no
-                    // session starts another beside it.
+                    // The lock of this run goes however the run ends.
                     let lock_path = axil_dir.join("scip-refresh.lock");
-                    let _lock_guard = if holds_lock {
-                        Some(LockGuard::new(lock_path.clone()))
-                    } else {
-                        None
-                    };
+                    let run_lock = holds_lock.then(|| RunLock::take_over(&lock_path));
                     // One refresh covers every detected project: each
                     // `(language, project dir)` pair gets its own indexer
                     // run (cwd = project dir) and its own output file, so
@@ -14865,8 +14774,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     };
                     // A build that fails today mostly fails tomorrow too, and it
                     // can take minutes. So a session doesn't try it each time.
+                    // Nobody looks for an index that is to go elsewhere.
+                    let note_of = |p: &scip_detect::ScipProject, out_path: &Path| {
+                        (!output_is_custom).then(|| {
+                            scip_build::Note::new(&axil_dir_abs, out_path, p.language, &p.dir)
+                        })
+                    };
                     let waiting_entry = |p: &scip_detect::ScipProject, out_path: &Path| {
-                        let (error, wait) = scip_build::failed_lately(out_path)?;
+                        let (error, wait) = note_of(p, out_path)?.failed_lately()?;
                         Some(json!({
                             "language": p.language,
                             "dir": scip_detect::rel_label(&p.dir, &repo_root_abs),
@@ -14965,47 +14880,42 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     // immediately. Lock file at `.axil/scip-refresh.lock`
                     // prevents concurrent rust-analyzer runs.
                     if in_background {
-                        // The run touches its lock every minute, so an old
-                        // one is from a run that was killed. This avoids
-                        // needing libc::kill or a process probe.
-                        if let Ok(md) = std::fs::metadata(&lock_path) {
-                            if let Ok(modified) = md.modified() {
-                                if let Ok(elapsed) = modified.elapsed() {
-                                    if elapsed.as_secs() < LockGuard::STALE_SECS {
-                                        let pid = std::fs::read_to_string(&lock_path)
-                                            .ok()
-                                            .and_then(|s| s.trim().parse::<u32>().ok());
-                                        out.print(&json!({
-                                            "ok": true,
-                                            "skipped": true,
-                                            "reason": "already_running",
-                                            "lock_pid": pid,
-                                            "lock_age_seconds": elapsed.as_secs(),
-                                        }));
-                                        return Ok(EXIT_OK);
-                                    }
-                                    // Stale — remove so try_acquire below
-                                    // can claim atomically.
-                                    let _ = std::fs::remove_file(&lock_path);
-                                }
+                        // Claimed before anything is started, so that two
+                        // sessions that begin at once can't both start one.
+                        let lock = match RunLock::claim(&lock_path) {
+                            Ok(lock) => lock,
+                            Err(NotClaimed::Taken { pid, age_secs }) => {
+                                out.print(&json!({
+                                    "ok": true,
+                                    "skipped": true,
+                                    "reason": "already_running",
+                                    "lock_pid": pid,
+                                    "lock_age_seconds": age_secs,
+                                }));
+                                return Ok(EXIT_OK);
                             }
-                        }
+                            Err(NotClaimed::Failed(e)) => {
+                                return Err(anyhow::Error::new(e)
+                                    .context("failed to claim scip-refresh lock"));
+                            }
+                        };
                         let exe = std::env::current_exe()
                             .context("failed to resolve current executable")?;
                         let mut child_args: Vec<String> = vec![
+                            // Absolute, since the child runs in another directory.
                             "--db".into(),
-                            db_path.display().to_string(),
+                            std::path::absolute(&db_path)?.display().to_string(),
                             "scip".into(),
                             "refresh".into(),
                             "--max-age-days".into(),
                             max_age_days.to_string(),
                             "--holds-lock".into(),
                         ];
-                        if let Some(r) = root_override.as_deref() {
+                        if root_override.is_some() {
                             // Propagate the scan-root override so the detached
                             // worker scans the same tree this parent detected.
                             child_args.push("--root".into());
-                            child_args.push(r.display().to_string());
+                            child_args.push(repo_root_abs.display().to_string());
                         }
                         if output_is_custom {
                             // A custom output is single-project (validated
@@ -15034,39 +14944,12 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         // Do NOT propagate --in-background: that's the
                         // whole point of the spawn.
 
-                        // Atomically claim the lock BEFORE spawning so
-                        // two concurrent `axil scip refresh
-                        // --in-background` invocations can't both pass
-                        // the stale-check and double-spawn. If the
-                        // create_new fails with AlreadyExists, another
-                        // process raced past the stale check between
-                        // our check and our claim — bail gracefully.
-                        // The child's LockGuard later owns drop-cleanup.
-                        match LockGuard::try_acquire(lock_path.clone(), "spawning") {
-                            Ok(g) => {
-                                // Prevent Drop from deleting the file
-                                // here in the parent — the child owns
-                                // the lifetime.
-                                std::mem::forget(g);
-                            }
-                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                                out.print(&json!({
-                                    "ok": true,
-                                    "skipped": true,
-                                    "reason": "already_running_race",
-                                }));
-                                return Ok(EXIT_OK);
-                            }
-                            Err(e) => {
-                                return Err(anyhow::Error::new(e)
-                                    .context("failed to claim scip-refresh lock"))
-                            }
-                        }
+                        lock.hand_over();
                         let stderr_log = axil_dir.join("scip-refresh.log");
                         // In the absolutized root: a relative `--db` (e.g.
                         // `.axil/memory.axil`) makes `repo_root` an empty
                         // path, which no process can start in.
-                        let pid_for_lock = match spawn_detached(
+                        let pid = match spawn_detached(
                             &exe,
                             &child_args,
                             &repo_root_abs,
@@ -15079,22 +14962,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                     .context("failed to spawn background refresh"));
                             }
                         };
-                        // Only if it is there: a child that is done already has
-                        // removed it.
-                        let lock = std::fs::OpenOptions::new()
-                            .write(true)
-                            .truncate(true)
-                            .open(&lock_path);
-                        if let Ok(mut lock) = lock {
-                            let _ = std::io::Write::write_all(
-                                &mut lock,
-                                pid_for_lock.to_string().as_bytes(),
-                            );
-                        }
                         out.print(&json!({
                             "ok": true,
                             "spawned": true,
-                            "pid": pid_for_lock,
+                            "pid": pid,
                             "lock": lock_path.display().to_string(),
                             "log": stderr_log.display().to_string(),
                         }));
@@ -15102,20 +14973,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     }
 
                     // From here on: synchronous foreground path.
-                    let own_pid = std::process::id().to_string();
-                    let _lock_guard = _lock_guard.or_else(|| {
-                        let lock = LockGuard::try_acquire(lock_path, &own_pid).ok()?;
-                        Some(lock.kept(std::time::Duration::from_secs(60)))
-                    });
+                    // One that someone started by hand takes the lock if it is free,
+                    // so that no session starts another beside it.
+                    let _run_lock = run_lock
+                        .and_then(Result::ok)
+                        .or_else(|| RunLock::claim(&lock_path).ok());
                     // Nobody waits for a run in the background, nor stops it.
                     let limit = holds_lock.then_some(scip_build::LIMIT);
-                    // No session looks at an index that is elsewhere, and there is
-                    // nothing to be left beside it.
-                    let wait_after_failure = if output_is_custom {
-                        std::time::Duration::ZERO
-                    } else {
-                        scip_build::WAIT_AFTER_FAILURE
-                    };
 
                     let mut entries: Vec<Value> = Vec::new();
                     // (entry index, the index) of successful runs, for ingest.
@@ -15153,9 +15017,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             }
                         };
 
-                        let build = scip_build::Build::new(out_path).with_context(|| {
-                            format!("failed to create a file for {}", out_path.display())
-                        })?;
+                        let note = note_of(project, out_path);
+                        let build = scip_build::Build::new(&axil_dir_abs, out_path, note)
+                            .with_context(|| {
+                                format!("failed to create a file for {}", out_path.display())
+                            })?;
                         let out_str = build.path.display().to_string();
                         let resolved_args: Vec<String> = args_template
                             .iter()
@@ -15210,7 +15076,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         }
                         let indexer_secs = started.elapsed().as_secs_f64();
 
-                        let mut wait = wait_after_failure;
+                        let mut wait = scip_build::WAIT_AFTER_FAILURE;
                         let error = match run {
                             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
                                 // It would take as long tomorrow.
@@ -15247,7 +15113,6 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 if scip_size == 0 {
                                     Some(format!("`{bin}` succeeded but produced an empty file"))
                                 } else {
-                                    produced.push((entries.len(), build.clone()));
                                     entries.push(json!({
                                         "language": lang,
                                         "dir": dir_label,
@@ -15277,6 +15142,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                 "error": msg,
                                 "output": out_path.display().to_string(),
                             }));
+                        } else {
+                            produced.push((entries.len() - 1, build));
                         }
                     }
 
@@ -15305,8 +15172,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             .map_err(|e| e.to_string());
                             // Not before it is in the graph: one that isn't would
                             // pass for fresh, and leave a gap that nobody sees.
+                            // After a dry run it isn't.
                             let ingested = ingested.and_then(|report| {
-                                build.finish().map_err(|e| e.to_string())?;
+                                if !dry_run || output_is_custom {
+                                    build.finish().map_err(|e| e.to_string())?;
+                                }
                                 Ok(report)
                             });
                             match ingested {
@@ -15320,7 +15190,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                                     }
                                 }
                                 Err(e) => {
-                                    build.fail(&e, wait_after_failure);
+                                    build.fail(&e, scip_build::WAIT_AFTER_FAILURE);
                                     if let Some(obj) = entries[*entry_idx].as_object_mut() {
                                         obj.insert("ingest_error".into(), json!(e));
                                     }
@@ -24859,47 +24729,5 @@ mod rebuild_vector_store_tests {
         drop(first);
         assert!(!lock_path.exists(), "released with the lock");
         drop(ReembedLock::acquire_with(&db, refuse).unwrap());
-    }
-}
-
-#[cfg(test)]
-mod lock_guard_tests {
-    use super::*;
-    use std::time::{Duration, Instant, SystemTime};
-
-    #[test]
-    fn a_lock_stays_fresh_while_its_run_goes_on() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.lock");
-        let make_old = || {
-            let file = std::fs::File::options().write(true).open(&path).unwrap();
-            let old = SystemTime::now() - Duration::from_secs(600);
-            file.set_modified(old).unwrap();
-        };
-        let age = || {
-            let changed = std::fs::metadata(&path).unwrap().modified().unwrap();
-            changed.elapsed().unwrap_or_default().as_secs()
-        };
-        let wait_until_fresh = || {
-            let until = Instant::now() + Duration::from_secs(30);
-            while age() > 60 {
-                assert!(Instant::now() < until, "{} s old", age());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        let claimed = LockGuard::try_acquire(path.clone(), "1").unwrap();
-        assert!(LockGuard::try_acquire(path.clone(), "2").is_err());
-        make_old();
-        let kept = claimed.kept(Duration::from_millis(10));
-        for _ in 0..2 {
-            wait_until_fresh();
-            make_old();
-        }
-        assert_eq!(std::fs::read(&path).unwrap(), b"1");
-
-        drop(kept);
-        assert!(!path.exists());
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!path.exists(), "nobody makes it again");
     }
 }

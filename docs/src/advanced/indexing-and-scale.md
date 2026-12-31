@@ -75,13 +75,14 @@ The other two indexes have background refresh; source code doesn't.
 brain hook when a session starts. Mechanics:
 
 - Lockfile at `.axil/scip-refresh.lock` so concurrent agents don't
-  collide. A run touches it every minute; one that nobody has touched for five
-  minutes is from a run that was killed
+  collide. The run holds a lock of the operating system on it, which goes with the
+  process: a long build keeps it, and a killed one doesn't
 - An indexer writes to `.axil/scip-unfinished/`. The index gets its name only when
   it is complete and in the graph, so a run that is cut off leaves nothing that
   passes for a fresh index
 - An indexer gets one hour. After a failure the next sessions leave that project
-  alone for a day, and after a timeout for `--max-age-days`. `axil scip status`
+  alone for a day, and after a timeout for `--max-age-days` if that is longer.
+  `axil scip status`
   shows the error, and `axil scip refresh` by hand tries at once and has no limit
 - Child runs under `nohup` so it survives the parent shell exiting
 - Size+mtime stabilization gate prevents ingesting a half-written

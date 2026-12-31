@@ -122,11 +122,15 @@ impl Repo {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        self.command_for(".axil/memory.axil", args)
+    }
+
+    fn command_for(&self, db: &str, args: &[&str]) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs = std::iter::once(self.path("bin")).chain(std::env::split_paths(&path));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_axil"));
         cmd.current_dir(self.dir.path())
-            .args(["--db", ".axil/memory.axil", "scip"])
+            .args(["--db", db, "scip"])
             .args(args)
             .env("PATH", std::env::join_paths(dirs).unwrap())
             .env("HOME", self.dir.path())
@@ -422,32 +426,101 @@ fn a_session_starts_a_build_that_goes_on_without_it() {
 fn a_build_in_the_background_is_the_only_one() {
     let repo = Repo::new();
     repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
-    // It writes at the end, as rust-analyzer does.
+    // It goes on until it may end, and writes then, as rust-analyzer does.
     repo.write_script(
         "scip-typescript",
-        "@echo start>> starts\r\n@ping -n 5 127.0.0.1 >nul\r\n@copy /y made.scip %3 >nul",
-        "echo start >> starts\nsleep 4\ncp made.scip \"$3\"",
+        "@echo start>> starts\r\n:wait\r\n@ping -n 2 127.0.0.1 >nul\r\n\
+         @if not exist end goto wait\r\n@copy /y made.scip %3 >nul",
+        "echo start >> starts\nwhile [ ! -e end ]; do sleep 0.1; done\ncp made.scip \"$3\"",
     );
     let background = ["--if-stale", "--in-background"];
     let lock = repo.path(".axil/scip-refresh.lock");
-    // The run of a session that began ten minutes ago: it says that it is there.
-    let file = std::fs::File::create(&lock).unwrap();
+    let result = repo.refresh(&background);
+    assert_eq!(result["spawned"], true, "{result}");
+    wait_for(|| repo.path("web/starts").exists());
+    // As if it had started ten minutes ago.
+    let file = std::fs::File::options().write(true).open(&lock).unwrap();
     let past = std::time::SystemTime::now() - Duration::from_secs(600);
     file.set_modified(past).unwrap();
     drop(file);
-    let mut run = repo.command(&["refresh", "--holds-lock"]);
-    let mut run = run.stdout(std::process::Stdio::null()).spawn().unwrap();
-    wait_for(|| repo.path("web/starts").exists());
-    let result = repo.refresh(&background);
-    assert_eq!(result["reason"], "already_running", "{result}");
+    let again = repo.refresh(&background);
+    std::fs::write(repo.path("web/end"), "").unwrap();
+    assert_eq!(again["reason"], "already_running", "{again}");
+    assert_eq!(again["lock_pid"], result["pid"], "{again}");
 
-    assert!(run.wait().unwrap().success());
-    assert!(!lock.exists());
+    wait_for(|| !lock.exists());
     assert_eq!(repo.refresh(&background)["reason"], "fresh");
     assert_eq!(repo.index_files(), ["index.scip"]);
     assert_eq!(repo.symbols(), [pair(SHOW, "web/src/a.ts")]);
     let starts = std::fs::read_to_string(repo.path("web/starts")).unwrap();
     assert_eq!(starts.lines().count(), 1, "{starts}");
+}
+
+/// A build that was killed left its lock. Someone builds by hand, and a session
+/// starts meanwhile: the lock is that of the build by hand then.
+#[test]
+fn a_run_by_hand_takes_a_lock_that_is_left_over() {
+    let repo = Repo::new();
+    repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+    let lock = repo.path(".axil/scip-refresh.lock");
+    let file = std::fs::File::create(&lock).unwrap();
+    let past = std::time::SystemTime::now() - Duration::from_secs(600);
+    file.set_modified(past).unwrap();
+    drop(file);
+    assert_eq!(repo.refresh(&[])["refreshed"], 1);
+    assert!(!lock.exists());
+}
+
+/// From another directory, with a path that is relative to that one.
+#[test]
+fn a_build_in_the_background_finds_the_database() {
+    let repo = Repo::new();
+    repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+    let mut run = repo.command_for("../.axil/memory.axil", &["refresh", "--in-background"]);
+    assert!(run
+        .current_dir(repo.path("web"))
+        .status()
+        .unwrap()
+        .success());
+    wait_for(|| !repo.path(".axil/scip-refresh.lock").exists());
+    assert_eq!(repo.index_files(), ["index.scip"]);
+    assert_eq!(repo.symbols(), [pair(SHOW, "web/src/a.ts")]);
+}
+
+/// Nothing is in the graph after a dry run, so nothing is fresh.
+#[test]
+fn a_dry_run_leaves_everything_as_it_was() {
+    let repo = Repo::new();
+    repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+    let result = repo.refresh(&["--dry-run"]);
+    assert_eq!(
+        result["projects"][0]["ingest"]["applied"], false,
+        "{result}"
+    );
+    assert!(repo.index_files().is_empty() && repo.symbols().is_empty());
+    let result = repo.refresh(&["--if-stale"]);
+    assert_eq!(result["refreshed"], 1, "{result}");
+    assert_eq!(repo.symbols(), [pair(SHOW, "web/src/a.ts")]);
+}
+
+/// Where the user wants the index, there is the index and nothing else.
+#[test]
+fn an_index_that_goes_elsewhere_leaves_nothing_beside_it() {
+    let repo = Repo::new();
+    repo.project("web", "package.json", "scip-typescript", "src/a.ts", SHOW);
+    let elsewhere = repo.path("elsewhere");
+    let place = elsewhere.join("my.scip");
+    let to_place = ["refresh", "--output", place.to_str().unwrap()];
+    repo.write_script("scip-typescript", "@exit /b 1", "exit 1");
+    assert!(!repo.scip(&to_place).0);
+    assert!(!elsewhere.exists());
+    // Nor is the project's own index put off.
+    repo.write_indexer("scip-typescript");
+    assert_eq!(repo.refresh(&["--if-stale"])["refreshed"], 1);
+    assert!(repo.scip(&to_place).0);
+    let files: Vec<_> = std::fs::read_dir(&elsewhere).unwrap().collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(place.exists() && !repo.path(".axil/scip-unfinished").exists());
 }
 
 #[test]
