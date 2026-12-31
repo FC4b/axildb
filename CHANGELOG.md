@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.8.0](https://github.com/FC4b/axildb/compare/axildb-v4.7.0...axildb-v4.8.0) - 2026-12-31
+
+### Added
+
+- *(indexer)* more right code hints at a prompt
+
+### Fixed
+
+- *(indexer)* read the file of a web address without its query
+- *(indexer)* clean a prompt line by line, without following code fences
+- *(indexer)* keep code blocks and addresses with a line of a prompt
+
+### Other
+
+- ask an agent 24 new reports with the new hints
+
 ## [4.7.0](https://github.com/FC4b/axildb/compare/axildb-v4.6.1...axildb-v4.7.0) - 2026-12-31
 
 ### Added
