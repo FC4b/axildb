@@ -227,19 +227,17 @@ written line, is shown in any case, and first.
 How well this works was measured on texts whose right answer is known: the functions
 that were changed for them.
 
-| Texts | Blocks shown | With a right place | The same with Axil 4.6.1 |
+| Texts | Blocks shown | With a right place | The same with Axil 4.7.0 |
 |---|---|---|---|
-| 71 bug reports of eleven Python projects, not used in making the rule | 57 | 31 | 29 of 55 |
-| 409 bug reports of eight Python projects, used in making it | 365 | 218 | 214 of 359 |
-| 24 bug reports of TypeScript, JavaScript and Rust projects, not used in making it | 16 | 5 | not measured |
-| 62 bug reports of such projects, used in making it | 51 | 25 | 19 of 42 |
-| 2,482 commit messages of six TypeScript and JavaScript projects, used in making it | 1,640 | 1,149 | 840 of 1,405 |
-| 1,965 commit messages of six Rust projects, used in making it | 1,447 | 944 | 787 of 1,274 |
+| 156 bug reports of TypeScript, JavaScript and Rust projects, asked once at the end | 114 | 68 | 55 of 101 |
+| 273 bug reports of such projects, used in making the rule | 202 | 92 | 72 of 182 |
+| 71 bug reports of eleven Python projects, looked at while making it | 64 | 40 | 31 of 57 |
+| 409 bug reports of eight Python projects, used in making it | 383 | 232 | 218 of 365 |
+| 2,482 commit messages of six TypeScript and JavaScript projects, used in making it | 1,710 | 1,280 | 1,149 of 1,640 |
+| 1,965 commit messages of six Rust projects, used in making it | 1,542 | 1,054 | 944 of 1,447 |
 
-So for a bug report of a TypeScript, JavaScript or Rust project, take a block as a first
-guess. The 24 were asked before the last repair, which leaves out files such as
-`CHANGELOG.md` and `CONTRIBUTING.md`: forms for bug reports link to them, and their
-headings have words of every report.
+Of the 156, the first place shown was a right one for 47, and for 33 with 4.7.0. So for
+a bug report, take a block as a first guess: 46 of the 114 had no right place in them.
 
 The Python bug reports are those of [SWE-bench Verified](https://www.swebench.com/)
 whose repair changed a function. The others are of
