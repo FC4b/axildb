@@ -333,6 +333,8 @@ and made a graph file of 2 GB
 ([measurement](https://github.com/FC4b/axildb/blob/main/benchmarks/results/graph-edge-limit-2026-12-24.json)).
 Axil 2.3 and earlier took 1,000,000 edges, and do not open a graph with more.
 
-The brain hook (`axil hook run`) calls `axil scip refresh --if-stale --in-background --quiet` when a session starts, so SCIP stays fresh transparently — in polyglot repos this now keeps *every* language's index fresh, not just the first detected one. Lock file at `.axil/scip-refresh.lock` prevents concurrent spawns; child runs under `nohup` to survive parent shell exit. Staleness threshold (14 days by default) matches `axil doctor`'s SCIP warning.
+The brain hook (`axil hook run`) calls `axil scip refresh --if-stale --in-background --quiet` when a session starts, so SCIP stays fresh transparently — in polyglot repos this now keeps *every* language's index fresh, not just the first detected one. Lock file at `.axil/scip-refresh.lock` prevents concurrent spawns, however long a build takes; child runs under `nohup` to survive parent shell exit. Staleness threshold (14 days by default) matches `axil doctor`'s SCIP warning.
+
+A build in the background is stopped after an hour. When one fails or is stopped, the index and the graph of before stay as they are, and the next sessions don't try again for a day (after a timeout: for as long as an index counts as fresh, if that is longer). `axil scip status` shows such a project with `last_error` and `retry_in_seconds`. `axil scip refresh` tries it at once, without a time limit.
 
 > To refresh the structural proxy index (`axil index`) **and** the SCIP graph in a single call, use [`axil reindex`](./code-search.md#refresh-everything-axil-reindex) — the proxy layer rebuilds in the foreground and the SCIP refresh is spawned in the background, the same machinery described here.
