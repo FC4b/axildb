@@ -141,14 +141,41 @@ scripts/context-ab-score.py --manifest experiments/context-ab/run.json \
 
 ## What the real experiment found
 
-### Current headline — v2.1.1, 2026-07-13 (three repos, tokens *and* steps)
+### The whole use: 2026-12-30 (Claude Code with and without Axil)
 
-The maintained baseline, re-measured end-to-end on **axil v2.1.1** with
+The other tests on this page count the text that *searching* brings into the
+context, and give each agent one way to search. This one asks what a user gets:
+Claude Code with Claude Sonnet 5.6, in a plain project and in one with Axil
+installed, with all its own tools in both, and every token counted, also those
+that it reads again at each step.
+
+| Questions | Runs | Tool calls | All tokens | Expected places named |
+|---|--:|---|---|---|
+| 24 everyday questions (Flask, FastAPI, Django) | 48 | 3.5 → 2.0 (**−42%**, −53 to −29) | 97,525 → 81,792 (**−16%**, −26 to −5) | 48 → 47 of 48 |
+| 12 bug reports of SWE-bench Verified, with 4.5.0 | 48 | 3.75 → 2.75 (**−27%**, −34 to −18) | 102,132 → 93,011 (**−9%**, −16 to −1) | 46 → 50 of 52 |
+| the same, with the hints of 4.6.0 | 48 | 3.75 → 2.25 (**−40%**, −55 to −26) | 102,132 → 90,559 (**−11%**, −24 to 0) | 46 → 49 of 52 |
+
+The ranges hold 90% of 4,000 draws of the questions with replacement. The two
+rows of bug reports share their 24 runs without Axil. That 4.6.0 saves more than
+4.5.0 is not proven: the difference in tokens is within the noise.
+
+Time didn't improve. The everyday questions took 10.7 s with and without Axil,
+the bug reports 17.0 s without and 22.0 s with it.
+
+Not covered: other languages than Python, other models, long sessions. The first
+version of this test, on 2026-12-29 with 4.2.0, found that Axil *cost* tokens
+(+61%, part of it a fault of the test): its installed instructions were long and
+asked for a note after each question. That was repaired in 4.3.0.
+
+Questions, script and data: [`benchmarks/agent-ab/`](https://github.com/FC4b/axildb/tree/main/benchmarks/agent-ab).
+
+### Search text only: v2.1.1, 2026-07-13 (three repos, tokens *and* steps)
+
+The baseline for the search alone, measured end-to-end on **axil v2.1.1** with
 disciplined Opus 4.8 agents on three public repos. Committed data:
 [`benchmarks/results/context-ab/`](https://github.com/FC4b/axildb/tree/main/benchmarks/results/context-ab);
 task fixtures: `benchmarks/context-ab/`. This run also measures
-**steps-to-finish** (consulted tool round-trips ≈ agent turns), the second
-axis on the README hero chart:
+**steps-to-finish** (consulted tool round-trips ≈ agent turns):
 
 Figures **pool two same-day runs** per corpus — v2 (index at the old
 100 KB default cap) and v3 (index at the fixed 512 KB default) — per-run
@@ -176,7 +203,7 @@ at n=11, and **+53%** pooled over 20 task-runs; per-run reductions ranged
 flask 42–69%, fastapi 75–98%, django 72–78%. Quote the committed n and
 pooling alongside any figure.
 
-**Retrieval recall on the same tasks** (the hero chart's third panel): a
+**Retrieval recall on the same tasks**: a
 mechanical replay of every Axil lookup the agents actually ran, testing
 whether the ground-truth answer file surfaced — flask **91%**, fastapi
 **83%**, django **77%** (n = 11/12/13, index cap 512 KB;
@@ -197,7 +224,7 @@ repo's `.gitignore`, which had silently excluded Django's entire
 `db/models/` subtree from every earlier run) — shipped in
 **axil-indexer 2.2.0 / axildb 2.1.2** and move the same replay to flask
 **91%**, fastapi **75%**, django **100%** (aggregate 83%→89%). These are
-the README hero-panel figures. Django's perfect score is both fixes
+the figures the README showed until 4.5.0. Django's perfect score is both fixes
 working; the fastapi/flask dips are **ranking dilution**: ~4× more symbol
 proxies now compete, so broad queries can crowd the file-level answer out
 of the top-5 (`fa1`, `fl10`). Result diversification across proxy kinds is

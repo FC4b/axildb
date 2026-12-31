@@ -1,0 +1,54 @@
+# An agent with and without Axil
+
+What does a user of an AI coding tool get from Axil? This test puts the same
+questions to Claude Code in two copies of a project: a plain one, and one with
+Axil installed. In both, the agent has all its own tools to read and search. All
+tokens are counted, not only those of the search.
+
+- `everyday.json`: 24 questions about Flask, FastAPI and Django, written before the
+  runs. `expect` lists what a good answer names: each entry is one place, with the
+  texts that count for it.
+- `bug-reports.json`: 12 bug reports of
+  [SWE-bench Verified](https://www.swebench.com/), drawn at random, at most two per project, from 71 that were
+  not used in making Axil's rules. `expect` names what the real repair changed.
+  The text of a report is the `problem_statement` of its `instance` there; add it as
+  `task`, and the folder of the project as `project`.
+- [`../results/agent-ab-2026-12-30.json`](../results/agent-ab-2026-12-30.json): every
+  run that was counted, without the texts of the answers.
+
+The figures in the README come from
+
+```bash
+python scripts/agent-ab-score.py benchmarks/results/agent-ab-2026-12-30.json
+```
+
+## Run it yourself
+
+It needs Claude Code, signed in with a subscription. The script takes keys for paid
+access out of the environment and stops at a usage limit.
+
+1. Put the source of each project into `ab/without/<project>` and again into
+   `ab/with/<project>`, each a git repository of its own.
+2. In `ab/with/<project>`: `axil install --claude-code`, then `axil index`.
+3. Start it from the root of this repository:
+
+```bash
+python scripts/agent-ab.py --questions benchmarks/agent-ab/everyday.json \
+  --without ab/without --with ab/with --axil "$(command -v axil)" --out runs.jsonl
+python scripts/agent-ab-score.py runs.jsonl
+```
+
+With your own project, write a dozen questions of your own in the same form. A
+few questions alone say little: look at the range that the script prints.
+
+## What to know about the published runs
+
+- Claude Code 2.1.346 with Claude Sonnet 5.6, 30 December 2026, on one Windows 11 PC.
+  They went through an earlier form of `agent-ab.py`; this one asks the same in the
+  same way and is easier to read.
+- The everyday questions ran once per group, twelve with a build shortly before
+  4.4.0 and twelve with a later one. The first twelve did better than the second:
+  −19% and −13% of all tokens.
+- The bug reports ran twice per group, up to three at a time. In the second round the
+  PC was busy, and two hints came too late to be used.
+- An answer that names the expected places is not proven right, only likely so.

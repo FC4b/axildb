@@ -1,0 +1,152 @@
+[
+ {
+  "id": "sphinx-8638",
+  "instance": "sphinx-doc__sphinx-8638",
+  "expect": [
+   [
+    "sphinx/domains/python.py:PyObject"
+   ]
+  ]
+ },
+ {
+  "id": "sympy-14976",
+  "instance": "sympy__sympy-14976",
+  "expect": [
+   [
+    "sympy/printing/pycode.py:MpmathPrinter"
+   ]
+  ]
+ },
+ {
+  "id": "astropy-8707",
+  "instance": "astropy__astropy-8707",
+  "expect": [
+   [
+    "astropy/io/fits/card.py:Card.fromstring"
+   ],
+   [
+    "astropy/io/fits/header.py:Header.fromstring"
+   ]
+  ]
+ },
+ {
+  "id": "pytest-5840",
+  "instance": "pytest-dev__pytest-5840",
+  "expect": [
+   [
+    "src/_pytest/config/__init__.py:PytestPluginManager._getconftestmodules"
+   ],
+   [
+    "src/_pytest/config/__init__.py:PytestPluginManager._importconftest"
+   ],
+   [
+    "src/_pytest/config/__init__.py:PytestPluginManager._set_initial_conftests"
+   ],
+   [
+    "src/_pytest/pathlib.py:unique_path"
+   ]
+  ]
+ },
+ {
+  "id": "requests-5414",
+  "instance": "psf__requests-5414",
+  "expect": [
+   [
+    "requests/models.py:PreparedRequest.prepare_url"
+   ]
+  ]
+ },
+ {
+  "id": "sphinx-10466",
+  "instance": "sphinx-doc__sphinx-10466",
+  "expect": [
+   [
+    "sphinx/builders/gettext.py:Catalog.__iter__"
+   ]
+  ]
+ },
+ {
+  "id": "pytest-8399",
+  "instance": "pytest-dev__pytest-8399",
+  "expect": [
+   [
+    "src/_pytest/python.py:Class._inject_setup_class_fixture"
+   ],
+   [
+    "src/_pytest/python.py:Class._inject_setup_method_fixture"
+   ],
+   [
+    "src/_pytest/python.py:Module._inject_setup_function_fixture"
+   ],
+   [
+    "src/_pytest/python.py:Module._inject_setup_module_fixture"
+   ],
+   [
+    "src/_pytest/unittest.py:_make_xunit_fixture"
+   ]
+  ]
+ },
+ {
+  "id": "seaborn-3069",
+  "instance": "mwaskom__seaborn-3069",
+  "expect": [
+   [
+    "seaborn/_core/plot.py:Plotter._finalize_figure"
+   ],
+   [
+    "seaborn/_core/plot.py:Plotter._setup_scales"
+   ]
+  ]
+ },
+ {
+  "id": "pylint-4551",
+  "instance": "pylint-dev__pylint-4551",
+  "expect": [
+   [
+    "pylint/pyreverse/diagrams.py:ClassDiagram.class_names"
+   ],
+   [
+    "pylint/pyreverse/inspector.py:Linker.handle_assignattr_type"
+   ],
+   [
+    "pylint/pyreverse/inspector.py:Linker.visit_assignname"
+   ],
+   [
+    "pylint/pyreverse/utils.py:LocalsVisitor.visit"
+   ],
+   [
+    "pylint/pyreverse/writer.py:DotWriter.get_values"
+   ]
+  ]
+ },
+ {
+  "id": "xarray-7229",
+  "instance": "pydata__xarray-7229",
+  "expect": [
+   [
+    "xarray/core/computation.py:where"
+   ]
+  ]
+ },
+ {
+  "id": "pylint-7080",
+  "instance": "pylint-dev__pylint-7080",
+  "expect": [
+   [
+    "pylint/lint/expand_modules.py:_is_ignored_file"
+   ]
+  ]
+ },
+ {
+  "id": "astropy-8872",
+  "instance": "astropy__astropy-8872",
+  "expect": [
+   [
+    "astropy/units/quantity.py:Quantity"
+   ],
+   [
+    "astropy/units/quantity.py:Quantity.__new__"
+   ]
+  ]
+ }
+]

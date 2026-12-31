@@ -1,0 +1,352 @@
+[
+ {
+  "id": "flask0",
+  "project": "flask",
+  "task": "How does flash() keep a message until the next request?",
+  "expect": [
+   [
+    "helpers.py"
+   ],
+   [
+    "flash",
+    "get_flashed_messages"
+   ]
+  ]
+ },
+ {
+  "id": "flask2",
+  "project": "flask",
+  "task": "what decides the root path of a package or module?",
+  "expect": [
+   [
+    "helpers.py"
+   ],
+   [
+    "get_root_path"
+   ]
+  ]
+ },
+ {
+  "id": "flask4",
+  "project": "flask",
+  "task": "A colleague says our teardown functions run twice in the tests when an exception is raised. Before I believe that, walk me through what runs the teardown functions of a request and of the app context, and in which order.",
+  "expect": [
+   [
+    "app.py",
+    "ctx.py"
+   ],
+   [
+    "do_teardown_appcontext",
+    "do_teardown_request",
+    "pop"
+   ]
+  ]
+ },
+ {
+  "id": "flask6",
+  "project": "flask",
+  "task": "We load settings from environment variables on the server and I noticed that numbers arrive as strings in some cases and as ints in others. Check how the config reads prefixed environment variables and how the value is parsed.",
+  "expect": [
+   [
+    "config.py"
+   ],
+   [
+    "from_prefixed_env"
+   ]
+  ]
+ },
+ {
+  "id": "fastapi0",
+  "project": "fastapi",
+  "task": "how is a response model used to serialize the return value?",
+  "expect": [
+   [
+    "routing.py"
+   ],
+   [
+    "get_request_handler",
+    "serialize_response"
+   ]
+  ]
+ },
+ {
+  "id": "fastapi2",
+  "project": "fastapi",
+  "task": "how does the api key header security check a missing key?",
+  "expect": [
+   [
+    "security/api_key.py"
+   ],
+   [
+    "APIKeyBase",
+    "APIKeyHeader",
+    "__call__",
+    "check_api_key"
+   ]
+  ]
+ },
+ {
+  "id": "fastapi4",
+  "project": "fastapi",
+  "task": "Our clients complain that the error body for a wrong request is not in the format they expect. I would like to change it for the whole app. Which function answers a request validation error today, and where is it attached?",
+  "expect": [
+   [
+    "applications.py",
+    "exception_handlers.py"
+   ],
+   [
+    "__init__",
+    "request_validation_exception_handler"
+   ]
+  ]
+ },
+ {
+  "id": "fastapi6",
+  "project": "fastapi",
+  "task": "For a talk I need to explain how a path operation with a plain def function does not block the event loop. Find where it is decided to run the endpoint in a threadpool and quote the condition.",
+  "expect": [
+   [
+    "routing.py"
+   ],
+   [
+    "run_endpoint_function"
+   ]
+  ]
+ },
+ {
+  "id": "django0",
+  "project": "django",
+  "task": "how does the csrf middleware compare the token?",
+  "expect": [
+   [
+    "middleware/csrf.py"
+   ],
+   [
+    "CsrfViewMiddleware",
+    "_check_token",
+    "_does_token_match"
+   ]
+  ]
+ },
+ {
+  "id": "django2",
+  "project": "django",
+  "task": "How is a password hash upgraded at login?",
+  "expect": [
+   [
+    "contrib/auth/base_user.py",
+    "contrib/auth/hashers.py"
+   ],
+   [
+    "check_password",
+    "must_update",
+    "verify_password"
+   ]
+  ]
+ },
+ {
+  "id": "django4",
+  "project": "django",
+  "task": "Since the last update a signal receiver of ours is called two times for every save. Before I add a flag, explain how a receiver is connected and how the dispatcher finds out that it already has the same one.",
+  "expect": [
+   [
+    "dispatch/dispatcher.py"
+   ],
+   [
+    "Signal",
+    "_make_id",
+    "connect"
+   ]
+  ]
+ },
+ {
+  "id": "django6",
+  "project": "django",
+  "task": "My page shows the list of orders with the name of the customer and it makes hundreds of queries. I know about prefetching, but I want to understand it: how do prefetched objects get attached to the instances, which function does this for one level?",
+  "expect": [
+   [
+    "db/models/query.py"
+   ],
+   [
+    "prefetch_one_level",
+    "prefetch_related_objects"
+   ]
+  ]
+ },
+ {
+  "id": "flask1",
+  "project": "flask",
+  "task": "how are blueprints registered on the app and how is the url prefix added?",
+  "expect": [
+   [
+    "app.py",
+    "blueprints.py"
+   ],
+   [
+    "BlueprintSetupState",
+    "add_url_rule",
+    "register",
+    "register_blueprint"
+   ]
+  ]
+ },
+ {
+  "id": "flask3",
+  "project": "flask",
+  "task": "Where is the secret key turned into a signer for the session?",
+  "expect": [
+   [
+    "sessions.py"
+   ],
+   [
+    "get_signing_serializer"
+   ]
+  ]
+ },
+ {
+  "id": "flask5",
+  "project": "flask",
+  "task": "I want to send a big generated CSV to the browser without holding it in memory, but inside my generator the request object is gone. Is there a helper in the framework that keeps the request context while streaming, and how does it do it?",
+  "expect": [
+   [
+    "helpers.py"
+   ],
+   [
+    "stream_with_context"
+   ]
+  ]
+ },
+ {
+  "id": "flask7",
+  "project": "flask",
+  "task": "Something is odd with static files on our staging machine: browsers keep them for hours. Tell me where the max age for a file that is sent gets decided and how I can change it for one folder.",
+  "expect": [
+   [
+    "app.py",
+    "blueprints.py"
+   ],
+   [
+    "get_send_file_max_age",
+    "send_static_file"
+   ]
+  ]
+ },
+ {
+  "id": "fastapi1",
+  "project": "fastapi",
+  "task": "Where is the swagger ui html page made?",
+  "expect": [
+   [
+    "docs.py"
+   ],
+   [
+    "get_swagger_ui_html"
+   ]
+  ]
+ },
+ {
+  "id": "fastapi3",
+  "project": "fastapi",
+  "task": "what turns a dataclass or pydantic object into json compatible data?",
+  "expect": [
+   [
+    "encoders.py"
+   ],
+   [
+    "jsonable_encoder"
+   ]
+  ]
+ },
+ {
+  "id": "fastapi5",
+  "project": "fastapi",
+  "task": "I have two routers with the same tags and one gets a prefix. After I include the second router in the first the dependencies of the parent seem to be ignored. Please check how include_router puts prefix, tags and dependencies together.",
+  "expect": [
+   [
+    "applications.py",
+    "routing.py"
+   ],
+   [
+    "include_router"
+   ]
+  ]
+ },
+ {
+  "id": "fastapi7",
+  "project": "fastapi",
+  "task": "We generate a typescript client and the operation ids come out very long. Show me how the unique id of a route is generated by default and what I have to pass to replace it.",
+  "expect": [
+   [
+    "routing.py",
+    "utils.py"
+   ],
+   [
+    "APIRoute",
+    "generate_unique_id"
+   ]
+  ]
+ },
+ {
+  "id": "django1",
+  "project": "django",
+  "task": "where are migrations sorted into a plan?",
+  "expect": [
+   [
+    "executor.py",
+    "graph.py"
+   ],
+   [
+    "_generate_plan",
+    "iterative_dfs",
+    "migration_plan"
+   ]
+  ]
+ },
+ {
+  "id": "django3",
+  "project": "django",
+  "task": "what splits a page of objects in the paginator?",
+  "expect": [
+   [
+    "paginator.py"
+   ],
+   [
+    "Paginator",
+    "get_page",
+    "page"
+   ]
+  ]
+ },
+ {
+  "id": "django5",
+  "project": "django",
+  "task": "Users report that a form with a file larger than a few megabytes is slow. I believe the upload is written to disk from some size on. Where is it decided whether an uploaded file is kept in memory or goes to a temporary file?",
+  "expect": [
+   [
+    "uploadhandler.py"
+   ],
+   [
+    "MemoryFileUploadHandler",
+    "TemporaryFileUploadHandler",
+    "handle_raw_input",
+    "new_file"
+   ]
+  ]
+ },
+ {
+  "id": "django7",
+  "project": "django",
+  "task": "In production one of the workers sometimes says that the database connection was already closed. Look for the place that closes old or unusable connections at the start and at the end of a request, and tell me on what conditions.",
+  "expect": [
+   [
+    "__init__.py",
+    "base.py"
+   ],
+   [
+    "close_if_health_check_failed",
+    "close_if_unusable_or_obsolete",
+    "close_old_connections"
+   ]
+  ]
+ }
+]
