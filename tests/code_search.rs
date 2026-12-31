@@ -810,4 +810,10 @@ fn shipping(order: u64) -> i64 {
     let trace = "  at step (/srv/shop/src/refund.rs:5:9)";
     let found = first(&report("Strange things in the evening", trace));
     assert_eq!(found, Some(("refund".into(), false)));
+    // An item of a list is asked for until it is done. What a form hides isn't.
+    let about = |more: &str| first(&report("Strange things in the evening", more));
+    let asked = Some(("print_invoice".into(), false));
+    assert_eq!(about("- [ ] print_invoice ignores the width"), asked);
+    assert_eq!(about("- [x] print_invoice ignores the width"), None);
+    assert_eq!(about("<!-- Such as: print_invoice fails -->"), None);
 }

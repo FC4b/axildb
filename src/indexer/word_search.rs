@@ -18,10 +18,13 @@ use super::recall::{
 use super::{ProxyKind, TABLE_CODE_PROXIES};
 use crate::{Axil, IndexConfig, Record};
 
-/// Where a word can stand, each with its weight: a word of the name says more
-/// than one of the signature or the comment. The index has the first three. The
-/// code itself is read for the best hits only.
-const FIELD_WEIGHTS: [f32; 4] = [2.0, 0.5, 1.0, 0.4];
+/// Where a word can stand, each with its weight: a word of the name or the path
+/// says more than one of the signature or the comment. The index has the first
+/// three. The code itself is read for the best hits only.
+///
+/// These and the weights below were tuned on the texts named at [`WORTH`]: eight
+/// times on one half of the projects, and each time the other half gained too.
+const FIELD_WEIGHTS: [f32; 4] = [2.0, 1.5, 0.6, 0.4];
 const NAME: usize = 0;
 const PATH: usize = 1;
 const TEXT: usize = 2;
@@ -39,13 +42,32 @@ const USUAL_CODE_WORDS: f32 = 120.0;
 /// BM25's usual saturation, and a weaker length normalization than usual:
 /// a function with a long comment isn't less relevant for it.
 const K1: f32 = 1.2;
-const B: f32 = 0.6;
+const B: f32 = 0.55;
+
+/// What a written name counts in the order, beside a word that only this place has.
+/// The names in a report are also those of what was called, not only of what is
+/// wrong. Whether to show a hint at all it decides in full.
+const WRITTEN: f32 = 0.7;
+/// What a name with a capital letter counts, mostly a type. A function that does
+/// something with it is wanted more often. To tell React's components from types,
+/// which are functions with a capital letter, gave no more right hints.
+const TYPE_WEIGHT: f32 = 0.8;
+/// How much more a function counts for being long, for each time that it is e
+/// times as long as [`COMMON_CODE_WORDS`]: there is more in it to be meant. A
+/// function of one line mostly only passes something on.
+const LENGTH: f32 = 0.13;
+const COMMON_CODE_WORDS: f32 = 60.0;
+/// The part of the best other score in its file that a place gets: a file with
+/// several places that fit is about the question.
+const COMPANY: f32 = 0.15;
 
 /// A test, a page of documentation and a whole file say where to read about
 /// something, and so do an example, a settings file and TypeScript's
 /// declarations. The question is mostly where it is done.
 const TEST_WEIGHT: f32 = 0.5;
 const DOCS_WEIGHT: f32 = 0.5;
+/// Code of the website or of the tools for the work on the project.
+const SIDE_WEIGHT: f32 = 0.75;
 const WHOLE_FILE_WEIGHT: f32 = 0.7;
 const DECLARATION_WEIGHT: f32 = 0.7;
 
@@ -72,8 +94,16 @@ const MOST_OF_ONE_NAME: usize = 3;
 /// functions were meant, and commit messages: 409 and 1,545 of Python projects,
 /// 62 and 4,447 of TypeScript, JavaScript and Rust ones. A hint worth 0.9 to 1
 /// is right about every second time, one worth 0.8 to 0.9 every third.
-const WORTH: f32 = 0.9;
-const WORTH_WITHOUT_NAME: f32 = 1.3;
+const WORTH: f32 = 0.8;
+const WORTH_WITHOUT_NAME: f32 = 1.15;
+/// Of a text of no more words than this, and without a written name, the best place
+/// must have at least [this part](PART_IF_SHORT). If it is no question either, it must
+/// be worth more, too. "Commit the changes with a good message" has words that some
+/// name has, but it is about none. With 24 words, bug reports lost right hints by it.
+const SHORT: usize = 16;
+const WORTH_IF_SHORT: f32 = 1.0;
+const WORTH_IF_SHORT_WITHOUT_NAME: f32 = 1.2;
+const PART_IF_SHORT: f32 = 0.3;
 /// The best place must have so many times the score of the fourth in other
 /// files. If places all over the project fit about equally, the words don't say
 /// which is meant. Others in its own file only confirm it.
@@ -192,6 +222,7 @@ fn hints(
     prompt: &str,
     top_k: usize,
 ) -> crate::Result<Vec<Hint>> {
+    let prompt = &without_form(prompt);
     let lines = lines_in(prompt);
     let has_place = !lines.is_empty() || !names_in(prompt).is_empty();
     let no_question = !has_place && question_words(prompt).len() < 2;
@@ -232,7 +263,10 @@ fn hints(
         read_code(root, places, &unchanged, next_after)
     };
     let most = top_k.max(LOOK_INTO + MAX_WORDS);
-    let ranked = rank(proxies, weighed(&prompt), &written, most, Some(&mut read));
+    let ranked = Ranked {
+        is_question: sentences(&prompt).into_iter().any(is_question),
+        ..rank(proxies, weighed(&prompt), &written, most, Some(&mut read))
+    };
     let clear = ranked.is_clear();
     let mut hits = ranked.by_words.hits;
     // Someone who writes a name in a short prompt means it. A long text has names
@@ -334,6 +368,17 @@ impl Candidate {
         self.counts[i][INDEXED].iter().any(|&n| n > 0)
     }
 
+    /// See [`LENGTH`]. 1 while the code isn't read.
+    fn weight_of_length(&self) -> f32 {
+        match self.lengths[CODE] {
+            0 => 1.0,
+            words => {
+                let times = (words as f32 / COMMON_CODE_WORDS).ln();
+                1.0 + LENGTH * times.clamp(-1.5, 2.0)
+            }
+        }
+    }
+
     fn count_code(&mut self, code: &str, words: &[String]) {
         each_word(code, |word| {
             self.lengths[CODE] += 1;
@@ -354,14 +399,27 @@ struct Ranked {
     lead: f32,
     /// Whether its name or a line of it stands in the text.
     is_written: bool,
+    /// Whether the text has no more words than [`SHORT`].
+    is_short: bool,
+    /// Whether the text asks something. `rank` knows only its words.
+    is_question: bool,
+    /// The part of what the text's words say that it has, its code included.
+    part: f32,
 }
 
 impl Ranked {
     /// Whether the best hit is about the text, and stands out.
     fn is_clear(&self) -> bool {
         let has_name = self.by_words.in_name || self.is_written;
-        let enough = if has_name { WORTH } else { WORTH_WITHOUT_NAME };
-        self.worth >= enough && self.lead >= LEAD
+        let is_vague = self.is_short && !self.is_written;
+        let enough = match (is_vague && !self.is_question, has_name) {
+            (false, true) => WORTH,
+            (false, false) => WORTH_WITHOUT_NAME,
+            (true, true) => WORTH_IF_SHORT,
+            (true, false) => WORTH_IF_SHORT_WITHOUT_NAME,
+        };
+        let has_enough = !is_vague || self.part >= PART_IF_SHORT;
+        has_enough && self.worth >= enough && self.lead >= LEAD
     }
 }
 
@@ -375,6 +433,7 @@ fn rank(
     read: Option<ReadCode>,
 ) -> Ranked {
     let total = proxies.len() as f32;
+    let is_short = asked.len() <= SHORT;
     // A long text has hundreds of words, and which of them are rare is known only
     // after all proxies. So first only where each stands: proxy, word, field.
     let mut found: Vec<(usize, usize, usize)> = Vec::new();
@@ -445,8 +504,10 @@ fn rank(
     let mut average = lengths.map(|n| (n as f32 / total.max(1.0)).max(1.0));
     average[CODE] = USUAL_CODE_WORDS;
     let about = About::of(&words);
-    let score =
-        |c: &Candidate| (c.written + bm25(c, &weights, &average)) * about.weight_of(&c.record);
+    let score = |c: &Candidate| {
+        let words = bm25(c, &weights, &average) * c.weight_of_length();
+        (WRITTEN * c.written + words) * about.weight_of(&c.record)
+    };
     let best_first = |candidates: Vec<Candidate>| {
         let scored = candidates.into_iter().map(|c| (score(&c), c));
         let mut scored: Vec<(f32, Candidate)> = scored.collect();
@@ -479,6 +540,7 @@ fn rank(
             candidate.count_code(code, &words);
         }
         scored = best_first(first);
+        add_company(&mut scored);
     }
 
     let Some((best_score, best)) = scored.first() else {
@@ -496,11 +558,17 @@ fn rank(
     let worth_of = |words: &[usize]| words.iter().map(|&i| rarity_of_word[i]).sum::<f32>();
     let has: Vec<usize> = asked.iter().copied().filter(|&i| best.has(i)).collect();
     let coverage = worth_of(&has) / worth_of(&asked).max(f32::MIN_POSITIVE);
+    let has_anywhere = |&&i: &&usize| best.counts[i].iter().any(|&n| n > 0);
+    let there: f32 = asked.iter().filter(has_anywhere).map(|&i| weights[i]).sum();
+    let all: f32 = asked.iter().map(|&i| weights[i]).sum();
     let own = text_of(&best.record, "path");
-    let elsewhere = |(_, c): &&(f32, Candidate)| text_of(&c.record, "path") != own;
-    // One large file can have all the places whose code was read.
-    let elsewhere = scored.iter().chain(&others).filter(elsewhere);
-    let mut elsewhere: Vec<f32> = elsewhere.map(|(score, _)| *score).collect();
+    let is_elsewhere = |(_, c): &(f32, &Candidate)| text_of(&c.record, "path") != own;
+    // One large file can have all the places whose code was read. The others have no
+    // company in their score, so it is left out of all.
+    let looked_into = scored.iter().map(|(_, c)| (score(c), c));
+    let elsewhere = looked_into.chain(others.iter().map(|(score, c)| (*score, c)));
+    let elsewhere = elsewhere.filter(is_elsewhere).map(|(score, _)| score);
+    let mut elsewhere: Vec<f32> = elsewhere.collect();
     elsewhere.sort_by(|a, b| b.total_cmp(a));
     let fourth = elsewhere.get(3).copied().unwrap_or(0.0);
     let in_name = asked.iter().any(|&i| best.counts[i][NAME] > 0);
@@ -516,6 +584,7 @@ fn rank(
             pointer(&c.record, *score, why)
         })
         .collect();
+    let rest_of_written = (1.0 - WRITTEN) * best.written * about.weight_of(&best.record);
     Ranked {
         by_words: WordHits {
             hits: dedupe_proxy_pointers(hits, top_k),
@@ -525,10 +594,88 @@ fn rank(
             in_name,
             whole_name,
         },
-        worth: best_score / rarity(total, 1.0),
-        lead: best_score / fourth.max(f32::MIN_POSITIVE),
+        worth: (best_score + rest_of_written) / rarity(total, 1.0),
+        lead: score(best) / fourth.max(f32::MIN_POSITIVE),
         is_written: best.written > 0.0,
+        is_short,
+        is_question: false,
+        part: there / all.max(f32::MIN_POSITIVE),
     }
+}
+
+/// Adds to each score its [`COMPANY`]. `scored` is sorted, the best first, and stays so.
+fn add_company(scored: &mut [(f32, Candidate)]) {
+    let mut of_file: HashMap<String, Vec<f32>> = HashMap::new();
+    for (score, candidate) in scored.iter() {
+        let path = text_of(&candidate.record, "path").to_string();
+        of_file.entry(path).or_default().push(*score);
+    }
+    for (score, candidate) in scored.iter_mut() {
+        let scores = &of_file[text_of(&candidate.record, "path")];
+        let is_best = *score == scores[0];
+        let best_other = scores.get(usize::from(is_best)).copied();
+        *score += COMPANY * best_other.unwrap_or(0.0);
+    }
+    scored.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+}
+
+/// `prompt` without what says nothing about the code: hidden comments, as the forms
+/// for reports have them to tell how to fill them in, ticked lines ("I searched for
+/// similar reports", or what is done of a list), and [web addresses](without_addresses).
+///
+/// The first line stays as it is. It is the title, or all there is.
+fn without_form(prompt: &str) -> String {
+    let Some((title, mut rest)) = prompt.split_once('\n') else {
+        return prompt.to_string();
+    };
+    let mut shown = String::with_capacity(rest.len());
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        let Some((_, after)) = comment.split_once("-->") else {
+            break;
+        };
+        shown.push_str(before);
+        rest = after;
+    }
+    shown.push_str(rest);
+    let mut text = title.to_string();
+    for line in shown.lines().filter(|line| !is_ticked(line)) {
+        text.push('\n');
+        text.push_str(&without_addresses(line));
+    }
+    text
+}
+
+/// Whether `line` is a done item of a Markdown list: `- [x] …`.
+fn is_ticked(line: &str) -> bool {
+    let line = line.trim_start();
+    let item = line.strip_prefix("- ").or_else(|| line.strip_prefix("* "));
+    item.is_some_and(|item| item.starts_with("[x]") || item.starts_with("[X]"))
+}
+
+/// `line` without its web addresses. One of a file in a repository, as GitHub and
+/// GitLab write them (`https://…/blob/main/src/cart.rs#L12`), says which code is
+/// meant, so its file and line stay.
+fn without_addresses(line: &str) -> String {
+    let mut text = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some((before, after)) = rest.split_once("://") {
+        let without_scheme = before.strip_suffix("https");
+        let Some(before) = without_scheme.or_else(|| before.strip_suffix("http")) else {
+            text.push_str(before);
+            text.push_str("://");
+            rest = after;
+            continue;
+        };
+        text.push_str(before);
+        let is_end = |c: char| c.is_whitespace() || ")>]\"'`".contains(c);
+        let (address, after) = after.split_at(after.find(is_end).unwrap_or(after.len()));
+        let file = address.split_once("/blob/").map_or("", |(_, file)| file);
+        let file = file.split_once('/').map_or("", |(_branch, file)| file);
+        text.push_str(file.split('?').next().unwrap_or(""));
+        rest = after;
+    }
+    text.push_str(rest);
+    text
 }
 
 /// Which of `asked` to search for: all, or of many the [`BEST_WORDS`] that say
@@ -620,8 +767,14 @@ impl About {
         if !self.docs && is_docs(path) {
             weight *= DOCS_WEIGHT;
         }
-        if text_of(record, "symbol").is_empty() {
+        let symbol = text_of(record, "symbol");
+        if symbol.is_empty() {
             weight *= WHOLE_FILE_WEIGHT;
+        } else if last_name_part(symbol).starts_with(char::is_uppercase) {
+            weight *= TYPE_WEIGHT;
+        }
+        if !is_docs(path) && is_beside_the_program(path) {
+            weight *= SIDE_WEIGHT;
         }
         if is_settings(path) {
             weight *= DOCS_WEIGHT;
@@ -669,6 +822,16 @@ fn is_test(path: &str) -> bool {
         || stem.ends_with("_tests")
         || file.contains(".test.")
         || file.contains(".spec.")
+}
+
+/// Whether a file belongs to the website or the tools of a project.
+fn is_beside_the_program(path: &str) -> bool {
+    let dirs = [
+        "doc", "docs", "website", "sandbox", "script", "scripts", "tools",
+    ];
+    let dir = path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
+    dir.split(['/', '\\'])
+        .any(|part| dirs.iter().any(|dir| part.eq_ignore_ascii_case(dir)))
 }
 
 fn is_docs(path: &str) -> bool {
@@ -913,14 +1076,18 @@ fn weighed(text: &str) -> Vec<Asked> {
     asked
 }
 
+fn is_question(sentence: &str) -> bool {
+    sentence.ends_with(['?', '？', '؟'])
+}
+
 /// The words of what a text asks for: those of its questions if it has any.
 /// What stands beside them ("Answer in two sentences. Name each file.") says
 /// how to answer, and a story before them has words of everything.
 ///
 /// Of a long text without a question only the last sentences.
 fn words_to_ask(text: &str) -> Vec<String> {
-    let is_question = |sentence: &&str| sentence.ends_with(['?', '？', '؟']);
-    let questions: Vec<&str> = sentences(text).into_iter().filter(is_question).collect();
+    let questions = sentences(text).into_iter().filter(|s| is_question(s));
+    let questions: Vec<&str> = questions.collect();
     let mut words = question_words(&questions.join(" "));
     words.truncate(MAX_WORDS);
     if words.len() >= 2 {
@@ -1274,13 +1441,35 @@ mod tests {
                 worth,
                 lead,
                 is_written,
+                ..Default::default()
             };
             ranked.is_clear()
         };
         assert!(clear(true, false, 1.1, 1.2) && clear(false, true, 1.1, 1.2));
-        assert!(!clear(true, false, 1.1, 1.1) && !clear(true, false, 0.8, 1.2));
+        assert!(!clear(true, false, 1.1, 1.1) && !clear(true, false, 0.7, 1.2));
         // None of the words is in its name, so they must be worth more.
         assert!(!clear(false, false, 1.1, 1.2) && clear(false, false, 1.4, 1.2));
+        // A short text needs more, and a place that has a good part of it.
+        let clear = |in_name, worth, part, is_question| {
+            let by_words = WordHits {
+                in_name,
+                ..Default::default()
+            };
+            let ranked = Ranked {
+                by_words,
+                worth,
+                part,
+                lead: 1.2,
+                is_written: false,
+                is_short: true,
+                is_question,
+            };
+            ranked.is_clear()
+        };
+        assert!(clear(true, 1.05, 0.4, false) && clear(false, 1.25, 0.4, false));
+        assert!(!clear(true, 0.95, 0.4, false) && !clear(false, 1.18, 0.4, false));
+        assert!(clear(true, 0.95, 0.4, true) && clear(false, 1.18, 0.4, true));
+        assert!(!clear(true, 1.05, 0.2, false) && !clear(true, 1.05, 0.2, true));
         // The same in five files: none of them is the one meant. In one file
         // they are all about it.
         let clear = |same: &dyn Fn(usize) -> Record, many: usize| {
@@ -1636,6 +1825,99 @@ mod tests {
     }
 
     #[test]
+    fn a_function_comes_before_the_type_with_its_words() {
+        let places = vec![
+            proxy("src/a.rs", "Refund::Order", "struct Order"),
+            proxy("src/b.rs", "Refund::order", "fn order"),
+        ];
+        let hits = found(places, "how does the refund of an order work?");
+        assert_eq!(names(&hits), ["Refund::order", "Refund::Order"]);
+    }
+
+    #[test]
+    fn a_long_function_comes_before_a_short_one_with_its_words() {
+        let place = |path: &str| proxy(path, "refund_order", "fn refund_order(id: u64)");
+        let code = |lines: usize| "let total = amount + shipping;\n".repeat(lines);
+        let first = |lines_of_a: usize, lines_of_b: usize| {
+            let mut read = |places: &[&Record]| {
+                let of = |place: &&Record| match text_of(place, "path") {
+                    "src/a.rs" => code(lines_of_a),
+                    _ => code(lines_of_b),
+                };
+                places.iter().map(of).collect()
+            };
+            let places = vec![place("src/a.rs"), place("src/b.rs")];
+            let hits = ranked(places, "refund an order", &mut read).by_words.hits;
+            hits[0].path.clone().unwrap()
+        };
+        assert_eq!(first(30, 1), "src/a.rs");
+        assert_eq!(first(1, 30), "src/b.rs");
+        // One whose code can't be read is neither.
+        assert_eq!(first(0, 1), "src/a.rs");
+        assert_eq!(first(0, 30), "src/b.rs");
+    }
+
+    #[test]
+    fn a_place_gains_from_another_that_fits_in_its_file() {
+        let candidate = |path: &str, symbol: &str| Candidate {
+            record: proxy(path, symbol, ""),
+            counts: Vec::new(),
+            lengths: [0; 4],
+            written: 0.0,
+        };
+        let mut scored = vec![
+            (10.0, candidate("src/alone.rs", "a")),
+            (9.0, candidate("src/cart.rs", "b")),
+            (8.0, candidate("src/cart.rs", "c")),
+            (4.0, candidate("src/twins.rs", "d")),
+            (4.0, candidate("src/twins.rs", "e")),
+            (2.0, candidate("src/cart.rs", "f")),
+        ];
+        add_company(&mut scored);
+        let of = |(score, c): &(f32, Candidate)| (text_of(&c.record, "symbol").to_string(), *score);
+        let scores: Vec<(String, f32)> = scored.iter().map(of).collect();
+        let expected = [
+            ("b", 9.0 + COMPANY * 8.0),
+            ("a", 10.0),
+            ("c", 8.0 + COMPANY * 9.0),
+            ("d", 4.0 + COMPANY * 4.0),
+            ("e", 4.0 + COMPANY * 4.0),
+            ("f", 2.0 + COMPANY * 9.0),
+        ];
+        assert_eq!(
+            scores,
+            expected.map(|(name, score)| (name.to_string(), score))
+        );
+    }
+
+    #[test]
+    fn what_a_form_adds_to_a_report_is_left_out() {
+        let title = "Fix <!-- axil --> and https://shop.example/cart";
+        assert_eq!(without_form(title), title);
+        let report = "Cart is empty\n\
+            <!-- Describe it.\nUse `code` marks. -->It fails.<!-- And how? -->\n\
+            - [x] I searched for similar reports\n\
+            \t* [X] I read the guide\n\
+            - [ ] repair the price\n\
+            See <https://shop.example/cart?id=1#top>, http://a.example/b and\n\
+            [this](https://git.example/o/r/blob/main/src/cart.rs?plain=1) or\n\
+            https://git.example/o/r/blob/0a1b/src/price.rs#L12-L14\n\
+            file://cart.txt <!-- open\n";
+        let left = "Cart is empty\n\
+            It fails.\n\
+            - [ ] repair the price\n\
+            See <>,  and\n\
+            [this](src/cart.rs) or\n\
+            src/price.rs#L12-L14\n\
+            file://cart.txt <!-- open";
+        assert_eq!(without_form(report), left);
+        assert_eq!(lines_in(left), [("src/price.rs", 12)]);
+        // Nothing but the start of an address, and letters of more than one byte.
+        assert_eq!(without_form("a\nhttps://\nhttps://é/blob/x"), "a\n\n");
+        assert_eq!(without_form("a\nüberhttp://é ü://http"), "a\nüber ü://http");
+    }
+
+    #[test]
     fn files_about_the_work_are_told_from_documentation() {
         let work = ["CONTRIBUTING.md", "packages/a/CHANGELOG.md", "History.md"];
         assert!(work.iter().all(|path| is_about_the_work(path)));
@@ -1690,12 +1972,17 @@ mod tests {
             "config/orders.yaml",
             "types/orders.d.ts",
             "types/orders.d.cts",
+            "website/orders.ts",
+            "packages/shop/scripts/orders.ts",
         ] {
             assert_eq!(first(other, question), "src/orders.ts", "{other}");
         }
         // A folder's name, not a part of one or of the file.
         for other in ["lib/demography/orders.ts", "lib/example.ts"] {
             assert!(!is_test(other), "{other}");
+        }
+        for other in ["src/scripting/orders.ts", "src/tools.ts"] {
+            assert!(!is_beside_the_program(other), "{other}");
         }
         let asked = "why is the benchmark that refunds an order slow?";
         assert_eq!(first("benchmarks/orders.ts", asked), "benchmarks/orders.ts");
