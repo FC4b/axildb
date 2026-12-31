@@ -144,10 +144,11 @@ With `--json` and in the MCP tool, an unknown name gives the similar names, or
 For a query of several words, the first search is for the words themselves, in
 the names, paths, signatures and descriptions of the index. Names count as the
 words they are made of, and simple English endings don't matter: "where is the
-session cookie saved?" finds `SessionCookieStore.save`. Whole files, settings
-(JSON, TOML, YAML) and type declarations (`.d.ts`) rank lower. So do
-documentation, tests, and the folders for examples, demos, mocks and benchmarks,
-unless the query is about documentation or about tests, demos, mocks or
+session cookie saved?" finds `SessionCookieStore.save`. A function or type whose
+own name begins with a capital letter (mostly a type), whole files, settings (JSON, TOML, YAML), type declarations
+(`.d.ts`), and code in folders such as `scripts`, `tools`, `docs` and `website` rank
+lower. So do documentation, tests, and the folders for examples, demos, mocks and
+benchmarks, unless the query is about documentation or about tests, demos, mocks or
 benchmarks. This needs no embedding model. It reads the whole index, so an index of more than
 40,000 entries is searched the old way only.
 
@@ -179,7 +180,8 @@ The prompt hook searches for the same words, but looks closer. It reads the code
 the 40 best places and searches it too, which `axil code-search` doesn't do. So "how
 is a password hash upgraded at login?" finds `check_password`, though its name and
 description don't speak of an upgrade. Of a file that changed since the last index
-run, the code isn't read.
+run, the code isn't read. A long function counts for a little more than one of a few
+lines, and so does a function or type if another one in its file fits as well.
 
 A prompt can be a whole bug report, or have a log pasted in it. All of its words
 count, but not equally:
@@ -188,21 +190,32 @@ count, but not equally:
 - So does one in the title, which is the first line with two words that count, and
   one in a question or, if there is none, in the last sentences
 - A function or type named in the prompt (`parse_config`, `URLResolver`, `Pool::get`,
-  but not a plain word such as `Session`) counts as much as a rare word, unless more
-  than three places have that name. `os.path.join` doesn't count for a `join` of the
+  but not a plain word such as `Session`) counts nearly as much as a rare word, unless
+  more than three places have that name. `os.path.join` doesn't count for a `join` of the
   project: before a plain word must stand its type or module
 - So does a line, as compilers, traces and links write it: `src/cart.rs:12`,
   `cart.py", line 12`, `cart.js#L12`. A line in a package of others
   (`node_modules/react/src/index.js:9`) counts only if that package is this project
 
+From the second line on, some things don't count, because forms for bug reports are full
+of them: a hidden comment that begins its line (`<!-- … -->`), ticked lines (`- [x] I
+searched for similar reports`), and web addresses, except right after a quotation mark.
+Of a link to a file in a repository (`…/blob/main/src/cart.rs#L12`) and of an address
+with a file and a line (`http://localhost:5173/src/cart.ts:12:5`), the file and the line
+stay.
+
 If the prompt has more than 24 words that count, the 24 that say most are searched
 for, of those that the index has in a name, a path or a description.
 
 A wrong place costs the agent a wrong read, so there is no code at all unless the
-best place meets both of these:
+best place meets all of these:
 
-- Its words are worth at least 0.9 of a word that only this place has, or 1.3 such
+- Its words are worth at least 0.8 of a word that only this place has, or 1.15 such
   words if none of them is in its name
+- In a prompt of up to 16 words that count, they are at least 0.3 of what all its words
+  are worth. If such a prompt is no question, the limits above are 1.0 and 1.2: "commit
+  the changes with a good message" has words of some function, too. This rule doesn't
+  count for a place that the prompt names
 - It stands out: its score is at least 1.15 times that of the fourth best place in
   other files. If places all over the project fit about equally, the words don't say
   which is meant
@@ -214,19 +227,17 @@ written line, is shown in any case, and first.
 How well this works was measured on texts whose right answer is known: the functions
 that were changed for them.
 
-| Texts | Blocks shown | With a right place | The same with Axil 4.6.1 |
+| Texts | Blocks shown | With a right place | The same with Axil 4.7.0 |
 |---|---|---|---|
-| 71 bug reports of eleven Python projects, not used in making the rule | 57 | 31 | 29 of 55 |
-| 409 bug reports of eight Python projects, used in making it | 365 | 218 | 214 of 359 |
-| 24 bug reports of TypeScript, JavaScript and Rust projects, not used in making it | 16 | 5 | not measured |
-| 62 bug reports of such projects, used in making it | 51 | 25 | 19 of 42 |
-| 2,482 commit messages of six TypeScript and JavaScript projects, used in making it | 1,640 | 1,149 | 840 of 1,405 |
-| 1,965 commit messages of six Rust projects, used in making it | 1,447 | 944 | 787 of 1,274 |
+| 156 bug reports of TypeScript, JavaScript and Rust projects, asked once at the end | 114 | 68 | 55 of 101 |
+| 273 bug reports of such projects, used in making the rule | 202 | 92 | 72 of 182 |
+| 71 bug reports of eleven Python projects, looked at while making it | 64 | 40 | 31 of 57 |
+| 409 bug reports of eight Python projects, used in making it | 383 | 232 | 218 of 365 |
+| 2,482 commit messages of six TypeScript and JavaScript projects, used in making it | 1,710 | 1,280 | 1,149 of 1,640 |
+| 1,965 commit messages of six Rust projects, used in making it | 1,542 | 1,054 | 944 of 1,447 |
 
-So for a bug report of a TypeScript, JavaScript or Rust project, take a block as a first
-guess. The 24 were asked before the last repair, which leaves out files such as
-`CHANGELOG.md` and `CONTRIBUTING.md`: forms for bug reports link to them, and their
-headings have words of every report.
+Of the 156, the first place shown was a right one for 47, and for 33 with 4.7.0. So for
+a bug report, take a block as a first guess: 46 of the 114 had no right place in them.
 
 The Python bug reports are those of [SWE-bench Verified](https://www.swebench.com/)
 whose repair changed a function. The others are of
