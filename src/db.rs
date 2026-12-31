@@ -1409,13 +1409,20 @@ impl Axil {
 
     /// Whether a lookup can find a record of `table` that `wanted` accepts. Most
     /// internal tables are logs that are in no index, so no text leads to their
-    /// rows: only those that their writers embed count ([`EMBEDDED_TABLES`]).
+    /// rows. Only those that their writers embed count ([`EMBEDDED_TABLES`]), and
+    /// any other row that has a vector.
     pub fn finds_any(&self, table: &str, wanted: impl Fn(&Record) -> bool) -> Result<bool> {
         if !table.starts_with('_') {
             return self.storage.any(table, None, wanted);
         }
         let Some(entry) = EMBEDDED_TABLES.iter().find(|entry| entry.table == table) else {
-            return Ok(false);
+            let Some(vectors) = &self.vector_index else {
+                return Ok(false);
+            };
+            let is_embedded = |record: &Record| vectors.contains(&record.id);
+            return self
+                .storage
+                .any(table, None, |record| is_embedded(record) && wanted(record));
         };
         let key = match entry.text {
             EmbeddedText::Field(key) | EmbeddedText::Labeled { body: key, .. } => key,

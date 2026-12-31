@@ -21181,6 +21181,20 @@ mod stores_memories_tests {
             .unwrap();
         assert!(stores_memories(&db, Some(&shown)));
     }
+
+    /// Such as those of a plugin, or one that someone has embedded by hand.
+    #[test]
+    fn a_row_with_a_vector_is_a_memory_whatever_its_table() {
+        use axildb::vector::AxilBuilderVectorExt;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("memory.axil")).with_vector(4);
+        let db = db.unwrap().build().unwrap();
+        let row = json!({"summary": "a note of a plugin"});
+        let row = db.insert("_plug_notes", row).unwrap().id;
+        assert!(!stores_memories(&db, None));
+        db.add_vector(&row, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        assert!(stores_memories(&db, None));
+    }
 }
 
 /// Format a `_idx_code_proxies` hit as `path:line symbol`, which is all an
