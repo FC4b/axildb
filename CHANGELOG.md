@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.7.0](https://github.com/FC4b/axildb/compare/axildb-v4.6.1...axildb-v4.7.0) - 2026-12-31
+
+### Added
+
+- *(indexer)* better code hints in TypeScript, JavaScript and Rust projects
+- *(indexer)* find the methods of TypeScript classes, and name Rust methods by their type
+
+### Fixed
+
+- *(indexer)* no headings of CHANGELOG and CONTRIBUTING as code hints
+
+### Other
+
+- measure what Axil saves in TypeScript, JavaScript and Rust projects
+- *(vector)* give a processor few long texts at once
+
 ## [4.6.1](https://github.com/FC4b/axildb/compare/axildb-v4.6.0...axildb-v4.6.1) - 2026-12-31
 
 ### Fixed
