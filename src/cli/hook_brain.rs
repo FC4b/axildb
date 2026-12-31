@@ -1862,6 +1862,9 @@ impl HookCtx {
             "--budget".into(),
             "800".into(),
         ];
+        if has_instructions(self.dialect, &self.project_dir) {
+            args.push("--instructed".into());
+        }
         if let Ok(prev) = std::fs::read_to_string(self.prev_manifest()) {
             let files: Vec<&str> = prev
                 .lines()
@@ -4274,6 +4277,17 @@ fn context_line_id(line: &str) -> Option<&str> {
     is_record_id(id).then_some(id)
 }
 
+/// Whether the agent reads Axil's installed instructions in `project` by itself.
+fn has_instructions(dialect: Dialect, project: &Path) -> bool {
+    let file = match dialect {
+        Dialect::Claude => ".claude/CLAUDE.md",
+        Dialect::Codex => "AGENTS.md",
+        _ => return false,
+    };
+    let text = std::fs::read_to_string(project.join(file)).unwrap_or_default();
+    crate::axil_block_range(&text).is_some()
+}
+
 /// The ids of the pinned rules that a narrative boot shows in full, so a
 /// prompt needn't bring them again. A row that was cut ends in `…`.
 fn boot_rule_ids(boot: &str) -> Vec<String> {
@@ -4912,6 +4926,24 @@ mod tests {
         );
         assert_eq!(boot_rule_ids(&boot), [ID_A, ID_B]);
         assert!(boot_rule_ids("## Decisions\n- none\n").is_empty());
+    }
+
+    #[test]
+    fn an_agent_has_the_instructions_that_were_installed_for_it() {
+        let project = tempfile::tempdir().unwrap();
+        let has = |dialect| has_instructions(dialect, project.path());
+        assert!(!has(Dialect::Claude));
+
+        let ours = "# Ours\n\n<!-- AXIL:BEGIN -->\nAsk it.\n<!-- AXIL:END -->\n";
+        std::fs::write(project.path().join("AGENTS.md"), ours).unwrap();
+        assert!(has(Dialect::Codex) && !has(Dialect::Claude));
+
+        let claude_md = project.path().join(".claude/CLAUDE.md");
+        std::fs::create_dir_all(claude_md.parent().unwrap()).unwrap();
+        std::fs::write(&claude_md, "# Ours\n").unwrap();
+        assert!(!has(Dialect::Claude));
+        std::fs::write(&claude_md, ours).unwrap();
+        assert!(has(Dialect::Claude) && !has(Dialect::Gemini));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 ---
 name: axil-autoagent
 description: "Work with Axil's project memory: what to look up, what to store, what to leave out"
+disable-model-invocation: true
 ---
 
 # Working with Axil's Memory

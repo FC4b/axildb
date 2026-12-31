@@ -1,6 +1,7 @@
 ---
 name: axil-learn
 description: "Store the decisions, gotchas and corrections of this session in Axil"
+disable-model-invocation: true
 trigger: when user says "learn from this session", "capture what we did", "/axil-learn", or session is ending with un-stored work
 ---
 

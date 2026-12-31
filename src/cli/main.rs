@@ -2530,6 +2530,11 @@ enum Command {
         /// asking for it is an error rather than a silently different shape.
         #[arg(long = "schema", value_parser = ["v1", "v2"])]
         schema: Option<String>,
+        /// The agent has Axil's instructions in front of it already. The rule
+        /// that `axil install` pinned says the same, so a narrative boot leaves
+        /// it out, and prints nothing if that leaves nothing to say.
+        #[arg(long, hide = true)]
+        instructed: bool,
     },
 
     /// Intent-native writes — higher-level than `axil store`. Auto-embed,
@@ -5896,9 +5901,10 @@ fn uninstall_claude_code_files(cwd: &Path, dry_run: bool) -> Result<Value> {
 }
 
 // ── The pinned rule ──────────────────────────────────────────────────────────
-// Claude Code skips `.claude/CLAUDE.md` in some projects, so install also puts
-// one line about Axil in the DB itself, as a pinned `rules` row that boot
-// never drops. Every session reads it, so it is kept to a line.
+// An agent may not have the installed instructions in front of it, so install also
+// puts one line about Axil in the DB itself, as a pinned `rules` row that boot
+// never drops. A session with the instructions doesn't need it: the hook asks for
+// a boot without it.
 
 const AXIL_FIRST_SEED_MARKER: &str = "axil_first_v1";
 
@@ -5911,6 +5917,12 @@ questions.";
 /// command before every search and a record after every piece of work, which
 /// cost more tokens than it saved.
 const AXIL_FIRST_OLD_RULE_START: &str = "Always consult Axil first. Before any repo-discovery";
+
+/// Whether `rule` is the pinned rule as Axil wrote it. One that the user has
+/// rewritten says something of its own.
+fn is_axil_first_rule(rule: &axildb::Record) -> bool {
+    rule.data["_seed"] == AXIL_FIRST_SEED_MARKER && rule.data["rule"] == AXIL_FIRST_RULE_TEXT
+}
 
 /// Write the pinned rule into the `rules` table, or bring the one an older
 /// version wrote up to date. A rule the user has rewritten stays.
@@ -15433,6 +15445,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             entities,
             error,
             schema,
+            instructed,
         } => {
             let db_path = require_db(&db_opt)?;
             let db = match cli_io::warm_db(&db_path) {
@@ -15480,8 +15493,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // after the resume block, before any other context.
             let mut rules = db.list("rules").unwrap_or_default();
             rules.retain(|r| {
-                axildb::importance::is_pinned(&r.data)
-                    || axildb::importance::get_importance(&r.data) >= 0.9
+                let is_shown = axildb::importance::is_pinned(&r.data)
+                    || axildb::importance::get_importance(&r.data) >= 0.9;
+                is_shown && !(instructed && is_axil_first_rule(r))
             });
             if !rules.is_empty() {
                 let rule_vals: Vec<Value> = rules.iter().map(row).collect();
@@ -15995,6 +16009,9 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let warnings = degraded_warnings(&db);
             match boot_format {
                 BootFormat::Narrative => {
+                    if instructed && warnings.is_empty() && !has_boot_rows(&boot_data) {
+                        return Ok(EXIT_OK);
+                    }
                     let narrative = boot_to_narrative(&boot_data, &warnings, budget_tokens);
                     // The fill already fits the budget; the byte cut only
                     // bites when the header and warnings alone exceed it.
@@ -21789,6 +21806,17 @@ const BOOT_NARRATIVE_SECTIONS: &[(&str, &str)] = &[
     ("lessons", "Lessons (resolved errors)"),
     ("architecture", "Architecture Notes"),
 ];
+
+/// Whether a narrative boot has a row to show below its header.
+fn has_boot_rows(data: &Value) -> bool {
+    BOOT_NARRATIVE_SECTIONS
+        .iter()
+        .any(|(key, _)| match &data[*key] {
+            // As in the narrative itself, which leaves this block out.
+            Value::Array(rows) => rows.iter().any(|row| row["id"] != "code_graph"),
+            value => !value.is_null(),
+        })
+}
 
 /// The narrative heading of a boot section.
 fn boot_section_title(key: &str) -> String {
