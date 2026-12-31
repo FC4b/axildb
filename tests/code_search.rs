@@ -15,7 +15,9 @@ use std::time::{Duration, SystemTime};
 use axildb::fts::AxilBuilderFtsExt;
 use axildb::graph::AxilBuilderGraphExt;
 use axildb::indexer::recall::{search_code, CodeHits};
-use axildb::indexer::word_search::{hints_for_prompt, hints_with_files, Hint, WHY_WORDS};
+use axildb::indexer::word_search::{
+    hints_for_prompt, hints_with_files, Hint, WHY_NAMED, WHY_WORDS,
+};
 use axildb::indexer::{
     check_freshness, FreshnessStatus, IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES,
 };
@@ -591,25 +593,104 @@ fn of_several_places_with_the_written_name_the_words_say_which_is_meant() {
         assert_eq!(hints.iter().filter(same_name).count(), 2, "{hints:?}");
     }
 
-    // The best place of each written name stands before what the words find.
-    let more: String = ["late", "open", "paid", "old", "new", "lost"]
-        .iter()
-        .map(|kind| {
-            format!("/// Send the {kind} invoices again.\npub fn send_{kind}_invoices() {{}}\n")
-        })
-        .collect();
-    write(root.path(), "src/send.rs", &more);
-    index(&db, root.path());
-    let prompt = "does load_all or check_stock_level send the late invoices again?";
+    // Of a short prompt every written name counts.
+    let prompt = "do load_all and check_stock_level read the invoices?";
     let config = IndexConfig::default();
     let hints = hints_with_files(&db, root.path(), &config, prompt, 5).unwrap();
-    let name = |hint: &Hint| hint.hit.symbol.clone().unwrap_or_default();
-    let names: Vec<String> = hints.iter().map(name).collect();
-    assert_eq!(
-        names[..3],
-        ["load_all", "check_stock_level", "send_late_invoices"]
+    let paths = |name: &str| -> Vec<String> {
+        let of = |hint: &&Hint| hint.hit.symbol.as_deref() == Some(name);
+        let path = |hint: &Hint| hint.hit.path.clone().unwrap_or_default();
+        hints.iter().filter(of).map(path).collect()
+    };
+    assert_eq!(paths("check_stock_level").len(), 1, "{hints:?}");
+    assert_eq!(paths("load_all")[0], "src/invoices.rs", "{hints:?}");
+}
+
+#[test]
+fn a_place_written_in_a_short_prompt_is_shown_whatever_else_fits() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    // More places than are looked into have the other words of the prompt.
+    let store = |i: usize| {
+        let name = |n: usize| ["red", "blue", "green", "gold", "pink", "gray", "teal"][n % 7];
+        let name = format!("{}_{}", name(i), name(i / 7));
+        format!("/// Save the session cookie.\npub fn save_session_cookie_{name}() {{}}\n\n")
+    };
+    for i in 0..49 {
+        write(root.path(), &format!("src/part{i}.rs"), &store(i));
+    }
+    write(
+        root.path(),
+        "src/one.rs",
+        "pub fn get_one() -> u8 {\n    1\n}\n",
     );
-    assert_eq!(hints[0].hit.path.as_deref(), Some("src/invoices.rs"));
-    // The second place of a name only after that.
-    assert!(!names[3..].contains(&names[0]), "{names:?}");
+    let own_path = "src/my_shop/cart.rs";
+    write(root.path(), own_path, "pub fn total() -> u8 {\n    2\n}\n");
+    let manifest = "[package]\nname = \"my_shop\"\nversion = \"0.1.0\"\n";
+    write(root.path(), "Cargo.toml", manifest);
+    index(&db, root.path());
+    let config = IndexConfig::default();
+    let first = |prompt: &str| -> Option<String> {
+        let hints = hints_with_files(&db, root.path(), &config, prompt, 5).unwrap();
+        let first = hints.into_iter().next()?.hit;
+        assert_eq!(first.why.as_deref(), Some(WHY_NAMED), "{prompt}");
+        first.symbol
+    };
+    let many = "does get_one save the session cookie?";
+    assert_eq!(first(many).as_deref(), Some("get_one"));
+    // A line is enough of a question, also in a folder with the project's name.
+    assert_eq!(first("explain one.rs:2").as_deref(), Some("get_one"));
+    let line = format!("panic at {own_path}:2");
+    assert_eq!(first(&line).as_deref(), Some("total"));
+}
+
+#[test]
+fn a_whole_bug_report_finds_the_function_it_is_about() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    for (i, what) in ["price", "address", "stock", "coupon", "invoice", "voucher"]
+        .iter()
+        .enumerate()
+    {
+        let code = format!(
+            "/// Print the {what} on a label.\npub fn print_{what}(width: usize) -> usize {{\n    width\n}}\n"
+        );
+        write(root.path(), &format!("src/part{i}.rs"), &code);
+    }
+    let refund = "\
+/// Give the money of an order back.
+pub fn refund(order: u64, cents: i64) -> i64 {
+    // The shipping costs stay with the shop.
+    cents - shipping(order)
+}
+
+fn shipping(order: u64) -> i64 {
+    order as i64
+}
+";
+    write(root.path(), "src/refund.rs", refund);
+    index(&db, root.path());
+    let config = IndexConfig::default();
+    let first = |prompt: &str| -> Option<(String, bool)> {
+        let hints = hints_with_files(&db, root.path(), &config, prompt, 5).unwrap();
+        let first = hints.into_iter().next()?.hit;
+        Some((
+            first.symbol.unwrap_or_default(),
+            first.why.as_deref() == Some(WHY_WORDS),
+        ))
+    };
+    let story = "Hello, since Tuesday our small team sees something strange in the evening. \
+        Several customers wrote us long mails with screenshots, and nobody could explain \
+        them at first. We restarted everything twice, cleared caches, updated browsers and \
+        compared two laptops, without any difference between them whatsoever.";
+    let environment = "Environment: Linux 6.1, Chrome 131, build 4412, region Europe west.";
+    let report = |title: &str, more: &str| format!("{title}\n\n{story}\n{more}\n\n{environment}");
+    let title = "Refund of an order gives the shipping costs back";
+    assert_eq!(first(&report(title, "")), Some(("refund".into(), true)));
+    // A story about nothing here brings nothing, whatever it ends with.
+    assert_eq!(first(&report("Strange things in the evening", "")), None);
+    // A line written in it says where, though no word does.
+    let trace = "  at step (/srv/shop/src/refund.rs:5:9)";
+    let found = first(&report("Strange things in the evening", trace));
+    assert_eq!(found, Some(("refund".into(), false)));
 }

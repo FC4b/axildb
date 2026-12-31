@@ -445,10 +445,27 @@ fn a_prompt_about_code_is_answered_right_after_the_session_start() {
     let again = "So where is the session cookie saved?";
     let shown = prompt(again);
     assert!(shown.trim().is_empty(), "{shown}");
-    let shown = p.hook(json!({
-        "hook_event_name": "UserPromptSubmit", "session_id": "s-other", "prompt": again
-    }));
+    let in_another_session = |text: &str| {
+        p.hook(json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": "s-other", "prompt": text
+        }))
+    };
+    let notice = "<task-notification>\n<summary>Where is the session cookie saved?</summary>\n</task-notification>";
+    let shown = in_another_session(notice);
+    assert!(shown.trim().is_empty(), "nobody asked: {shown}");
+    let shown = in_another_session(again);
     assert!(shown.contains("def save(self, session)"), "{shown}");
+    // As a list begins, and longer than a command line can be.
+    let log = "10:41:22 WARN \"peer\" closed the connection\n".repeat(5_000);
+    for (i, text) in [format!("- {again}"), format!("{log}\n{again}")]
+        .iter()
+        .enumerate()
+    {
+        let shown = p.hook(json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": format!("s-{i}"), "prompt": text
+        }));
+        assert!(shown.contains("def save(self, session)"), "{i}: {shown}");
+    }
 
     // The index has other lines of a file that changed: only the place then.
     std::fs::write(

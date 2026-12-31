@@ -155,7 +155,7 @@ If not, the search goes by meaning and full text. Words such as "how" and "where
 don't count, nor does a word that most of the index has, such as the project's
 name in every path.
 
-If the text has sentences with a question mark, only these are searched for. So a
+If the query has sentences with a question mark, only these are searched for. So a
 story before the question, a pasted log or a wish such as "answer in two
 sentences" does no harm. Of a text without a question that has more than 32 words
 that count, only the last sentences are searched for.
@@ -166,32 +166,54 @@ mostly goes by meaning: its own words look like words that the code doesn't have
 
 ### Code hints at a prompt
 
-The prompt hook uses the same rule, but shows no code when the rule isn't met: a
-wrong place costs the agent a wrong read. It also looks closer. It reads the code
-of the 40 best places and searches it for the words of the prompt, which `axil
-code-search` doesn't do. So "how is a password hash upgraded at login?" finds
-`check_password`, though its name and description don't speak of an upgrade.
+The prompt hook searches for the same words, but looks closer. It reads the code of
+the 40 best places and searches it too, which `axil code-search` doesn't do. So "how
+is a password hash upgraded at login?" finds `check_password`, though its name and
+description don't speak of an upgrade. Of a file that changed since the last index
+run, the code isn't read.
 
-- The words in the code count too: with them, four of the prompt's words are enough
-  if they are half of the prompt or more, and one is in the name
-- The best place must stand out: its score is at least 1.15 times that of the
-  fourth best place in other files. If places all over the project fit about
-  equally, the words don't say which is meant
-- Of a file that changed since the last index run, the code isn't read
+A prompt can be a whole bug report, or have a log pasted in it. All of its words
+count, but not equally:
 
-A function or type named in the prompt (`parse_config`, `URLResolver`, `Pool::get`,
-but not a plain word such as `Session`) is shown whatever else the prompt says,
-unless more than three have that name. If two or three have it, the other words of
-the prompt say which comes first. `os.path.join` doesn't show a `join` of the
-project: before a plain word must stand its type or module.
+- A word that the text repeats counts for more
+- So does one in the title, which is the first line with two words that count, and
+  one in a question or, if there is none, in the last sentences
+- A function or type named in the prompt (`parse_config`, `URLResolver`, `Pool::get`,
+  but not a plain word such as `Session`) counts as much as a rare word, unless more
+  than three places have that name. `os.path.join` doesn't count for a `join` of the
+  project: before a plain word must stand its type or module
+- So does a line, as compilers, traces and links write it: `src/cart.rs:12`,
+  `cart.py", line 12`, `cart.js#L12`. A line in a package of others
+  (`node_modules/react/src/index.js:9`) counts only if that package is this project
 
-How well this works was measured on commit messages, with the functions that each
-commit changed as the right answer. The rule was made with Django, FastAPI and
-Flask; only its last simplification was chosen on all five projects. In the other
-two, ripgrep and Vite (754 messages without a function's name), 131 of 250 shown
-blocks had a changed function among their five places. With the index alone it was
-71 of 213. A block can be of use without one, so this is no measure of how many are
-useful.
+If the prompt has more than 24 words that count, the 24 that say most are searched
+for, of those that the index has in a name, a path or a description.
+
+A wrong place costs the agent a wrong read, so there is no code at all unless the
+best place meets both of these:
+
+- Its words are worth at least one word that only this place has, or 1.3 such words
+  if none of them is in its name
+- It stands out: its score is at least 1.15 times that of the fourth best place in
+  other files. If places all over the project fit about equally, the words don't say
+  which is meant
+
+At most five places are shown, and none with less than half of the best score. In a
+prompt of up to 32 words that count, a named function or type, or the one at a
+written line, is shown in any case, and first.
+
+How well this works was measured on texts whose right answer is known: the functions
+that were changed for them.
+
+| Texts | Blocks shown | With a right place | The same with Axil 4.5.0 |
+|---|---|---|---|
+| 71 bug reports of eleven Python projects, not used in making the rule | 55 | 29 | 11 of 40 |
+| 409 bug reports of eight Python projects, used in making it | 359 | 214 | 162 of 343 |
+| 754 commit messages of ripgrep and Vite without a function's name | 249 | 138 | 131 of 250 |
+
+The bug reports are those of [SWE-bench Verified](https://www.swebench.com/) whose
+repair changed a function. A block can be of use without a changed function in it, so
+this is no measure of how many are useful.
 
 ### The code beside a prompt
 
