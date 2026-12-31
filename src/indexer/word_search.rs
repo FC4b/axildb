@@ -629,67 +629,32 @@ fn add_company(scored: &mut [(f32, Candidate)]) {
 /// for reports have them to tell how to fill them in, ticked lines ("I searched for
 /// similar reports", or what is done of a list), and [web addresses](without_addresses).
 ///
-/// The first line stays as it is. It is the title, or all there is. So does a block
-/// of code, where such a comment or address is a part of what the text is about.
+/// The first line stays as it is. It is the title, or all there is. So does a comment
+/// that doesn't begin its line: it can be a part of code (`starts_with("<!--")`).
 fn without_form(prompt: &str) -> String {
-    let Some((title, rest)) = prompt.split_once('\n') else {
+    let Some((title, mut rest)) = prompt.split_once('\n') else {
         return prompt.to_string();
     };
     let mut text = title.to_string();
-    let mut in_code = false;
-    for line in without_comments(rest).lines() {
-        text.push('\n');
-        if is_fence(line) {
-            in_code = !in_code;
+    let mut has_end = true;
+    while !rest.is_empty() {
+        let start = rest.trim_start_matches([' ', '\t']);
+        if let Some(comment) = start.strip_prefix("<!--").filter(|_| has_end) {
+            if let Some((_, after)) = comment.split_once("-->") {
+                rest = after;
+                continue;
+            }
+            // Nor has any later one, so nobody looks for it again.
+            has_end = false;
         }
-        if in_code || is_fence(line) {
-            text.push_str(line);
-        } else if !is_ticked(line) {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        rest = after;
+        if !is_ticked(line) {
+            text.push('\n');
             text.push_str(&without_addresses(line));
         }
     }
     text
-}
-
-/// `text` without the `<!-- … -->` outside of code. One that has no end stays.
-fn without_comments(text: &str) -> String {
-    let mut shown = String::with_capacity(text.len());
-    let mut in_code = false;
-    // Where the comment begins that is open, if one is.
-    let mut open: Option<usize> = None;
-    for line in text.split_inclusive('\n') {
-        let mut line = line;
-        if open.is_none() && is_fence(line) {
-            in_code = !in_code;
-        }
-        while !in_code {
-            let mark = if open.is_some() { "-->" } else { "<!--" };
-            let Some((before, after)) = line.split_once(mark) else {
-                break;
-            };
-            shown.push_str(before);
-            let is_quoted = before.ends_with(['`', '"', '\'']);
-            match open.take() {
-                Some(start) => shown.truncate(start),
-                None => {
-                    open = (!is_quoted).then_some(shown.len());
-                    shown.push_str(mark);
-                }
-            }
-            line = after;
-        }
-        shown.push_str(line);
-    }
-    shown
-}
-
-/// Whether `line` begins or ends a block of code in Markdown.
-fn is_fence(line: &str) -> bool {
-    let line = line.trim_start();
-    let after = line.strip_prefix("```").map(|after| (after, "```"));
-    let after = after.or_else(|| line.strip_prefix("~~~").map(|after| (after, "~~~")));
-    // Code can also stand between two of them in one line.
-    after.is_some_and(|(after, fence)| !after.contains(fence))
 }
 
 /// Whether `line` is a done item of a Markdown list: `- [x] …`.
@@ -699,35 +664,45 @@ fn is_ticked(line: &str) -> bool {
     item.is_some_and(|item| item.starts_with("[x]") || item.starts_with("[X]"))
 }
 
-/// `line` without its web addresses. Of one that says which code is meant, the file
-/// and the line stay: `https://…/blob/main/src/cart.rs#L12`, as GitHub and GitLab
-/// write them, and `http://localhost:5173/src/cart.ts:12:5` in the trace of a browser.
+/// `line` without its web addresses, except in quotation marks, where they are mostly
+/// a part of code. Of one that says which code is meant, the file and the line stay:
+/// `https://…/blob/main/src/cart.rs#L12`, as GitHub and GitLab write them, and
+/// `http://localhost:5173/src/cart.ts:12:5` in the trace of a browser.
 fn without_addresses(line: &str) -> String {
     let mut text = String::with_capacity(line.len());
     let mut rest = line;
     while let Some((before, after)) = rest.split_once("://") {
-        let without_scheme = before.strip_suffix("https");
-        let without_scheme = without_scheme.or_else(|| before.strip_suffix("http"));
+        let left = before.strip_suffix("https");
+        let left = left.or_else(|| before.strip_suffix("http"));
         // `git+https` is another scheme.
-        let is_whole = |b: &&str| !b.ends_with(|c: char| c.is_alphanumeric() || "+-._".contains(c));
-        let Some(before) = without_scheme.filter(is_whole) else {
+        let is_other = |c: char| c.is_alphanumeric() || "+-._\"'`".contains(c);
+        let Some(left) = left.filter(|left| !left.ends_with(is_other)) else {
             text.push_str(before);
             text.push_str("://");
             rest = after;
             continue;
         };
-        text.push_str(before);
+        text.push_str(left);
         let is_end = |c: char| c.is_whitespace() || ")>]}\"'`".contains(c);
         let (address, after) = after.split_at(after.find(is_end).unwrap_or(after.len()));
-        let (_host, path) = address.split_once('/').unwrap_or((address, ""));
-        let file = path.split_once("/blob/").map(|(_, file)| file);
-        let file = file.map(|file| file.split_once('/').map_or("", |(_branch, file)| file));
-        let with_line = Some(path).filter(|path| !lines_in(path).is_empty());
-        text.push_str(file.or(with_line).unwrap_or(""));
+        text.push_str(&file_of_address(address));
         rest = after;
     }
     text.push_str(rest);
     text
+}
+
+/// The file that `address` names, with the line if it has one, or nothing.
+fn file_of_address(address: &str) -> String {
+    let in_repository = address.split_once("/blob/");
+    if let Some((_branch, file)) = in_repository.and_then(|(_, file)| file.split_once('/')) {
+        let (file, query) = file.split_once('?').unwrap_or((file, ""));
+        let line = query.split_once('#').map(|(_, line)| format!("#{line}"));
+        return format!("{file}{}", line.unwrap_or_default());
+    }
+    let path = address.split_once('/').map_or("", |(_host, path)| path);
+    let line = lines_in(path).into_iter().next();
+    line.map_or_else(String::new, |(file, line)| format!("{file}:{line}"))
 }
 
 /// Which of `asked` to search for: all, or of many the [`BEST_WORDS`] that say
@@ -1038,7 +1013,7 @@ fn lines_in(text: &str) -> Vec<(&str, usize)> {
 fn line_at_start(text: &str) -> Option<usize> {
     // As a web server names a file: `cart.ts?t=1767000000:12:5`.
     let text = text.strip_prefix('?').map_or(text, |query| {
-        let end = query.find(|c: char| c == ':' || c == '#' || c.is_whitespace());
+        let end = query.find(|c: char| ":#?".contains(c) || c.is_whitespace());
         end.map_or("", |end| &query[end..])
     });
     let mark = [": line ", ":line ", ":", "#L", "("];
@@ -1956,17 +1931,18 @@ mod tests {
         let title = "Fix <!-- axil --> and https://shop.example/cart";
         assert_eq!(without_form(title), title);
         let report = "Cart is empty\n\
-            <!-- Describe it.\nUse `code` marks. -->It fails.<!-- And how? -->\r\n\
+            <!-- Describe it.\nUse `code` marks. --> <!-- And how? -->It fails.\r\n\
             - [x] I searched for similar reports\n\
             - [ ] repair the price\n\
             See <https://shop.example/cart?id=1#top>, http://a.example/b and\n\
-            {http://a.example/b} git+https://a.example file://cart.txt <!-- open\n";
+            {http://a.example/b} git+https://a.example file://cart.txt\n\
+            \t<!-- open\n<!-- as well\n";
         let left = "Cart is empty\n\
-            It fails.\n\
-            \n\
+            It fails.\r\n\
             - [ ] repair the price\n\
             See <>,  and\n\
-            {} git+https://a.example file://cart.txt <!-- open";
+            {} git+https://a.example file://cart.txt\n\
+            \t<!-- open\n<!-- as well";
         assert_eq!(without_form(report), left);
         assert!(is_ticked("\t* [X] I read the guide") && !is_ticked("[x] of a table"));
         // Nothing but the start of an address, and letters of more than one byte.
@@ -1977,49 +1953,66 @@ mod tests {
 
     #[test]
     fn code_in_a_report_stays_as_it_is() {
-        let report = "The lexer skips too much\n\
-            `<!--` hangs in `skip_comment`. <!-- Steps -->\n\
-            ```rust\n\
-            if text.starts_with(\"<!--\") { skip_comment(text, \"-->\"); }\n\
-            - [x] fetch(\"http://localhost:8080/api/refund_order\")\n\
-            ```\n\
-            ```one line``` <!-- hidden -->\n\
-            ~~~\n\
-            <!-- shown -->";
-        let left = report.replace(" <!-- Steps -->", " ");
-        assert_eq!(without_form(report), left.replace(" <!-- hidden -->", " "));
-        // A fence in a comment begins nothing.
-        let hidden = "a\n<!-- such as\n```\n-->\nb <!-- c -->";
-        assert_eq!(without_form(hidden), "a\n\nb ");
+        for code in [
+            "`<div><!--` hangs in `skip_comment`, and --> too",
+            "```rust\nif text.starts_with(\"<!--\") {\n  skip_comment(text, \"-->\");\n}\n```",
+            "await fetch(\"http://localhost:8080/api/refund_order\");",
+            "curl 'http://localhost:8080/api/refund_order'",
+        ] {
+            let report = format!("The lexer skips too much\n{code}\n<!-- Steps -->");
+            let left = format!("The lexer skips too much\n{code}");
+            assert_eq!(without_form(&report), left);
+        }
     }
 
     #[test]
     fn an_address_of_code_keeps_its_file_and_line() {
-        let left = |line: &str| without_addresses(line);
         let repository = "https://git.example/o/r/blob/0a1b/src/price.rs";
-        assert_eq!(
-            left(&format!("[this]({repository})")),
-            "[this](src/price.rs)"
-        );
-        for (address, line) in [
-            (format!("{repository}#L12-L14"), 12),
-            (format!("{repository}?ref_type=heads#L6"), 6),
+        for (address, left) in [
+            (repository.to_string(), "src/price.rs"),
+            (format!("{repository}?plain=1"), "src/price.rs"),
+            (format!("{repository}#L12-L14"), "src/price.rs#L12-L14"),
+            (format!("{repository}?ref_type=heads#L6"), "src/price.rs#L6"),
             (
-                "https://git.example/o/r/blame/main/src/price.rs#L5".into(),
-                5,
+                "https://example.org/blob/main/src/price.rs".into(),
+                "src/price.rs",
             ),
-            ("http://localhost:5173/src/price.rs?t=1767:12:5".into(), 12),
-            ("http://localhost:5173/src/price.rs:9".into(), 9),
+            (
+                "https://git.example/o/r/blame/a/price.rs#L5".into(),
+                "o/r/blame/a/price.rs:5",
+            ),
+            (
+                "http://localhost:5173/src/price.rs?t=1767:12:5".into(),
+                "src/price.rs:12",
+            ),
+            (
+                "http://localhost:5173/src/price.rs:9".into(),
+                "src/price.rs:9",
+            ),
+            ("http://localhost:5173/cart".into(), ""),
         ] {
-            let text = left(&format!("  at total ({address})"));
-            let found = lines_in(&text);
-            assert!(!text.contains("//"), "{text}");
-            assert!(
-                matches!(found[..], [(file, l)] if file.ends_with("src/price.rs") && l == line),
-                "{text}"
-            );
+            let line = |address: &str| format!("  at total ({address}) in");
+            assert_eq!(without_addresses(&line(&address)), line(left), "{address}");
         }
-        assert_eq!(left("at http://localhost:5173/cart and"), "at  and");
+    }
+
+    #[test]
+    fn a_long_text_of_marks_is_read_in_one_go() {
+        let started = std::time::Instant::now();
+        for mark in [
+            "<!--",
+            "<!--\n",
+            "\n",
+            "http://",
+            "http://x/a.a?",
+            "a.a?",
+            "- [x]\n",
+        ] {
+            let text = format!("title\n{}", mark.repeat(100_000));
+            lines_in(&without_form(&text));
+        }
+        // Each takes some milliseconds. If the time grew with the square, minutes.
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 
     #[test]

@@ -144,8 +144,8 @@ With `--json` and in the MCP tool, an unknown name gives the similar names, or
 For a query of several words, the first search is for the words themselves, in
 the names, paths, signatures and descriptions of the index. Names count as the
 words they are made of, and simple English endings don't matter: "where is the
-session cookie saved?" finds `SessionCookieStore.save`. A name with a capital letter
-(mostly a type), whole files, settings (JSON, TOML, YAML), type declarations
+session cookie saved?" finds `SessionCookieStore.save`. A function or type whose
+own name begins with a capital letter (mostly a type), whole files, settings (JSON, TOML, YAML), type declarations
 (`.d.ts`), and code in folders such as `scripts`, `tools`, `docs` and `website` rank
 lower. So do documentation, tests, and the folders for examples, demos, mocks and
 benchmarks, unless the query is about documentation or about tests, demos, mocks or
@@ -181,7 +181,7 @@ the 40 best places and searches it too, which `axil code-search` doesn't do. So 
 is a password hash upgraded at login?" finds `check_password`, though its name and
 description don't speak of an upgrade. Of a file that changed since the last index
 run, the code isn't read. A long function counts for a little more than one of a few
-lines, and so does a place if another one in its file fits as well.
+lines, and so does a function or type if another one in its file fits as well.
 
 A prompt can be a whole bug report, or have a log pasted in it. All of its words
 count, but not equally:
@@ -197,10 +197,11 @@ count, but not equally:
   `cart.py", line 12`, `cart.js#L12`. A line in a package of others
   (`node_modules/react/src/index.js:9`) counts only if that package is this project
 
-From the second line on, some things don't count: hidden comments (`<!-- … -->`), ticked
-lines (`- [x] I searched for similar reports`) and web addresses. Forms for bug reports
-are full of them. Of a link to a file in a repository (`…/blob/main/src/cart.rs#L12`)
-the file and the line stay.
+From the second line on, some things don't count, because forms for bug reports are full
+of them: a hidden comment that begins its line (`<!-- … -->`), ticked lines (`- [x] I
+searched for similar reports`), and web addresses that aren't in quotation marks. Of a
+link to a file in a repository (`…/blob/main/src/cart.rs#L12`) and of an address with a
+file and a line (`http://localhost:5173/src/cart.ts:12:5`), the file and the line stay.
 
 If the prompt has more than 24 words that count, the 24 that say most are searched
 for, of those that the index has in a name, a path or a description.
