@@ -1,0 +1,2700 @@
+{
+ "date": "2027-01-01",
+ "agent": "Claude Code with claude-sonnet-5-6",
+ "what": "Projects of 800 to 2,500 places in the index: Axil 4.10.0 against a build with looser limits for code beside a prompt",
+ "limits": "The looser build took words worth 0.7 of the limits of 4.10.0, and for a short text 0.1 instead of 0.3 as the part. The rule made after it takes 0.85 of the limits, a part of 0.2, and 1.2 times the limits for a text of fewer than four words. So of these texts it shows code for the 22 with `shown_by_the_final_rule`, the same code as in this test.",
+ "reports": {
+  "how": "36 titles of issues of public projects, 12 of each of three kinds of hint that looser limits add, drawn by lot (at most 3 of one project and kind) from the 251 of 1,153 titles of 11 projects for which 4.10.0 shows no code (or, for three of the drawn ones, only the type that the title names). Asked which functions have to change. Two runs each, mixed. `right_place_shown`: a place that the repair changed is in the code shown.",
+  "texts": [
+   {
+    "id": "iamkun_dayjs-3015-3016",
+    "places_in_index": 1020,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "src/plugin/duration/index.js:Duration.constructor",
+     "src/plugin/duration/index.js:Duration.format"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1230,
+      "cache_write_tokens": 11285,
+      "cache_read_tokens": 46118,
+      "output_tokens": 580,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1230,
+      "cache_write_tokens": 11335,
+      "cache_read_tokens": 46118,
+      "output_tokens": 672,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1234,
+      "cache_write_tokens": 13387,
+      "cache_read_tokens": 101130,
+      "output_tokens": 1125,
+      "seconds": 12,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1232,
+      "cache_write_tokens": 12821,
+      "cache_read_tokens": 70662,
+      "output_tokens": 739,
+      "seconds": 9,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "honojs_hono-3176-3200",
+    "places_in_index": 1481,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "src/adapter/service-worker/handler.ts:handle"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1246,
+      "cache_write_tokens": 11232,
+      "cache_read_tokens": 72595,
+      "output_tokens": 828,
+      "seconds": 12,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1244,
+      "cache_write_tokens": 9522,
+      "cache_read_tokens": 44752,
+      "output_tokens": 686,
+      "seconds": 8,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1246,
+      "cache_write_tokens": 10212,
+      "cache_read_tokens": 70706,
+      "output_tokens": 670,
+      "seconds": 10,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1244,
+      "cache_write_tokens": 9620,
+      "cache_read_tokens": 44752,
+      "output_tokens": 631,
+      "seconds": 8,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_click-3277-3466",
+    "places_in_index": 1574,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "src/click/shell_completion.py:shell_complete"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1227,
+      "cache_write_tokens": 14117,
+      "cache_read_tokens": 128309,
+      "output_tokens": 1667,
+      "seconds": 18,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1223,
+      "cache_write_tokens": 15742,
+      "cache_read_tokens": 74164,
+      "output_tokens": 1207,
+      "seconds": 13,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1227,
+      "cache_write_tokens": 15186,
+      "cache_read_tokens": 130314,
+      "output_tokens": 1927,
+      "seconds": 20,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1225,
+      "cache_write_tokens": 16085,
+      "cache_read_tokens": 106030,
+      "output_tokens": 1286,
+      "seconds": 13,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "preactjs_preact-5217-5245",
+    "places_in_index": 1182,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "devtools/src/devtools.js:initDevTools"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 6,
+      "input_tokens": 1238,
+      "cache_write_tokens": 20238,
+      "cache_read_tokens": 107169,
+      "output_tokens": 1627,
+      "seconds": 16,
+      "expected_named": 0
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1236,
+      "cache_write_tokens": 18898,
+      "cache_read_tokens": 72086,
+      "output_tokens": 1334,
+      "seconds": 14,
+      "expected_named": 0
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1236,
+      "cache_write_tokens": 12792,
+      "cache_read_tokens": 75806,
+      "output_tokens": 1526,
+      "seconds": 16,
+      "expected_named": 0
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1236,
+      "cache_write_tokens": 13107,
+      "cache_read_tokens": 75719,
+      "output_tokens": 1435,
+      "seconds": 14,
+      "expected_named": 0
+     }
+    ]
+   },
+   {
+    "id": "preactjs_preact-4737-5193",
+    "places_in_index": 1185,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "src/diff/index.js:diff"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1228,
+      "cache_write_tokens": 16066,
+      "cache_read_tokens": 107760,
+      "output_tokens": 1409,
+      "seconds": 15,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1230,
+      "cache_write_tokens": 22351,
+      "cache_read_tokens": 130912,
+      "output_tokens": 1775,
+      "seconds": 20,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 8,
+      "input_tokens": 1234,
+      "cache_write_tokens": 23570,
+      "cache_read_tokens": 207408,
+      "output_tokens": 2131,
+      "seconds": 23,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 6,
+      "input_tokens": 1232,
+      "cache_write_tokens": 28640,
+      "cache_read_tokens": 197723,
+      "output_tokens": 2252,
+      "seconds": 24,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "marshmallow-code_marshmallow-1289-1319",
+    "places_in_index": 1177,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "src/marshmallow/fields.py:Nested.__init__",
+     "src/marshmallow/fields.py:Nested.schema"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1221,
+      "cache_write_tokens": 16537,
+      "cache_read_tokens": 70630,
+      "output_tokens": 514,
+      "seconds": 8,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1219,
+      "cache_write_tokens": 8845,
+      "cache_read_tokens": 44088,
+      "output_tokens": 431,
+      "seconds": 7,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1221,
+      "cache_write_tokens": 13958,
+      "cache_read_tokens": 75056,
+      "output_tokens": 648,
+      "seconds": 8,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1221,
+      "cache_write_tokens": 14569,
+      "cache_read_tokens": 75491,
+      "output_tokens": 650,
+      "seconds": 9,
+      "expected_named": 2
+     }
+    ]
+   },
+   {
+    "id": "honojs_hono-5692-5705",
+    "places_in_index": 2361,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "src/utils/types.ts:JSONParsedInner",
+     "src/utils/types.ts:JSONValue"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1254,
+      "cache_write_tokens": 12741,
+      "cache_read_tokens": 45649,
+      "output_tokens": 830,
+      "seconds": 10,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1254,
+      "cache_write_tokens": 11334,
+      "cache_read_tokens": 44310,
+      "output_tokens": 687,
+      "seconds": 8,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1254,
+      "cache_write_tokens": 11334,
+      "cache_read_tokens": 44310,
+      "output_tokens": 616,
+      "seconds": 8,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1254,
+      "cache_write_tokens": 14171,
+      "cache_read_tokens": 45649,
+      "output_tokens": 853,
+      "seconds": 9,
+      "expected_named": 2
+     }
+    ]
+   },
+   {
+    "id": "iamkun_dayjs-3178-3180",
+    "places_in_index": 1018,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "src/plugin/timezone/index.js:d.tz",
+     "src/plugin/timezone/index.js:proto.tz"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1238,
+      "cache_write_tokens": 11462,
+      "cache_read_tokens": 70679,
+      "output_tokens": 701,
+      "seconds": 9,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1236,
+      "cache_write_tokens": 12514,
+      "cache_read_tokens": 45408,
+      "output_tokens": 621,
+      "seconds": 8,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1236,
+      "cache_write_tokens": 12514,
+      "cache_read_tokens": 45408,
+      "output_tokens": 733,
+      "seconds": 9,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1238,
+      "cache_write_tokens": 11468,
+      "cache_read_tokens": 70685,
+      "output_tokens": 641,
+      "seconds": 9,
+      "expected_named": 2
+     }
+    ]
+   },
+   {
+    "id": "honojs_hono-5730-5738",
+    "places_in_index": 2307,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "src/router/pattern-router/router.ts:PatternRouter.add.parts",
+     "src/router/reg-exp-router/node.ts:Node.insert"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1228,
+      "cache_write_tokens": 14945,
+      "cache_read_tokens": 46233,
+      "output_tokens": 917,
+      "seconds": 10,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1228,
+      "cache_write_tokens": 16192,
+      "cache_read_tokens": 44284,
+      "output_tokens": 824,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1228,
+      "cache_write_tokens": 16298,
+      "cache_read_tokens": 44284,
+      "output_tokens": 887,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1228,
+      "cache_write_tokens": 15319,
+      "cache_read_tokens": 46233,
+      "output_tokens": 737,
+      "seconds": 9,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "preactjs_preact-4074-4090",
+    "places_in_index": 1212,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "src/diff/children.js:diffChildren"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1236,
+      "cache_write_tokens": 14426,
+      "cache_read_tokens": 45055,
+      "output_tokens": 1212,
+      "seconds": 12,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1238,
+      "cache_write_tokens": 13749,
+      "cache_read_tokens": 70696,
+      "output_tokens": 898,
+      "seconds": 12,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1238,
+      "cache_write_tokens": 13693,
+      "cache_read_tokens": 70640,
+      "output_tokens": 1165,
+      "seconds": 13,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1236,
+      "cache_write_tokens": 14426,
+      "cache_read_tokens": 45055,
+      "output_tokens": 954,
+      "seconds": 10,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_flask-1776-1821",
+    "places_in_index": 815,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "flask/cli.py:FlaskGroup",
+     "flask/cli.py:FlaskGroup.get_command",
+     "flask/cli.py:FlaskGroup.list_commands"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1229,
+      "cache_write_tokens": 10641,
+      "cache_read_tokens": 70609,
+      "output_tokens": 636,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1229,
+      "cache_write_tokens": 12679,
+      "cache_read_tokens": 74093,
+      "output_tokens": 934,
+      "seconds": 11,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1227,
+      "cache_write_tokens": 10541,
+      "cache_read_tokens": 45495,
+      "output_tokens": 778,
+      "seconds": 9,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1233,
+      "cache_write_tokens": 12074,
+      "cache_read_tokens": 124530,
+      "output_tokens": 1118,
+      "seconds": 13,
+      "expected_named": 3
+     }
+    ]
+   },
+   {
+    "id": "axios_axios-11537-11538",
+    "places_in_index": 2494,
+    "kind": "a smaller part of a short text",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "lib/adapters/fetch.js:factory",
+     "lib/helpers/estimateDataURLDecodedBytes.js:estimateDataURLDecodedBytes",
+     "lib/helpers/normalizeURLForProtocolCheck.js:normalizeURLForProtocolCheck"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 8,
+      "input_tokens": 1270,
+      "cache_write_tokens": 21911,
+      "cache_read_tokens": 110450,
+      "output_tokens": 1804,
+      "seconds": 17,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 6,
+      "input_tokens": 1270,
+      "cache_write_tokens": 16229,
+      "cache_read_tokens": 107233,
+      "output_tokens": 2035,
+      "seconds": 17,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 4,
+      "input_tokens": 1270,
+      "cache_write_tokens": 15751,
+      "cache_read_tokens": 109471,
+      "output_tokens": 1091,
+      "seconds": 12,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 4,
+      "input_tokens": 1270,
+      "cache_write_tokens": 17771,
+      "cache_read_tokens": 111789,
+      "output_tokens": 1265,
+      "seconds": 13,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "preactjs_preact-3561-3562",
+    "places_in_index": 1128,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "compat/src/render.js:options.vnode"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1228,
+      "cache_write_tokens": 15954,
+      "cache_read_tokens": 129910,
+      "output_tokens": 1059,
+      "seconds": 15,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1224,
+      "cache_write_tokens": 14579,
+      "cache_read_tokens": 70642,
+      "output_tokens": 710,
+      "seconds": 10,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1224,
+      "cache_write_tokens": 11965,
+      "cache_read_tokens": 72199,
+      "output_tokens": 672,
+      "seconds": 8,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1224,
+      "cache_write_tokens": 13610,
+      "cache_read_tokens": 72364,
+      "output_tokens": 779,
+      "seconds": 10,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_click-2174-2175",
+    "places_in_index": 942,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": true,
+    "expected": [
+     "src/click/termui.py:secho"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1216,
+      "cache_write_tokens": 13549,
+      "cache_read_tokens": 71390,
+      "output_tokens": 1065,
+      "seconds": 13,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1216,
+      "cache_write_tokens": 10857,
+      "cache_read_tokens": 71578,
+      "output_tokens": 1077,
+      "seconds": 12,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1220,
+      "cache_write_tokens": 14439,
+      "cache_read_tokens": 131373,
+      "output_tokens": 1199,
+      "seconds": 14,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1218,
+      "cache_write_tokens": 15299,
+      "cache_read_tokens": 101701,
+      "output_tokens": 1235,
+      "seconds": 13,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "tokio-rs_axum-657-662",
+    "places_in_index": 1027,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "axum-extra/src/response/erased_json.rs:ErasedJson.new"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1212,
+      "cache_write_tokens": 10797,
+      "cache_read_tokens": 45341,
+      "output_tokens": 446,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 9777,
+      "cache_read_tokens": 17782,
+      "output_tokens": 414,
+      "seconds": 6,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1214,
+      "cache_write_tokens": 10576,
+      "cache_read_tokens": 70659,
+      "output_tokens": 684,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1214,
+      "cache_write_tokens": 11363,
+      "cache_read_tokens": 70708,
+      "output_tokens": 604,
+      "seconds": 8,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_flask-3125-3181",
+    "places_in_index": 926,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": true,
+    "expected": [
+     "flask/wrappers.py:JSONMixin",
+     "flask/wrappers.py:JSONMixin._get_data_for_json",
+     "flask/wrappers.py:JSONMixin.get_json",
+     "flask/wrappers.py:JSONMixin.is_json",
+     "flask/wrappers.py:JSONMixin.json",
+     "flask/wrappers.py:JSONMixin.on_json_loading_failed"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1219,
+      "cache_write_tokens": 32199,
+      "cache_read_tokens": 54598,
+      "output_tokens": 1189,
+      "seconds": 13,
+      "expected_named": 4
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1217,
+      "cache_write_tokens": 14371,
+      "cache_read_tokens": 44915,
+      "output_tokens": 1232,
+      "seconds": 11,
+      "expected_named": 6
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1219,
+      "cache_write_tokens": 14426,
+      "cache_read_tokens": 76574,
+      "output_tokens": 1242,
+      "seconds": 12,
+      "expected_named": 6
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1219,
+      "cache_write_tokens": 13679,
+      "cache_read_tokens": 70611,
+      "output_tokens": 1187,
+      "seconds": 11,
+      "expected_named": 6
+     }
+    ]
+   },
+   {
+    "id": "axios_axios-6442-6241",
+    "places_in_index": 2006,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "index.d.cts:AxiosRequestConfig",
+     "lib/adapters/http.js:dispatchBeforeRedirect"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1218,
+      "cache_write_tokens": 10579,
+      "cache_read_tokens": 45235,
+      "output_tokens": 560,
+      "seconds": 7,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1222,
+      "cache_write_tokens": 11708,
+      "cache_read_tokens": 97764,
+      "output_tokens": 1002,
+      "seconds": 11,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1218,
+      "cache_write_tokens": 12011,
+      "cache_read_tokens": 45235,
+      "output_tokens": 620,
+      "seconds": 8,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1220,
+      "cache_write_tokens": 12187,
+      "cache_read_tokens": 70702,
+      "output_tokens": 788,
+      "seconds": 10,
+      "expected_named": 2
+     }
+    ]
+   },
+   {
+    "id": "iamkun_dayjs-991-993",
+    "places_in_index": 1446,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "src/plugin/isoWeek/index.js:getYearFirstThursday",
+     "src/plugin/isoWeek/index.js:proto.isoWeek"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1223,
+      "cache_write_tokens": 12386,
+      "cache_read_tokens": 98426,
+      "output_tokens": 1091,
+      "seconds": 13,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1221,
+      "cache_write_tokens": 10218,
+      "cache_read_tokens": 70656,
+      "output_tokens": 665,
+      "seconds": 10,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1217,
+      "cache_write_tokens": 11246,
+      "cache_read_tokens": 17782,
+      "output_tokens": 469,
+      "seconds": 6,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1217,
+      "cache_write_tokens": 11246,
+      "cache_read_tokens": 17782,
+      "output_tokens": 501,
+      "seconds": 7,
+      "expected_named": 2
+     }
+    ]
+   },
+   {
+    "id": "honojs_hono-3739-3743",
+    "places_in_index": 1577,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "src/context.ts:Context.json",
+     "src/middleware/basic-auth/index.ts:basicAuth",
+     "src/middleware/bearer-auth/index.ts:bearerAuth.throwHTTPException",
+     "src/utils/mime.ts:getMimeType"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1225,
+      "cache_write_tokens": 12024,
+      "cache_read_tokens": 98426,
+      "output_tokens": 861,
+      "seconds": 13,
+      "expected_named": 4
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1225,
+      "cache_write_tokens": 11553,
+      "cache_read_tokens": 97947,
+      "output_tokens": 1095,
+      "seconds": 12,
+      "expected_named": 3
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 4,
+      "input_tokens": 1225,
+      "cache_write_tokens": 11419,
+      "cache_read_tokens": 101488,
+      "output_tokens": 1392,
+      "seconds": 14,
+      "expected_named": 3
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1223,
+      "cache_write_tokens": 11069,
+      "cache_read_tokens": 72320,
+      "output_tokens": 1245,
+      "seconds": 12,
+      "expected_named": 3
+     }
+    ]
+   },
+   {
+    "id": "pallets_click-2017-2030",
+    "places_in_index": 938,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "src/click/core.py:BaseCommand._main_shell_completion",
+     "src/click/core.py:_fast_exit"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 6,
+      "input_tokens": 1219,
+      "cache_write_tokens": 21310,
+      "cache_read_tokens": 104891,
+      "output_tokens": 1585,
+      "seconds": 15,
+      "expected_named": 0
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1215,
+      "cache_write_tokens": 12918,
+      "cache_read_tokens": 44752,
+      "output_tokens": 884,
+      "seconds": 9,
+      "expected_named": 0
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1217,
+      "cache_write_tokens": 19349,
+      "cache_read_tokens": 71143,
+      "output_tokens": 1146,
+      "seconds": 13,
+      "expected_named": 0
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1217,
+      "cache_write_tokens": 14970,
+      "cache_read_tokens": 76520,
+      "output_tokens": 1263,
+      "seconds": 15,
+      "expected_named": 0
+     }
+    ]
+   },
+   {
+    "id": "marshmallow-code_marshmallow-2891-2892",
+    "places_in_index": 1221,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "src/marshmallow/validate.py:URL.__call__"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1218,
+      "cache_write_tokens": 11916,
+      "cache_read_tokens": 44871,
+      "output_tokens": 401,
+      "seconds": 6,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1220,
+      "cache_write_tokens": 11430,
+      "cache_read_tokens": 71240,
+      "output_tokens": 530,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1218,
+      "cache_write_tokens": 11700,
+      "cache_read_tokens": 44871,
+      "output_tokens": 445,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1220,
+      "cache_write_tokens": 11554,
+      "cache_read_tokens": 71160,
+      "output_tokens": 641,
+      "seconds": 8,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "axios_axios-10817-10837",
+    "places_in_index": 2089,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": false,
+    "expected": [
+     "index.d.cts:AxiosRequestConfig"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1234,
+      "cache_write_tokens": 10345,
+      "cache_read_tokens": 44874,
+      "output_tokens": 747,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1236,
+      "cache_write_tokens": 11367,
+      "cache_read_tokens": 72999,
+      "output_tokens": 791,
+      "seconds": 11,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1238,
+      "cache_write_tokens": 10606,
+      "cache_read_tokens": 98096,
+      "output_tokens": 998,
+      "seconds": 14,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1236,
+      "cache_write_tokens": 9693,
+      "cache_read_tokens": 70685,
+      "output_tokens": 679,
+      "seconds": 9,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_click-1568-1840",
+    "places_in_index": 911,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "src/click/core.py:Context.forward",
+     "src/click/core.py:Context.invoke"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1220,
+      "cache_write_tokens": 10746,
+      "cache_read_tokens": 70636,
+      "output_tokens": 732,
+      "seconds": 10,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1220,
+      "cache_write_tokens": 10487,
+      "cache_read_tokens": 70636,
+      "output_tokens": 879,
+      "seconds": 11,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1216,
+      "cache_write_tokens": 9542,
+      "cache_read_tokens": 17782,
+      "output_tokens": 611,
+      "seconds": 7,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1216,
+      "cache_write_tokens": 9542,
+      "cache_read_tokens": 17782,
+      "output_tokens": 526,
+      "seconds": 7,
+      "expected_named": 2
+     }
+    ]
+   },
+   {
+    "id": "preactjs_preact-2722-2723",
+    "places_in_index": 941,
+    "kind": "words worth 0.85 to 1 of the limit",
+    "shown_by_the_final_rule": true,
+    "right_place_shown": true,
+    "expected": [
+     "src/diff/props.js:setProperty",
+     "src/diff/props.js:setStyle"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1217,
+      "cache_write_tokens": 12643,
+      "cache_read_tokens": 45289,
+      "output_tokens": 641,
+      "seconds": 9,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1219,
+      "cache_write_tokens": 11859,
+      "cache_read_tokens": 70738,
+      "output_tokens": 769,
+      "seconds": 10,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1221,
+      "cache_write_tokens": 11767,
+      "cache_read_tokens": 97981,
+      "output_tokens": 789,
+      "seconds": 12,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1217,
+      "cache_write_tokens": 11997,
+      "cache_read_tokens": 45289,
+      "output_tokens": 545,
+      "seconds": 9,
+      "expected_named": 2
+     }
+    ]
+   },
+   {
+    "id": "iamkun_dayjs-578-580",
+    "places_in_index": 1272,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": true,
+    "expected": [
+     "src/index.js:Dayjs.format"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 7,
+      "input_tokens": 1227,
+      "cache_write_tokens": 14928,
+      "cache_read_tokens": 125457,
+      "output_tokens": 1480,
+      "seconds": 16,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 4,
+      "input_tokens": 1225,
+      "cache_write_tokens": 14708,
+      "cache_read_tokens": 102435,
+      "output_tokens": 1491,
+      "seconds": 14,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1221,
+      "cache_write_tokens": 11482,
+      "cache_read_tokens": 45291,
+      "output_tokens": 747,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 8,
+      "input_tokens": 1227,
+      "cache_write_tokens": 16141,
+      "cache_read_tokens": 125699,
+      "output_tokens": 1496,
+      "seconds": 16,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_click-1603-1609",
+    "places_in_index": 808,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": true,
+    "expected": [
+     "src/click/core.py:BaseCommand.main",
+     "src/click/utils.py:PacifyFlushWrapper.__getattr__"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1215,
+      "cache_write_tokens": 12158,
+      "cache_read_tokens": 46214,
+      "output_tokens": 493,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1215,
+      "cache_write_tokens": 12166,
+      "cache_read_tokens": 46214,
+      "output_tokens": 511,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1221,
+      "cache_write_tokens": 11258,
+      "cache_read_tokens": 125654,
+      "output_tokens": 820,
+      "seconds": 12,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1221,
+      "cache_write_tokens": 10774,
+      "cache_read_tokens": 125602,
+      "output_tokens": 1042,
+      "seconds": 14,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "axios_axios-11108-11109",
+    "places_in_index": 2239,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": false,
+    "expected": [
+     "lib/core/Axios.js:Axios.request"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1234,
+      "cache_write_tokens": 12772,
+      "cache_read_tokens": 45894,
+      "output_tokens": 574,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1234,
+      "cache_write_tokens": 12390,
+      "cache_read_tokens": 45894,
+      "output_tokens": 501,
+      "seconds": 8,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1236,
+      "cache_write_tokens": 9933,
+      "cache_read_tokens": 70724,
+      "output_tokens": 675,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1236,
+      "cache_write_tokens": 10146,
+      "cache_read_tokens": 70725,
+      "output_tokens": 642,
+      "seconds": 9,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "marshmallow-code_marshmallow-2149-2150",
+    "places_in_index": 1276,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": true,
+    "expected": [
+     "src/marshmallow/schema.py:Schema.__init__",
+     "src/marshmallow/schema.py:Schema._deserialize",
+     "src/marshmallow/schema.py:Schema._invoke_load_processors",
+     "src/marshmallow/schema.py:Schema._invoke_schema_validators"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1216,
+      "cache_write_tokens": 22368,
+      "cache_read_tokens": 101563,
+      "output_tokens": 1289,
+      "seconds": 15,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1214,
+      "cache_write_tokens": 16447,
+      "cache_read_tokens": 74835,
+      "output_tokens": 1234,
+      "seconds": 12,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1216,
+      "cache_write_tokens": 20325,
+      "cache_read_tokens": 103272,
+      "output_tokens": 1203,
+      "seconds": 15,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 5,
+      "input_tokens": 1216,
+      "cache_write_tokens": 19257,
+      "cache_read_tokens": 110074,
+      "output_tokens": 1567,
+      "seconds": 16,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "preactjs_preact-3674-3675",
+    "places_in_index": 1143,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": false,
+    "expected": [
+     "hooks/src/index.js:useReducer.currentComponent.shouldComponentUpdate",
+     "hooks/src/index.js:useReducer.currentComponent.shouldComponentUpdate.shouldSkipUpdating"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1218,
+      "cache_write_tokens": 15176,
+      "cache_read_tokens": 70620,
+      "output_tokens": 1017,
+      "seconds": 13,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1216,
+      "cache_write_tokens": 15373,
+      "cache_read_tokens": 45305,
+      "output_tokens": 1066,
+      "seconds": 11,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1216,
+      "cache_write_tokens": 14700,
+      "cache_read_tokens": 45305,
+      "output_tokens": 1022,
+      "seconds": 11,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1218,
+      "cache_write_tokens": 12510,
+      "cache_read_tokens": 70648,
+      "output_tokens": 996,
+      "seconds": 12,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_flask-3445-3498",
+    "places_in_index": 944,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": false,
+    "expected": [
+     "src/flask/app.py:Flask.make_response"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1220,
+      "cache_write_tokens": 30135,
+      "cache_read_tokens": 28238,
+      "output_tokens": 583,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1222,
+      "cache_write_tokens": 11206,
+      "cache_read_tokens": 70603,
+      "output_tokens": 517,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1224,
+      "cache_write_tokens": 12366,
+      "cache_read_tokens": 97959,
+      "output_tokens": 665,
+      "seconds": 11,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1220,
+      "cache_write_tokens": 12143,
+      "cache_read_tokens": 46020,
+      "output_tokens": 521,
+      "seconds": 8,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "preactjs_preact-2527-2551",
+    "places_in_index": 933,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": true,
+    "expected": [
+     "src/diff/children.js:diffChildren",
+     "src/diff/children.js:toChildArray",
+     "src/diff/index.js:diff"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1214,
+      "cache_write_tokens": 17452,
+      "cache_read_tokens": 70575,
+      "output_tokens": 894,
+      "seconds": 11,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1214,
+      "cache_write_tokens": 17182,
+      "cache_read_tokens": 80325,
+      "output_tokens": 770,
+      "seconds": 9,
+      "expected_named": 2
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1212,
+      "cache_write_tokens": 15757,
+      "cache_read_tokens": 46786,
+      "output_tokens": 656,
+      "seconds": 8,
+      "expected_named": 2
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1216,
+      "cache_write_tokens": 22796,
+      "cache_read_tokens": 107913,
+      "output_tokens": 924,
+      "seconds": 11,
+      "expected_named": 2
+     }
+    ]
+   },
+   {
+    "id": "axios_axios-10953-10957",
+    "places_in_index": 2115,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": false,
+    "expected": [
+     "lib/adapters/http.js:getTunnelingAgent"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1229,
+      "cache_write_tokens": 18234,
+      "cache_read_tokens": 137876,
+      "output_tokens": 1556,
+      "seconds": 19,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1229,
+      "cache_write_tokens": 16638,
+      "cache_read_tokens": 133229,
+      "output_tokens": 1469,
+      "seconds": 16,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1225,
+      "cache_write_tokens": 19583,
+      "cache_read_tokens": 81064,
+      "output_tokens": 1637,
+      "seconds": 17,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1227,
+      "cache_write_tokens": 21901,
+      "cache_read_tokens": 121109,
+      "output_tokens": 1886,
+      "seconds": 18,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_click-2092-2093",
+    "places_in_index": 940,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": true,
+    "expected": [
+     "src/click/termui.py:confirm"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1214,
+      "cache_write_tokens": 10098,
+      "cache_read_tokens": 17782,
+      "output_tokens": 351,
+      "seconds": 6,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1218,
+      "cache_write_tokens": 13221,
+      "cache_read_tokens": 70596,
+      "output_tokens": 719,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1218,
+      "cache_write_tokens": 13183,
+      "cache_read_tokens": 70565,
+      "output_tokens": 683,
+      "seconds": 10,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1214,
+      "cache_write_tokens": 10098,
+      "cache_read_tokens": 17782,
+      "output_tokens": 462,
+      "seconds": 6,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "iamkun_dayjs-830-851",
+    "places_in_index": 1362,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": false,
+    "expected": [
+     "src/plugin/relativeTime/index.js:fromTo"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1223,
+      "cache_write_tokens": 11929,
+      "cache_read_tokens": 46682,
+      "output_tokens": 738,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1223,
+      "cache_write_tokens": 13217,
+      "cache_read_tokens": 46682,
+      "output_tokens": 930,
+      "seconds": 10,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1225,
+      "cache_write_tokens": 10120,
+      "cache_read_tokens": 70739,
+      "output_tokens": 776,
+      "seconds": 11,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1225,
+      "cache_write_tokens": 9822,
+      "cache_read_tokens": 70646,
+      "output_tokens": 695,
+      "seconds": 9,
+      "expected_named": 1
+     }
+    ]
+   },
+   {
+    "id": "pallets_click-1963-1964",
+    "places_in_index": 945,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": true,
+    "expected": [
+     "src/click/core.py:Context",
+     "src/click/core.py:Option",
+     "src/click/core.py:Option.__init__",
+     "src/click/core.py:Option.get_help_record"
+    ],
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1231,
+      "cache_write_tokens": 30442,
+      "cache_read_tokens": 80091,
+      "output_tokens": 848,
+      "seconds": 13,
+      "expected_named": 4
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1227,
+      "cache_write_tokens": 11823,
+      "cache_read_tokens": 45678,
+      "output_tokens": 565,
+      "seconds": 7,
+      "expected_named": 4
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1229,
+      "cache_write_tokens": 14891,
+      "cache_read_tokens": 72139,
+      "output_tokens": 634,
+      "seconds": 8,
+      "expected_named": 4
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1225,
+      "cache_write_tokens": 10114,
+      "cache_read_tokens": 17782,
+      "output_tokens": 393,
+      "seconds": 6,
+      "expected_named": 4
+     }
+    ]
+   },
+   {
+    "id": "pallets_flask-3931-3932",
+    "places_in_index": 913,
+    "kind": "words worth 0.7 to 0.85 of the limit",
+    "shown_by_the_final_rule": false,
+    "right_place_shown": false,
+    "expected": [
+     "src/flask/cli.py:load_dotenv"
+    ],
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1217,
+      "cache_write_tokens": 10816,
+      "cache_read_tokens": 45244,
+      "output_tokens": 354,
+      "seconds": 7,
+      "expected_named": 1
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1219,
+      "cache_write_tokens": 11801,
+      "cache_read_tokens": 73849,
+      "output_tokens": 743,
+      "seconds": 9,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1219,
+      "cache_write_tokens": 11211,
+      "cache_read_tokens": 70631,
+      "output_tokens": 540,
+      "seconds": 10,
+      "expected_named": 1
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1219,
+      "cache_write_tokens": 9532,
+      "cache_read_tokens": 70595,
+      "output_tokens": 466,
+      "seconds": 8,
+      "expected_named": 1
+     }
+    ]
+   }
+  ]
+ },
+ "not_about_code": {
+  "how": "Ten prompts that are about no code, each in a project in which only the looser build shows code beside it. Only tools that read were allowed. Four runs each, mixed.",
+  "prompts": [
+   {
+    "prompt": "check the logs for errors",
+    "characters_shown": 5040,
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1209,
+      "cache_write_tokens": 11659,
+      "cache_read_tokens": 46276,
+      "output_tokens": 588,
+      "seconds": 8
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1209,
+      "cache_write_tokens": 11703,
+      "cache_read_tokens": 46276,
+      "output_tokens": 703,
+      "seconds": 10
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1211,
+      "cache_write_tokens": 16464,
+      "cache_read_tokens": 77114,
+      "output_tokens": 886,
+      "seconds": 13
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1211,
+      "cache_write_tokens": 11767,
+      "cache_read_tokens": 75161,
+      "output_tokens": 646,
+      "seconds": 10
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1211,
+      "cache_write_tokens": 13480,
+      "cache_read_tokens": 76576,
+      "output_tokens": 1071,
+      "seconds": 15
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1211,
+      "cache_write_tokens": 14918,
+      "cache_read_tokens": 75675,
+      "output_tokens": 778,
+      "seconds": 11
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1211,
+      "cache_write_tokens": 17571,
+      "cache_read_tokens": 77192,
+      "output_tokens": 941,
+      "seconds": 12
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1211,
+      "cache_write_tokens": 16387,
+      "cache_read_tokens": 75625,
+      "output_tokens": 780,
+      "seconds": 12
+     }
+    ]
+   },
+   {
+    "prompt": "I'm going on holiday next week. Make a list of what is still open, sorted by how important it is, so that a colleague can take over.",
+    "characters_shown": 5853,
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 12,
+      "input_tokens": 1250,
+      "cache_write_tokens": 23280,
+      "cache_read_tokens": 184308,
+      "output_tokens": 3304,
+      "seconds": 32
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 6,
+      "input_tokens": 1248,
+      "cache_write_tokens": 17581,
+      "cache_read_tokens": 138861,
+      "output_tokens": 2203,
+      "seconds": 23
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 14,
+      "input_tokens": 1252,
+      "cache_write_tokens": 27512,
+      "cache_read_tokens": 241472,
+      "output_tokens": 3728,
+      "seconds": 35
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 11,
+      "input_tokens": 1254,
+      "cache_write_tokens": 29824,
+      "cache_read_tokens": 294463,
+      "output_tokens": 3554,
+      "seconds": 37
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 12,
+      "input_tokens": 1250,
+      "cache_write_tokens": 24171,
+      "cache_read_tokens": 191469,
+      "output_tokens": 2952,
+      "seconds": 29
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 8,
+      "input_tokens": 1252,
+      "cache_write_tokens": 16856,
+      "cache_read_tokens": 203312,
+      "output_tokens": 2424,
+      "seconds": 26
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 7,
+      "input_tokens": 1248,
+      "cache_write_tokens": 16183,
+      "cache_read_tokens": 135915,
+      "output_tokens": 2297,
+      "seconds": 25
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 10,
+      "input_tokens": 1250,
+      "cache_write_tokens": 28043,
+      "cache_read_tokens": 210233,
+      "output_tokens": 3030,
+      "seconds": 29
+     }
+    ]
+   },
+   {
+    "prompt": "Read the document I put in the folder and write a summary of one page for my boss, with the most important numbers in a table.",
+    "characters_shown": 3494,
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 4,
+      "input_tokens": 1240,
+      "cache_write_tokens": 14901,
+      "cache_read_tokens": 105241,
+      "output_tokens": 1282,
+      "seconds": 14
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1238,
+      "cache_write_tokens": 13193,
+      "cache_read_tokens": 71440,
+      "output_tokens": 941,
+      "seconds": 12
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1240,
+      "cache_write_tokens": 13067,
+      "cache_read_tokens": 105999,
+      "output_tokens": 1102,
+      "seconds": 14
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1238,
+      "cache_write_tokens": 18245,
+      "cache_read_tokens": 72974,
+      "output_tokens": 807,
+      "seconds": 10
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1240,
+      "cache_write_tokens": 13371,
+      "cache_read_tokens": 100223,
+      "output_tokens": 1243,
+      "seconds": 13
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1240,
+      "cache_write_tokens": 11800,
+      "cache_read_tokens": 101535,
+      "output_tokens": 1099,
+      "seconds": 12
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1236,
+      "cache_write_tokens": 11207,
+      "cache_read_tokens": 45297,
+      "output_tokens": 806,
+      "seconds": 9
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1238,
+      "cache_write_tokens": 11057,
+      "cache_read_tokens": 71992,
+      "output_tokens": 871,
+      "seconds": 12
+     }
+    ]
+   },
+   {
+    "prompt": "Why is my computer so slow when the build runs? The fan is loud and the memory is nearly full.",
+    "characters_shown": 6241,
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 6,
+      "input_tokens": 1237,
+      "cache_write_tokens": 13091,
+      "cache_read_tokens": 102374,
+      "output_tokens": 2174,
+      "seconds": 21
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 5,
+      "input_tokens": 1237,
+      "cache_write_tokens": 14961,
+      "cache_read_tokens": 108187,
+      "output_tokens": 2660,
+      "seconds": 25
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 6,
+      "input_tokens": 1237,
+      "cache_write_tokens": 14621,
+      "cache_read_tokens": 108083,
+      "output_tokens": 2411,
+      "seconds": 23
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 6,
+      "input_tokens": 1239,
+      "cache_write_tokens": 13755,
+      "cache_read_tokens": 133927,
+      "output_tokens": 2532,
+      "seconds": 23
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1237,
+      "cache_write_tokens": 13875,
+      "cache_read_tokens": 103113,
+      "output_tokens": 2391,
+      "seconds": 22
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 7,
+      "input_tokens": 1237,
+      "cache_write_tokens": 22573,
+      "cache_read_tokens": 106963,
+      "output_tokens": 2631,
+      "seconds": 23
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1237,
+      "cache_write_tokens": 12867,
+      "cache_read_tokens": 101366,
+      "output_tokens": 1934,
+      "seconds": 19
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 7,
+      "input_tokens": 1237,
+      "cache_write_tokens": 23555,
+      "cache_read_tokens": 108309,
+      "output_tokens": 2712,
+      "seconds": 24
+     }
+    ]
+   },
+   {
+    "prompt": "Please write the text for the pull request. Short, and in simple English.",
+    "characters_shown": 4785,
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1222,
+      "cache_write_tokens": 10848,
+      "cache_read_tokens": 45657,
+      "output_tokens": 590,
+      "seconds": 10
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 6,
+      "input_tokens": 1232,
+      "cache_write_tokens": 15222,
+      "cache_read_tokens": 195612,
+      "output_tokens": 1584,
+      "seconds": 20
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 2,
+      "input_tokens": 1224,
+      "cache_write_tokens": 13682,
+      "cache_read_tokens": 73739,
+      "output_tokens": 865,
+      "seconds": 11
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1224,
+      "cache_write_tokens": 11865,
+      "cache_read_tokens": 74256,
+      "output_tokens": 857,
+      "seconds": 12
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1224,
+      "cache_write_tokens": 11846,
+      "cache_read_tokens": 73892,
+      "output_tokens": 753,
+      "seconds": 12
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1226,
+      "cache_write_tokens": 14259,
+      "cache_read_tokens": 101183,
+      "output_tokens": 1214,
+      "seconds": 14
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 6,
+      "input_tokens": 1228,
+      "cache_write_tokens": 14232,
+      "cache_read_tokens": 131938,
+      "output_tokens": 1630,
+      "seconds": 19
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 8,
+      "input_tokens": 1230,
+      "cache_write_tokens": 14799,
+      "cache_read_tokens": 158587,
+      "output_tokens": 1641,
+      "seconds": 17
+     }
+    ]
+   },
+   {
+    "prompt": "Write a short release note for the last version. Keep it friendly, mention the new features first and the fixes at the end, and don't use technical words.",
+    "characters_shown": 2962,
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1244,
+      "cache_write_tokens": 10892,
+      "cache_read_tokens": 45109,
+      "output_tokens": 773,
+      "seconds": 9
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 5,
+      "input_tokens": 1248,
+      "cache_write_tokens": 16249,
+      "cache_read_tokens": 102165,
+      "output_tokens": 1212,
+      "seconds": 14
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1246,
+      "cache_write_tokens": 17031,
+      "cache_read_tokens": 75856,
+      "output_tokens": 1015,
+      "seconds": 14
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1244,
+      "cache_write_tokens": 11379,
+      "cache_read_tokens": 45109,
+      "output_tokens": 798,
+      "seconds": 12
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1244,
+      "cache_write_tokens": 10934,
+      "cache_read_tokens": 45109,
+      "output_tokens": 673,
+      "seconds": 8
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1248,
+      "cache_write_tokens": 16933,
+      "cache_read_tokens": 110050,
+      "output_tokens": 1144,
+      "seconds": 14
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1244,
+      "cache_write_tokens": 10634,
+      "cache_read_tokens": 45109,
+      "output_tokens": 765,
+      "seconds": 9
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1246,
+      "cache_write_tokens": 15207,
+      "cache_read_tokens": 74397,
+      "output_tokens": 1028,
+      "seconds": 12
+     }
+    ]
+   },
+   {
+    "prompt": "which files did you change?",
+    "characters_shown": 2176,
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1206,
+      "cache_write_tokens": 9378,
+      "cache_read_tokens": 17773,
+      "output_tokens": 249,
+      "seconds": 6
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 0,
+      "input_tokens": 1206,
+      "cache_write_tokens": 8413,
+      "cache_read_tokens": 17773,
+      "output_tokens": 271,
+      "seconds": 5
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1208,
+      "cache_write_tokens": 10103,
+      "cache_read_tokens": 44924,
+      "output_tokens": 409,
+      "seconds": 8
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 0,
+      "input_tokens": 1206,
+      "cache_write_tokens": 8413,
+      "cache_read_tokens": 17773,
+      "output_tokens": 211,
+      "seconds": 4
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 0,
+      "input_tokens": 1206,
+      "cache_write_tokens": 8413,
+      "cache_read_tokens": 17773,
+      "output_tokens": 188,
+      "seconds": 4
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 0,
+      "input_tokens": 1206,
+      "cache_write_tokens": 8413,
+      "cache_read_tokens": 17773,
+      "output_tokens": 116,
+      "seconds": 4
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1206,
+      "cache_write_tokens": 9378,
+      "cache_read_tokens": 17773,
+      "output_tokens": 314,
+      "seconds": 5
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1206,
+      "cache_write_tokens": 9378,
+      "cache_read_tokens": 17773,
+      "output_tokens": 200,
+      "seconds": 4
+     }
+    ]
+   },
+   {
+    "prompt": "update the version and the changelog",
+    "characters_shown": 3735,
+    "runs": [
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1210,
+      "cache_write_tokens": 12464,
+      "cache_read_tokens": 45286,
+      "output_tokens": 1050,
+      "seconds": 13
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 2,
+      "input_tokens": 1212,
+      "cache_write_tokens": 13012,
+      "cache_read_tokens": 75483,
+      "output_tokens": 1123,
+      "seconds": 15
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 4,
+      "input_tokens": 1216,
+      "cache_write_tokens": 21070,
+      "cache_read_tokens": 153822,
+      "output_tokens": 1694,
+      "seconds": 19
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 3,
+      "input_tokens": 1214,
+      "cache_write_tokens": 23372,
+      "cache_read_tokens": 106911,
+      "output_tokens": 2151,
+      "seconds": 23
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 3,
+      "input_tokens": 1214,
+      "cache_write_tokens": 15276,
+      "cache_read_tokens": 105244,
+      "output_tokens": 1428,
+      "seconds": 17
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 8,
+      "input_tokens": 1220,
+      "cache_write_tokens": 18120,
+      "cache_read_tokens": 211108,
+      "output_tokens": 2775,
+      "seconds": 27
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 7,
+      "input_tokens": 1214,
+      "cache_write_tokens": 23460,
+      "cache_read_tokens": 107018,
+      "output_tokens": 2234,
+      "seconds": 21
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 8,
+      "input_tokens": 1220,
+      "cache_write_tokens": 17523,
+      "cache_read_tokens": 208342,
+      "output_tokens": 2658,
+      "seconds": 26
+     }
+    ]
+   },
+   {
+    "prompt": "can you explain that in simple words?",
+    "characters_shown": 666,
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 8414,
+      "cache_read_tokens": 17773,
+      "output_tokens": 280,
+      "seconds": 5
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 8692,
+      "cache_read_tokens": 17773,
+      "output_tokens": 352,
+      "seconds": 5
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 8414,
+      "cache_read_tokens": 17773,
+      "output_tokens": 283,
+      "seconds": 6
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 8692,
+      "cache_read_tokens": 17773,
+      "output_tokens": 688,
+      "seconds": 8
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 8692,
+      "cache_read_tokens": 17773,
+      "output_tokens": 696,
+      "seconds": 8
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 8414,
+      "cache_read_tokens": 17773,
+      "output_tokens": 297,
+      "seconds": 5
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 8414,
+      "cache_read_tokens": 17773,
+      "output_tokens": 291,
+      "seconds": 5
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 0,
+      "input_tokens": 1210,
+      "cache_write_tokens": 8692,
+      "cache_read_tokens": 17773,
+      "output_tokens": 681,
+      "seconds": 7
+     }
+    ]
+   },
+   {
+    "prompt": "explain the difference between the two options",
+    "characters_shown": 3214,
+    "runs": [
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1211,
+      "cache_write_tokens": 9034,
+      "cache_read_tokens": 43962,
+      "output_tokens": 448,
+      "seconds": 9
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1211,
+      "cache_write_tokens": 9668,
+      "cache_read_tokens": 43962,
+      "output_tokens": 520,
+      "seconds": 8
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1211,
+      "cache_write_tokens": 9025,
+      "cache_read_tokens": 43962,
+      "output_tokens": 461,
+      "seconds": 9
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1211,
+      "cache_write_tokens": 10183,
+      "cache_read_tokens": 45052,
+      "output_tokens": 561,
+      "seconds": 9
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1211,
+      "cache_write_tokens": 10173,
+      "cache_read_tokens": 45052,
+      "output_tokens": 510,
+      "seconds": 9
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1211,
+      "cache_write_tokens": 10168,
+      "cache_read_tokens": 45052,
+      "output_tokens": 577,
+      "seconds": 10
+     },
+     {
+      "axil": "looser build",
+      "tool_calls": 1,
+      "input_tokens": 1211,
+      "cache_write_tokens": 10209,
+      "cache_read_tokens": 45052,
+      "output_tokens": 483,
+      "seconds": 9
+     },
+     {
+      "axil": "4.10.0",
+      "tool_calls": 1,
+      "input_tokens": 1211,
+      "cache_write_tokens": 9250,
+      "cache_read_tokens": 43962,
+      "output_tokens": 505,
+      "seconds": 8
+     }
+    ]
+   }
+  ]
+ }
+}

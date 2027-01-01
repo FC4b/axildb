@@ -275,9 +275,8 @@ and 40 of 48 without. With Axil they named fewer further places. The hints were 
 after this test, with these reports among others, so they can't be asked again.
 
 **Small projects.** In a project of a few files, 4.8.0 and 4.9.0 often show no code beside
-a prompt although they have found the right place. The build of 2027-01-01 asks for less
-there ([the rule](../cli/code-search.md#code-hints-at-a-prompt)). Against 4.9.0, with
-Claude Sonnet 5.6:
+a prompt although they have found the right place. 4.10.0 asks for less there. Against
+4.9.0, with Claude Sonnet 5.6:
 
 | Task | Runs | Tool calls | All tokens | Seconds |
 |---|--:|---|---|---|
@@ -292,6 +291,30 @@ were small, drawn at random from the 137 of 1,682 for which only the new build s
 For the other 1,545 texts both builds show the same, so these figures are no average of
 all prompts. Data:
 [`benchmarks/results/small-projects-2027-01-01.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/small-projects-2027-01-01.json).
+
+**Larger projects.** The build after 4.10.0 asks for less [in every
+project](../cli/code-search.md#code-hints-at-a-prompt), so it shows code beside 792 of
+1,154 issue titles instead of 653. Against 4.10.0, in projects of 800 to 2,500 places, on
+2027-01-01 with Claude Sonnet 5.6:
+
+| Name the functions that have to change | Runs | Tool calls | All tokens | Seconds |
+|---|--:|---|---|---|
+| 22 issue titles | 88 | 3.3 → 1.7 (**−49%**, −58 to −40) | 101,253 → 75,016 (**−26%**, −33 to −19) | 11.9 → 10.0 (**−16%**, −21 to −11) |
+| of these, 12 with a place that the repair changed in the code shown | 48 | 3.0 → 1.5 (−51%, −63 to −38) | 92,494 → 66,359 (−28%, −38 to −18) | 11.0 → 9.3 (−16%, −22 to −8) |
+| and 10 without one | 40 | 3.6 → 1.9 (−47%, −60 to −33) | 111,764 → 85,404 (−24%, −33 to −14) | 12.9 → 10.9 (−16%, −23 to −8) |
+
+4.10.0 named 61 of 78 expected places, the new build 60. The titles were drawn at random
+from those for which only the new build shows code, or more than the type that the title
+names. So these figures are no average of all prompts either.
+
+The price is more code beside prompts that are about none: 5.6 of 100 get some instead of
+3.3 (74 such prompts, asked in all states of the projects that the rule was made with). Ten
+of them were given to the agent four times with each build, and no cost could be measured:
+3.4 → 3.2 tool calls, 107,810 → 94,293 tokens (−13%, −30 to +7), 14.1 → 14.2 seconds.
+One got a worse answer: a bare "can you explain that in simple words?" at the start of a
+session was taken for the code shown in 3 of 4 runs. Prompts of so few words get code less
+often since then, and this one gets none. Data:
+[`benchmarks/results/larger-projects-2027-01-01.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/larger-projects-2027-01-01.json).
 
 Not covered: other languages than these, models other than Sonnet, long sessions. The first
 version of this test, on 2026-12-29 with 4.2.0, found that Axil *cost* tokens
