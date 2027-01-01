@@ -95,6 +95,54 @@ its API counted them. `axil economics` reads these files on your computer:
 
 `axil analytics` counts Axil's commands from the same files, as `agent_commands`.
 
+## What Axil adds to each request
+
+An agent sends the whole conversation with every request, so a text from Axil at the
+start of a session is paid for again and again. Input tokens of one request in Claude
+Code ("Say ok."), as the API counted them, on 2027-01-01:
+
+| Project | Without Axil | Axil 4.8.0 adds | 4.9.0 adds |
+|---|---|---|---|
+| new, nothing stored | 25,556 | 1,068 | 610 (−43%) |
+| 12 records | 25,556 | 1,592 | 967 (−39%) |
+| in use for three weeks | 25,554 | 2,200 | 1,376 (−37%) |
+
+What is shorter:
+
+- The instructions in `.claude/CLAUDE.md`
+- The session start: at most ~500 tokens beside your pinned rules instead of ~800
+  (estimated as bytes/4), without the ids of the rows, and nothing in a new project
+- Four skills that only you start no longer describe themselves to the agent
+
+The memories beside a prompt come on top (this one was too short to get any). They have
+to [fit the prompt](../agents/claude-code.md#which-memories-a-prompt-gets) now. For 320
+real prompts of two projects, a model rated each memory without knowing which version
+showed it:
+
+| 320 prompts | 4.8.0 | 4.9.0 |
+|---|---|---|
+| Memories shown | 1,600 | 1,145 (−28%) |
+| Their size | 421 KB | 316 KB (−25%) |
+| Useful ones among them | 270 | 251 (−7%) |
+| Prompts with a useful one | 169 | 167 |
+
+So most memories beside a prompt are still of no use for it, and a few useful ones are
+lost. The limits were chosen with these prompts, so other projects can differ.
+
+Shorter instructions could make an agent work worse, and one more request costs more
+than they save. So Sonnet got a small project with a bug to find and repair:
+
+| 14 runs each, mean | 4.8.0 | 4.9.0 |
+|---|---|---|
+| Bug repaired, and stored in Axil | 14 and 11 runs | 14 and 11 runs |
+| Tool calls, requests | 9.5, 8.4 | 9.8, 8.3 |
+| All tokens | 250,881 | 244,158 |
+
+No harm was seen. The difference in tokens is no proof of a saving: it is smaller than
+the chance between two such tests.
+
+Data: [`benchmarks/results/request-overhead-2027-01-01.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/request-overhead-2027-01-01.json).
+
 ## Two ways to measure — and why they disagree
 
 There is a quick *estimate* and a real *experiment*. They give very
@@ -216,8 +264,8 @@ There a saving of all tokens was not proven. Two reasons could be seen in the ru
 
 - The agent sends its own instructions with each request, about 26,000 tokens here. It
   often puts several calls into one request, so 29% fewer calls were only 9% fewer
-  requests (3.17 → 2.90). Axil adds about 830 tokens to each, and the code beside the
-  prompt.
+  requests (3.17 → 2.90). Axil added about 830 tokens to each, and the code beside the
+  prompt. ([It adds less now](#what-axil-adds-to-each-request).)
 - Axil showed code beside 16 of the 24 reports, and only for 5 of them a place that the
   repair changed. Those 5 took 24% fewer tokens than without Axil, the 11 others 4%
   more (from −29% to +80%), and the 8 without a block 7% fewer.
