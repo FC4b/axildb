@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.11.0](https://github.com/FC4b/axildb/compare/axildb-v4.10.0...axildb-v4.11.0) - 2027-01-01
+
+### Added
+
+- more code hints in larger projects
+
 ## [4.10.0](https://github.com/FC4b/axildb/compare/axildb-v4.9.0...axildb-v4.10.0) - 2027-01-01
 
 ### Added
