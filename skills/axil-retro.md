@@ -1,6 +1,7 @@
 ---
 name: axil-retro
 description: "Weekly or monthly review of what is stored in Axil"
+disable-model-invocation: true
 trigger: when user says "run a retro", "/axil-retro", "monthly review", or asks for a retrospective
 ---
 

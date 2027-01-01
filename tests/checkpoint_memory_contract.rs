@@ -81,3 +81,28 @@ fn checkpoint_creates_session_with_shape_memory_recognizes() {
          auto-created row — drift in the status sentinel will surface here",
     );
 }
+
+/// In a database with vectors, a checkpoint without a summary gets one made from
+/// its goal and next steps, for recall to find it. The resume block shows those
+/// anyway. A summary that the agent wrote says something of its own.
+#[cfg(feature = "vector")]
+#[test]
+fn the_resume_block_says_everything_once() {
+    use axildb::checkpoint::{current_checkpoint, render_resume_block};
+    use axildb::vector::AxilBuilderVectorExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Axil::open(dir.path().join("test.axil"));
+    let db = db.with_vector(4).unwrap().build().unwrap();
+    let block = |fields: serde_json::Value| {
+        snapshot(&db, &Checkpoint::from_value(fields).unwrap()).unwrap();
+        let (stored, _) = current_checkpoint(&db).unwrap();
+        assert!(stored.summary.is_some(), "{stored:?}");
+        render_resume_block(&db, &stored).unwrap()
+    };
+    let text = block(json!({"goal": "ship it", "next_steps": ["test it"]}));
+    assert_eq!(text.matches("ship it").count(), 1, "{text}");
+    let text = block(json!({"goal": "ship it", "summary": "half done"}));
+    assert!(text.contains("- half done\n"), "{text}");
+    let text = block(json!({"summary": "only this"}));
+    assert!(text.contains("- only this\n"), "{text}");
+}

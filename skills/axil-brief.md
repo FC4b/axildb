@@ -1,6 +1,7 @@
 ---
 name: axil-brief
 description: "Daily brief: recent work, open threads and what to do next"
+disable-model-invocation: true
 trigger: when user says "good morning", "/axil-brief", "what's the state", or starts a new session after an absence
 ---
 

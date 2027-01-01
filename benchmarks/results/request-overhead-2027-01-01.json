@@ -1,0 +1,185 @@
+{
+ "what": "What Axil adds to each request of Claude Code 2.1.346, and which memories stand beside a prompt: 4.8.0 against the build d3768d8 after it (4.9.0). Counts only, no text of a project.",
+ "date": "2027-01-01",
+ "model": "claude-sonnet-5-6, on a subscription",
+ "input_tokens_of_one_request": {
+  "task": "Say ok.",
+  "runs_each": 2,
+  "note": "Both runs of a group gave the same count. The prompt is too short for the hook to look for memories.",
+  "new_project": {
+   "without_axil": 25556,
+   "4.8.0": 26624,
+   "new": 26166
+  },
+  "twelve_records": {
+   "without_axil": 25556,
+   "4.8.0": 27148,
+   "new": 26523
+  },
+  "in_use_for_three_weeks": {
+   "without_axil": 25554,
+   "4.8.0": 27754,
+   "new": 26930
+  }
+ },
+ "memories_beside_a_prompt": {
+  "prompts": 320,
+  "projects": 2,
+  "judge": "claude-sonnet-5-6 rated each memory for its prompt: 2 = the assistant would do or answer this better with it. It did not see which program showed it.",
+  "note": "The limits were chosen with these prompts.",
+  "4.8.0": {
+   "memories": 1600,
+   "useful": 270,
+   "prompts_with_a_useful_one": 169,
+   "bytes": 421149
+  },
+  "new": {
+   "memories": 1145,
+   "useful": 251,
+   "prompts_with_a_useful_one": 167,
+   "bytes": 315776,
+   "prompts_without_any": 25
+  }
+ },
+ "a_bug_to_find_and_repair": {
+  "note": "Measured with a slightly older build of the same day, whose texts for a new project are the same. A project of five small files, the two groups mixed. repaired = the failing test of the project passes afterwards. The lists of requests are in another order than the others.",
+  "4.8.0": {
+   "runs": 14,
+   "repaired": 14,
+   "stored_the_bug": 11,
+   "requests": [
+    10,
+    7,
+    7,
+    8,
+    8,
+    8,
+    8,
+    9,
+    9,
+    10,
+    8,
+    9,
+    9,
+    8
+   ],
+   "tool_calls": [
+    9,
+    8,
+    10,
+    7,
+    8,
+    10,
+    9,
+    9,
+    10,
+    14,
+    8,
+    13,
+    9,
+    9
+   ],
+   "tokens": [
+    239029,
+    237352,
+    296418,
+    207080,
+    240493,
+    237601,
+    240591,
+    266438,
+    265452,
+    300577,
+    236493,
+    211253,
+    267025,
+    266531
+   ],
+   "seconds": [
+    22,
+    23,
+    28,
+    20,
+    24,
+    21,
+    23,
+    24,
+    25,
+    28,
+    22,
+    24,
+    23,
+    23
+   ]
+  },
+  "new": {
+   "runs": 14,
+   "repaired": 14,
+   "stored_the_bug": 11,
+   "requests": [
+    8,
+    9,
+    9,
+    9,
+    9,
+    9,
+    8,
+    7,
+    8,
+    7,
+    8,
+    8,
+    9,
+    8
+   ],
+   "tool_calls": [
+    9,
+    13,
+    9,
+    12,
+    9,
+    14,
+    8,
+    8,
+    9,
+    8,
+    9,
+    12,
+    8,
+    9
+   ],
+   "tokens": [
+    265024,
+    266412,
+    264697,
+    235790,
+    264858,
+    237842,
+    235286,
+    241427,
+    260910,
+    241801,
+    261545,
+    205501,
+    206369,
+    230755
+   ],
+   "seconds": [
+    24,
+    26,
+    26,
+    23,
+    23,
+    23,
+    24,
+    24,
+    24,
+    26,
+    24,
+    22,
+    20,
+    23
+   ]
+  }
+ }
+}

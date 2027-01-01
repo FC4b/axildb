@@ -61,6 +61,11 @@ impl Project {
         assert_eq!(self.rules()[0]["data"], data);
     }
 
+    /// What the hook puts in front of an agent that has the instructions.
+    fn session_start(&self) -> String {
+        self.axil(&["boot", "--boot-format", "narrative", "--instructed"])
+    }
+
     fn install(&self) {
         self.axil(&["install", "--claude-code", "--local", "--no-agents-md"]);
     }
@@ -92,6 +97,64 @@ fn a_fresh_install_says_little_and_writes_nothing_into_the_users_memory() {
     let skills = project.root.join(".claude/skills");
     assert!(skills.join("axil/SKILL.md").exists());
     assert!(!skills.join("axil-diagnose").exists());
+}
+
+/// An agent sends all of it again with each request.
+#[test]
+fn what_every_request_carries_is_short() {
+    let project = Project::new();
+    project.install();
+    let instructions = read(&project.root.join(".claude/CLAUDE.md"));
+    let length = instructions.chars().count();
+    assert!(length < 1200, "{length} characters: {instructions}");
+
+    // The skills that only the user starts aren't described to the agent.
+    let skills = std::fs::read_dir(project.root.join(".claude/skills")).unwrap();
+    let described = skills
+        .map(|skill| skill.unwrap().path())
+        .filter(|skill| {
+            let text = read(&skill.join("SKILL.md")).replace("\r\n", "\n");
+            let head = text.split("\n---\n").next().unwrap();
+            !head.contains("\ndisable-model-invocation: true")
+        })
+        .count();
+    assert!(described <= 3, "{described} skills");
+}
+
+#[test]
+fn a_session_starts_without_what_the_instructions_say_already() {
+    let project = Project::new();
+    project.install();
+    assert_eq!(project.session_start(), "");
+    // Without the instructions, the rule is all that tells of Axil.
+    let text = project.axil(&["boot", "--boot-format", "narrative"]);
+    assert!(text.contains("Axil has this project's decisions"), "{text}");
+
+    project.axil(&["store", "decisions", r#"{"summary":"Prices are in cents"}"#]);
+    let text = project.session_start();
+    assert!(text.contains("Prices are in cents"), "{text}");
+    assert!(!text.contains("pinned"), "{text}");
+
+    // The user's own rule is news.
+    project.rewrite_rule("Ask before you touch billing.");
+    let text = project.session_start();
+    assert!(text.contains("Ask before you touch billing."), "{text}");
+
+    // The rule of an older version says what the new instructions say too.
+    project.rewrite_rule("Always consult Axil first. Before any repo-discovery run `axil boot`.");
+    let text = project.session_start();
+    assert!(!text.contains("consult Axil"), "{text}");
+}
+
+#[test]
+fn a_prompt_comes_without_what_the_instructions_say_already() {
+    let project = Project::new();
+    project.install();
+    let prompt = "Does Axil have the decisions of this project and its past errors?";
+    let recall = ["recall", prompt, "--recall-format", "context-block"];
+    let text = project.axil(&recall);
+    assert!(text.contains("Axil has this project's decisions"), "{text}");
+    assert_eq!(project.axil(&[&recall[..], &["--instructed"]].concat()), "");
 }
 
 #[test]

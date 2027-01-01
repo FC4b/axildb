@@ -480,7 +480,13 @@ pub fn render_resume_block(db: &Axil, checkpoint: &Checkpoint) -> Option<String>
         return None;
     }
     let mut out = String::from("## Resume Here\n");
-    if let Some(s) = &checkpoint.summary {
+    // A checkpoint stored without a summary got one made from its other fields,
+    // for recall to find it. Here those fields stand below anyway.
+    let fields = Checkpoint {
+        summary: None,
+        ..checkpoint.clone()
+    };
+    if let Some(s) = (checkpoint.summary.as_ref()).filter(|s| **s != fields.embedding_text()) {
         // Headline: short prose that the agent reads first. We keep
         // goal/state below as structured fields so the agent can
         // discriminate intent vs. status vs. summary.

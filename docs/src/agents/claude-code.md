@@ -26,17 +26,37 @@ This creates:
   bash/jq needed, works natively on Windows)
 - `.claude/CLAUDE.md` — a short part between `<!-- AXIL:BEGIN -->` and
   `<!-- AXIL:END -->` that says what Axil is for. Your own text around it stays
-- Seven skills in `~/.claude/skills/` (in the project with `--local`)
+- Seven skills in `~/.claude/skills/` (in the project with `--local`). Claude uses
+  `axil`, `axil-checkpoint` and `axil-files` when they fit. `axil-brief`, `axil-retro`,
+  `axil-learn` and `axil-autoagent` are started only by you, such as with `/axil-brief`,
+  and add nothing to a request until then
 - `AGENTS.md` managed block — the cross-tool memory contract (also read
   by Codex, OpenCode, Qwen Code, Droid, …); skip with `--no-agents-md`
 
 ## How it works
 
-1. **Boot**: `axil boot` runs automatically when the session starts (and again after a compaction), injecting recent decisions, errors, and session history
+1. **Boot**: `axil boot` runs automatically when the session starts (and again after a compaction) and says where the work stands: the last checkpoint, your pinned rules, and the most important open errors and decisions, in at most ~500 tokens (estimated as bytes/4). Your pinned rules have room beside these, up to ~800 tokens for everything. Every later request carries this text, so it is short. In a project without records it says nothing
 2. **Auto-capture**: Hooks detect file changes and store them automatically
 3. **Manual store**: The agent stores decisions and fixed errors via `axil store`. An answer to a question is not stored
 4. **Recall**: `axil recall` retrieves relevant context using vector + graph + recency scoring
-5. **Injected context**: each prompt gets a `<context>` block of related memories, and a broad repo search or a file edit gets the memories about it. A record is injected once per session: later injections leave out the records already shown. A memory carries its `id`, which `axil get` expands; a code hit is `path:first-last name` with the code below it, at most 1,500 tokens for one prompt ([more about it](../cli/code-search.md#the-code-beside-a-prompt); `AXIL_PROMPT_CODE_TOKENS=0` leaves the code out). Code is shown only when the prompt clearly means a place in the code. The prompt can be a whole bug report. See [Code hints at a prompt](../cli/code-search.md#code-hints-at-a-prompt)
+5. **Injected context**: each prompt gets a `<context>` block of the memories that fit it ([which ones](#which-memories-a-prompt-gets)), and a file edit gets the memories about the file. A record is injected once per session: later injections leave out the records already shown. A memory carries its `id`, which `axil get` expands; a code hit is `path:first-last name` with the code below it, at most 1,500 tokens for one prompt ([more about it](../cli/code-search.md#the-code-beside-a-prompt); `AXIL_PROMPT_CODE_TOKENS=0` leaves the code out). Code is shown only when the prompt clearly means a place in the code. The prompt can be a whole bug report. See [Code hints at a prompt](../cli/code-search.md#code-hints-at-a-prompt)
+
+## Which memories a prompt gets
+
+A search by meaning always finds something, also for "yes, go on". A memory beside a
+prompt stays in the conversation and is paid for with every later request, so up to
+five are shown, and only those that fit:
+
+- The similarity to the prompt is at least 0.62, and at most 0.06 below the best one's.
+  For a prompt without a common English word it is at least 0.55: to the default model,
+  which learned English, a question in German or Thai lies further from notes in English
+- Commits are left out; `git log` has them
+- With another embedding model, or without one, only the commits are left out: the
+  limits were measured with `bge-small-en-v1.5` (and are used for its int8 version too)
+
+If none fits, the prompt gets none. `axil recall "<question>"` has no such limits;
+only its format for prompts, `--recall-format context-block`, has them. With
+`--rerank` even that leaves out just the commits.
 
 ## Compaction
 
