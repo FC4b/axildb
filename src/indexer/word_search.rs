@@ -92,18 +92,25 @@ const MOST_OF_ONE_NAME: usize = 3;
 ///
 /// These numbers and [`LEAD`] are from texts for which it is known which functions
 /// were meant: bug reports (480 of Python projects, 273 of TypeScript, JavaScript
-/// and Rust ones), 1,080 commit messages and 60 questions about code. A hint worth
-/// 0.8 to 1 is right in two of five cases, one worth 0.6 to 0.8 in one of four.
-const WORTH: f32 = 0.8;
-const WORTH_WITHOUT_NAME: f32 = 1.15;
+/// and Rust ones), commit messages, and the issues of 27 other projects. Just above
+/// these limits about half of the hints are right. Of the wrong ones, half are in the
+/// right file, and an agent with such a one took a quarter fewer tokens for 16 issues.
+/// With limits a sixth lower, twice as many texts about no code would get one.
+const WORTH: f32 = 0.68;
+const WORTH_WITHOUT_NAME: f32 = 0.98;
 /// Of a text of no more words than this, and without a written name, the best place
 /// must have at least [this part](PART_IF_SHORT). If it is no question either, it must
 /// be worth more, too. "Commit the changes with a good message" has words that some
 /// name has, but it is about none. With 24 words, bug reports lost right hints by it.
 const SHORT: usize = 16;
-const WORTH_IF_SHORT: f32 = 1.0;
-const WORTH_IF_SHORT_WITHOUT_NAME: f32 = 1.2;
-const PART_IF_SHORT: f32 = 0.3;
+const WORTH_IF_SHORT: f32 = 0.85;
+const WORTH_IF_SHORT_WITHOUT_NAME: f32 = 1.02;
+const PART_IF_SHORT: f32 = 0.2;
+/// One of two or three words is soon in some name, and much of what is said in passing
+/// is that short: "which files did you change?" Without a written name, a text with fewer
+/// words that count must be worth so many times more.
+const FEW_WORDS: usize = 4;
+const WORTH_IF_FEW_WORDS: f32 = 1.2;
 /// The best place must have so many times the score of the fourth in other
 /// files. If places all over the project fit about equally, the words don't say
 /// which is meant. Others in its own file only confirm it.
@@ -118,17 +125,11 @@ const WORTH_A_LOOK: f32 = 0.5;
 const SMALL_PROJECT: f32 = 20.0;
 /// What a project with fewer entries counts as, see [`rarity`].
 const FEW_PLACES: f32 = 100.0;
-/// In a project with fewer entries than this, a hint needs less, down to these parts
-/// of the limits for the worth and for [the part](PART_IF_SHORT) at [`FEW_PLACES`]. Most
-/// of its words are in more than one place and so are worth less, and what someone says
-/// of a bug is mostly in none. To count only the code as its size did no better.
-///
-/// From the time when 25 projects were small: 1,089 commit messages and 589 issues, with
-/// what was changed for them. Of the hints that this adds, 92 of 158 are right, and
-/// a text that is about no code gets one in 3 of 100 cases, as in a large project.
+/// In a project with fewer entries than this, a smaller [part](PART_IF_SHORT) is enough,
+/// down to this one at [`FEW_PLACES`]: most of what someone says of a bug is in no
+/// place there. To count only the code as its size did no better.
 const MANY_PLACES: f32 = 800.0;
-const WORTH_IF_FEW: f32 = 0.85;
-const PART_IF_FEW: f32 = 1.0 / 3.0;
+const PART_IF_FEW: f32 = 0.1;
 
 /// With more proxies than this, reading them all takes longer than a prompt
 /// can wait (11,000 took about a quarter of a second on a desktop PC).
@@ -200,8 +201,8 @@ pub struct Hint {
 /// What reads the code of places, in their order. Empty where it can't.
 type ReadCode<'a> = &'a mut dyn FnMut(&[&Record]) -> Vec<String>;
 
-/// Code to show beside a user's prompt, or nothing when the prompt isn't
-/// clearly about a place in the code: a wrong pointer costs a wrong read.
+/// Code to show beside a user's prompt, or nothing when the prompt doesn't seem
+/// to be about a place in the code.
 ///
 /// The prompt can be long, such as a bug report or a pasted log. What counts most
 /// are its title, its question or its last sentences, and words that it repeats.
@@ -425,16 +426,19 @@ impl Ranked {
     fn is_clear(&self) -> bool {
         let has_name = self.by_words.in_name || self.is_written;
         let is_vague = self.is_short && !self.is_written;
-        let enough = match (is_vague && !self.is_question, has_name) {
+        let mut enough = match (is_vague && !self.is_question, has_name) {
             (false, true) => WORTH,
             (false, false) => WORTH_WITHOUT_NAME,
             (true, true) => WORTH_IF_SHORT,
             (true, false) => WORTH_IF_SHORT_WITHOUT_NAME,
         };
+        if is_vague && self.by_words.asked < FEW_WORDS {
+            enough *= WORTH_IF_FEW_WORDS;
+        }
         let size = (self.total / FEW_PLACES).ln() / (MANY_PLACES / FEW_PLACES).ln();
-        let less = |few: f32| few + (1.0 - few) * size.clamp(0.0, 1.0);
-        let has_enough = !is_vague || self.part >= PART_IF_SHORT * less(PART_IF_FEW);
-        has_enough && self.worth >= enough * less(WORTH_IF_FEW) && self.lead >= LEAD
+        let part = PART_IF_FEW + (PART_IF_SHORT - PART_IF_FEW) * size.clamp(0.0, 1.0);
+        let has_part = !is_vague || self.part >= part;
+        has_part && self.worth >= enough && self.lead >= LEAD
     }
 }
 
@@ -448,7 +452,6 @@ fn rank(
     read: Option<ReadCode>,
 ) -> Ranked {
     let total = proxies.len() as f32;
-    let is_short = asked.len() <= SHORT;
     // A long text has hundreds of words, and which of them are rare is known only
     // after all proxies. So first only where each stands: proxy, word, field.
     let mut found: Vec<(usize, usize, usize)> = Vec::new();
@@ -476,6 +479,15 @@ fn rank(
         of_proxy.push(own);
     }
     let rarity_of = |i: usize| rarity(total, having[i] as f32);
+    // A word that is nowhere in the project says that the question is about
+    // something else, but not if it is of another script than the code: then
+    // only the question's language differs. A word that most of the project
+    // has, such as its name in every path, fits any place in it.
+    let counts = |i: usize| match having[i] {
+        0 => asked[i].word.is_ascii(),
+        n => n as f32 <= total / 2.0 || total < SMALL_PROJECT,
+    };
+    let is_short = (0..asked.len()).filter(|&i| counts(i)).count() <= SHORT;
     // Only a prompt is cut. A search must know how many of its words are nowhere.
     let best = match read {
         Some(_) => best_words(&asked, &having, rarity_of),
@@ -487,6 +499,7 @@ fn rank(
     let weight_of = |&i: &usize| (asked[i].weight / most).min(1.0) * rarity_of(i);
     let weights: Vec<f32> = best.iter().map(weight_of).collect();
     let rarity_of_word: Vec<f32> = best.iter().map(|&i| rarity_of(i)).collect();
+    let counted: Vec<usize> = (0..best.len()).filter(|&i| counts(best[i])).collect();
     let having: Vec<u32> = best.iter().map(|&i| having[i]).collect();
     let words: Vec<String> = best.iter().map(|&i| asked[i].word.clone()).collect();
 
@@ -562,15 +575,7 @@ fn rank(
     let Some((best_score, best)) = scored.first() else {
         return Ranked::default();
     };
-    // A word that is nowhere in the project says that the question is about
-    // something else, but not if it is of another script than the code: then
-    // only the question's language differs. A word that most of the project
-    // has, such as its name in every path, fits any place in it.
-    let counted = |&i: &usize| match having[i] {
-        0 => words[i].is_ascii(),
-        n => n as f32 <= total / 2.0 || total < SMALL_PROJECT,
-    };
-    let asked: Vec<usize> = (0..words.len()).filter(counted).collect();
+    let asked = counted;
     let worth_of = |words: &[usize]| words.iter().map(|&i| rarity_of_word[i]).sum::<f32>();
     let has: Vec<usize> = asked.iter().copied().filter(|&i| best.has(i)).collect();
     let coverage = worth_of(&has) / worth_of(&asked).max(f32::MIN_POSITIVE);
@@ -1492,14 +1497,15 @@ mod tests {
             };
             ranked.is_clear()
         };
-        assert!(clear(true, false, 1.1, 1.2) && clear(false, true, 1.1, 1.2));
-        assert!(!clear(true, false, 1.1, 1.1) && !clear(true, false, 0.7, 1.2));
+        assert!(clear(true, false, 0.7, 1.2) && clear(false, true, 0.7, 1.2));
+        assert!(!clear(true, false, 1.1, 1.1) && !clear(true, false, 0.6, 1.2));
         // None of the words is in its name, so they must be worth more.
-        assert!(!clear(false, false, 1.1, 1.2) && clear(false, false, 1.4, 1.2));
+        assert!(!clear(false, false, 0.9, 1.2) && clear(false, false, 1.1, 1.2));
         // A short text needs more, and a place that has a good part of it.
-        let clear_of = |total, in_name, worth, part, is_question| {
+        let clear_of = |asked, total, in_name, worth, part, is_question| {
             let by_words = WordHits {
                 in_name,
+                asked,
                 ..Default::default()
             };
             let ranked = Ranked {
@@ -1515,24 +1521,33 @@ mod tests {
             ranked.is_clear()
         };
         let clear = |in_name, worth, part, is_question| {
-            clear_of(3_000.0, in_name, worth, part, is_question)
+            clear_of(FEW_WORDS, 3_000.0, in_name, worth, part, is_question)
         };
-        assert!(clear(true, 1.05, 0.4, false) && clear(false, 1.25, 0.4, false));
-        assert!(!clear(true, 0.95, 0.4, false) && !clear(false, 1.18, 0.4, false));
-        assert!(clear(true, 0.95, 0.4, true) && clear(false, 1.18, 0.4, true));
-        assert!(!clear(true, 1.05, 0.2, false) && !clear(true, 1.05, 0.2, true));
-        // In a small project it needs less, and the more the larger it is.
+        assert!(clear(true, 0.9, 0.3, false) && clear(false, 1.05, 0.3, false));
+        assert!(!clear(true, 0.8, 0.3, false) && !clear(false, 1.0, 0.3, false));
+        assert!(clear(true, 0.7, 0.3, true) && clear(false, 1.0, 0.3, true));
+        assert!(!clear(true, 0.9, 0.15, false) && !clear(true, 0.9, 0.15, true));
+        // Of very few words, each must say more.
+        for (is_question, for_four, for_three) in [(false, 0.86, 1.03), (true, 0.69, 0.83)] {
+            let clear = |asked, worth| clear_of(asked, 3_000.0, true, worth, 0.9, is_question);
+            assert!(clear(4, for_four) && clear(3, for_three));
+            assert!(!clear(4, for_four - 0.02) && !clear(3, for_three - 0.02));
+        }
+        // In a small project a smaller part is enough.
         assert!(!Ranked::default().is_clear());
-        let limits = [
-            (0.0, 0.86, 0.11),
-            (100.0, 0.86, 0.11),
-            (283.0, 0.93, 0.21),
-            (MANY_PLACES, 1.01, 0.31),
+        let parts = [
+            (0.0, 0.11),
+            (100.0, 0.11),
+            (283.0, 0.16),
+            (MANY_PLACES, 0.21),
         ];
-        for (total, worth, part) in limits {
-            assert!(clear_of(total, true, worth, part, false), "{total}");
-            assert!(!clear_of(total, true, worth - 0.02, part, false), "{total}");
-            assert!(!clear_of(total, true, worth, part - 0.02, false), "{total}");
+        for (total, part) in parts {
+            assert!(clear_of(4, total, true, 0.86, part, false), "{total}");
+            assert!(!clear_of(4, total, true, 0.84, part, false), "{total}");
+            assert!(
+                !clear_of(4, total, true, 0.9, part - 0.02, false),
+                "{total}"
+            );
         }
         // The same in five files: none of them is the one meant. In one file
         // they are all about it.
@@ -1560,11 +1575,28 @@ mod tests {
             assert_eq!(names(&ranked.by_words)[0], "Cart::total");
             ranked.is_clear()
         };
-        assert!(clear(0, report) && clear(150, report));
-        assert!(!clear(400, report) && !clear(1_000, report));
+        assert!(clear(0, report) && clear(400, report) && !clear(1_000, report));
         // One word that is there by chance is not enough in either.
         let chance = "write down in total how many hours we spent on this last month, please";
         assert!(!clear(0, chance) && !clear(1_000, chance));
+    }
+
+    #[test]
+    fn words_of_another_script_make_no_text_long() {
+        let ranked = |prompt: &str| {
+            let mut nothing = |places: &[&Record]| vec![String::new(); places.len()];
+            let save = proxy("src/snapshot.rs", "snapshot", "");
+            ranked(others(900).chain([save]).collect(), prompt, &mut nothing)
+        };
+        // "Thanks, it all works well now. Before lunch please make a small snapshot of
+        // the whole old database, and then write our boss a short letter about it."
+        let remark = "Спасибо, теперь всё хорошо работает. Перед обедом сделай пожалуйста \
+                      небольшой snapshot всей старой базы, потом напиши нашему начальнику \
+                      короткое письмо об этом.";
+        assert!(question_words(remark).len() > SHORT);
+        let found = ranked(remark);
+        assert_eq!(names(&found.by_words)[0], "snapshot");
+        assert!(found.worth > WORTH && found.is_short && !found.is_clear());
     }
 
     #[test]

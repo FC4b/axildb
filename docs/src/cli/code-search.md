@@ -207,25 +207,25 @@ stay.
 If the prompt has more than 24 words that count, the 24 that say most are searched
 for, of those that the index has in a name, a path or a description.
 
-A wrong place costs the agent a wrong read, so there is no code at all unless the
-best place meets all of these:
+Most prompts that are about no code should get none, so there is none unless the best
+place meets all of these:
 
-- Its words are worth at least 0.8 of a word that only this place has, or 1.15 such
-  words if none of them is in its name
-- In a prompt of up to 16 words that count, they are at least 0.3 of what all its words
-  are worth. If such a prompt is no question, the limits above are 1.0 and 1.2: "commit
-  the changes with a good message" has words of some function, too. This rule doesn't
-  count for a place that the prompt names
+- Its words are worth at least 0.68 of a word that only this place has, or 0.98 if
+  none of them is in its name
+- In a prompt of up to 16 words that count, they are at least 0.2 of what all its words
+  are worth. If such a prompt is no question, the limits above are 0.85 and 1.02: "commit
+  the changes with a good message" has words of some function, too. If it has fewer than
+  four words that count, such as "which files did you change?", the limits are 1.2 times
+  as high. This rule doesn't count for a place that the prompt names
 - It stands out: its score is at least 1.15 times that of the fourth best place in
   other files. If places all over the project fit about equally, the words don't say
   which is meant
 
 In a project with fewer than 800 places in the index (functions, types, files, and
-sections of documentation and settings), less is enough: with 100 places or fewer, 0.85 of the
-limits for the worth of the words, and 0.1 instead of 0.3 for their part in a short
-prompt. In between, the limits grow with the project. Most words of "a cart that was
-shown in euro has a wrong total" are in no file of a small shop, and that says little
-there.
+sections of documentation and settings), a smaller part of a short prompt is enough: 0.1
+instead of 0.2 with 100 places or fewer. In between, it grows with the project. Most words
+of "a cart that was shown in euro has a wrong total" are in no file of a small shop, and
+that says little there.
 
 At most five places are shown, and none with less than half of the best score. In a
 prompt of up to 32 words that count, a named function or type, or the one at a
@@ -234,27 +234,26 @@ written line, is shown in any case, and first.
 How well this works was measured on texts whose right answer is known: the functions
 that were changed for them.
 
-| Texts | Blocks shown | With a right place | The same with Axil 4.7.0 |
+| Texts | Blocks shown | With a right place | The same with Axil 4.10.0 |
 |---|---|---|---|
-| 156 bug reports of TypeScript, JavaScript and Rust projects, asked once at the end | 114 | 68 | 55 of 101 |
-| 273 bug reports of such projects, used in making the rule | 202 | 92 | 72 of 182 |
-| 71 bug reports of eleven Python projects, looked at while making it | 64 | 40 | 31 of 57 |
-| 409 bug reports of eight Python projects, used in making it | 383 | 232 | 218 of 365 |
-| 2,482 commit messages of six TypeScript and JavaScript projects, used in making it | 1,710 | 1,280 | 1,149 of 1,640 |
-| 1,965 commit messages of six Rust projects, used in making it | 1,542 | 1,054 | 944 of 1,447 |
+| 156 bug reports of TypeScript, JavaScript and Rust projects, not used in making the rule | 125 | 73 | 69 of 116 |
+| 273 bug reports of such projects | 220 | 98 | 92 of 202 |
+| 71 bug reports of eleven Python projects | 65 | 40 | 40 of 64 |
+| 409 bug reports of eight Python projects | 393 | 235 | 232 of 383 |
+| 2,482 commit messages of six TypeScript and JavaScript projects | 1,942 | 1,395 | 1,288 of 1,720 |
+| 1,965 commit messages of six Rust projects | 1,661 | 1,093 | 1,054 of 1,542 |
+| The titles of 1,154 issues of eleven other projects with 800 places or more | 792 | 488 | 420 of 653 |
+| The same issues, title and text | 1,041 | 641 | 624 of 1,002 |
+| The titles of 589 issues of 21 projects, from the time when they had fewer than 800 places | 290 | 142 | 136 of 266 |
+| The same issues, title and text | 493 | 264 | 257 of 471 |
+| 1,089 commit messages of 24 such projects | 425 | 299 | 296 of 420 |
+| 90,946 times a prompt that is about no code, such as "write a short summary for my boss", in all of these projects | 5,059 | | 3,039 |
 
-Of the 156, the first place shown was a right one for 47, and for 33 with 4.7.0. So for
-a bug report, take a block as a first guess: 46 of the 114 had no right place in them.
-
-And in small projects: states of 25 public projects with fewer than 800 places in the
-index, all used in making the rule for them.
-
-| Texts | Blocks shown | With a right place | The same with Axil 4.9.0 |
-|---|---|---|---|
-| The titles of 589 issues | 266 | 136 | 115 of 222 |
-| The same issues, title and text | 471 | 257 | 250 of 450 |
-| 1,089 commit messages | 420 | 296 | 225 of 306 |
-| 31,046 times a prompt that is about no code, such as "write a short summary for my boss" | 994 | | 433 |
+Of the 156, the first place shown was a right one for 51. So for a bug report, take a
+block as a first guess: 52 of the 125 had no right place in them. An agent still [saved
+calls and tokens](../advanced/context-economics.md#the-whole-use-2026-12-30-claude-code-with-and-without-axil)
+with such blocks. Of the 304 beside a title in the larger projects, 158 had a place in a
+file that the repair changed.
 
 The Python bug reports are those of [SWE-bench Verified](https://www.swebench.com/)
 whose repair changed a function. The others are of
