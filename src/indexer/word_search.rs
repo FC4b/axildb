@@ -119,13 +119,13 @@ const SMALL_PROJECT: f32 = 20.0;
 /// What a project with fewer entries counts as, see [`rarity`].
 const FEW_PLACES: f32 = 100.0;
 /// In a project with fewer entries than this, a hint needs less, down to these parts
-/// of the limits above at [`FEW_PLACES`]. Most of its words are in more than one place
-/// and so are worth less, and what someone says of a bug is mostly in none.
+/// of the limits for the worth and for [the part](PART_IF_SHORT) at [`FEW_PLACES`]. Most
+/// of its words are in more than one place and so are worth less, and what someone says
+/// of a bug is mostly in none. To count only the code as its size did no better.
 ///
-/// From the time when 27 projects were small: 1,095 commit messages and the titles and
-/// texts of 590 issues, with what was changed for them. Of the hints that this adds,
-/// half are right, and for texts that are about no code there are as few as in a large
-/// project.
+/// From the time when 25 projects were small: 1,089 commit messages and 589 issues, with
+/// what was changed for them. Of the hints that this adds, 92 of 158 are right, and
+/// a text that is about no code gets one in 3 of 100 cases, as in a large project.
 const MANY_PLACES: f32 = 800.0;
 const WORTH_IF_FEW: f32 = 0.85;
 const PART_IF_FEW: f32 = 1.0 / 3.0;
@@ -1522,7 +1522,14 @@ mod tests {
         assert!(clear(true, 0.95, 0.4, true) && clear(false, 1.18, 0.4, true));
         assert!(!clear(true, 1.05, 0.2, false) && !clear(true, 1.05, 0.2, true));
         // In a small project it needs less, and the more the larger it is.
-        for (total, worth, part) in [(5.0, 0.86, 0.11), (100.0, 0.86, 0.11), (283.0, 0.93, 0.21)] {
+        assert!(!Ranked::default().is_clear());
+        let limits = [
+            (0.0, 0.86, 0.11),
+            (100.0, 0.86, 0.11),
+            (283.0, 0.93, 0.21),
+            (MANY_PLACES, 1.01, 0.31),
+        ];
+        for (total, worth, part) in limits {
             assert!(clear_of(total, true, worth, part, false), "{total}");
             assert!(!clear_of(total, true, worth - 0.02, part, false), "{total}");
             assert!(!clear_of(total, true, worth, part - 0.02, false), "{total}");
@@ -1553,8 +1560,8 @@ mod tests {
             assert_eq!(names(&ranked.by_words)[0], "Cart::total");
             ranked.is_clear()
         };
-        assert!(clear(0, report) && clear(60, report));
-        assert!(!clear(1_000, report));
+        assert!(clear(0, report) && clear(150, report));
+        assert!(!clear(400, report) && !clear(1_000, report));
         // One word that is there by chance is not enough in either.
         let chance = "write down in total how many hours we spent on this last month, please";
         assert!(!clear(0, chance) && !clear(1_000, chance));

@@ -274,6 +274,25 @@ The first place that an answer named was an expected one in 39 of 48 answers wit
 and 40 of 48 without. With Axil they named fewer further places. The hints were improved
 after this test, with these reports among others, so they can't be asked again.
 
+**Small projects.** In a project of a few files, 4.8.0 and 4.9.0 often show no code beside
+a prompt although they have found the right place. The build of 2027-01-01 asks for less
+there ([the rule](../cli/code-search.md#code-hints-at-a-prompt)). Against 4.9.0, with
+Claude Sonnet 5.6:
+
+| Task | Runs | Tool calls | All tokens | Seconds |
+|---|--:|---|---|---|
+| Repair a bug in a web shop of five files | 24 | 8.9 → 6.8 (**−24%**, −31 to −17) | 239,569 → 199,700 (**−17%**, −22 to −11) | 22.3 → 20.7 (−7%, −13 to −1) |
+| Name the functions that have to change, 24 texts | 96 | 3.5 → 1.8 (**−48%**, −57 to −38) | 115,996 → 77,476 (**−33%**, −40 to −27) | 11.5 → 9.3 (**−19%**, −24 to −14) |
+| of these, 12 with a place that the repair changed in the code shown | 48 | 2.9 → 1.0 (−67%, −76 to −57) | 100,136 → 55,199 (−45%, −53 to −36) | 10.3 → 7.5 (−28%, −33 to −22) |
+| and 12 without one | 48 | 4.0 → 2.6 (−34%, −44 to −22) | 131,857 → 99,754 (−24%, −32 to −16) | 12.7 → 11.1 (−12%, −18 to −6) |
+
+The bug was repaired in all 24 runs, and both builds named 64 of 74 expected places. The
+24 texts are issue titles and commit messages of public projects from the time when those
+were small, drawn at random from the 137 of 1,682 for which only the new build shows code.
+For the other 1,545 texts both builds show the same, so these figures are no average of
+all prompts. Data:
+[`benchmarks/results/small-projects-2027-01-01.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/small-projects-2027-01-01.json).
+
 Not covered: other languages than these, models other than Sonnet, long sessions. The first
 version of this test, on 2026-12-29 with 4.2.0, found that Axil *cost* tokens
 (+61%, part of it a fault of the test): its installed instructions were long and
