@@ -28,6 +28,8 @@ mod features;
 mod file_lookup;
 #[cfg(feature = "files")]
 mod files;
+#[cfg(feature = "embed")]
+mod fitting;
 mod hook_brain;
 #[cfg(feature = "indexer")]
 mod ingest;
@@ -1457,6 +1459,10 @@ enum Command {
         /// prompt could need, the recall is left out.
         #[arg(long, hide = true)]
         shown: Option<PathBuf>,
+        /// Set by the prompt hook: the agent has Axil's instructions in front of
+        /// it already, so the rule that `axil install` pinned is left out.
+        #[arg(long, hide = true)]
+        instructed: bool,
         /// With `--recall-format context-block`: show the code of the functions
         /// and types it points to, not only their places, in at most this many
         /// tokens (1 token ≈ 4 bytes). It counts to `--budget` too. The prompt
@@ -2531,8 +2537,10 @@ enum Command {
         #[arg(long = "schema", value_parser = ["v1", "v2"])]
         schema: Option<String>,
         /// The agent has Axil's instructions in front of it already. The rule
-        /// that `axil install` pinned says the same, so a narrative boot leaves
-        /// it out, and prints nothing if that leaves nothing to say.
+        /// that `axil install` pinned says the same, so it is left out, and a
+        /// narrative boot prints nothing if that leaves nothing to say. What
+        /// stays is read again with every request, so a narrative shows only the
+        /// rules with their ids. `--schema` takes no notice of it.
         #[arg(long, hide = true)]
         instructed: bool,
     },
@@ -5918,10 +5926,13 @@ questions.";
 /// cost more tokens than it saved.
 const AXIL_FIRST_OLD_RULE_START: &str = "Always consult Axil first. Before any repo-discovery";
 
-/// Whether `rule` is the pinned rule as Axil wrote it. One that the user has
-/// rewritten says something of its own.
+/// Whether `rule` is the pinned rule as Axil wrote it, now or up to 4.2.0. One
+/// that the user has rewritten says something of its own.
 fn is_axil_first_rule(rule: &axildb::Record) -> bool {
-    rule.data["_seed"] == AXIL_FIRST_SEED_MARKER && rule.data["rule"] == AXIL_FIRST_RULE_TEXT
+    let as_written =
+        |text: &str| text == AXIL_FIRST_RULE_TEXT || text.starts_with(AXIL_FIRST_OLD_RULE_START);
+    rule.data["_seed"] == AXIL_FIRST_SEED_MARKER
+        && rule.data["rule"].as_str().is_some_and(as_written)
 }
 
 /// Write the pinned rule into the `rules` table, or bring the one an older
@@ -10825,6 +10836,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             expand_neighbors,
             no_cascade,
             shown,
+            instructed,
             code_tokens,
             profile,
         } => {
@@ -10846,6 +10858,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = cli_io::hot_db(&db_path, &needs, || open_read_command(&db_path))?;
 
             // Expand BEFORE the similarity fetch so every downstream stage sees the same query.
+            let asked = query.clone();
             let query = if expand {
                 expand_query(&db, &query, expand_neighbors)
             } else {
@@ -10956,11 +10969,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // one. It comes first, so that a slow recall can't take its time.
             #[cfg(not(feature = "indexer"))]
             let _ = code_tokens;
-            #[cfg(feature = "indexer")]
-            let code_hints = (matches!(recall_format, RecallFormat::ContextBlock)
+            let beside_prompt = matches!(recall_format, RecallFormat::ContextBlock)
                 && table_filter.is_none()
-                && type_filter.is_none())
-            .then(|| {
+                && type_filter.is_none();
+            #[cfg(feature = "indexer")]
+            let code_hints = beside_prompt.then(|| {
                 // The memories are worth showing without them.
                 use axildb::indexer::word_search::{hints_for_prompt, hints_with_files};
                 let project = resolved_root.as_ref().zip(resolved_config.as_ref());
@@ -10998,8 +11011,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .collect::<Vec<Value>>()
             });
             // A new project has nothing else: that saves loading the model.
-            let has_memories = !matches!(recall_format, RecallFormat::ContextBlock)
-                || stores_memories(&db, shown.as_deref());
+            let has_memories = !beside_prompt || stores_memories(&db, shown.as_deref(), instructed);
 
             // Keep a copy for cascade fallbacks — the primary recall consumes `cfg`.
             let cfg_for_cascade = cfg.clone();
@@ -11010,9 +11022,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // still fill top_k; the result is truncated back to top_k once
             // filtered. Same factor as the MCP `recall` tool's
             // `TABLE_FILTER_INFLATION`, so both surfaces return the same rows
-            // for the same filtered query.
+            // for the same filtered query. Beside a prompt the commits, the
+            // code and what doesn't fit drop out.
             const FILTER_INFLATION: usize = 5;
-            let post_filtered = table_filter.is_some()
+            let post_filtered = beside_prompt
+                || table_filter.is_some()
                 || type_filter.is_some()
                 || after_dt.is_some()
                 || before_dt.is_some()
@@ -11275,7 +11289,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 // (file/symbol names, error strings, config keys) the vector
                 // index missed because it semantically clustered them away.
                 if cascade_rung.is_none() && !deadline_exceeded() {
-                    let fts_k = top_k.saturating_mul(2).max(rerank_pool);
+                    let fts_k = top_k.saturating_mul(2).max(fetch_k);
                     if let Ok(fts_hits) = db.search_text(&query, fts_k) {
                         let mut r3: Vec<axildb::scoring::RecallResult> = fts_hits
                             .into_iter()
@@ -11290,7 +11304,6 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                             .collect();
                         apply_filters(&mut r3);
                         if !r3.is_empty() {
-                            r3.truncate(rerank_pool);
                             recall_results = r3;
                             cascade_rung = Some("fts");
                         }
@@ -11304,9 +11317,20 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     );
                 }
             }
+            if instructed {
+                recall_results.retain(|rr| !is_axil_first_rule(&rr.record));
+            }
+            if beside_prompt {
+                fitting::keep_memories(&mut recall_results);
+                // A reranker judges by itself what fits.
+                if rerank == RerankMode::Off && !recall_results.is_empty() {
+                    let model = db.embedder().and_then(|model| model.model_identity());
+                    fitting::keep_fitting(&mut recall_results, &asked, model.as_deref());
+                }
+            }
             // A filtered query over-fetched; keep the pool. (Unfiltered, recall
             // was asked for the pool, and widening may have grown it.)
-            if post_filtered {
+            if post_filtered || cascade_rung == Some("fts") {
                 recall_results.truncate(rerank_pool);
             }
 
@@ -16012,7 +16036,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     if instructed && warnings.is_empty() && !has_boot_rows(&boot_data) {
                         return Ok(EXIT_OK);
                     }
-                    let narrative = boot_to_narrative(&boot_data, &warnings, budget_tokens);
+                    let narrative =
+                        boot_to_narrative(&boot_data, &warnings, budget_tokens, instructed);
                     // The fill already fits the budget; the byte cut only
                     // bites when the header and warnings alone exceed it.
                     // `print!`: the text ends in its own newline, and one
@@ -21139,8 +21164,9 @@ pub(crate) fn code_line_id(line: &str, with_code: bool) -> Option<String> {
 
 /// Whether anything is stored that a recall beside a prompt could show, besides
 /// the rules whose ids are in the file `shown`: the session start showed them.
+/// An agent that is `instructed` doesn't need Axil's own rule either.
 #[cfg(feature = "embed")]
-fn stores_memories(db: &Axil, shown: Option<&Path>) -> bool {
+fn stores_memories(db: &Axil, shown: Option<&Path>, instructed: bool) -> bool {
     let shown = shown.and_then(|file| std::fs::read_to_string(file).ok());
     let shown: Vec<&str> = shown.iter().flat_map(|ids| ids.lines()).collect();
     // On an error, let the recall say what is wrong.
@@ -21148,11 +21174,14 @@ fn stores_memories(db: &Axil, shown: Option<&Path>) -> bool {
         return true;
     };
     tables.retain(|(table, count)| {
-        *count > 0 && !table.starts_with("_idx_") && !table.starts_with("_scip_")
+        let is_no_memory = table == "commits" || table.starts_with("_idx_");
+        *count > 0 && !is_no_memory && !table.starts_with("_scip_")
     });
     let internal = |table: &str| table == "rules" || table.starts_with('_');
     let is_new = |row: &axildb::Record| {
-        !shown.contains(&row.id.as_str()) && context_line(&row.table, Some(&row.data)).is_some()
+        !shown.contains(&row.id.as_str())
+            && !(instructed && is_axil_first_rule(row))
+            && context_line(&row.table, Some(&row.data)).is_some()
     };
     tables.iter().any(|(table, _)| !internal(table))
         || tables
@@ -21176,6 +21205,7 @@ mod stores_memories_tests {
         std::fs::write(&shown, format!("{rule}\n")).unwrap();
         for (table, data) in [
             ("_idx_files", json!({"path": "a.py", "summary": "a file"})),
+            ("commits", json!({"summary": "feat: a cart"})),
             (
                 "_health_reports",
                 json!({"score": 85, "summary": "Healthy."}),
@@ -21185,17 +21215,32 @@ mod stores_memories_tests {
         ] {
             db.insert(table, data).unwrap();
         }
-        assert!(!stores_memories(&db, Some(&shown)));
-        assert!(stores_memories(&db, None), "the rule isn't shown yet");
+        assert!(!stores_memories(&db, Some(&shown), false));
+        assert!(
+            stores_memories(&db, None, false),
+            "the rule isn't shown yet"
+        );
 
         let fact = json!({"entity": "ledger", "fact": "rounds to cents"});
         let fact = db.insert("_entities", fact).unwrap().id;
-        assert!(stores_memories(&db, Some(&shown)));
+        assert!(stores_memories(&db, Some(&shown), false));
         db.delete(&fact).unwrap();
-        assert!(!stores_memories(&db, Some(&shown)));
+        assert!(!stores_memories(&db, Some(&shown), false));
         db.insert("decisions", json!({"summary": "use redb"}))
             .unwrap();
-        assert!(stores_memories(&db, Some(&shown)));
+        assert!(stores_memories(&db, Some(&shown), false));
+    }
+
+    #[test]
+    fn axils_own_rule_is_no_memory_for_an_agent_with_the_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("memory.axil")).build().unwrap();
+        seed_axil_first_rule(&db).unwrap();
+        assert!(stores_memories(&db, None, false));
+        assert!(!stores_memories(&db, None, true));
+        db.insert("rules", json!({"rule": "No floats for money."}))
+            .unwrap();
+        assert!(stores_memories(&db, None, true));
     }
 
     /// Such as those of a plugin, or one that someone has embedded by hand.
@@ -21207,9 +21252,9 @@ mod stores_memories_tests {
         let db = db.unwrap().build().unwrap();
         let row = json!({"summary": "a note of a plugin"});
         let row = db.insert("_plug_notes", row).unwrap().id;
-        assert!(!stores_memories(&db, None));
+        assert!(!stores_memories(&db, None, false));
         db.add_vector(&row, &[1.0, 0.0, 0.0, 0.0]).unwrap();
-        assert!(stores_memories(&db, None));
+        assert!(stores_memories(&db, None, false));
     }
 }
 
@@ -21790,6 +21835,16 @@ fn cut_narrative_to_budget(narrative: String, max_tokens: usize) -> String {
 /// The fixed opening of a narrative boot; never cut by the budget.
 const BOOT_NARRATIVE_HEADER: &str = "=== Axil Boot Context ===\nRecords of earlier sessions. `axil recall \"<topic>\"` finds more.\nRows read `id · age · status · summary`; `axil get <id>` expands one.\n\n";
 
+/// The same opening when the rows come without their ids.
+const BOOT_NARRATIVE_SHORT_HEADER: &str =
+    "=== Axil Boot Context ===\nRecords of earlier sessions. `axil recall \"<topic>\"` finds more.\n\n";
+
+/// The most that the rows of a short narrative take, without the rules. The
+/// headings make it ~500. Every request of the session reads it again. What belongs
+/// to a prompt comes with the prompt, so an agent that knows how to ask for more
+/// gets little beyond where the work stands.
+const SHORT_BOOT_TOKENS: usize = 450;
+
 /// The sections a narrative boot renders, each with its heading, in
 /// [`BOOT_FILL_ORDER`]. The flat JSON carries more (beliefs, project,
 /// modules, ...); the narrative, which the SessionStart hook injects,
@@ -21840,15 +21895,21 @@ fn boot_omitted_note(omitted: &[(String, usize)], budget_tokens: usize) -> Strin
 
 /// The narrative showing `sel` of `slots`: the header, `warnings`, each
 /// shown section in fill order, and a closing note naming what was left
-/// out.
+/// out. A `short` one explains nothing and counts what was left out. In it only
+/// the rules keep their ids, by which the hook knows what the session has seen.
 fn render_boot_narrative(
     kinds: &[BootSlotKind],
     slots: &[axildb::boot::FillSlot],
     sel: &[Option<Vec<String>>],
     warnings: &[String],
     budget_tokens: usize,
+    short: bool,
 ) -> String {
-    let mut out = String::from(BOOT_NARRATIVE_HEADER);
+    let mut out = String::from(if short {
+        BOOT_NARRATIVE_SHORT_HEADER
+    } else {
+        BOOT_NARRATIVE_HEADER
+    });
     for w in warnings {
         out.push_str(&format!("WARNING: {w}\n"));
     }
@@ -21857,6 +21918,11 @@ fn render_boot_narrative(
     }
     for (kind, kept) in kinds.iter().zip(sel) {
         let Some(kept) = kept else { continue };
+        // A section with no rows (an empty `topic_recall`) says nothing in
+        // prose; the JSON keeps its `[]`.
+        if kept.is_empty() {
+            continue;
+        }
         match kind {
             // A block is a self-contained markdown fragment whose first
             // line is its own heading.
@@ -21866,15 +21932,17 @@ fn render_boot_narrative(
                     out.push('\n');
                 }
             }
-            // A section with no rows (an empty `topic_recall`) says nothing
-            // in prose; the JSON keeps its `[]`.
-            BootSlotKind::Rows { .. } | BootSlotKind::Single { .. } if kept.is_empty() => continue,
             BootSlotKind::Rows { key, .. } | BootSlotKind::Single { key, .. } => {
                 out.push_str(&boot_section_title(key));
                 out.push('\n');
                 for row in kept {
+                    let id_and_rest = row.split_once(axildb::boot::BOOT_ROW_SEP);
+                    let without_id = id_and_rest
+                        .filter(|(id, _)| axildb::RecordId::from_string(*id).is_ok())
+                        .filter(|_| short && *key != "rules")
+                        .map(|(_, rest)| rest);
                     out.push_str("- ");
-                    out.push_str(row);
+                    out.push_str(without_id.unwrap_or(row));
                     out.push('\n');
                 }
             }
@@ -21882,7 +21950,10 @@ fn render_boot_narrative(
         out.push('\n');
     }
     let omitted = boot_omitted(slots, sel);
-    if !omitted.is_empty() {
+    if !omitted.is_empty() && short {
+        let total: usize = omitted.iter().map(|(_, n)| n).sum();
+        out.push_str(&format!("({total} more left out.)\n"));
+    } else if !omitted.is_empty() {
         out.push_str(&boot_omitted_note(&omitted, budget_tokens));
     }
     out
@@ -21892,8 +21963,14 @@ fn render_boot_narrative(
 /// (estimated as `ceil(bytes / 4)`). The header and `warnings` always
 /// appear; rows of the [`BOOT_NARRATIVE_SECTIONS`] then fill by
 /// [`axildb::boot::fill_by_priority`] in strict [`BOOT_FILL_ORDER`],
-/// and a closing note names the sections that lost rows.
-fn boot_to_narrative(data: &Value, warnings: &[String], budget_tokens: usize) -> String {
+/// and a closing note says what was left out. In a `short` one all but the rules
+/// share [`SHORT_BOOT_TOKENS`].
+fn boot_to_narrative(
+    data: &Value,
+    warnings: &[String],
+    budget_tokens: usize,
+    short: bool,
+) -> String {
     let mut shown: serde_json::Map<String, Value> = data
         .as_object()
         .into_iter()
@@ -21908,10 +21985,40 @@ fn boot_to_narrative(data: &Value, warnings: &[String], budget_tokens: usize) ->
     }
     let (kinds, slots) = boot_slots(&shown);
     let limit = budget_tokens.saturating_mul(4);
-    let sel = axildb::boot::fill_by_priority(&slots, |sel| {
-        render_boot_narrative(&kinds, &slots, sel, warnings, budget_tokens).len() <= limit
+    // In a short one, what the rows other than the rules may take.
+    let mut room = if short {
+        SHORT_BOOT_TOKENS * 4
+    } else {
+        usize::MAX
+    };
+    let mut filling = slots.clone();
+    if short {
+        // The fill ends at the first row that doesn't fit, so a long checkpoint
+        // would leave out the rules. It is cut beforehand.
+        let blocks = kinds.iter().zip(&mut filling);
+        for (_, slot) in blocks.filter(|(kind, _)| matches!(kind, BootSlotKind::Block(_))) {
+            for row in std::mem::take(&mut slot.rows) {
+                let Some(cut) = axildb::boot::clip_row(&row, |row| row.len() < room) else {
+                    room = 0;
+                    break;
+                };
+                room = if cut == row { room - row.len() - 1 } else { 0 };
+                slot.rows.push(cut);
+            }
+        }
+    }
+    let is_row_of_the_rest = |kind: &BootSlotKind| match kind {
+        BootSlotKind::Rows { key, .. } | BootSlotKind::Single { key, .. } => key != "rules",
+        BootSlotKind::Block(_) => false,
+    };
+    let sel = axildb::boot::fill_by_priority(&filling, |sel| {
+        let kept = kinds.iter().zip(sel).filter(|(k, _)| is_row_of_the_rest(k));
+        let rows = kept.filter_map(|(_, rows)| rows.as_ref()).flatten();
+        rows.map(|row| row.len() + 1).sum::<usize>() <= room
+            && render_boot_narrative(&kinds, &slots, sel, warnings, budget_tokens, short).len()
+                <= limit
     });
-    render_boot_narrative(&kinds, &slots, &sel, warnings, budget_tokens)
+    render_boot_narrative(&kinds, &slots, &sel, warnings, budget_tokens, short)
 }
 
 /// Create a compact boot JSON (strip whitespace, abbreviate keys).
@@ -22862,7 +22969,7 @@ mod boot_budget_fill {
     #[test]
     fn narrative_fills_in_priority_order_within_budget() {
         let data = big_boot();
-        let out = boot_to_narrative(&data, &[], 1000);
+        let out = boot_to_narrative(&data, &[], 1000, false);
         assert!(out.len() <= 4000, "{} bytes", out.len());
         let pos = |needle: &str| out.find(needle);
         let resume = pos("## Resume Here").expect("resume block first");
@@ -22883,9 +22990,65 @@ mod boot_budget_fill {
     }
 
     #[test]
+    fn a_short_narrative_has_ids_only_for_its_rules() {
+        let data = json!({
+            "extension_blocks": [{"id": "checkpoint", "text": "## Resume Here\n- go on\n"}],
+            "rules": ["01KVCKTBXGQQVK8D1GQWJG0MHJ · 2d · pinned · No floats."],
+            "errors": ["01MB3DPVYMQXHQZ9B5JW3KW7PD · 1d · open · It is · slow"],
+            "decisions": [row(1, "active", "not a record")],
+        });
+        let out = boot_to_narrative(&data, &[], 1000, true);
+        assert!(out.contains("- go on\n"), "{out}");
+        assert!(out.contains("- 01KVCKTBXGQQVK8D1GQWJG0MHJ · 2d · pinned · No floats.\n"));
+        assert!(out.contains("- 1d · open · It is · slow\n"), "{out}");
+        assert!(out.contains("- ID0"), "{out}");
+        assert!(!out.contains("axil get"), "{out}");
+        let out = boot_to_narrative(&big_boot(), &[], 300, true);
+        assert!(out.len() <= 1200, "{} bytes", out.len());
+        assert!(out.ends_with(" more left out.)\n"), "{out}");
+    }
+
+    /// Pinned rules always apply, so they don't compete with the checkpoint,
+    /// wherever its end falls.
+    #[test]
+    fn a_long_checkpoint_leaves_a_short_narrative_its_rules() {
+        let id = "01KVCKTBXGQQVK8D1GQWJG0MHJ · 2d";
+        let rule = |n: usize| format!("{id} · pinned · {}", "r".repeat(n));
+        let data = |width: usize, rules: usize| {
+            let steps = (0..60).map(|i| format!("  - step {i} {}\n", "x".repeat(width)));
+            let steps = steps.collect::<String>();
+            json!({
+                "extension_blocks": [
+                    {"id": "checkpoint", "text": format!("## Resume Here\n{steps}")},
+                    {"id": "contradictions", "text": "## Contradictions\n- a and b\n"},
+                ],
+                "rules": (0..rules).map(|i| rule(300 + i)).collect::<Vec<_>>(),
+                "errors": [format!("{id} · open · slow"), format!("{id} · open · {}", "e".repeat(90))],
+                "decisions": [format!("{id} · active · redb")],
+            })
+        };
+        for width in 1..400 {
+            let out = boot_to_narrative(&data(width, 0), &[], 800, true);
+            assert!(out.len() <= 2000, "{} bytes: {out}", out.len());
+            assert!(out.contains("step 2 "), "{out}");
+            let out = boot_to_narrative(&data(width, 2), &[], 800, true);
+            assert!(
+                out.contains(&rule(300)) && out.contains(&rule(301)),
+                "{out}"
+            );
+            assert!(out.len() <= 2000 + 760, "{} bytes: {out}", out.len());
+            assert!(!out.contains("\n\n\n"), "{out}");
+        }
+        // Too many of them leave the checkpoint alone as well.
+        let out = boot_to_narrative(&data(60, 20), &[], 800, true);
+        assert!(out.len() <= 3200 && out.contains(&rule(302)), "{out}");
+        assert!(out.contains("step 20"), "{out}");
+    }
+
+    #[test]
     fn narrative_resume_block_is_cut_to_a_prefix() {
         let data = big_boot();
-        let out = boot_to_narrative(&data, &["vector engine unavailable".into()], 150);
+        let out = boot_to_narrative(&data, &["vector engine unavailable".into()], 150, false);
         assert!(out.len() <= 600, "{} bytes:\n{out}", out.len());
         assert!(out.contains("WARNING: vector engine unavailable"));
         assert!(out.contains("## Resume Here\n- step 0 "));
@@ -22895,14 +23058,14 @@ mod boot_budget_fill {
     #[test]
     fn narrative_without_a_cut_has_no_omitted_note() {
         let data = json!({"decisions": [row(1, "active", "small")]});
-        let out = boot_to_narrative(&data, &[], 1000);
+        let out = boot_to_narrative(&data, &[], 1000, false);
         assert!(out.contains("## Decisions\n- ID"));
         assert!(!out.contains("left out"));
     }
 
     #[test]
     fn the_omitted_note_names_the_sections_that_lost_rows() {
-        let out = boot_to_narrative(&big_boot(), &[], 600);
+        let out = boot_to_narrative(&big_boot(), &[], 600, false);
         let note = out.lines().last().unwrap();
         assert!(note.contains("left out"), "{out}");
         for section in ["lessons 3", "architecture 2", "recent_sessions 3"] {
@@ -22984,10 +23147,10 @@ mod boot_budget_fill {
     #[test]
     fn narrative_rows_fill_in_strict_priority_order() {
         let data = rules_errors_decisions();
-        let all = narrative_rows(&boot_to_narrative(&data, &[], 100_000));
+        let all = narrative_rows(&boot_to_narrative(&data, &[], 100_000, false));
         assert_eq!(all.len(), 2 + 3 + 6 + 3);
         for budget in (60..800).step_by(3) {
-            let out = boot_to_narrative(&data, &[], budget);
+            let out = boot_to_narrative(&data, &[], budget, false);
             assert_strict_prefix(&narrative_rows(&out), &all, budget);
         }
     }
@@ -23046,7 +23209,7 @@ mod boot_budget_fill {
             "decisions": (0..5).map(|i| row(20 + i, "active", &long)).collect::<Vec<_>>(),
             "recent_sessions": (0..3).map(|i| row(30 + i, "recent", "2 files: a.rs, b.rs")).collect::<Vec<_>>(),
         });
-        let out = boot_to_narrative(&data, &[], 800);
+        let out = boot_to_narrative(&data, &[], 800, false);
         assert!(out.len() <= 3200, "{} bytes", out.len());
         let decisions = out.find("## Decisions").expect(&out);
         assert!(

@@ -255,7 +255,10 @@ replaces recall's), and prints the first `--top-k` of the new order.
   code-section heading then).
 - **Without `--rerank`** (or with `--rerank off`) none of this runs: recall
   keeps `--top-k`, widened as usual, and the output is the same as before the
-  pool existed.
+  pool existed. One format chooses more strictly then: `context-block` without
+  `--table` or `--type` looks at 5 × `--top-k` hits and shows, of the [memories that
+  fit the prompt](../agents/claude-code.md#which-memories-a-prompt-gets), at most
+  `--top-k`.
 
 The implementation is
 [`src/indexer/rerank.rs`](../../../src/indexer/rerank.rs),

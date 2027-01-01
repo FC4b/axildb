@@ -1765,25 +1765,32 @@ impl HookCtx {
         let asked = std::env::var(PROMPT_CODE_ENV).ok();
         let (code, all) = prompt_tokens(asked.as_deref());
         let query = ends_of(prompt);
+        let instructed = has_instructions(self.dialect, &self.project_dir);
         let recall = || {
-            self.axil_db_out(&[
+            let (code, all) = (code.to_string(), all.to_string());
+            let shown = self.sfile("injected");
+            let shown = shown.to_string_lossy();
+            let mut args = vec![
                 "recall",
                 "--recall-format",
                 "context-block",
                 "--code-tokens",
-                &code.to_string(),
+                &code,
                 "--budget",
-                &all.to_string(),
+                &all,
                 "--timeout-ms",
                 "1800",
                 "--top-k",
                 "5",
                 "--shown",
-                &self.sfile("injected").to_string_lossy(),
-                // A prompt can begin with a dash, as a list does.
-                "--",
-                &query,
-            ])
+                &shown,
+            ];
+            if instructed {
+                args.push("--instructed");
+            }
+            // A prompt can begin with a dash, as a list does.
+            args.extend(["--", &query]);
+            self.axil_db_out(&args)
         };
         // Trivially short prompts (acks, confirmations) — no useful recall.
         // One can still name a project: "看看axil".
@@ -1854,15 +1861,12 @@ impl HookCtx {
     /// reaches the model is the caller's dialect-specific concern.
     fn boot_context_text(&self) -> Option<String> {
         self.db.as_ref()?;
+        let instructed = has_instructions(self.dialect, &self.project_dir);
         // Context-aware boot flags from the previous session's manifest.
-        let mut args: Vec<String> = vec![
-            "boot".into(),
-            "--boot-format".into(),
-            "narrative".into(),
-            "--budget".into(),
-            "800".into(),
-        ];
-        if has_instructions(self.dialect, &self.project_dir) {
+        let mut args: Vec<String> = ["boot", "--boot-format", "narrative", "--budget", "800"]
+            .map(String::from)
+            .to_vec();
+        if instructed {
             args.push("--instructed".into());
         }
         if let Ok(prev) = std::fs::read_to_string(self.prev_manifest()) {

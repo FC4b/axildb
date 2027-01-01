@@ -11,7 +11,8 @@ Store only what the next session would have to find out again: a decision, a fix
 
 ```bash
 axil store decisions '{"summary":"…","reason":"…","files":["…"]}'
-axil store errors '{"error":"…","root_cause":"…","fix":"…"}'   # fixed later: axil resolve <error-id>
+axil store errors '{"error":"…","root_cause":"…","fix":"…"}'
 axil store context '{"type":"gotcha","summary":"…"}'
 axil checkpoint '{"state":"…","next_steps":["…"]}'   # work that goes on later
+axil resolve <error-id>   # one from before that is fixed now
 ```
