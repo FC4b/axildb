@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.9.0](https://github.com/FC4b/axildb/compare/axildb-v4.8.0...axildb-v4.9.0) - 2027-01-01
+
+### Added
+
+- show beside a prompt only the memories that fit it
+- shorter texts in front of an agent
+
 ## [4.8.0](https://github.com/FC4b/axildb/compare/axildb-v4.7.0...axildb-v4.8.0) - 2026-12-31
 
 ### Added
