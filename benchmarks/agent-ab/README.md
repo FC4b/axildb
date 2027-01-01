@@ -30,10 +30,17 @@ tokens are counted, not only those of the search.
   the second 24. The group `axil-4.7.0` has only the 13 reports for which that version
   shows other code at the prompt than the new build.
 
+- [`../results/agent-ab-2027-01-01.json`](../results/agent-ab-2027-01-01.json): all but the
+  first 24 reports of TypeScript, JavaScript and Rust projects, with the published 4.11.0,
+  and the eight reports for which it showed no code once more, with and without the line
+  that says so.
+
 The figures in the README come from
 
 ```bash
-python scripts/agent-ab-score.py benchmarks/results/agent-ab-2026-12-30.json
+python scripts/agent-ab-score.py benchmarks/results/agent-ab-2027-01-01.json
+python scripts/agent-ab-score.py benchmarks/results/agent-ab-2027-01-01.json \
+  --together everyday,bug-reports,bug-reports-ts-rust-2
 ```
 
 ## Run it yourself
@@ -57,8 +64,12 @@ few questions alone say little: look at the range that the script prints.
 
 ## What to know about the published runs
 
-- Claude Code 2.1.346 with Claude Sonnet 5.6, 30 December 2026, on one Windows 11 PC.
-  They went through an earlier form of `agent-ab.py`; this one asks the same in the
+- On 1 January 2027 it was Claude Code 2.1.358 with Claude Sonnet 5.6, on the same PC as
+  before, one run at a time, both groups mixed. The projects were indexed before, and no
+  indexer for code graphs was on the `PATH`. The eight reports without a hint ran up to
+  three at a time. All of these questions had been asked before.
+- The first runs, on 30 December 2026: Claude Code 2.1.346 with Claude Sonnet 5.6, on one
+  Windows 11 PC. They went through an earlier form of `agent-ab.py`; this one asks the same in the
   same way and is easier to read.
 - The everyday questions ran once per group, twelve with a build shortly before
   4.4.0 and twelve with a later one. The first twelve did better than the second:

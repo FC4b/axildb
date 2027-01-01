@@ -111,6 +111,10 @@ const PART_IF_SHORT: f32 = 0.2;
 /// words that count must be worth so many times more.
 const FEW_WORDS: usize = 4;
 const WORTH_IF_FEW_WORDS: f32 = 1.2;
+/// A text with so many [known words](Ranked::known) is mostly about the project's
+/// code. 82 of 86 bug reports without a hint have them, and of the prompts about
+/// something else, such as "commit the changes", 9 in 100.
+const ABOUT_THE_CODE: usize = 6;
 /// The best place must have so many times the score of the fourth in other
 /// files. If places all over the project fit about equally, the words don't say
 /// which is meant. Others in its own file only confirm it.
@@ -198,6 +202,17 @@ pub struct Hint {
     pub unchanged: bool,
 }
 
+/// What a look into the code for a user's prompt gave.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct PromptHints {
+    /// The places to show beside the prompt, best first.
+    pub hints: Vec<Hint>,
+    /// Whether the prompt seems to be about the code, but no place stands out.
+    /// Another search for the same words finds nothing clearer.
+    pub nothing_clear: bool,
+}
+
 /// What reads the code of places, in their order. Empty where it can't.
 type ReadCode<'a> = &'a mut dyn FnMut(&[&Record]) -> Vec<String>;
 
@@ -211,7 +226,7 @@ type ReadCode<'a> = &'a mut dyn FnMut(&[&Record]) -> Vec<String>;
 ///
 /// This knows only what the index has. [`hints_with_files`] finds more.
 pub fn hints_for_prompt(db: &Axil, prompt: &str, top_k: usize) -> crate::Result<Vec<Hint>> {
-    hints(db, None, prompt, top_k)
+    Ok(look_for_prompt(db, None, prompt, top_k)?.hints)
 }
 
 /// As [`hints_for_prompt`], with a look into the files of the project at
@@ -225,21 +240,23 @@ pub fn hints_with_files(
     prompt: &str,
     top_k: usize,
 ) -> crate::Result<Vec<Hint>> {
-    hints(db, Some((root, config)), prompt, top_k)
+    Ok(look_for_prompt(db, Some((root, config)), prompt, top_k)?.hints)
 }
 
-fn hints(
+/// The hints of [`hints_with_files`], or of [`hints_for_prompt`] without a
+/// `project`, and whether the code was searched in vain.
+pub fn look_for_prompt(
     db: &Axil,
     project: Option<(&Path, &IndexConfig)>,
     prompt: &str,
     top_k: usize,
-) -> crate::Result<Vec<Hint>> {
+) -> crate::Result<PromptHints> {
     let prompt = &without_form(prompt);
     let lines = lines_in(prompt);
     let has_place = !lines.is_empty() || !names_in(prompt).is_empty();
     let no_question = !has_place && question_words(prompt).len() < 2;
     if top_k == 0 || no_question || db.count(TABLE_CODE_PROXIES)? > MAX_PROXIES {
-        return Ok(Vec::new());
+        return Ok(PromptHints::default());
     }
     let mut proxies = db.list(TABLE_CODE_PROXIES)?;
     proxies.retain(|proxy| !is_about_the_work(text_of(proxy, "path")));
@@ -280,6 +297,7 @@ fn hints(
         ..rank(proxies, weighed(&prompt), &written, most, Some(&mut read))
     };
     let clear = ranked.is_clear();
+    let is_about_code = ranked.known >= ABOUT_THE_CODE;
     let mut hits = ranked.by_words.hits;
     // Someone who writes a name in a short prompt means it. A long text has names
     // of everything.
@@ -298,7 +316,10 @@ fn hints(
         }
     };
     let hits = dedupe_proxy_pointers(hits, top_k);
-    Ok(hits.into_iter().map(hint).collect())
+    Ok(PromptHints {
+        nothing_clear: hits.is_empty() && is_about_code,
+        hints: hits.into_iter().map(hint).collect(),
+    })
 }
 
 fn is_symbol(proxy: &Record) -> bool {
@@ -417,6 +438,8 @@ struct Ranked {
     is_question: bool,
     /// The part of what the text's words say that it has, its code included.
     part: f32,
+    /// How many of the words searched for count and are somewhere in the project.
+    known: usize,
     /// How many places the project has.
     total: f32,
 }
@@ -625,6 +648,7 @@ fn rank(
         is_short,
         is_question: false,
         part: there / all.max(f32::MIN_POSITIVE),
+        known: asked.iter().filter(|&&i| having[i] > 0).count(),
         total,
     }
 }

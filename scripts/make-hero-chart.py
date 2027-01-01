@@ -3,7 +3,7 @@
 
 An agent with and without Axil, in three panels with one measure each: tool
 calls, all tokens, and how many of the expected places its answers name. Every
-bar is computed from benchmarks/results/agent-ab-2026-12-30.json, as
+bar is computed from benchmarks/results/agent-ab-2027-01-01.json, as
 scripts/agent-ab-score.py does it.
 
 Renders light and dark PNGs for a GitHub <picture> element.
@@ -18,11 +18,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA = os.path.join(ROOT, "benchmarks/results/agent-ab-2026-12-30.json")
+DATA = os.path.join(ROOT, "benchmarks/results/agent-ab-2027-01-01.json")
 OUT_DIR = os.path.join(ROOT, "assets")
 TESTS = [
-    ("everyday", "axil", "24 everyday\nquestions"),
-    ("bug-reports", "axil-4.6.0", "12 bug\nreports"),
+    ("everyday", "24 everyday\nquestions"),
+    ("bug-reports", "12 Python\nbug reports"),
+    ("bug-reports-ts-rust-2", "24 TS, JS, Rust\nbug reports"),
 ]
 THEMES = {
     "light": dict(surface="#fcfcfb", ink="#0b0b0b", sec="#52514e", muted="#6f6d67",
@@ -53,8 +54,8 @@ PANELS = [
 
 def panel(ax, t, tests, heading, subtitle, measure, show, with_change):
     top = 0
-    for i, (name, group, _) in enumerate(TESTS):
-        for k, (who, color) in enumerate((("without", t["neutral"]), (group, t["accent"]))):
+    for i, (name, _) in enumerate(TESTS):
+        for k, (who, color) in enumerate((("without", t["neutral"]), ("axil", t["accent"]))):
             runs = [r for r in tests[name]["runs"] if r["group"] == who]
             value = measure(runs)
             top = max(top, value)
@@ -67,39 +68,41 @@ def panel(ax, t, tests, heading, subtitle, measure, show, with_change):
                         fontsize=11, fontweight="bold" if k else "normal", color=t["ink"])
             before = value
     ax.set_xlim(0, top * 1.32)
-    ax.set_ylim(-1.55, 0.55)
-    ax.set_yticks([0, -1], [label for *_, label in TESTS], fontsize=10, color=t["sec"])
+    ax.set_ylim(0.45 - len(TESTS), 0.55)
+    labels = [label for _, label in TESTS]
+    ax.set_yticks([-i for i in range(len(TESTS))], labels, fontsize=10, color=t["sec"])
     ax.set_xticks([])
     ax.tick_params(axis="y", length=0, pad=8)
     for side in ("top", "right", "bottom"):
         ax.spines[side].set_visible(False)
     ax.spines["left"].set_color(t["axis"])
-    ax.text(0, 1.13, heading, transform=ax.transAxes, fontsize=13, fontweight="bold",
+    ax.text(0, 1.10, heading, transform=ax.transAxes, fontsize=13, fontweight="bold",
             color=t["ink"])
-    ax.text(0, 1.03, subtitle, transform=ax.transAxes, fontsize=9, color=t["muted"])
+    ax.text(0, 1.02, subtitle, transform=ax.transAxes, fontsize=9, color=t["muted"])
 
 
 def render(mode, tests):
     t = THEMES[mode]
     plt.rcParams["font.family"] = ["Segoe UI", "DejaVu Sans", "sans-serif"]
-    fig, axes = plt.subplots(1, 3, figsize=(12.6, 4.5))
+    fig, axes = plt.subplots(1, 3, figsize=(12.6, 5.6))
     fig.patch.set_facecolor(t["surface"])
     for ax, spec in zip(axes, PANELS):
         ax.set_facecolor(t["surface"])
         panel(ax, t, tests, *spec)
-    fig.text(0.012, 0.925, "The same questions, with and without Axil", fontsize=15,
+    fig.text(0.012, 0.94, "The same questions, with and without Axil", fontsize=15,
              fontweight="bold", color=t["ink"])
     keys = [plt.Rectangle((0, 0), 1, 1, color=t[c]) for c in ("neutral", "accent")]
     fig.legend(keys, ["without Axil", "with Axil"], loc="upper right", ncols=2, frameon=False,
                bbox_to_anchor=(0.99, 0.995), fontsize=11, labelcolor=t["sec"],
                handlelength=1, handleheight=1)
     fig.text(0.012, 0.03,
-             "Claude Code with Claude Sonnet 5.6, 30 December 2026, open-source Python projects. "
-             "Mean per question; both groups could use all their search tools.\n"
-             "With another choice of questions the tokens would range from −26 to −5 % (everyday) "
-             "and −24 to 0 % (bug reports), 90 % range. Data: benchmarks/agent-ab/",
+             "Claude Code with Claude Sonnet 5.6 and Axil 4.11.0, 1 January 2027, open-source "
+             "projects. Mean per question; both groups could use all their search tools.\n"
+             "With another choice of questions the change of tokens would range from −36 to −18 % "
+             "(everyday), −24 to +2 % (Python) and −15 to +11 % (TS, JS, Rust), 90 % range. "
+             "Data: benchmarks/agent-ab/",
              fontsize=8.5, color=t["muted"], linespacing=1.5)
-    fig.subplots_adjust(left=0.085, right=0.99, top=0.71, bottom=0.17, wspace=0.38)
+    fig.subplots_adjust(left=0.1, right=0.99, top=0.76, bottom=0.14, wspace=0.45)
     out = os.path.join(OUT_DIR, f"hero-benchmarks-{mode}.png")
     fig.savefig(out, dpi=200, facecolor=t["surface"])
     plt.close(fig)

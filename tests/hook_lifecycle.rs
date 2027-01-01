@@ -481,6 +481,55 @@ fn a_prompt_about_code_is_answered_right_after_the_session_start() {
     assert!(shown.trim().is_empty(), "{shown}");
 }
 
+/// Else an agent that knows `axil code-search` asks the same again.
+#[test]
+fn a_prompt_is_told_that_no_place_in_the_code_stands_out() {
+    let p = Project::searchable();
+    let src = p.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for shop in 'a'..='l' {
+        let does = ["load_order", "save_cart", "send_mail", "print_total"];
+        let code = does.map(|name| format!("def {name}_{shop}(given):\n    return given\n\n"));
+        std::fs::write(src.join(format!("shop_{shop}.py")), code.concat()).unwrap();
+    }
+    p.axil(&["index", &p.path().to_string_lossy()]);
+    let prompt = |text: &str| {
+        p.hook(
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s-none", "prompt": text}),
+        )
+    };
+    let report = "I load an order and save the cart, then it should send a mail and print the \
+                  total. But the customer gets everything twice.";
+    let said = "no place stands out, and `axil code-search` would find no more.";
+
+    // Who doesn't know of `code-search` has nothing to be kept from.
+    let shown = prompt(report);
+    assert!(shown.trim().is_empty(), "{shown}");
+
+    std::fs::create_dir_all(p.path().join(".claude")).unwrap();
+    std::fs::write(
+        p.path().join(".claude/CLAUDE.md"),
+        "<!-- AXIL:BEGIN -->\nAsk `axil code-search`.\n<!-- AXIL:END -->\n",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let shown = prompt(report);
+        assert!(shown.contains(said) && !shown.contains("[code]"), "{shown}");
+    }
+    let shown = prompt("What does send_mail_c do?");
+    assert!(
+        shown.contains("send_mail_c") && !shown.contains(said),
+        "{shown}"
+    );
+    for about_something_else in [
+        "Thank you, write me a short poem about the sea",
+        "Commit it, then send me the total of what is still open",
+    ] {
+        let shown = prompt(about_something_else);
+        assert!(shown.trim().is_empty(), "{shown}");
+    }
+}
+
 /// Maintenance holds the database, so it waits for the end of a turn.
 #[test]
 fn maintenance_starts_with_the_first_stop_of_a_session() {

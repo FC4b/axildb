@@ -13,7 +13,7 @@
 
 *A memory that compounds: every session it learns, links, and prunes — so your agent starts tomorrow smarter than it ended today.*
 
-**Built in Rust · local-first · single binary · vector + graph + full-text + time-series · MCP · in Python projects about 40% fewer tool calls and 11–16% fewer tokens for the same questions ([measured](#token-savings--real-savings))**
+**Built in Rust · local-first · single binary · vector + graph + full-text + time-series · MCP · 38% fewer tool calls and 14% fewer tokens over 60 questions about open-source projects ([measured](#token-savings--real-savings))**
 
 [![CI](https://github.com/FC4b/axildb/actions/workflows/ci.yml/badge.svg)](https://github.com/FC4b/axildb/actions/workflows/ci.yml)
 [![License: PolyForm NC](https://img.shields.io/badge/license-PolyForm--NC-blue.svg)](LICENSE)
@@ -29,12 +29,12 @@
 
 Your coding agent is brilliant and amnesiac. Every session it re-reads the same files, re-learns the same architecture, repeats the same mistakes — and **burns tokens (your money) doing it.** Axil is the second brain that fixes this: it remembers your decisions, gotchas, and code structure across sessions, then hands the agent the *right* memory at the right moment instead of dumping the whole repo into context. When your agent outgrows a markdown notes file, the next step isn't a cloud platform — it's a smarter file.
 
-> **Your agent stops searching and starts answering.** Axil puts the right code beside your prompt before the agent goes looking for it. Asked the same questions about open-source Python projects, Claude Code with Axil made **about 40% fewer tool calls** and used **11–16% fewer tokens in total**, and its answers named the right places just as often. In TypeScript, JavaScript and Rust projects it made 36% fewer calls; the saving of tokens is small there, about 7%. → [the numbers & caveats](#token-savings--real-savings)
+> **Your agent stops searching and starts answering.** Axil puts the right code beside your prompt before the agent goes looking for it. Asked the same 60 questions about open-source projects, Claude Code with Axil made **38% fewer tool calls** and used **14% fewer tokens in total**, and its answers named the right places just as often. Everyday questions gain the most: 55% fewer calls and 28% fewer tokens. For bug reports in TypeScript, JavaScript and Rust projects it made 26% fewer calls, but a saving of tokens isn't proven there. → [the numbers & caveats](#token-savings--real-savings)
 
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-benchmarks-dark.png">
-    <img alt="The same questions to Claude Code without and with Axil. Tool calls per question: 3.5 and 2.0 for 24 everyday questions, 3.8 and 2.3 for 12 bug reports. All tokens: 98k and 82k, 102k and 91k. Expected places named in the answers: 100% and 98%, 88% and 94%." src="assets/hero-benchmarks-light.png" width="920">
+    <img alt="The same questions to Claude Code without and with Axil. Tool calls per question: 3.5 and 1.5 for 24 everyday questions, 3.3 and 2.3 for 12 Python bug reports, 4.1 and 3.0 for 24 TypeScript, JavaScript and Rust bug reports. All tokens: 96k and 69k, 100k and 89k, 108k and 105k. Expected places named in the answers: 100% and 100%, 90% and 94%, 88% and 88%." src="assets/hero-benchmarks-light.png" width="920">
   </picture>
 </div>
 
@@ -214,21 +214,24 @@ The honest version — what you'd otherwise reach for, what it costs you, and wh
 
 | Questions | | Without Axil | With Axil | Change (90% range) |
 |---|---|---:|---:|---:|
-| **24 everyday questions** about Flask, FastAPI and Django | tool calls | 3.5 | 2.0 | **−42%** (−53 to −29) |
-| | all tokens | 97,500 | 81,800 | **−16%** (−26 to −5) |
-| | expected places named | 48 of 48 | 47 of 48 | |
-| **12 bug reports** from SWE-bench Verified, two runs each | tool calls | 3.8 | 2.3 | **−40%** (−55 to −26) |
-| | all tokens | 102,100 | 90,600 | **−11%** (−24 to 0) |
-| | expected places named | 46 of 52 | 49 of 52 | |
-| **24 bug reports** of TypeScript, JavaScript and Rust projects from SWE-bench Multilingual, two runs each | tool calls | 4.1 | 2.6 | **−36%** (−47 to −24) |
-| | all tokens | 105,000 | 97,500 | **−7%** (−14 to 0) |
-| | expected places named | 71 of 82 | 69 of 82 | |
+| **24 everyday questions** about Flask, FastAPI and Django | tool calls | 3.5 | 1.5 | **−55%** (−66 to −45) |
+| | all tokens | 95,700 | 69,000 | **−28%** (−36 to −18) |
+| | expected places named | 48 of 48 | 48 of 48 | |
+| **12 bug reports** of Python projects from SWE-bench Verified, two runs each | tool calls | 3.3 | 2.3 | **−31%** (−47 to −16) |
+| | all tokens | 100,500 | 88,700 | −12% (−24 to +2) |
+| | expected places named | 47 of 52 | 49 of 52 | |
+| **24 bug reports** of TypeScript, JavaScript and Rust projects from SWE-bench Multilingual, two runs each | tool calls | 4.1 | 3.0 | **−26%** (−41 to −10) |
+| | all tokens | 107,900 | 105,100 | −3% (−15 to +11) |
+| | expected places named | 72 of 82 | 72 of 82 | |
+| **All 60**, each question counted once | tool calls | 3.7 | 2.3 | **−38%** (−46 to −29) |
+| | all tokens | 101,500 | 87,400 | **−14%** (−21 to −6) |
+| | expected places named | 167 of 182 | 169 of 182 | |
 
-The first two groups are Python projects. In TypeScript, JavaScript and Rust projects Axil clearly saves calls, but the saving of all tokens is small, and only just more than chance. An earlier test with 24 other reports and older hints found −29% calls and −6% tokens (−13 to +4), which proved no saving of tokens. The first place an answer named was right about as often with Axil (36 of 48 answers) as without (34).
+Bold is what is more than chance. So for bug reports alone, a saving of tokens isn't proven; the saving of calls is.
 
-**Where it comes from:** when your prompt is about code that Axil knows, the code is already there, and the agent doesn't have to look for it. When no place in the project stands out, Axil shows nothing. The tokens fall less than the calls because the agent reads its own instructions again at every step, and no memory can make those smaller.
+**Where it comes from:** when your prompt is about code that Axil knows, the code is already there, and the agent doesn't have to look for it. For nine of the 60 questions no place stood out, and there Axil 4.11.0 cost tokens instead (+15%, +5 to +26, when eight of them were asked again): the agent searched for the same words once more. Later versions tell it that this finds nothing clearer, which took 10% off (−18 to −3). The tokens fall less than the calls because the agent reads its own instructions again at every step, and no memory can make those smaller.
 
-> ⚠️ **What this doesn't show.** Other languages, other models, hours of work instead of single questions, another PC. The everyday questions ran with builds from around 4.4.0, the Python bug reports with the hints of 4.6.0, the others with a build after 4.7.0. Axil doesn't save time: the everyday questions took 11 s with and without it, the Python bug reports 11 s with and 12 s without, when we asked them again with a build after 4.6.0, and the others 13 s with and 12 s without. (In the runs of the table the Python bug reports took 22 s instead of 17 s: several projects were being indexed at once, which slowed the whole PC. Now they take turns.) Your project will differ, so measure it: questions, script and every run are in [`benchmarks/agent-ab/`](benchmarks/agent-ab/README.md).
+> ⚠️ **What this doesn't show.** Other languages, other models, hours of work instead of single questions, another PC. All of this ran with the published 4.11.0 on 1 January 2027, with the projects already indexed. They aren't fresh questions: all had been asked before, while Axil was being improved, so new ones could gain less. Axil doesn't save time: 11.4 s per question with it, 11.7 s without, which is within chance. Your project will differ, so measure it: questions, script and every run are in [`benchmarks/agent-ab/`](benchmarks/agent-ab/README.md).
 
 ### Search text only (v2.1.1, July 2026)
 

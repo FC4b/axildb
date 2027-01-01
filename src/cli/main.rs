@@ -1460,7 +1460,8 @@ enum Command {
         #[arg(long, hide = true)]
         shown: Option<PathBuf>,
         /// Set by the prompt hook: the agent has Axil's instructions in front of
-        /// it already, so the rule that `axil install` pinned is left out.
+        /// it already, so the rule that `axil install` pinned is left out. It
+        /// is told if no place in the code stands out.
         #[arg(long, hide = true)]
         instructed: bool,
         /// With `--recall-format context-block`: show the code of the functions
@@ -10973,15 +10974,17 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 && table_filter.is_none()
                 && type_filter.is_none();
             #[cfg(feature = "indexer")]
+            let mut nothing_clear = false;
+            #[cfg(feature = "indexer")]
             let code_hints = beside_prompt.then(|| {
-                // The memories are worth showing without them.
-                use axildb::indexer::word_search::{hints_for_prompt, hints_with_files};
                 let project = resolved_root.as_ref().zip(resolved_config.as_ref());
-                let hints = match project {
-                    Some((root, cfg)) => hints_with_files(&db, root, &cfg.index, &query, top_k),
-                    None => hints_for_prompt(&db, &query, top_k),
-                };
-                let mut hints = hints.unwrap_or_default();
+                let files = project.map(|(root, cfg)| (root.as_path(), &cfg.index));
+                let found =
+                    axildb::indexer::word_search::look_for_prompt(&db, files, &query, top_k);
+                // The memories are worth showing without them.
+                let found = found.unwrap_or_default();
+                nothing_clear = found.nothing_clear;
+                let mut hints = found.hints;
                 hints.retain(|hint| {
                     let path = hint.hit.path.as_ref();
                     !path.is_some_and(|path| stale_paths.contains(path))
@@ -11502,6 +11505,13 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         values.extend(hints);
                     }
                     let block = format_context_block(&values, budget, &degraded_warnings(&db));
+                    // The instructions name `code-search`. An agent without them
+                    // has nothing to be kept from.
+                    #[cfg(feature = "indexer")]
+                    let block = match nothing_clear && instructed {
+                        true => with_nothing_clear(&block),
+                        false => block,
+                    };
                     if !block.is_empty() {
                         outp!("{block}");
                     }
@@ -21137,6 +21147,20 @@ fn code_hint_row(
 
 /// The line before and after the code of a hit in a `<context>` block.
 pub(crate) const CODE_FENCE: &str = "  ```";
+
+/// Said beside a prompt when the code was searched and no place stands out.
+/// Without it, an agent that knows `axil code-search` asked the same again in
+/// almost every run, and then searched with its own tools all the same.
+pub(crate) const NOTHING_CLEAR: &str = "  Axil has searched the code for this prompt: no place \
+     stands out, and `axil code-search` would find no more.";
+
+/// A `<context>` block, or an empty text, with [`NOTHING_CLEAR`] as its first line.
+#[cfg(all(feature = "embed", feature = "indexer"))]
+fn with_nothing_clear(block: &str) -> String {
+    const OPEN: &str = "<context source=\"axil\">\n";
+    let rest = block.strip_prefix(OPEN).unwrap_or("</context>\n");
+    format!("{OPEN}{NOTHING_CLEAR}\n{rest}")
+}
 
 /// What a session remembers a `[code]` line of a `<context>` block as: its
 /// place, without the last line, which isn't always there. The place alone may
