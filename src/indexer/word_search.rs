@@ -1540,6 +1540,7 @@ mod tests {
                 is_written: false,
                 is_short: true,
                 is_question,
+                known: asked,
                 total,
             };
             ranked.is_clear()

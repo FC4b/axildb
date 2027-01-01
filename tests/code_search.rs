@@ -16,7 +16,7 @@ use axildb::fts::AxilBuilderFtsExt;
 use axildb::graph::AxilBuilderGraphExt;
 use axildb::indexer::recall::{search_code, CodeHits};
 use axildb::indexer::word_search::{
-    hints_for_prompt, hints_with_files, Hint, WHY_NAMED, WHY_WORDS,
+    hints_for_prompt, hints_with_files, look_for_prompt, Hint, WHY_NAMED, WHY_WORDS,
 };
 use axildb::indexer::{
     check_freshness, FreshnessStatus, IndexConfig, ProjectIndexer, TABLE_CODE_PROXIES,
@@ -677,6 +677,32 @@ pub fn password_link(user: u64) -> u64 {
         asked("check_password()")[0],
         ("check_password".into(), false)
     );
+}
+
+#[test]
+fn that_no_place_stands_out_is_known_only_of_a_prompt_about_the_code() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    for shop in 'a'..='l' {
+        let code = ["load_order", "save_cart", "send_mail"]
+            .map(|name| format!("pub fn {name}_{shop}() {{}}\n"))
+            .concat();
+        write(root.path(), &format!("src/shop_{shop}.rs"), &code);
+    }
+    let config = IndexConfig::default();
+    let look = |prompt: &str| {
+        let found = look_for_prompt(&db, Some((root.path(), &config)), prompt, 5).unwrap();
+        (found.hints.len(), found.nothing_clear)
+    };
+    let six = "Load the order, save the cart, then send the mail twice.";
+    assert_eq!(look(six), (0, false), "nothing was searched");
+    index(&db, root.path());
+    assert_eq!(look(six), (0, true));
+    // Words that are nowhere in the project don't count.
+    let five = "Load the order, save the cart, then send the pigeon to grandmother in Lisbon.";
+    assert_eq!(look(five), (0, false));
+    let (hints, nothing_clear) = look("Why does save_cart_c load the order and send the mail?");
+    assert!(hints > 0 && !nothing_clear);
 }
 
 #[test]
