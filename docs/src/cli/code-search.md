@@ -220,6 +220,13 @@ best place meets all of these:
   other files. If places all over the project fit about equally, the words don't say
   which is meant
 
+In a project with fewer than 800 places in the index (functions, types, files, and
+sections of documentation and settings), less is enough: with 100 places or fewer, 0.85 of the
+limits for the worth of the words, and 0.1 instead of 0.3 for their part in a short
+prompt. In between, the limits grow with the project. Most words of "a cart that was
+shown in euro has a wrong total" are in no file of a small shop, and that says little
+there.
+
 At most five places are shown, and none with less than half of the best score. In a
 prompt of up to 32 words that count, a named function or type, or the one at a
 written line, is shown in any case, and first.
@@ -238,6 +245,16 @@ that were changed for them.
 
 Of the 156, the first place shown was a right one for 47, and for 33 with 4.7.0. So for
 a bug report, take a block as a first guess: 46 of the 114 had no right place in them.
+
+And in small projects: states of 25 public projects with fewer than 800 places in the
+index, all used in making the rule for them.
+
+| Texts | Blocks shown | With a right place | The same with Axil 4.9.0 |
+|---|---|---|---|
+| The titles of 589 issues | 266 | 136 | 115 of 222 |
+| The same issues, title and text | 471 | 257 | 250 of 450 |
+| 1,089 commit messages | 420 | 296 | 225 of 306 |
+| 31,046 times a prompt that is about no code, such as "write a short summary for my boss" | 994 | | 433 |
 
 The Python bug reports are those of [SWE-bench Verified](https://www.swebench.com/)
 whose repair changed a function. The others are of

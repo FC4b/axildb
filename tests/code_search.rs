@@ -639,7 +639,7 @@ fn beside_a_prompt_the_words_in_the_code_count_too() {
     let (db, _dir) = temp_db();
     let root = project();
     let accounts = "\
-/// Whether the password has this hash.
+/// Whether the password is the right one.
 pub fn check_password(given: &str, stored: &str) -> bool {
     let right = hash(given) == stored;
     // The hash of an old kind is upgraded while the login has the password.
@@ -647,7 +647,7 @@ pub fn check_password(given: &str, stored: &str) -> bool {
 }
 ";
     let reset = "\
-/// The hash that the link in the mail holds.
+/// The number in the link of the mail.
 pub fn password_link(user: u64) -> u64 {
     user
 }
