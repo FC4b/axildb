@@ -118,6 +118,17 @@ const WORTH_A_LOOK: f32 = 0.5;
 const SMALL_PROJECT: f32 = 20.0;
 /// What a project with fewer entries counts as, see [`rarity`].
 const FEW_PLACES: f32 = 100.0;
+/// In a project with fewer entries than this, a hint needs less, down to these parts
+/// of the limits above at [`FEW_PLACES`]. Most of its words are in more than one place
+/// and so are worth less, and what someone says of a bug is mostly in none.
+///
+/// From the time when 27 projects were small: 1,095 commit messages and the titles and
+/// texts of 590 issues, with what was changed for them. Of the hints that this adds,
+/// half are right, and for texts that are about no code there are as few as in a large
+/// project.
+const MANY_PLACES: f32 = 800.0;
+const WORTH_IF_FEW: f32 = 0.85;
+const PART_IF_FEW: f32 = 1.0 / 3.0;
 
 /// With more proxies than this, reading them all takes longer than a prompt
 /// can wait (11,000 took about a quarter of a second on a desktop PC).
@@ -405,6 +416,8 @@ struct Ranked {
     is_question: bool,
     /// The part of what the text's words say that it has, its code included.
     part: f32,
+    /// How many places the project has.
+    total: f32,
 }
 
 impl Ranked {
@@ -418,8 +431,10 @@ impl Ranked {
             (true, true) => WORTH_IF_SHORT,
             (true, false) => WORTH_IF_SHORT_WITHOUT_NAME,
         };
-        let has_enough = !is_vague || self.part >= PART_IF_SHORT;
-        has_enough && self.worth >= enough && self.lead >= LEAD
+        let size = (self.total / FEW_PLACES).ln() / (MANY_PLACES / FEW_PLACES).ln();
+        let less = |few: f32| few + (1.0 - few) * size.clamp(0.0, 1.0);
+        let has_enough = !is_vague || self.part >= PART_IF_SHORT * less(PART_IF_FEW);
+        has_enough && self.worth >= enough * less(WORTH_IF_FEW) && self.lead >= LEAD
     }
 }
 
@@ -605,6 +620,7 @@ fn rank(
         is_short,
         is_question: false,
         part: there / all.max(f32::MIN_POSITIVE),
+        total,
     }
 }
 
@@ -1471,6 +1487,7 @@ mod tests {
                 worth,
                 lead,
                 is_written,
+                total: MANY_PLACES,
                 ..Default::default()
             };
             ranked.is_clear()
@@ -1480,7 +1497,7 @@ mod tests {
         // None of the words is in its name, so they must be worth more.
         assert!(!clear(false, false, 1.1, 1.2) && clear(false, false, 1.4, 1.2));
         // A short text needs more, and a place that has a good part of it.
-        let clear = |in_name, worth, part, is_question| {
+        let clear_of = |total, in_name, worth, part, is_question| {
             let by_words = WordHits {
                 in_name,
                 ..Default::default()
@@ -1493,13 +1510,23 @@ mod tests {
                 is_written: false,
                 is_short: true,
                 is_question,
+                total,
             };
             ranked.is_clear()
+        };
+        let clear = |in_name, worth, part, is_question| {
+            clear_of(3_000.0, in_name, worth, part, is_question)
         };
         assert!(clear(true, 1.05, 0.4, false) && clear(false, 1.25, 0.4, false));
         assert!(!clear(true, 0.95, 0.4, false) && !clear(false, 1.18, 0.4, false));
         assert!(clear(true, 0.95, 0.4, true) && clear(false, 1.18, 0.4, true));
         assert!(!clear(true, 1.05, 0.2, false) && !clear(true, 1.05, 0.2, true));
+        // In a small project it needs less, and the more the larger it is.
+        for (total, worth, part) in [(5.0, 0.86, 0.11), (100.0, 0.86, 0.11), (283.0, 0.93, 0.21)] {
+            assert!(clear_of(total, true, worth, part, false), "{total}");
+            assert!(!clear_of(total, true, worth - 0.02, part, false), "{total}");
+            assert!(!clear_of(total, true, worth, part - 0.02, false), "{total}");
+        }
         // The same in five files: none of them is the one meant. In one file
         // they are all about it.
         let clear = |same: &dyn Fn(usize) -> Record, many: usize| {
@@ -1513,6 +1540,24 @@ mod tests {
         let types = ["Shop", "Mail", "Post", "Page", "Json"];
         let types = |i: usize| proxy("src/load.rs", &format!("{}::load_order_list", types[i]), "");
         assert!(clear(&types, 5));
+    }
+
+    #[test]
+    fn in_a_small_project_most_words_of_a_report_can_be_nowhere() {
+        let report = "`cargo test` fails: the cart shows a wrong total after an order in euro. \
+                      Find the cause and repair it.";
+        let clear = |more: usize, prompt: &str| {
+            let mut nothing = |places: &[&Record]| vec![String::new(); places.len()];
+            let places = shop(others(more).collect());
+            let ranked = ranked(places, prompt, &mut nothing);
+            assert_eq!(names(&ranked.by_words)[0], "Cart::total");
+            ranked.is_clear()
+        };
+        assert!(clear(0, report) && clear(60, report));
+        assert!(!clear(1_000, report));
+        // One word that is there by chance is not enough in either.
+        let chance = "write down in total how many hours we spent on this last month, please";
+        assert!(!clear(0, chance) && !clear(1_000, chance));
     }
 
     #[test]
