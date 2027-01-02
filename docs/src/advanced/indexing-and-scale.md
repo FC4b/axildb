@@ -36,6 +36,21 @@ own drift-detection and refresh strategy:
    ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)). Rows, vectors
    and edges are written many at once
 4. Detect deleted files; prune their proxies + reverse refs
+5. Make the vectors of what is new, after everything else is stored
+
+The vectors take nearly all of the time of a first index
+([measured](#the-first-index-of-a-project)), and only search by meaning needs them.
+So they come last, and the database is free while the model runs:
+
+- The code hints beside a prompt and `axil code-search` work as soon as the rest is
+  stored. Until the last vector is there, `code-search` goes by words alone
+- About every ten seconds the vectors made so far are stored. A run that is stopped
+  loses only what it made since. The next `axil index` goes on with the rest, and so
+  does the brain hook, once per session
+- `axil index` ends when all vectors are made. With
+  `axil install --bootstrap` they follow in the background. The log is
+  `.axil/index-vectors.log`
+- `axil index-stats` shows how many are still to come (`vectors_waiting`)
 
 Force a full rebuild with `axil index --full`. Use this after schema
 changes, embedding model swaps, or if the hash table itself gets out of
@@ -114,6 +129,18 @@ re-ingest. A version bump archives the old version's chunks
 (`archived: true`) rather than deleting — preserving migration history.
 
 ## Measured times
+
+### The first index of a project
+
+On a Windows 11 PC with 8 threads for the model, one project at a time, on a fresh
+copy of its files (2 January 2027):
+
+@TABLE@
+
+With the vector engine off (`[engines] disabled = ["vec"]`) a whole first index took
+4.11.0 0.4 s, 2.7 s and 3.0 s, so the model was 95 to 98 % of the time.
+
+### Older measurements
 
 A/B-measured on real hardware (Phase 13b.10 + 13b.12 benchmarks):
 
@@ -248,7 +275,8 @@ its own `.axil` file rather than fighting one giant index.
   the source indexer doesn't. Wire `axil index` to a pre-commit hook
   or editor save action.
 - **`axil index --full` clears the index tables before re-parsing.**
-  Don't run it during an agent session expecting concurrent reads.
+  Nothing else can read the database until the code is stored again, which takes
+  seconds. While the vectors are made, it can.
 - **The 20-min/11k-proxy embedder number is on Mac CPU.** A GPU or a
   smaller model collapses it. We just haven't measured those points.
 

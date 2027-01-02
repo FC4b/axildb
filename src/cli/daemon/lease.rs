@@ -13,8 +13,9 @@
 //! is this user's alone, answered by a process of this user's) and sends the
 //! frozen `lease`. The daemon answers new requests `leased`, waits for the
 //! ones running, closes the database and answers `granted`. The process
-//! keeps the connection, never reading it again, until it exits: the lease
-//! lasts as long as the process, however it ends, a SIGKILL included. The
+//! keeps the connection, never reading it again, until it exits or calls
+//! [`release`]: the lease lasts as long as the process, however it ends, a
+//! SIGKILL included. The
 //! socket is close-on-exec, so a child the process starts does not hold it
 //! too. Once no process holds a lease, the daemon waits 250 ms and opens the
 //! database again.
@@ -69,7 +70,7 @@ const REFUSED_FOR: Duration = Duration::from_secs(30);
 static SERVING: OnceLock<PathBuf> = OnceLock::new();
 
 /// The databases this process has asked for, and what it was answered. A
-/// lease is held here until the process exits.
+/// lease is held here until the process exits or calls [`release`].
 static ASKED: Mutex<Vec<(PathBuf, Asked)>> = Mutex::new(Vec::new());
 
 /// What a database was asked for came to, while it stands.
@@ -137,6 +138,17 @@ pub fn serving() -> bool {
 /// server that keeps it open does before it opens it.
 pub fn hold(db: &Path) {
     axildb::open_guard(db);
+}
+
+/// End this process's lease of the database at `db`, which it has closed, so
+/// that the daemon serves it again until the next open asks once more. For a
+/// process with long work to do in between.
+pub fn release(db: &Path) {
+    let Ok(key) = cli_io::db_key(db) else {
+        return;
+    };
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    asked.retain(|(k, asked)| *k != key || matches!(asked, Asked::Refused(_)));
 }
 
 /// The open guard: lease the database at `path` from its daemon, once
@@ -466,6 +478,29 @@ mod tests {
         assert_eq!(daemon.asks(), 2);
         guard(&key);
         assert_eq!(daemon.asks(), 2);
+    }
+
+    /// The daemon has the database back while a process that let go of it does
+    /// something else, and is asked again at the next open. What it refused
+    /// stands.
+    #[test]
+    fn a_released_lease_is_asked_for_again() {
+        let (_tmp, key) = new_key();
+        let daemon = Answering::new(&key, LeaseReply::granted());
+        release(&key);
+        guard(&key);
+        release(&key);
+        assert!(!kept(&key));
+        guard(&key);
+        assert_eq!(daemon.asks(), 2);
+        drop(daemon);
+
+        let (_tmp, key) = new_key();
+        let daemon = Answering::new(&key, LeaseReply::refused("lease_timeout"));
+        guard(&key);
+        release(&key);
+        guard(&key);
+        assert_eq!(daemon.asks(), 1);
     }
 
     /// A refusal is not asked again at each open, only once it is old.

@@ -43,6 +43,10 @@ const GRAPH_SEEDS: usize = 10;
 /// [`Axil::recall_vector_hits`]).
 const CODE_INDEX_TABLE_PREFIX: &str = "_idx_";
 
+/// Notes of an index run: `ids` of rows that are to get a vector later. None of
+/// those is missing one (see `indexer::later_vectors`).
+pub(crate) const TABLE_VECTORS_WAITING: &str = "_idx_vectors_waiting";
+
 /// Marker row written once after `migrate_entity_canonical_id` finishes.
 /// Presence of the marker lets `Axil::open()` skip the full-table scan
 /// on every subsequent open.
@@ -998,6 +1002,9 @@ struct EmbeddingGap {
     /// `(table, missing, rows)` for each reconciled [`EMBEDDED_TABLES`] table
     /// with at least one row without a vector.
     internal: Vec<(&'static str, usize, usize)>,
+    /// Rows of the code index whose vector is still to be made. They count as
+    /// having one above.
+    waiting: usize,
 }
 
 impl EmbeddingGap {
@@ -1444,6 +1451,18 @@ impl Axil {
         Ok(true)
     }
 
+    /// The rows among `records` that [`TABLE_VECTORS_WAITING`] says get a vector
+    /// later.
+    fn waiting_for_vectors(records: &[Record]) -> std::collections::HashSet<RecordId> {
+        let notes = records.iter().filter(|r| r.table == TABLE_VECTORS_WAITING);
+        let ids = notes.filter_map(|note| note.data.get("ids")?.as_array());
+        let noted: std::collections::HashSet<&str> =
+            ids.flatten().filter_map(Value::as_str).collect();
+        // A later run may have removed some.
+        let rows = records.iter().filter(|r| noted.contains(r.id.as_str()));
+        rows.map(|r| r.id.clone()).collect()
+    }
+
     /// Rows that should have a vector embedding but don't.
     ///
     /// Takes an already-scanned record slice so the caller can share one full
@@ -1458,8 +1477,11 @@ impl Axil {
         let Some(ref vi) = self.vector_index else {
             return gap;
         };
-        let indexed: std::collections::HashSet<RecordId> =
-            vi.all_ids().unwrap_or_default().into_iter().collect();
+        let waiting = Self::waiting_for_vectors(records);
+        gap.waiting = waiting.len();
+        // One whose vector is still to come isn't missing it.
+        let mut indexed = waiting;
+        indexed.extend(vi.all_ids().unwrap_or_default());
         let mut internal: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
         for record in records {
             let missing = usize::from(!indexed.contains(&record.id));
@@ -1609,7 +1631,8 @@ impl Axil {
     /// [`Axil::reembed_missing`], `heal_all`, the end-of-session heal and the
     /// indexer all leave them alone, because restoring them changes rankings
     /// (see [`INTERNAL_EMBED_EFFECT`]). Callers opt in
-    /// (`axil heal --embed-internal`).
+    /// (`axil heal --embed-internal`). Rows of the code index that wait for
+    /// their vector are left to those who make it.
     ///
     /// Rows are embedded in micro-batches with one `.vec` commit each, as
     /// their writers' bulk paths do. A batch that fails is retried row by
@@ -1623,8 +1646,8 @@ impl Axil {
             return Ok((0, 0));
         };
         let records = self.storage.scan_all_records()?;
-        let indexed: std::collections::HashSet<RecordId> =
-            vi.all_ids().unwrap_or_default().into_iter().collect();
+        let mut indexed = Self::waiting_for_vectors(&records);
+        indexed.extend(vi.all_ids().unwrap_or_default());
         let missing: Vec<(&RecordId, String)> = records
             .iter()
             .filter(|r| !indexed.contains(&r.id))
@@ -5495,6 +5518,13 @@ impl Axil {
                          its next vector write)",
                     );
                 }
+            }
+            if gap.waiting > 0 {
+                indexed.push_str(&format!(
+                    "; {} row(s) of the code index still wait for their vector, and until then \
+                     code is searched by its words. If no run is making them, `axil index` does",
+                    gap.waiting
+                ));
             }
             if gap.is_empty() {
                 checks.push(CheckResult {

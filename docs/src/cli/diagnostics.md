@@ -241,6 +241,10 @@ compete with memories in recall. `axil heal --embed-internal` embeds them all,
 for when code search by meaning matters more. So does `axil index --full`,
 which rebuilds the code index with vectors.
 
+Rows whose vector is still to be made by an index run are not among them: `doctor` says
+how many wait, and `axil index` goes on with them if no run does
+([source-code index](../advanced/indexing-and-scale.md#source-code-index)).
+
 > ⚠️ A bare `axil heal` **downsamples**: it deletes records older than
 > `full_retention_days` (default 90d), replacing each day's rows with a single
 > count summary. This is irreversible. `axil maintain` deliberately never runs

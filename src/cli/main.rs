@@ -36,6 +36,8 @@ mod ingest;
 mod install_wizard;
 #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
 mod jobs;
+#[cfg(feature = "indexer")]
+mod later_vectors;
 mod projects;
 mod run_lock;
 #[cfg(feature = "scip")]
@@ -2148,6 +2150,9 @@ enum Command {
         /// Show what would be indexed without storing.
         #[arg(long)]
         dry_run: bool,
+        /// Look at no file: only make the vectors an earlier run left for later.
+        #[arg(long, hide = true, conflicts_with_all = ["full", "dry_run"])]
+        only_vectors: bool,
     },
 
     /// Refresh all code-knowledge in one call: the structural proxy
@@ -8980,12 +8985,26 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                         let db = open_with_all_detected(&db_path)?;
                         let max_file_size_kb = index_config.max_file_size_kb;
                         let indexer = axildb::indexer::ProjectIndexer::new(&db, index_config)
+                            .with_vectors_later()
                             .with_progress(make_index_progress(out.quiet));
                         let report = indexer
                             .index_full(&cwd)
                             .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        drop(indexer);
                         warn_skipped_large(&report, max_file_size_kb);
-                        Ok(serde_json::to_value(&report)?)
+                        let mut report = serde_json::to_value(&report)?;
+                        if let Some(vectors) =
+                            later_vectors::make_or_start(db, &db_path, open_with_all_detected, &out)
+                        {
+                            if vectors["in_background"] == true {
+                                out.status(
+                                    "  The code can be searched by its words now. The vectors for \
+                                     search by meaning follow in the background.",
+                                );
+                            }
+                            report["vectors"] = vectors;
+                        }
+                        Ok(report)
                     })();
                     match index_result {
                         Ok(v) => {
@@ -10208,6 +10227,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     }
                 } else {
                     skipped.push("name_links");
+                }
+            }
+
+            // What an index run that was cut off left to do. In a process of its
+            // own: it can take minutes, and this one may be the daemon.
+            #[cfg(feature = "indexer")]
+            if axildb::indexer::later_vectors::vectors_waiting(&db).is_ok_and(|n| n > 0) {
+                match dry_run || later_vectors::make_in_background(&db_path).is_ok() {
+                    true => ran.push("code_vectors"),
+                    false => skipped.push("code_vectors"),
                 }
             }
 
@@ -13333,7 +13362,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             path,
             full,
             dry_run,
+            only_vectors,
         } => {
+            if only_vectors {
+                let db_path = require_db(&db_opt)?;
+                let vectors = later_vectors::go_on(&db_path, open_with_all_detected, &out)?;
+                out.print(&json!({ "vectors": vectors }));
+                return Ok(EXIT_OK);
+            }
             let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
 
             // Load config from axil.toml near the project root (no DB needed)
@@ -13361,6 +13397,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let db = open_with_all_detected(&db_path)?;
             let max_file_size_kb = config.max_file_size_kb;
             let indexer = axildb::indexer::ProjectIndexer::new(&db, config)
+                .with_vectors_later()
                 .with_progress(make_index_progress(out.quiet));
 
             let result = if full || !indexer.has_index() {
@@ -13372,9 +13409,14 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                     .index_incremental(&root)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
             };
+            drop(indexer);
 
             warn_skipped_large(&result, max_file_size_kb);
-            out.print(&serde_json::to_value(&result)?);
+            let mut result = serde_json::to_value(&result)?;
+            if let Some(vectors) = later_vectors::make(db, &db_path, open_with_all_detected, &out) {
+                result["vectors"] = vectors;
+            }
+            out.print(&result);
             Ok(EXIT_OK)
         }
 
@@ -13393,10 +13435,11 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
 
             // ── 1. Structural proxy index (foreground, incremental) ──
             let db_path = require_db(&db_opt)?;
-            let proxies = {
+            let mut proxies = {
                 let db = open_with_all_detected(&db_path)?;
                 let max_file_size_kb = config.max_file_size_kb;
                 let indexer = axildb::indexer::ProjectIndexer::new(&db, config)
+                    .with_vectors_later()
                     .with_progress(make_index_progress(out.quiet));
                 let result = if full || !indexer.has_index() {
                     indexer
@@ -13422,6 +13465,15 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             } else {
                 reindex_scip(&db_path, &root, full, wait, out.quiet)
             };
+
+            // ── 3. The vectors of the proxies ──
+            let vectors = match open_waiting_for_writer(|| open_with_all_detected(&db_path)) {
+                Ok(db) => later_vectors::make(db, &db_path, open_with_all_detected, &out),
+                Err(e) => Some(json!({ "error": format!("{e:#}") })),
+            };
+            if let Some(vectors) = vectors {
+                proxies["vectors"] = vectors;
+            }
 
             out.print(&json!({ "proxies": proxies, "scip": scip }));
             Ok(EXIT_OK)

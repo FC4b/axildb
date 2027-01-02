@@ -15,10 +15,12 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::db::TABLE_VECTORS_WAITING;
 use crate::{Axil, Direction, Record, RecordId};
 
 use crate::indexer::config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
 use crate::indexer::definitions::{split_owner, Definitions, Match};
+use crate::indexer::later_vectors::wait_for_vectors;
 use crate::indexer::markdown::{section_canonical_id, split_sections};
 use crate::indexer::parser::{self, ParsedFile};
 use crate::indexer::progress::{IndexProgress, NoopProgress};
@@ -212,6 +214,7 @@ pub struct ProjectIndexer<'a> {
     config: IndexConfig,
     progress: Box<dyn IndexProgress>,
     pending: Mutex<Pending>,
+    vectors_later: bool,
 }
 
 impl<'a> ProjectIndexer<'a> {
@@ -221,7 +224,17 @@ impl<'a> ProjectIndexer<'a> {
             config,
             progress: Box::new(NoopProgress),
             pending: Mutex::default(),
+            vectors_later: false,
         }
+    }
+
+    /// Leave out what takes nearly all of the time of a first run: the vectors,
+    /// for search by meaning. The rows that need one are noted, and
+    /// [`later_vectors`](super::later_vectors) makes them. Until none waits, the
+    /// code is searched by its words alone.
+    pub fn with_vectors_later(mut self) -> Self {
+        self.vectors_later = true;
+        self
     }
 
     /// Attach a progress reporter. The CLI uses this for an indicatif
@@ -800,6 +813,7 @@ impl<'a> ProjectIndexer<'a> {
             TABLE_SYMBOLS,
             TABLE_DEPS,
             TABLE_CODE_PROXIES,
+            TABLE_VECTORS_WAITING,
         ] {
             let records = self.db.list(table)?;
             let ids: Vec<RecordId> = records.into_iter().map(|r| r.id).collect();
@@ -881,7 +895,7 @@ impl<'a> ProjectIndexer<'a> {
             })
             .collect();
         self.db.replace_internal_batch(&rows)?;
-        self.embed_summaries(&rows);
+        self.embed_summaries(&rows)?;
         Ok(rows.into_iter().map(|row| row.id).collect())
     }
 
@@ -892,17 +906,24 @@ impl<'a> ProjectIndexer<'a> {
     }
 
     /// For vector search. Silently skipped without an embedder.
-    fn embed_summaries(&self, rows: &[Record]) {
+    fn embed_summaries(&self, rows: &[Record]) -> crate::Result<()> {
         let summary = |row: &Record| row.data.get("summary")?.as_str().map(String::from);
         let texts = rows
             .iter()
             .filter_map(|row| Some((row.id.clone(), summary(row)?)));
-        self.embed_all(texts.filter(|(_, text)| !text.is_empty()).collect());
+        self.embed_all(texts.filter(|(_, text)| !text.is_empty()).collect())
     }
 
-    /// Give each record the vector of its text. One that fails has none, as
-    /// without an embedder.
-    fn embed_all(&self, texts: Vec<(RecordId, String)>) {
+    /// Give each record the vector of its text, or note that it needs one. One
+    /// that fails has none, as without an embedder.
+    fn embed_all(&self, texts: Vec<(RecordId, String)>) -> crate::Result<()> {
+        if self.vectors_later {
+            if self.db.has_vector_index() && self.db.has_embedder() {
+                let ids: Vec<RecordId> = texts.into_iter().map(|(id, _)| id).collect();
+                wait_for_vectors(self.db, &ids)?;
+            }
+            return Ok(());
+        }
         let entries: Vec<(&RecordId, &str)> =
             texts.iter().map(|(id, text)| (id, text.as_str())).collect();
         for entries in entries.chunks(EMBED_BATCH) {
@@ -912,6 +933,7 @@ impl<'a> ProjectIndexer<'a> {
                 }
             }
         }
+        Ok(())
     }
 
     /// Insert a `CodeProxy` and explicitly embed + FTS-index it.
@@ -1030,7 +1052,9 @@ impl<'a> ProjectIndexer<'a> {
     fn flush_if_many(&self) -> crate::Result<()> {
         let is_much = {
             let pending = self.pending.lock();
-            let embeds = self.db.has_embedder() && pending.to_embed.len() >= EMBED_BATCH;
+            let embeds = !self.vectors_later
+                && self.db.has_embedder()
+                && pending.to_embed.len() >= EMBED_BATCH;
             embeds || pending.rows.len() >= 1_000 || pending.edges.len() >= 10_000
         };
         if is_much {
@@ -1049,10 +1073,10 @@ impl<'a> ProjectIndexer<'a> {
                 std::mem::take(&mut pending.edges),
             )
         };
-        // The vectors first. When a run is cut off here, the next one makes these
-        // rows anew. The other way round it would find rows without a vector, and
-        // leave them so.
-        self.embed_all(to_embed);
+        // The vectors first, or the note of them. When a run is cut off here, the
+        // next one makes these rows anew. The other way round it would find rows
+        // without a vector, and leave them so.
+        self.embed_all(to_embed)?;
         // Only the records: the texts follow, and a row that keeps its text keeps
         // its vector.
         self.db.storage().replace_many(&rows, false)?;
@@ -1453,7 +1477,7 @@ impl<'a> ProjectIndexer<'a> {
         }
 
         let rows = self.db.insert_batch(TABLE_MODULES, modules)?;
-        self.embed_summaries(&rows);
+        self.embed_summaries(&rows)?;
         Ok(rows.len())
     }
 
@@ -1691,7 +1715,7 @@ impl<'a> ProjectIndexer<'a> {
         });
 
         let proj_record = self.db.insert(TABLE_PROJECT, project_data)?;
-        let _ = self.db.embed_field(&proj_record.id, "summary");
+        self.embed_summaries(&[proj_record])?;
         Ok(())
     }
 }
