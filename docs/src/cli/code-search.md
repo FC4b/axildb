@@ -155,7 +155,7 @@ benchmarks, unless the query is about documentation or about tests, demos, mocks
 benchmarks. This needs no embedding model. It goes through the words of every place, which
 an index run stores ready for it, so it is quick in a very large project too. An index made
 by an older version gets them with the next `axil index` or `axil maintain`. Until then one
-of more than 40,000 entries is searched the old way only.
+of more than 40,000 entries is searched the old way only, and no code is shown at a prompt.
 
 These hits are the answer if the best one has a word of the query in its name
 and one of these is true:
