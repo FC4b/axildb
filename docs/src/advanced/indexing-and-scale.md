@@ -14,7 +14,7 @@ own drift-detection and refresh strategy:
 
 | Index | Trigger | Granularity | Background? |
 |-------|---------|-------------|-------------|
-| Source code (`_idx_code_proxies`, FTS, vectors) | `axil index` | Per-file content hash | Manual |
+| Source code (`_idx_code_proxies`, FTS, vectors) | `axil index` | Per-file size and time, then content hash | Manual |
 | SCIP code-graph (`_entities`, edges) | `axil scip refresh --if-stale` | `.scip` file mtime/size | Yes (via brain hook) |
 | Dep docs (`_dep_docs`) | `axil deps refresh --if-stale` | Per-dep manifest hash | Yes (via brain hook) |
 
@@ -25,10 +25,13 @@ own drift-detection and refresh strategy:
 1. Walk the project respecting `.gitignore` and `.axilignore`, without
    installed packages, build output and minified files
    ([what is left out](#what-is-left-out))
-2. For each file: read bytes, hash, compare against the
-   `content_hash` stored in `_idx_files`. Unchanged files do
+2. For each file: compare size and time of change against those stored in
+   `_idx_files`. One that has both isn't even opened, unless the run that stored them
+   began within two seconds of the change. Another one is read and hashed,
+   and compared against the stored `content_hash`. Unchanged files do
    **zero** downstream work — no parse, no embed, no FTS update
-   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs))
+   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)).
+   `axil index --full` reads every file
 3. For each changed file: re-parse, then run the proxy pipeline through
    `ProxyDedupCache` — a symbol whose `proxy_text` AND nav metadata are
    identical to the stored version skips the (expensive) ONNX embed +
@@ -36,7 +39,10 @@ own drift-detection and refresh strategy:
    ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)). Rows and edges
    are written many at once
 4. Detect deleted files; prune their proxies + reverse refs
-5. Make the vectors of what is new, after everything else is stored
+5. Store the words of every place, one row per file (`_idx_words`), for
+   [search by words](../cli/code-search.md#asking-a-question). Of a file that didn't
+   change they stay as they are
+6. Make the vectors of what is new, after everything else is stored
 
 The vectors take nearly all of the time of a first index
 ([measured](#the-first-index-of-a-project)), and only search by meaning needs them.
@@ -149,6 +155,31 @@ found code, half of them within 0.1 s (flask) to 0.9 s (sympy), the slowest afte
 With the vector engine off (`[engines] disabled = ["vec"]`), version 4.11.0 took 0.4 s,
 2.7 s and 3.0 s for them, so the model was 95 to 98 % of the time.
 
+### Very large projects
+
+Home Assistant and VS Code on the same PC, with the vector engine off. Version 4.13.0 and
+the one after it took turns (2 January 2027):
+
+| | Home Assistant: 4.13.0 | now | VS Code: 4.13.0 | now |
+|---|--:|--:|--:|--:|
+| First index, on a fresh copy of the files | 156 s | 35 s | 93 s | 34 s |
+| First index, files in memory | 16 s | 14 s | 14 s | 15 s |
+| Run after one file changed | 13 to 18 s | 4 to 6 s | 8 s | 3 s |
+| Run without a change | 3 to 5 s | 0.5 to 0.6 s | 2 s | 0.3 s |
+| `axil boot`, at each session start | 2.0 s | 0.6 to 0.9 s | 1.4 s | 0.3 to 0.4 s |
+| [Code at a prompt](../cli/code-search.md#code-hints-at-a-prompt) | none | after 0.7 to 0.8 s | none | after 0.4 s |
+
+Home Assistant has 26,635 files with 4.9 million lines, which make 179,611 entries in the
+index. VS Code has 12,021 files, 3.3 million lines and 182,926 entries. A first index was
+measured once per version, the rest two to four times.
+
+Most of a first index is waiting for the files: Windows needs some milliseconds to open one
+that isn't in memory. Several threads do that now. Version 4.13.0 also read all files again on
+every later run, which took 173 s and 110 s when they weren't in memory.
+
+The databases are 1.3 and 1.7 GB in size. How long the vectors take in projects like these
+isn't measured.
+
 ### Older measurements
 
 A/B-measured on real hardware (Phase 13b.10 + 13b.12 benchmarks):
@@ -174,7 +205,9 @@ project itself runs without an embedder configured for code.
 
 ## The comfortable scaling ceiling
 
-From the measurements, comfortable zone is **~50k proxies / ~500k LOC**:
+Without vectors for the code, [180,000 entries and millions of
+lines](#very-large-projects) are fine. With them, going by the older measurements, the
+comfortable zone is **~50k proxies / ~500k LOC**:
 
 - Incremental stays sub-second on no-change runs
 - Full rebuild under 2 min without embedder, ~30 min with
@@ -185,20 +218,21 @@ Past that, ONNX embedding wall-clock grows super-linearly on CPU. HNSW
 
 ## Handling 1M LOC
 
-Rough proxy count for 1M LOC: ~150k-300k proxies depending on language
-density. Linear extrapolation from the 11k-proxy numbers:
+The table assumes ~150k-300k proxies, for dense code. The two [very large
+projects](#very-large-projects) have 36k and 56k for a million lines, with their JSON and
+documentation counted. Linear extrapolation from the 11k-proxy numbers:
 
 | Path | Estimate (extrapolated) |
 |------|------------------------:|
-| Full index, **no embedder** | ~10-15 min |
 | Full index, CPU embedder, no quantization | ~8-10 hours |
 | Full index, int8 + batch embed + write buffer | ~1-2 hours |
 | Full index, GPU embedder | tens of minutes |
 | Incremental, ~5% files changed | ~30-60 s |
 | Query p95 (HNSW log-scale) | ~5-10 ms |
 
-These are not measured — Axil's largest measured corpus is 11k proxies.
-Use as planning ballpark, not promise.
+These are not measured — the largest corpus measured with an embedder has 11k
+proxies. Use as planning ballpark, not promise. Without an embedder the first index of two
+projects with 3.3 and 4.9 million lines took [about 35 s](#very-large-projects).
 
 ### Playbook for large codebases
 
@@ -278,8 +312,8 @@ its own `.axil` file rather than fighting one giant index.
   stays log-time; *adds* are fine; full *rebuild* is what hurts.
   Mitigation: incremental adds, not rebuilds. Schema/model changes
   force a rebuild — plan for the wall-clock.
-- **redb file size** at 1M LOC: rough estimate 2-5 GB depending on what
-  you embed. Snapshots and backups get proportionally slower.
+- **Size of the database** without vectors: 1.3 and 1.7 GB for the two [very large
+  projects](#very-large-projects). Snapshots and backups get proportionally slower.
 - **No source-code file-watcher yet.** SCIP and dep-docs have hooks;
   the source indexer doesn't. Wire `axil index` to a pre-commit hook
   or editor save action.
@@ -300,8 +334,8 @@ Honesty matters here.
   embedding times, int8 + batch + write-buffer combined wall-clock.
   These come from linear extrapolation and the per-feature gain claims
   in Phase 8b.
-- **Known gap**: no measurement past 11k proxies. If you push Axil to
-  100k+ proxies, please share numbers — they should land in the
+- **Known gap**: no measurement with an embedder past 11k proxies. If you push Axil to
+  100k+ proxies with one, please share numbers — they should land in the
   [Evaluation Log](./eval-log.md).
 
 ## See also

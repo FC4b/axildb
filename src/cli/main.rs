@@ -10230,6 +10230,22 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
             }
 
+            // An index of an older version has no words stored for the search that
+            // looks for code beside a prompt.
+            #[cfg(feature = "indexer")]
+            {
+                use axildb::indexer::word_search::{is_unprepared, prepare};
+                let done = is_unprepared(&db).and_then(|todo| {
+                    let did = todo && (dry_run || prepare(&db)?);
+                    Ok(did)
+                });
+                match done {
+                    Ok(true) => ran.push("code_words"),
+                    Ok(false) => {}
+                    Err(e) => errors.push(json!({"task": "code_words", "error": e.to_string()})),
+                }
+            }
+
             // What an index run that was cut off left to do. In a process of its
             // own: it can take minutes, and this one may be the daemon.
             #[cfg(feature = "indexer")]
@@ -15699,17 +15715,8 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 }
 
                 // Consolidated entity knowledge (top entities by fact count)
-                let all_entities = db.list("_entities").unwrap_or_default();
-                let mut entity_counts: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-                for r in &all_entities {
-                    if let Some(name) = r.data.get("entity").and_then(|v| v.as_str()) {
-                        *entity_counts.entry(name.to_string()).or_default() += 1;
-                    }
-                }
-                let mut top_entities: Vec<_> =
-                    entity_counts.into_iter().filter(|(_, c)| *c >= 2).collect();
-                top_entities.sort_by(|a, b| b.1.cmp(&a.1));
+                let mut top_entities = mem.semantic().fact_counts().unwrap_or_default();
+                top_entities.retain(|(_, count)| *count >= 2);
                 if !top_entities.is_empty() {
                     let entity_vals: Vec<Value> = top_entities
                         .iter()

@@ -231,13 +231,42 @@ times each, the three groups mixed:
 
 Against 4.11.0 the line took 10% off the tokens (−18 to −3) and 10% off the time (−15 to
 −4). With it no agent ran `axil code-search`. For this test a second hook printed the
-line. The ninth project, code-server, has more than 40,000 entries in the index. Axil
-searches no project so large at a prompt, so it says nothing there.
+line. The ninth project, code-server, has more than 40,000 entries in the index. These
+versions searched no project so large at a prompt, so they said nothing there.
+[Later ones do](#very-large-projects-2027-01-02).
 
 Two other texts were tried before, both in the instructions instead of at the prompt:
 "if no code is shown, use your own search". With one of them the other 51 questions were
 asked, too. They took 18% more calls and 7% more tokens (0 to +14) than with 4.11.0 an hour
 before. So the instructions stayed as they are.
+
+### Very large projects: 2027-01-02
+
+Up to 4.13.0, a project with more than 40,000 entries in the index got no code at the
+prompt. Later versions show it there, too. The same kind of test on two such projects: 24
+real bug reports, 12 each of Home Assistant (4.9 million lines) and VS Code (3.3 million),
+chosen at random, and asked on the code from before they were fixed. The expected places
+are the functions that the fix changed. 21 of the 24 reports got code.
+
+| 24 bug reports, 96 runs | without Axil | with Axil | |
+|---|--:|--:|---|
+| Tool calls | 5.8 | 4.3 | **−26%** (−36 to −12) |
+| All tokens | 155,027 | 144,572 | −7% (−18 to +7) |
+| Seconds | 17.4 | 16.6 | −4% (−15 to +9) |
+| Expected places named | 79 of 104 | 75 of 104 | |
+
+So it saves calls there, and a saving of tokens isn't proven. The places missing with Axil
+are all from two reports of VS Code, and the difference is at the edge of chance. Both
+groups named the same function first there. With Axil the agent searched less, and more
+often left out a further candidate that the fix did change. For the other 22 reports the
+answers named exactly as many. In a first test with the same
+questions, calls and tokens came out alike (−23% and −7%), but the runs with Axil took 3
+seconds longer (**+16%**, +4 to +31), with 4.13.0 as well. Most of that was the session
+start, which checked every file for changes, one after another. It is [two to four times as
+quick now](./indexing-and-scale.md#very-large-projects).
+
+Four questions ran at a time, without code graphs, and with the vector engine off. Data:
+[`benchmarks/results/agent-ab-2027-01-02.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/agent-ab-2027-01-02.json).
 
 ### The whole use before: 2026-12-30
 

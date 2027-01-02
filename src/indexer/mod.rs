@@ -13,6 +13,7 @@
 //! - `_idx_modules` — one record per directory/module
 //! - `_idx_symbols` — public functions, types, traits
 //! - `_idx_deps` — external dependencies
+//! - `_idx_words` — the words of every place, for [`word_search`]
 //! - `_idx_vectors_waiting` — which rows still need a vector ([`later_vectors`])
 
 pub mod analytics;
@@ -39,6 +40,7 @@ pub mod rules;
 pub mod scanner;
 pub mod token;
 pub mod word_search;
+mod word_table;
 
 // Re-export IndexConfig from core for convenience.
 pub use analytics::{

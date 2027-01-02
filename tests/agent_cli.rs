@@ -2077,6 +2077,49 @@ fn maintain_if_stale_runs_then_skips_and_never_downsamples() {
     assert_eq!(v2["errors"].as_array().map(|a| a.len()), Some(0), "no task errors: {out2}");
 }
 
+/// The index of an older version has no words stored for the search by words.
+#[test]
+fn maintain_stores_the_words_that_an_index_lacks() {
+    let (dir, db) = temp_db();
+    let project = dir.path().join("shop");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("cart.py"), "def add_item(cart):\n    pass\n").unwrap();
+    let db_str = db.to_str().unwrap();
+    let axil = |args: &[&str]| {
+        let (out, err, code) = run_axil_env(db_str, args);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        serde_json::from_str::<Value>(&out).unwrap()
+    };
+    let does = |args: &[&str]| {
+        let ran = axil(args)["ran"].clone();
+        ran.as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task == "code_words")
+    };
+    axil(&["index", project.to_str().unwrap()]);
+    assert!(!does(&["maintain"]));
+
+    let rows = |remove: bool| {
+        let db = axildb::Axil::open(&db).build().unwrap();
+        let rows = db.list("_idx_words").unwrap();
+        for row in rows.iter().filter(|_| remove) {
+            db.delete(&row.id).unwrap();
+        }
+        rows.len()
+    };
+    assert_eq!(
+        rows(true),
+        2,
+        "one for the file, and the first says of which run"
+    );
+    assert!(does(&["maintain", "--dry-run"]));
+    assert_eq!(rows(false), 0);
+    assert!(does(&["maintain", "--if-stale"]));
+    assert_eq!(rows(false), 2);
+    assert!(!does(&["maintain"]));
+}
+
 #[test]
 fn test_reindex_combines_proxies_and_scip() {
     // `axil reindex` runs the structural proxy index (foreground) + the SCIP

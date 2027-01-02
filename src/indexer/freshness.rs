@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 
 use crate::Axil;
 
-use crate::indexer::indexer::{is_current_format, modified_text, TABLE_FILES, TABLE_PROJECT};
+use crate::indexer::indexer::{
+    is_current_format, modified_text, rows_of_files, TABLE_FILES, TABLE_PROJECT,
+};
 use crate::indexer::proxy::TABLE_CODE_PROXIES;
 use crate::indexer::scanner;
 
@@ -238,20 +240,31 @@ struct FileDrift {
 }
 
 /// What the index knows about a file.
-struct IndexedFile {
-    content_hash: String,
+pub(super) struct IndexedFile {
+    pub content_hash: String,
     size_bytes: Option<u64>,
-    last_modified: String,
+    pub last_modified: String,
     indexed_at: DateTime<Utc>,
 }
 
 impl IndexedFile {
+    /// From its row, or `None` if that only names the file, as the code graph does.
+    pub(super) fn of(row: &crate::Record) -> Option<Self> {
+        let text = |field| row.data.get(field).and_then(|v| v.as_str());
+        Some(Self {
+            content_hash: text("content_hash")?.to_string(),
+            size_bytes: row.data.get("size_bytes").and_then(|v| v.as_u64()),
+            last_modified: text("last_modified").unwrap_or("").to_string(),
+            indexed_at: row.updated_at,
+        })
+    }
+
     /// Whether `file` can't have changed since, by its size and time of change:
     /// reading every file takes many seconds in a large project whose files
     /// aren't in memory. Some file systems keep the time in steps of up to two
     /// seconds, so a file indexed right after a change may have had another one
     /// with the same time.
-    fn is_untouched(&self, file: &scanner::ScannedFile) -> bool {
+    pub(super) fn is_untouched(&self, file: &scanner::ScannedFile) -> bool {
         let settled = DateTime::parse_from_rfc3339(&self.last_modified)
             .is_ok_and(|modified| self.indexed_at - modified.to_utc() >= TimeDelta::seconds(2));
         settled
@@ -268,24 +281,16 @@ fn scan_file_drift(
     config: &crate::IndexConfig,
     only: Option<&std::collections::HashSet<String>>,
 ) -> FileDrift {
-    let stored_files = db.list(TABLE_FILES).unwrap_or_default();
+    let stored_files = match only {
+        None => db.list(TABLE_FILES),
+        Some(only) => rows_of_files(db, TABLE_FILES, "path", |path| only.contains(path)),
+    };
     let mut indexed: std::collections::HashMap<String, IndexedFile> =
         std::collections::HashMap::new();
-    for record in &stored_files {
-        if let (Some(path), Some(hash)) = (
-            record.data.get("path").and_then(|v| v.as_str()),
-            record.data.get("content_hash").and_then(|v| v.as_str()),
-        ) {
-            if only.is_none_or(|only| only.contains(path)) {
-                let modified = record.data.get("last_modified").and_then(|v| v.as_str());
-                let file = IndexedFile {
-                    content_hash: hash.to_string(),
-                    size_bytes: record.data.get("size_bytes").and_then(|v| v.as_u64()),
-                    last_modified: modified.unwrap_or("").to_string(),
-                    indexed_at: record.updated_at,
-                };
-                indexed.insert(path.to_string(), file);
-            }
+    for record in &stored_files.unwrap_or_default() {
+        let path = record.data.get("path").and_then(|v| v.as_str());
+        if let Some((path, file)) = path.zip(IndexedFile::of(record)) {
+            indexed.insert(path.to_string(), file);
         }
     }
 

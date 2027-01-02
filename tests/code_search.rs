@@ -598,6 +598,34 @@ fn a_change_within_the_second_of_the_index_run_is_seen() {
     assert_eq!(freshness(&db, root.path()), FreshnessStatus::Stale);
 }
 
+/// In a large project it takes minutes to read files that aren't in memory.
+#[test]
+fn an_index_run_goes_by_size_and_time_too() {
+    let changed = |db: &Axil, root: &Path| {
+        let indexer = ProjectIndexer::new(db, IndexConfig::default());
+        indexer.index_incremental(root).unwrap().changed
+    };
+    let (db, _dir) = temp_db();
+    let root = settled_project();
+    index(&db, root.path());
+    let time = time_of(root.path(), "src/lib.rs");
+    let other = LIB.replace("Orders", "Ordres");
+    write(root.path(), "src/lib.rs", &other);
+    set_time(root.path(), "src/lib.rs", time);
+    assert_eq!(changed(&db, root.path()), Some(0));
+    set_age(root.path(), "src/lib.rs", 5);
+    assert_eq!(changed(&db, root.path()), Some(1));
+
+    // Changed right after it was indexed: the time can be that of before.
+    let (db, _dir) = temp_db();
+    let root = project();
+    index(&db, root.path());
+    let time = time_of(root.path(), "src/lib.rs");
+    write(root.path(), "src/lib.rs", &other);
+    set_time(root.path(), "src/lib.rs", time);
+    assert_eq!(changed(&db, root.path()), Some(1));
+}
+
 /// A checkout or a formatter writes files again without a change.
 #[test]
 fn the_next_index_run_keeps_the_new_time_of_an_unchanged_file() {
