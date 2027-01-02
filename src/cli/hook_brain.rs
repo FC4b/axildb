@@ -4309,11 +4309,11 @@ fn boot_rule_ids(boot: &str) -> Vec<String> {
 /// A recall `<context>` block without the memory lines whose record is in
 /// `seen`, without the code hits it has seen (each with the code below it),
 /// and without a section heading left with no line under it. Its
-/// warnings (an Engine that could not be attached, say) always stay, so a
-/// block whose memories were all injected comes back with only its warnings.
-/// Returns the block and the ids it still shows, or `None` when nothing new
-/// and no warning is left. A block with no memory line at all passes through
-/// as is.
+/// warnings (an Engine that could not be attached, say) always stay, and so
+/// does [`crate::NOTHING_CLEAR`], which is about this prompt alone. So a
+/// block whose memories were all injected comes back with only these.
+/// Returns the block and the ids it still shows, or `None` when none of this
+/// is left. A block with no memory line at all passes through as is.
 fn unseen_context_block(block: &str, seen: &HashSet<String>) -> Option<(String, Vec<String>)> {
     let lines: Vec<&str> = block.lines().collect();
     let kinds = block_lines(&lines);
@@ -4329,10 +4329,11 @@ fn unseen_context_block(block: &str, seen: &HashSet<String>) -> Option<(String, 
         _ => None,
     };
     let fresh: Vec<String> = kinds.iter().filter_map(new_id).collect();
-    let warns = lines.iter().zip(&kinds).any(|(line, kind)| {
-        matches!(kind, BlockLine::Other) && line.trim_start().starts_with("# Warning:")
+    let says_more = lines.iter().zip(&kinds).any(|(line, kind)| {
+        let stays = line.trim_start().starts_with("# Warning:") || *line == crate::NOTHING_CLEAR;
+        matches!(kind, BlockLine::Other) && stays
     });
-    if fresh.is_empty() && !warns {
+    if fresh.is_empty() && !says_more {
         return None;
     }
     let is_section = |line: &str| {
@@ -4985,6 +4986,19 @@ mod tests {
             assert!(!text.contains(gone), "{gone} should be gone: {text}");
         }
         assert!(text.starts_with("<context") && text.ends_with("</context>\n"));
+    }
+
+    #[test]
+    fn that_no_place_stands_out_is_said_for_each_prompt() {
+        let open = "<context source=\"axil\">\n";
+        let line = format!("{open}{}\n", crate::NOTHING_CLEAR);
+        let said = block().replacen(open, &line, 1);
+        let (text, fresh) = unseen_context_block(&said, &seen(&[ID_A, ID_B, PLACE])).unwrap();
+        assert!(fresh.is_empty());
+        assert_eq!(text, format!("{line}</context>\n"));
+        let alone = format!("{line}</context>\n");
+        let (text, fresh) = unseen_context_block(&alone, &HashSet::new()).unwrap();
+        assert_eq!((text, fresh.len()), (alone, 0));
     }
 
     #[test]

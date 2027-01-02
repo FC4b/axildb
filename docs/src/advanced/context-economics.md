@@ -189,13 +189,59 @@ scripts/context-ab-score.py --manifest experiments/context-ab/run.json \
 
 ## What the real experiment found
 
-### The whole use: 2026-12-30 (Claude Code with and without Axil)
+### The whole use: 2027-01-01 (Claude Code with and without Axil)
 
 The other tests on this page count the text that *searching* brings into the
 context, and give each agent one way to search. This one asks what a user gets:
-Claude Code with Claude Sonnet 5.6, in a plain project and in one with Axil
-installed, with all its own tools in both, and every token counted, also those
-that it reads again at each step.
+Claude Code with Claude Sonnet 5.6, in a plain project and in one with the published
+Axil 4.11.0 installed, with all its own tools in both, and every token counted, also
+those that it reads again at each step. One question ran at a time, without code graphs.
+
+| Questions | Runs | Tool calls | All tokens | Seconds | Expected places named |
+|---|--:|---|---|---|---|
+| 24 everyday questions (Flask, FastAPI, Django) | 48 | 3.5 → 1.5 (**−55%**, −66 to −45) | 95,727 → 69,033 (**−28%**, −36 to −18) | 9.9 → 9.2 (−7%, −13 to 0) | 48 → 48 of 48 |
+| 12 Python bug reports of SWE-bench Verified | 48 | 3.3 → 2.3 (**−31%**, −47 to −16) | 100,499 → 88,741 (−12%, −24 to +2) | 12.5 → 11.5 (−8%, −17 to 0) | 47 → 49 of 52 |
+| 24 TypeScript, JavaScript and Rust bug reports of SWE-bench Multilingual | 96 | 4.1 → 3.0 (**−26%**, −41 to −10) | 107,878 → 105,086 (−3%, −15 to +11) | 13.0 → 13.5 (+4%, −6 to +14) | 72 → 72 of 82 |
+| all 60, each counted once | 192 | 3.7 → 2.3 (**−38%**, −46 to −29) | 101,542 → 87,396 (**−14%**, −21 to −6) | 11.7 → 11.4 (−2%, −8 to +3) | 167 → 169 of 182 |
+
+The ranges hold 90% of 4,000 draws of the questions with replacement; what is bold is
+more than chance. So for bug reports alone no saving of tokens is proven, and no saving
+of time for any of them. All of these questions had been asked before, while Axil was
+being improved (the older tests are [below](#the-whole-use-before-2026-12-30)), so new
+ones could gain less. Data:
+[`benchmarks/results/agent-ab-2027-01-01.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/agent-ab-2027-01-01.json).
+
+### When no place stands out
+
+For nine of these 60 questions, all of them bug reports, Axil found no place that stands
+out, and showed no code. There 4.11.0 cost tokens. Axil's instructions say that
+`axil code-search` finds code, so the agent asked that first, in 44 of 45 runs. But that
+searches for the same words, so nothing clearer came of it, and the agent then searched
+with its own tools as it does without Axil.
+
+Later versions say so at the prompt, in [one
+line](../cli/code-search.md#code-hints-at-a-prompt). Eight of the nine were asked again, 14
+times each, the three groups mixed:
+
+| 8 bug reports without a hint, 112 runs | Tool calls | All tokens | Seconds | Expected places named |
+|---|---|---|---|---|
+| without Axil | 3.6 | 99,040 | 11.1 | 82 of 85 |
+| with 4.11.0 | 3.6 | 114,370 (**+15%**, +5 to +26) | 13.1 (**+19%**, +6 to +31) | 78 of 85 |
+| with the line | 3.6 | 102,743 (+4%, −7 to +15) | 11.8 (+7%, −1 to +15) | 67 of 68 |
+
+Against 4.11.0 the line took 10% off the tokens (−18 to −3) and 10% off the time (−15 to
+−4). With it no agent ran `axil code-search`. For this test a second hook printed the
+line. The ninth project, code-server, has more than 40,000 entries in the index. Axil
+searches no project so large at a prompt, so it says nothing there.
+
+Two other texts were tried before, both in the instructions instead of at the prompt:
+"if no code is shown, use your own search". With one of them the other 51 questions were
+asked, too. They took 18% more calls and 7% more tokens (0 to +14) than with 4.11.0 an hour
+before. So the instructions stayed as they are.
+
+### The whole use before: 2026-12-30
+
+The same test with earlier versions:
 
 | Questions | Runs | Tool calls | All tokens | Expected places named |
 |---|--:|---|---|---|
@@ -203,8 +249,7 @@ that it reads again at each step.
 | 12 bug reports of SWE-bench Verified, with 4.5.0 | 48 | 3.75 → 2.75 (**−27%**, −34 to −18) | 102,132 → 93,011 (**−9%**, −16 to −1) | 46 → 50 of 52 |
 | the same, with the hints of 4.6.0 | 48 | 3.75 → 2.25 (**−40%**, −55 to −26) | 102,132 → 90,559 (**−11%**, −24 to 0) | 46 → 49 of 52 |
 
-The ranges hold 90% of 4,000 draws of the questions with replacement. The two
-rows of bug reports share their 24 runs without Axil. That 4.6.0 saves more than
+The two rows of bug reports share their 24 runs without Axil. That 4.6.0 saves more than
 4.5.0 is not proven: the difference in tokens is within the noise.
 
 **Time.** The everyday questions took 10.7 s with and without Axil. The bug

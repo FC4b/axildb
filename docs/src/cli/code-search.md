@@ -227,6 +227,14 @@ instead of 0.2 with 100 places or fewer. In between, it grows with the project. 
 of "a cart that was shown in euro has a wrong total" are in no file of a small shop, and
 that says little there.
 
+If there is none, and the project has at least six of the words searched for, an agent
+with Axil's instructions is told so in one line: "Axil has searched the code for this
+prompt: no place stands out, and `axil code-search` would find no more." Without it, the
+agent searched for the same words again ([what the line
+saves](../advanced/context-economics.md#when-no-place-stands-out)). Of 86 bug reports for
+which no place stood out, 82 have six such words; of the prompts about something else, such
+as "commit the changes", 9 in 100 do.
+
 At most five places are shown, and none with less than half of the best score. In a
 prompt of up to 32 words that count, a named function or type, or the one at a
 written line, is shown in any case, and first.
@@ -250,8 +258,8 @@ that were changed for them.
 | 90,946 times a prompt that is about no code, such as "write a short summary for my boss", in all of these projects | 5,059 | | 3,039 |
 
 Of the 156, the first place shown was a right one for 51. So for a bug report, take a
-block as a first guess: 52 of the 125 had no right place in them. An agent still [saved
-calls and tokens](../advanced/context-economics.md#the-whole-use-2026-12-30-claude-code-with-and-without-axil)
+block as a first guess: 52 of the 125 had no right place in them. An agent still [made
+fewer calls](../advanced/context-economics.md#the-whole-use-before-2026-12-30)
 with such blocks. Of the 304 beside a title in the larger projects, 158 had a place in a
 file that the repair changed.
 

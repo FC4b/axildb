@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """What Axil saves an agent, from the runs of scripts/agent-ab.py.
 
-    python scripts/agent-ab-score.py benchmarks/results/agent-ab-2026-12-30.json
+    python scripts/agent-ab-score.py benchmarks/results/agent-ab-2027-01-01.json
+    python scripts/agent-ab-score.py --together everyday,bug-reports FILE
 
-Takes a published result file or the runs that agent-ab.py has written. Each
+With --together, the named tests of the file count as one. Takes a published result file or the runs that agent-ab.py has written. Each
 question counts once: the mean of its runs. The range holds 90 % of 4,000 draws
 of the questions with replacement, so it says how much hangs on which questions
 were asked.
 """
 
+import argparse
 import json
 import random
-import sys
 from statistics import mean
 
 TOKENS = ("input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens")
@@ -65,6 +66,14 @@ def report(name, runs):
             )
 
 
-for path in sys.argv[1:]:
-    for name, runs in load(path).items():
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--together", metavar="TEST,TEST", help="count these tests as one")
+parser.add_argument("files", nargs="+")
+args = parser.parse_args()
+for path in args.files:
+    tests = load(path)
+    if args.together:
+        names = args.together.split(",")
+        tests = {" + ".join(names): [run for name in names for run in tests[name]]}
+    for name, runs in tests.items():
         report(name, runs)
