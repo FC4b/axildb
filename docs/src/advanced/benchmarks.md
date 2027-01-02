@@ -195,10 +195,11 @@ Same dataset (100k × 384 dims, top-k=10), same machine, measured with
 
 **Takeaway:** Axil's HNSW index delivers ~173× faster search at 100k and stays
 flat as the corpus grows; sqlite-vec's brute-force scan is O(N) — tolerable at
-10k, painful at 1M. The graph pays off in a long-lived process (the MCP or HTTP
-server, the worker), which builds it once and uses it above 20k vectors. A
-one-shot CLI call would rebuild it every time, so it scans exactly instead, up
-to 100k vectors (~50 ms at 100k; `benchmarks/results/exact-scan-2026-09-28.json`). sqlite-vec wins on insert throughput (flat storage vs graph
+10k, painful at 1M. The graph pays off in a long-lived process (the HTTP
+server, the worker), which builds it once and uses it above 20k vectors. The MCP
+server, which opens the database for each request, and a one-shot CLI call
+would rebuild it every time, so they scan exactly instead, the CLI call up to
+100k vectors (~50 ms at 100k; `benchmarks/results/exact-scan-2026-09-28.json`). sqlite-vec wins on insert throughput (flat storage vs graph
 construction) and disk footprint. HNSW is approximate; sqlite-vec vec0 is exact
 — recall-equivalence is measured separately in LongMemEval above.
 

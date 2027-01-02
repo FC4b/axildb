@@ -263,6 +263,30 @@ agent made 54% fewer calls than without Axil (−73 to −28) and used 27% fewer
 tested in the other languages. Data:
 [`benchmarks/results/other-languages-2027-01-02.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/other-languages-2027-01-02.json).
 
+### In Codex: 2027-01-02
+
+Up to 4.15.0, Codex got no code at the prompt from Axil: Axil's MCP server, which `axil
+install --codex` registers, kept the database open for the whole session, and that locked
+out the hooks. Later versions open it for each request. Eight questions of the kind "where
+does this project do X?" on the source of Flask, written for this test, asked in Codex CLI
+0.177.4 (gpt-6.3-astra, low effort) on Windows, with web search off:
+
+| 8 questions | without Axil (16 runs) | with Axil 4.15.0 (8 runs) | with the version after it (16 runs) | Change from without Axil |
+|---|--:|--:|--:|---|
+| Shell commands | 2.4 | 2.8 | 0.5 | **−79%** (−100 to −47) |
+| All tokens | 44,849 | 51,082 | 21,198 | **−53%** (−70 to −29) |
+| Seconds | 14.4 | 19.7 | 8.6 | **−40%** (−56 to −18) |
+
+Every answer named what was expected. In 12 of the 16 runs with the later version, the
+agent answered from the code it got with the prompt and ran no command. Most of what it
+saves is text that a request repeats and the provider reads from its cache: the tokens not
+from the cache were 12,983 against 13,088. With 4.15.0 nothing was saved, and the answers
+took longer than without Axil (+42% in the same round, +26 to +63).
+
+This is the best case: one small project of 8,251 lines, and questions that code at the
+prompt can answer. Real bug reports gain less, as the other tests here show. Data:
+[`benchmarks/results/codex-ab-2027-01-02.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/codex-ab-2027-01-02.json).
+
 ### Very large projects: 2027-01-02
 
 Up to 4.13.0, a project with more than 40,000 entries in the index got no code at the

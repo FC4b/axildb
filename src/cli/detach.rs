@@ -115,34 +115,53 @@ pub(crate) fn spawn_detached(
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-/// Keep this process's standard streams out of the processes it starts,
-/// unless it hands them on itself.
+/// Keep what this process was given by the one that started it, its standard
+/// streams first of all, out of the processes it starts.
 ///
 /// On Windows a child gets every handle its parent may pass on, whatever its
 /// own streams are set to. A detached process would then hold a hook's output
 /// open, and the agent, which reads that until it closes, would wait for the
-/// whole background run. Streams a command is told to inherit still work:
+/// whole background run. The streams alone are not enough: PowerShell, which
+/// Codex starts hooks with, passes on its own beside them, and nothing says
+/// under which number. Streams a command is told to inherit still work:
 /// `Command` passes on a copy it makes for that.
-pub(crate) fn keep_streams_to_ourselves() {
+///
+/// To be called before there are other threads, which could be starting a
+/// process with such a copy.
+pub(crate) fn keep_handles_to_ourselves() {
     #[cfg(windows)]
     {
-        use std::os::windows::io::{AsRawHandle, RawHandle};
+        use std::os::windows::io::RawHandle;
 
         const HANDLE_FLAG_INHERIT: u32 = 1;
+        /// Handles are multiples of this.
+        const STEP: usize = 4;
+        /// Where to stop if some handle is never met.
+        const LAST: usize = 1 << 16;
         #[link(name = "kernel32")]
         extern "system" {
+            fn GetCurrentProcess() -> RawHandle;
+            fn GetProcessHandleCount(process: RawHandle, count: *mut u32) -> i32;
+            fn GetHandleInformation(handle: RawHandle, flags: *mut u32) -> i32;
             fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
         }
-        for stream in [
-            std::io::stdin().as_raw_handle(),
-            std::io::stdout().as_raw_handle(),
-            std::io::stderr().as_raw_handle(),
-        ] {
-            // SAFETY: the call reads no memory of ours. A stream that is
-            // closed or missing gives a handle it refuses, which leaves
-            // things as they were.
-            unsafe {
-                SetHandleInformation(stream, HANDLE_FLAG_INHERIT, 0);
+        let mut left = 0;
+        // SAFETY: the calls write only to the two numbers they are given. A
+        // number that is no handle is refused, which changes nothing.
+        unsafe {
+            GetProcessHandleCount(GetCurrentProcess(), &mut left);
+            for number in (STEP..LAST).step_by(STEP) {
+                if left == 0 {
+                    break;
+                }
+                let handle = number as RawHandle;
+                let mut flags = 0;
+                if GetHandleInformation(handle, &mut flags) != 0 {
+                    left -= 1;
+                    if flags & HANDLE_FLAG_INHERIT != 0 {
+                        SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                    }
+                }
             }
         }
     }
@@ -170,7 +189,7 @@ mod tests {
     fn play_a_role() {
         match std::env::var(ROLE).as_deref() {
             Ok("starter") => {
-                keep_streams_to_ourselves();
+                keep_handles_to_ourselves();
                 std::env::set_var(ROLE, "sleeper");
                 let (exe, args) = runner("detach::tests::play_a_role");
                 let cwd = std::env::current_dir().unwrap();
@@ -184,12 +203,30 @@ mod tests {
 
     #[test]
     fn nobody_waits_for_a_detached_process() {
-        let dir = tempfile::tempdir().unwrap();
         let (exe, args) = runner("detach::tests::play_a_role");
+        let mut starter = Command::new(exe);
+        starter.args(args);
+        nobody_waits_for_what_is_left_by(starter);
+    }
+
+    /// Codex starts hooks this way. PowerShell passes its own output on beside
+    /// the one it gives the command, under a number the command doesn't know.
+    #[test]
+    #[cfg(windows)]
+    fn nobody_waits_for_a_detached_process_behind_powershell() {
+        let (exe, args) = runner("detach::tests::play_a_role");
+        let mut shell = Command::new("powershell.exe");
+        let line = format!("& '{}' {}", exe.display(), args.join(" "));
+        shell.args(["-NoProfile", "-Command", &line]);
+        nobody_waits_for_what_is_left_by(shell);
+    }
+
+    /// `starter` leaves a [`play_a_role`] sleeper behind.
+    fn nobody_waits_for_what_is_left_by(mut starter: Command) {
+        let dir = tempfile::tempdir().unwrap();
         let start = Instant::now();
         // Reads both streams until they close, as an agent does with a hook's.
-        let out = Command::new(exe)
-            .args(args)
+        let out = starter
             .env(ROLE, "starter")
             .current_dir(dir.path())
             .output()

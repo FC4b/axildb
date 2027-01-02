@@ -286,7 +286,7 @@ Everything below normally means standing up a vector DB **and** Neo4j **and** El
 And it's small and fast where it counts:
 
 - **100% needle-recall (31/31), CI-enforced** — every PR runs [`scripts/needle-recall-gate.sh`](scripts/needle-recall-gate.sh): each of the 31 planted facts must come back in the top-5, and at least 90% of them with their distinctive token intact, or the build fails *(31/31 recalled and intact on the current build; the script prints the counts)*.
-- **~173× faster vector search** than SQLite + sqlite-vec at 100k vectors, once a long-lived process (the MCP or HTTP server) has built the HNSW graph; a one-shot CLI call scans exactly instead, up to 100k vectors *(in-tree [`sqlite-compare`](benchmarks/sqlite-compare) harness; CI gates a reduced-n speedup floor, the 100k figure is a local run)*.
+- **~173× faster vector search** than SQLite + sqlite-vec at 100k vectors, once a long-lived process (the HTTP server) has built the HNSW graph; the MCP server, and a one-shot CLI call up to 100k vectors, scan exactly instead *(in-tree [`sqlite-compare`](benchmarks/sqlite-compare) harness; CI gates a reduced-n speedup floor, the 100k figure is a local run)*.
 - Competitive recall at a fraction of the per-query token budget *(estimate — assumes ~950 tokens/query; see [methodology](docs/src/advanced/benchmarks.md))*.
 - **One offline binary** — no LLM call, no network hop, no daemon to keep running.
 

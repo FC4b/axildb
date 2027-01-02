@@ -19,8 +19,9 @@ pub mod tools;
 
 pub use profile::{ToolProfile, CORE_TOOLS};
 
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -221,16 +222,109 @@ pub(crate) fn attach_detected_engines(
     Ok(builder)
 }
 
+/// Where a server's requests get the database from.
+#[derive(Clone)]
+enum Source {
+    /// A handle that stays open as long as the server.
+    Held(Arc<Axil>),
+    /// A handle for the requests that run now ([`McpServer::on_demand`]).
+    OnDemand(Arc<OnDemand>),
+}
+
+impl Source {
+    /// Run `f` on the database, opening it first where no handle is held.
+    fn with_db<T>(&self, f: impl FnOnce(&Axil) -> T) -> anyhow::Result<T> {
+        match self {
+            Source::Held(db) => Ok(f(db)),
+            Source::OnDemand(source) => {
+                let request = source.enter()?;
+                let db = request.db.as_ref();
+                Ok(f(db.expect("the handle of a request that runs")))
+            }
+        }
+    }
+}
+
+/// A database that is open only while a request uses it.
+struct OnDemand {
+    open: Box<dyn Fn() -> anyhow::Result<Arc<Axil>> + Send + Sync>,
+    closed: Box<dyn Fn() + Send + Sync>,
+    now: Mutex<OpenNow>,
+}
+
+#[derive(Default)]
+struct OpenNow {
+    db: Option<Arc<Axil>>,
+    users: usize,
+}
+
+impl OnDemand {
+    /// The database for one request. Requests that overlap share one handle;
+    /// the lock is held while it opens, so the others wait for it.
+    fn enter(&self) -> anyhow::Result<InUse<'_>> {
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = match &now.db {
+            Some(db) => db.clone(),
+            None => {
+                // What opening it took from others is given back either way.
+                let opened = (self.open)().inspect_err(|_| (self.closed)())?;
+                now.db.insert(opened).clone()
+            }
+        };
+        now.users += 1;
+        Ok(InUse {
+            db: Some(db),
+            source: self,
+        })
+    }
+
+    /// A request has ended: close the database unless another one uses it.
+    fn leave(&self) {
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        now.users -= 1;
+        if now.users > 0 {
+            return;
+        }
+        match now.db.take().map(Arc::try_unwrap) {
+            Some(Ok(db)) => {
+                drop(db);
+                (self.closed)();
+            }
+            // Something else still uses it, so its lock stays taken: the next
+            // request has to go on with this handle.
+            Some(Err(db)) => now.db = Some(db),
+            None => {}
+        }
+    }
+}
+
+/// One request's use of an [`OnDemand`] database. The last one to end closes
+/// it, also when its handler panicked.
+struct InUse<'a> {
+    /// Always there until it is dropped.
+    db: Option<Arc<Axil>>,
+    source: &'a OnDemand,
+}
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        // This handle goes first: the last one there is can be closed.
+        self.db = None;
+        self.source.leave();
+    }
+}
+
 /// MCP server wrapping an Axil database.
 ///
 /// Holds an `Arc<Axil>` so the same database can be shared with other Adapters
 /// in-process (the [`Adapter`] contract). [`McpServer::new`] keeps the original
-/// owned-`Axil` constructor working by wrapping it.
+/// owned-`Axil` constructor working by wrapping it. [`McpServer::on_demand`]
+/// holds none between requests, for a database that other processes use too.
 ///
 /// Every constructor serves [`ToolProfile::Core`]; call
 /// [`McpServer::with_tool_profile`] for the full tool set.
 pub struct McpServer {
-    db: Arc<Axil>,
+    source: Source,
     profile: ToolProfile,
 }
 
@@ -261,13 +355,41 @@ impl McpServer {
     /// before binding) — otherwise tools that need a missing engine/extension
     /// return errors and plugin tools are absent from `tools/list`.
     pub fn from_arc(db: Arc<Axil>) -> Self {
+        Self::from_source(Source::Held(db))
+    }
+
+    fn from_source(source: Source) -> Self {
         Self {
-            db,
+            source,
             profile: ToolProfile::default(),
         }
     }
 
-    /// Open a database at the given path and create an MCP server.
+    /// Create an MCP server that has the database open only while it answers a
+    /// request, by calling `open`, and calls `closed` each time it has closed it.
+    ///
+    /// One process can have a database open, and an agent keeps its MCP servers
+    /// running for the whole session. A server that held the database that long
+    /// would lock out everything else the session starts: the hooks, and the
+    /// `axil` commands the agent runs in its shell.
+    ///
+    /// `open` builds a fully configured handle, as for [`McpServer::from_arc`],
+    /// and waits for a busy database as long as a client may be kept waiting.
+    /// When it fails, a tool call answers with its error, and `closed` is called
+    /// too, to give back what `open` took on its way.
+    pub fn on_demand(
+        open: impl Fn() -> anyhow::Result<Arc<Axil>> + Send + Sync + 'static,
+        closed: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::from_source(Source::OnDemand(Arc::new(OnDemand {
+            open: Box::new(open),
+            closed: Box::new(closed),
+            now: Mutex::default(),
+        })))
+    }
+
+    /// Open a database at the given path and create an MCP server, which keeps
+    /// it open.
     ///
     /// Attaches every companion plugin that has on-disk state:
     /// - `*.axil.vec` → vector plugin (with embedder when the `embed`
@@ -293,7 +415,10 @@ impl McpServer {
     /// public surface documented for MCP users.
     #[doc(hidden)]
     pub fn db_for_tests(&self) -> &Axil {
-        &self.db
+        match &self.source {
+            Source::Held(db) => db,
+            Source::OnDemand(_) => panic!("an on-demand server holds no database"),
+        }
     }
 
     /// Run the MCP server, reading JSON-RPC from stdin and writing responses to stdout.
@@ -392,7 +517,7 @@ impl McpServer {
         // `store` → `recall` (or `delete` → `get`) observes the write.
         let (req_tx, req_rx) = tokio::sync::mpsc::unbounded_channel::<JsonRpcRequest>();
         tokio::spawn(dispatch_in_order(
-            self.db.clone(),
+            self.source.clone(),
             self.profile,
             req_rx,
             resp_tx.clone(),
@@ -560,31 +685,57 @@ impl McpServer {
     /// description and schema win.
     ///
     /// The assembled list is then narrowed to the server's [`ToolProfile`].
+    ///
+    /// The built-in tools that only read are marked so: a client such as Codex
+    /// asks its user before every call of a tool that isn't. What an Extension
+    /// adds or replaces gets no mark, since a plugin's can do anything; if the
+    /// database can't say what there is, nothing gets one.
     fn handle_tools_list(&self, req: &JsonRpcRequest) -> JsonRpcResponse {
         let mut tools = tools::tool_definitions();
-        for ext in self.db.extensions() {
-            if let Some(surface) = ext.mcp_tools() {
-                for t in surface.tools {
-                    let def = ToolDefinition {
-                        name: t.name.clone(),
-                        description: t.description,
-                        input_schema: t.input_schema,
-                    };
-                    if let Some(existing) = tools.iter_mut().find(|d| d.name == t.name) {
-                        *existing = def;
-                    } else {
-                        tools.push(def);
+        let mut only_read: HashSet<String> = tools
+            .iter()
+            .map(|t| t.name.clone())
+            .filter(|name| tools::READ_ONLY_TOOLS.contains(&name.as_str()))
+            .collect();
+        let listed = self.source.with_db(|db| {
+            for ext in db.extensions() {
+                if let Some(surface) = ext.mcp_tools() {
+                    for t in surface.tools {
+                        only_read.remove(&t.name);
+                        let def = ToolDefinition {
+                            name: t.name.clone(),
+                            description: t.description,
+                            input_schema: t.input_schema,
+                        };
+                        if let Some(existing) = tools.iter_mut().find(|d| d.name == t.name) {
+                            *existing = def;
+                        } else {
+                            tools.push(def);
+                        }
                     }
                 }
             }
+            #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
+            tools.extend(files::definitions(db));
+        });
+        // A client asks once per session. The tools every database has are
+        // worth more to it than an error, and a call says what is wrong.
+        if let Err(e) = listed {
+            eprintln!("axil-mcp: listing only the built-in tools: {e:#}");
+            only_read.clear();
         }
-        #[cfg(all(feature = "files", feature = "fts", feature = "vector"))]
-        tools.extend(files::definitions(&self.db));
         tools.retain(|t| self.profile.allows(&t.name));
         let result = ToolsListResult { tools };
 
         match serde_json::to_value(&result) {
-            Ok(v) => JsonRpcResponse::success(req.id.clone(), v),
+            Ok(mut v) => {
+                for tool in v["tools"].as_array_mut().into_iter().flatten() {
+                    if tool["name"].as_str().is_some_and(|name| only_read.contains(name)) {
+                        tool["annotations"] = serde_json::json!({"readOnlyHint": true});
+                    }
+                }
+                JsonRpcResponse::success(req.id.clone(), v)
+            }
             Err(e) => JsonRpcResponse::error(
                 req.id.clone(),
                 INTERNAL_ERROR,
@@ -619,7 +770,11 @@ impl McpServer {
             .unwrap_or(Value::Object(serde_json::Map::new()));
 
         let result: ToolCallResult = if self.profile.allows(tool_name) {
-            tools::dispatch(&self.db, tool_name, &arguments)
+            self.source
+                .with_db(|db| tools::dispatch(db, tool_name, &arguments))
+                .unwrap_or_else(|e| {
+                    ToolCallResult::error(format!("can't open the database: {e:#}"))
+                })
         } else {
             ToolCallResult::error(format!(
                 "`{tool_name}` is not served by the {} tool profile; restart the \
@@ -647,7 +802,7 @@ impl McpServer {
 /// shape — instead of managing async itself.
 #[derive(Default)]
 pub struct McpAdapter {
-    db: Option<Arc<Axil>>,
+    source: Option<Source>,
     profile: ToolProfile,
 }
 
@@ -655,6 +810,18 @@ impl McpAdapter {
     /// An unbound MCP adapter. Call [`Adapter::bind`] before [`Adapter::run`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An adapter that needs no [`Adapter::bind`]: it has the database open only
+    /// while it answers a request (see [`McpServer::on_demand`]).
+    pub fn on_demand(
+        open: impl Fn() -> anyhow::Result<Arc<Axil>> + Send + Sync + 'static,
+        closed: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            source: Some(McpServer::on_demand(open, closed).source),
+            profile: ToolProfile::default(),
+        }
     }
 
     /// Serve `profile` instead of the default [`ToolProfile::Core`].
@@ -674,15 +841,15 @@ impl Adapter for McpAdapter {
     }
 
     fn bind(&mut self, db: Arc<Axil>) -> crate::Result<()> {
-        self.db = Some(db);
+        self.source = Some(Source::Held(db));
         Ok(())
     }
 
     fn run(self) -> crate::Result<()> {
-        let db = self
-            .db
+        let source = self
+            .source
             .ok_or_else(|| AxilError::plugin("MCP adapter run() called before bind()"))?;
-        let server = McpServer::from_arc(db).with_tool_profile(self.profile);
+        let server = McpServer::from_source(source).with_tool_profile(self.profile);
         // The serve loop is async; the Adapter contract is a synchronous
         // `run(self)`, so own a current-thread runtime and block on it. `axil`
         // builds no ambient runtime, so this never nests.
@@ -716,7 +883,7 @@ async fn write_response<W: AsyncWriteExt + Unpin>(
 /// concurrently. Any other request is a barrier: it waits for every earlier
 /// request to finish, and nothing admitted after it starts until it has.
 async fn dispatch_in_order(
-    db: Arc<Axil>,
+    source: Source,
     profile: ToolProfile,
     mut requests: tokio::sync::mpsc::UnboundedReceiver<JsonRpcRequest>,
     replies: tokio::sync::mpsc::UnboundedSender<JsonRpcResponse>,
@@ -726,10 +893,10 @@ async fn dispatch_in_order(
         // Reap finished reads so a long read-only stream doesn't pile up handles.
         while reads.try_join_next().is_some() {}
         if is_read_only_request(&request) {
-            reads.spawn(answer(db.clone(), profile, request, replies.clone()));
+            reads.spawn(answer(source.clone(), profile, request, replies.clone()));
         } else {
             while reads.join_next().await.is_some() {}
-            answer(db.clone(), profile, request, replies.clone()).await;
+            answer(source.clone(), profile, request, replies.clone()).await;
         }
     }
     // Dropping a JoinSet aborts its tasks, which would lose their replies.
@@ -742,14 +909,14 @@ async fn dispatch_in_order(
 /// its id — so the client never waits out a timeout for a reply that would
 /// otherwise never come.
 async fn answer(
-    db: Arc<Axil>,
+    source: Source,
     profile: ToolProfile,
     request: JsonRpcRequest,
     replies: tokio::sync::mpsc::UnboundedSender<JsonRpcResponse>,
 ) {
     let id = request.id.clone();
     let handled =
-        tokio::task::spawn_blocking(move || McpServer { db, profile }.handle_request(&request))
+        tokio::task::spawn_blocking(move || McpServer { source, profile }.handle_request(&request))
             .await;
     let response = match handled {
         Ok(response) => response,
@@ -976,7 +1143,7 @@ mod adapter_tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("axil.toml"), "[healing]\nevent_log = true\n").unwrap();
         let server = McpServer::open(&dir.path().join("m.axil")).unwrap();
-        assert!(server.db.event_log_enabled());
+        assert!(server.db_for_tests().event_log_enabled());
     }
 }
 
@@ -986,6 +1153,7 @@ mod serve_tests {
     use crate::{Dispatch, Extension, McpCall, McpSurface, McpTool};
     use serde_json::json;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
@@ -1065,6 +1233,11 @@ mod serve_tests {
             .unwrap();
         // The probe claims `list`, which only the full profile serves.
         let server = McpServer::new(db).with_tool_profile(ToolProfile::Full);
+        exchange_with(&server, frames).await
+    }
+
+    /// As [`exchange`], with `server`.
+    async fn exchange_with(server: &McpServer, frames: &[String]) -> HashMap<u64, Value> {
         let input = format!("{}\n", frames.join("\n"));
         let mut output = Vec::new();
         server
@@ -1094,6 +1267,98 @@ mod serve_tests {
             .as_str()
             .unwrap_or_else(|| panic!("request {id} did not succeed: {resp}"));
         serde_json::from_str(text).unwrap()
+    }
+
+    /// A server without a handle of its own on `path`, how often it opened the
+    /// database, and how often it closed it.
+    fn on_demand(path: &Path) -> (McpServer, Arc<[AtomicUsize; 2]>) {
+        let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let (opens, closes) = (counts.clone(), counts.clone());
+        let path = path.to_path_buf();
+        let server = McpServer::on_demand(
+            move || {
+                opens[0].fetch_add(1, Ordering::SeqCst);
+                let db = Axil::open(&path).with_extension(Probe::default()).build()?;
+                Ok(Arc::new(db))
+            },
+            move || {
+                closes[1].fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        (server.with_tool_profile(ToolProfile::Full), counts)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_on_demand_server_holds_the_database_only_while_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("serve.axil");
+        let (server, counts) = on_demand(&path);
+
+        let greeting = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        let replies = exchange_with(&server, &[greeting.to_string()]).await;
+        assert!(reply(&replies, 1)["result"].is_object());
+        assert_eq!(counts[0].load(Ordering::SeqCst), 0, "a greeting needs none");
+
+        let replies = exchange_with(
+            &server,
+            &[
+                call(1, "store", json!({"table": "notes", "data": {"n": 1}})),
+                call(2, "recall", json!({"query": "a"})),
+                call(3, "recall", json!({"query": "b"})),
+                call(4, "boom", json!({})),
+            ],
+        )
+        .await;
+        for id in [2, 3] {
+            assert_eq!(
+                payload(&replies, id)["overlapped"],
+                true,
+                "one handle for both"
+            );
+        }
+        assert_eq!(reply(&replies, 4)["error"]["code"], INTERNAL_ERROR);
+
+        // The server is still there, and so is the writer lock for others.
+        let other = Axil::open(&path).build().expect("the server let go of it");
+        other.insert("notes", json!({"n": 2})).unwrap();
+        drop(other);
+        let replies = exchange_with(&server, &[call(1, "list", json!({"table": "notes"}))]).await;
+        assert_eq!(payload(&replies, 1).as_array().unwrap().len(), 2);
+
+        let [opened, closed] = &*counts;
+        assert_eq!(opened.load(Ordering::SeqCst), closed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_on_demand_server_says_why_it_cant_open_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("serve.axil");
+        let held = Axil::open(&path).build().unwrap();
+        let (server, counts) = on_demand(&path);
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+        let frames = [list, call(2, "list", json!({"table": "notes"}))];
+
+        let replies = exchange_with(&server, &frames).await;
+        let tools = reply(&replies, 1)["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "recall"));
+        assert!(
+            tools.iter().all(|tool| tool.get("annotations").is_none()),
+            "one may be a plugin's in truth"
+        );
+        let result = &reply(&replies, 2)["result"];
+        assert_eq!(result["isError"], true);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("can't open the database: "), "{text}");
+        let closed = counts[1].load(Ordering::SeqCst);
+        assert_eq!(closed, 2, "what opening took is given back");
+
+        drop(held);
+        let replies = exchange_with(&server, &frames).await;
+        assert_eq!(
+            payload(&replies, 2),
+            json!([]),
+            "and it goes on once it can"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1142,6 +1407,35 @@ mod serve_tests {
             "a write pipelined after a read must wait for it"
         );
         assert!(reply(&replies, 2)["result"].is_object());
+    }
+
+    #[tokio::test]
+    async fn only_built_in_reading_tools_are_marked_read_only() {
+        fn marked(listed: &Value) -> Vec<&str> {
+            let tools = listed["result"]["tools"].as_array().unwrap();
+            let marked = tools
+                .iter()
+                .filter(|t| t["annotations"]["readOnlyHint"] == json!(true));
+            marked.map(|t| t["name"].as_str().unwrap()).collect()
+        }
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("own.axil")).build().unwrap();
+        let server = McpServer::new(db);
+        let listed = exchange_with(&server, std::slice::from_ref(&list)).await;
+        assert_eq!(
+            marked(&listed[&1]),
+            ["recall", "search", "get", "code_search", "boot"]
+        );
+
+        // The probe puts its own `recall` and `list` in the place of Axil's.
+        let listed = exchange(&[list]).await;
+        let marked = marked(&listed[&1]);
+        assert!(marked.contains(&"get"), "{marked:?}");
+        for plugins in ["recall", "list", "boom", "store"] {
+            assert!(!marked.contains(&plugins), "{plugins}: {marked:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -322,10 +322,13 @@ impl VectorEngine {
     /// [`VectorEngine::with_embedder`]; a store that refuses it comes back
     /// refused, without the model loaded or downloaded.
     pub fn with_model(mut self, model: EmbeddingModel) -> Result<Self, String> {
-        if !self.check_model(&model) {
-            return Ok(self);
+        if self.check_model(&model) {
+            self.embedder = Some(match KEEP_MODEL.load(Ordering::Relaxed) {
+                true => kept_or_new(&KEPT_MODEL, model)?,
+                false => ModelEmbedder(Arc::new(with_files(model)?)),
+            });
         }
-        Ok(self.with_embedder(with_files(model)?))
+        Ok(self)
     }
 
     /// Compare a query with each vector, up to `max` of them, before a graph
@@ -709,6 +712,50 @@ fn with_files(model: EmbeddingModel) -> Result<Embedder, String> {
     Embedder::new(model)
 }
 
+/// Whether [`keep_model_loaded`] was called.
+static KEEP_MODEL: AtomicBool = AtomicBool::new(false);
+/// The model it keeps.
+static KEPT_MODEL: Mutex<Option<ModelEmbedder>> = Mutex::new(None);
+
+/// From now on, keep the embedding model this process opens a store with for
+/// the next store of that model, when the first one is closed. For a server
+/// that opens its database for each request: once a text has loaded the model,
+/// it stays in memory.
+pub fn keep_model_loaded() {
+    KEEP_MODEL.store(true, Ordering::Relaxed);
+}
+
+/// The model in `kept` if it is `model`, else `model`, which is then kept.
+fn kept_or_new(
+    kept: &Mutex<Option<ModelEmbedder>>,
+    model: EmbeddingModel,
+) -> Result<ModelEmbedder, String> {
+    let mut kept = kept.lock();
+    let wanted = identity_of(&model);
+    if let Some(same) = kept
+        .as_ref()
+        .filter(|it| identity_of(it.0.model()) == wanted)
+    {
+        return Ok(same.clone());
+    }
+    let new = ModelEmbedder(Arc::new(with_files(model)?));
+    *kept = Some(new.clone());
+    Ok(new)
+}
+
+/// Beside the model's name, what else decides the vector of a text: a custom
+/// model's settings can change while its file stays.
+fn identity_of(model: &EmbeddingModel) -> String {
+    format!(
+        "{} {} {:?} {} {:?}",
+        model.store_identity(),
+        model.dimensions(),
+        model.pooling(),
+        model.max_seq_len(),
+        model.document_prefix(),
+    )
+}
+
 /// An embedding model without a store, for someone who embeds while no
 /// database is open. Its files are downloaded if they aren't there, and the
 /// first text loads it.
@@ -736,17 +783,8 @@ impl TextEmbedder for ModelEmbedder {
         self.0.embed_documents_batch(texts).map_err(AxilError::plugin)
     }
 
-    /// Beside the model's name, what else decides the vector of a text: a
-    /// custom model's settings can change while its file stays.
     fn model_identity(&self) -> Option<String> {
-        let model = self.0.model();
-        Some(format!(
-            "{} {:?} {} {:?}",
-            model.store_identity(),
-            model.pooling(),
-            model.max_seq_len(),
-            model.document_prefix(),
-        ))
+        Some(identity_of(self.0.model()))
     }
 
     fn detached(&self) -> Option<Arc<dyn TextEmbedder>> {
@@ -2229,6 +2267,29 @@ mod tests {
         }
         let m = refused(open_store_for_model(&path, &EmbeddingModel::BgeSmall).unwrap());
         assert_eq!((m.stored_dimensions, m.model_dimensions), (768, 384));
+    }
+
+    #[cfg(feature = "embed")]
+    #[test]
+    fn a_kept_model_serves_the_next_store_of_that_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            EmbeddingModel::Custom {
+                path,
+                dimensions: 4,
+                pooling: crate::vector::models::PoolingStrategy::Mean,
+                max_seq_len: 16,
+            }
+        };
+        std::fs::write(dir.path().join("tokenizer.json"), b"{}").unwrap();
+        let kept = Mutex::new(None);
+        let first = kept_or_new(&kept, model("a.onnx")).unwrap();
+        let again = kept_or_new(&kept, model("a.onnx")).unwrap();
+        assert!(Arc::ptr_eq(&first.0, &again.0));
+        let other = kept_or_new(&kept, model("b.onnx")).unwrap();
+        assert!(!Arc::ptr_eq(&first.0, &other.0));
     }
 
     #[test]

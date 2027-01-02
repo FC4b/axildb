@@ -657,8 +657,8 @@ enum Command {
         /// .factory/mcp.json).
         #[arg(long)]
         droid: bool,
-        /// Configure Google Antigravity integration (.agents/ rules + skills
-        /// + hooks + mcp_config.json).
+        /// Configure Google Antigravity integration (.agents/ hooks + skills
+        /// + mcp_config.json).
         #[arg(long)]
         antigravity: bool,
         /// Configure Qwen Code integration (.qwen/settings.json hooks + MCP).
@@ -4420,7 +4420,7 @@ const HOOK_CONFIG_FILES: &[&str] = &[
     ".github/hooks/axil.json",
     ".factory/hooks.json",
     ".qwen/settings.json",
-    ".agents/axil-plugin/hooks.json",
+    ".agents/hooks.json",
 ];
 
 /// How long doctor waits for a hook's axil to answer `axil hook formats`.
@@ -4460,9 +4460,18 @@ fn hook_run_exes(value: &Value, exes: &mut Vec<HookExe>) {
     match value {
         Value::String(cmd) if is_axil_hook_command(cmd) && cmd.contains(" hook run") => {
             let cmd = cmd.trim_start();
-            let exe = match cmd.strip_prefix('"') {
-                Some(rest) => HookExe {
-                    exe: rest.split('"').next().unwrap_or_default().to_string(),
+            // For PowerShell, as `codex_hook_group` writes it.
+            let in_powershell = cmd
+                .strip_prefix("& '")
+                .and_then(|rest| rest.split_once("' hook run"))
+                .map(|(path, _)| path.replace("''", "'"));
+            let quoted = cmd
+                .strip_prefix('"')
+                .and_then(|rest| rest.split('"').next())
+                .map(str::to_string);
+            let exe = match in_powershell.or(quoted) {
+                Some(exe) => HookExe {
+                    exe,
                     unquoted_spaces: false,
                     unquoted_backslashes: false,
                 },
@@ -4785,14 +4794,14 @@ fn hook_run_command_for(dialect: &str) -> String {
 /// Windows that is Bash, `cmd` or PowerShell, by agent and by what is
 /// installed: Bash takes an unquoted backslash away, and PowerShell doesn't
 /// run a quoted path. All three run a path with forward slashes, so quotes
-/// stay for a path with a space in it, which needs them.
+/// stay for a path that needs them, as one with a space in it.
 fn exe_in_any_shell(exe: &str, windows: bool) -> String {
     let exe = if windows {
         exe.replace('\\', "/")
     } else {
         exe.to_string()
     };
-    if exe.contains(' ') {
+    if exe.contains([' ', '\'', '&', '(', ')', ';', ',']) {
         format!("\"{exe}\"")
     } else {
         exe
@@ -4801,6 +4810,18 @@ fn exe_in_any_shell(exe: &str, windows: bool) -> String {
 
 fn hook_run_command() -> String {
     hook_run_command_for("claude")
+}
+
+/// The text of a config file that is about to be written again, empty if there
+/// is none. One that is there and can't be read (Windows PowerShell's `>`
+/// writes UTF-16) is an error: taken for empty, it would be lost.
+fn config_text(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("can't read {} (is it UTF-8?)", path.display()))
+        }
+        text => Ok(text.unwrap_or_default()),
+    }
 }
 
 /// Merge Axil's hook entries into a standalone hooks file (Codex/Droid/
@@ -4814,7 +4835,7 @@ fn merge_hooks_file(
     flat: bool,
     version: Option<i64>,
 ) -> Result<bool> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = config_text(path)?;
     let mut root: serde_json::Map<String, Value> = if existing.trim().is_empty() {
         serde_json::Map::new()
     } else {
@@ -4884,21 +4905,40 @@ fn hook_group(cmd: &str, timeout: i64) -> Value {
     json!([{ "hooks": [{ "type": "command", "command": cmd, "timeout": timeout }] }])
 }
 
+/// A hook of Codex's, for the program `exe`. On Windows Codex gives the command
+/// to PowerShell, which runs a quoted path only after an `&`; that form is for
+/// no other shell, so it goes in the field that only Windows reads. A path that
+/// every shell takes as it is has no such field: Codex skips a definition that
+/// changed until its user trusts it again.
+fn codex_hook_group(exe: &str, timeout: i64, windows: bool) -> Value {
+    let hook_run = "hook run --dialect codex";
+    let word = exe_in_any_shell(exe, windows);
+    let mut group = hook_group(&format!("{word} {hook_run}"), timeout);
+    let plain = |c: char| c.is_alphanumeric() || "/:._-~+".contains(c);
+    if windows && !word.chars().all(plain) {
+        // Nothing but `'` has a meaning in such quotes.
+        let path = exe.replace('\\', "/").replace('\'', "''");
+        group[0]["hooks"][0]["commandWindows"] = json!(format!("& '{path}' {hook_run}"));
+    }
+    group
+}
+
 /// Codex hooks: `.codex/hooks.json`, Claude-compatible event names and
 /// shape. NOTE: Codex trust-hashes each hook definition — a changed
 /// definition is silently skipped until the user re-trusts it via /hooks,
 /// so this file must stay byte-stable across reinstalls (idempotent merge
 /// guarantees that as long as the command string doesn't change).
 fn install_codex_hooks(cwd: &Path) -> Result<bool> {
-    let cmd = hook_run_command_for("codex");
+    let exe = resolved_axil_exe();
+    let group = |timeout: i64| codex_hook_group(&exe, timeout, cfg!(windows));
     merge_hooks_file(
         &cwd.join(".codex").join("hooks.json"),
         &[
-            ("SessionStart", hook_group(&cmd, 10)),
-            ("UserPromptSubmit", hook_group(&cmd, 3)),
-            ("PreToolUse", hook_group(&cmd, 10)),
-            ("PostToolUse", hook_group(&cmd, 10)),
-            ("Stop", hook_group(&cmd, 15)),
+            ("SessionStart", group(10)),
+            ("UserPromptSubmit", group(3)),
+            ("PreToolUse", group(10)),
+            ("PostToolUse", group(10)),
+            ("Stop", group(15)),
         ],
         false,
         None,
@@ -5000,77 +5040,61 @@ fn install_droid_full(cwd: &Path) -> Result<Value> {
     }))
 }
 
-/// Build the Antigravity (`agy`) plugin: a directory with `plugin.json`
-/// plus a root `hooks.json`, then register it via `agy plugin install`.
-///
-/// Verified on `agy` 1.1.0: agy does NOT read a loose `.agents/hooks.json`
-/// — its extension unit is a *plugin* (`agy plugin install <dir>`), whose
-/// hooks live in a `hooks.json` at the plugin root (matcher-group shape).
-/// Payloads carry no event name, so each hook passes `--event`.
-///
-/// Returns (plugin_dir, registered) — `registered` is true only if the
-/// `agy plugin install` actually ran (agy on PATH); otherwise the plugin
-/// is staged and the caller surfaces the one-line manual command.
-fn install_antigravity_plugin(cwd: &Path) -> Result<(PathBuf, bool)> {
-    let plugin_dir = cwd.join(".agents").join("axil-plugin");
-    std::fs::create_dir_all(&plugin_dir)?;
-    std::fs::write(
-        plugin_dir.join("plugin.json"),
-        "{\n  \"name\": \"axil\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Axil cognitive memory hooks\"\n}\n",
-    )?;
+/// The tools Antigravity (`agy`) changes a file with, as a hook's matcher:
+/// only before these does a hook have something to say.
+const ANTIGRAVITY_EDIT_TOOLS: &str =
+    "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content";
 
-    let cmd = |event: &str| format!("{} --event {event}", hook_run_command_for("antigravity"));
-    let group = |event: &str, timeout: i64| {
-        json!([{ "hooks": [ { "type": "command", "command": cmd(event), "timeout": timeout } ] }])
+/// Antigravity (`agy`) hooks: `.agents/hooks.json`, a map of named sets of
+/// hooks, of which one is Axil's. Checked with `agy` 1.6.7: the file needs no
+/// registration. Around a tool call a hook has a matcher group; an event of
+/// the session takes the handlers themselves, and one that doesn't makes
+/// `agy` skip the whole file.
+///
+/// PreInvocation, not SessionStart, is where context goes in: it comes before
+/// each model call, so it also serves the prompts and what the tool hooks
+/// found.
+fn install_antigravity_hooks(cwd: &Path) -> Result<bool> {
+    let run = |event: &str, timeout: i64| {
+        let cmd = format!("{} --event {event}", hook_run_command_for("antigravity"));
+        json!({ "type": "command", "command": cmd, "timeout": timeout })
     };
-    // PreInvocation, not SessionStart: Antigravity emits no session-start
-    // event, and PreInvocation is the dialect's only context-injection
-    // channel — its first fire carries the boot and later fires flush queued
-    // context. Registering SessionStart would parse to nothing and leave
-    // injection inert. Events must match parse_antigravity's accepted set.
-    let hooks = json!({
-        "hooks": {
-            "PreInvocation": group("PreInvocation", 10),
-            "PreToolUse":    group("PreToolUse", 10),
-            "PostToolUse":   group("PostToolUse", 10),
-            "Stop":          group("Stop", 15),
-        }
+    let ours = json!({
+        "PreInvocation": [run("PreInvocation", 10)],
+        "PreToolUse": [{ "matcher": ANTIGRAVITY_EDIT_TOOLS, "hooks": [run("PreToolUse", 10)] }],
+        "PostToolUse": [{ "matcher": "", "hooks": [run("PostToolUse", 10)] }],
+        "Stop": [run("Stop", 15)],
     });
-    std::fs::write(
-        plugin_dir.join("hooks.json"),
-        serde_json::to_string_pretty(&hooks)? + "\n",
-    )?;
+    let path = cwd.join(".agents").join("hooks.json");
+    let existing = config_text(&path)?;
+    let mut root: serde_json::Map<String, Value> = if existing.trim().is_empty() {
+        serde_json::Map::new()
+    } else {
+        serde_json::from_str(&existing)
+            .with_context(|| format!("{} is not valid JSON — fix it and rerun", path.display()))?
+    };
+    // The name an early version used.
+    root.remove("axil-brain");
+    root.insert("axil".to_string(), ours);
+    let next = serde_json::to_string_pretty(&Value::Object(root))? + "\n";
+    if next == existing {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(cwd.join(".agents"))?;
+    std::fs::write(&path, next)?;
+    Ok(true)
+}
 
-    // Best-effort registration. `agy` may not be on PATH (it installs to a
-    // per-user dir); try the bare name and the known Windows location.
-    let registered = ["agy", "agy.exe"]
-        .iter()
-        .map(|s| s.to_string())
-        .chain(
-            axildb::home_dir()
-                .map(|h| {
-                    h.join("AppData")
-                        .join("Local")
-                        .join("agy")
-                        .join("bin")
-                        .join("agy.exe")
-                        .display()
-                        .to_string()
-                })
-                .into_iter(),
-        )
-        .any(|exe| {
-            std::process::Command::new(&exe)
-                .args(["plugin", "install"])
-                .arg(&plugin_dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        });
-    Ok((plugin_dir, registered))
+/// What versions up to 4.15 wrote for Antigravity in a project and nothing
+/// reads any more: a plugin with the hooks, in a form `agy` now refuses, and a
+/// rule with the text that `agy` reads in `AGENTS.md`.
+const ANTIGRAVITY_LEFTOVERS: [&str; 2] = [".agents/axil-plugin", ".agents/rules/axil.md"];
+
+/// Where `agy` keeps the plugin that those versions registered with it, if it
+/// still does.
+fn registered_antigravity_plugin(home: &Path) -> Option<PathBuf> {
+    let plugin = home.join(".gemini").join("config").join("plugins").join("axil");
+    plugin.is_dir().then_some(plugin)
 }
 
 /// Qwen Code hooks: the top-level `hooks` key in `.qwen/settings.json`,
@@ -5093,38 +5117,36 @@ fn install_qwen_hooks(cwd: &Path) -> Result<bool> {
     )
 }
 
-/// Full Google Antigravity integration: always-on rule + cross-tool skills
-/// + Gemini-lineage hooks + workspace MCP. AGENTS.md (default install) is
-/// read natively as the context file.
-fn install_antigravity_full(cwd: &Path, db_path: &Path) -> Result<Value> {
-    // Rules are plain markdown files in .agents/rules/, loaded as
-    // persistent prompt-level guidance.
-    let rules_dir = cwd.join(".agents").join("rules");
-    std::fs::create_dir_all(&rules_dir)?;
-    std::fs::write(rules_dir.join("axil.md"), agent_instructions(db_path))?;
-
+/// Full Google Antigravity integration: cross-tool skills + hooks +
+/// workspace MCP. AGENTS.md (default install) is read natively as the
+/// context file.
+fn install_antigravity_full(cwd: &Path) -> Result<Value> {
     // Same skills layout Codex reads (.agents/skills/<name>/SKILL.md).
     let skills_root = cwd.join(".agents").join("skills");
     let skills = write_project_skills(&skills_root)?;
-
-    let (plugin_dir, registered) = install_antigravity_plugin(cwd)?;
-    let note = if registered {
-        "installed the axil plugin via `agy plugin install` (hooks now active)".to_string()
-    } else {
-        format!(
-            "agy not found on PATH — register the hooks yourself: `agy plugin install {}`",
-            plugin_dir.display()
-        )
-    };
-    Ok(json!({
-        "rules": rules_dir.join("axil.md").display().to_string(),
+    let hooks_written = install_antigravity_hooks(cwd)?;
+    for leftover in ANTIGRAVITY_LEFTOVERS.map(|path| cwd.join(path)) {
+        let _ = match leftover.is_dir() {
+            true => std::fs::remove_dir_all(&leftover),
+            false => std::fs::remove_file(&leftover),
+        };
+    }
+    let mut result = json!({
+        "hooks": cwd.join(".agents").join("hooks.json").display().to_string(),
+        "hooks_written": hooks_written,
         "skills_dir": skills_root.display().to_string(),
         "skills": skills,
-        "plugin_dir": plugin_dir.display().to_string(),
-        "plugin_registered": registered,
         "mcp": mcp_register_soft(cwd, "antigravity"),
-        "note": note,
-    }))
+    });
+    // It is the user's own setup, for all their projects: say it, and leave it.
+    if let Some(plugin) = axildb::home_dir().and_then(|home| registered_antigravity_plugin(&home)) {
+        result["note"] = json!(format!(
+            "an axil plugin of an earlier version is still registered with agy ({}), and \
+             agy no longer needs it — `agy plugin uninstall axil` removes it",
+            plugin.display()
+        ));
+    }
+    Ok(result)
 }
 
 /// Full Qwen Code integration: hooks + MCP in .qwen/settings.json, plus
@@ -5161,7 +5183,7 @@ fn install_opencode_full(cwd: &Path) -> Result<Value> {
 /// Qwen loads the cross-tool contract alongside its native QWEN.md.
 fn qwen_add_agents_md_context(cwd: &Path) -> Result<bool> {
     let path = cwd.join(".qwen").join("settings.json");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = config_text(&path)?;
     let mut root: serde_json::Map<String, Value> = if existing.trim().is_empty() {
         serde_json::Map::new()
     } else {
@@ -5537,10 +5559,8 @@ fn dry_run_install_plan(
     }
     if antigravity || all {
         files.push(
-            cwd.join(".agents").join("axil-plugin").display().to_string()
-                + "/ (plugin.json + hooks.json → `agy plugin install`)",
+            cwd.join(".agents").join("hooks.json").display().to_string() + " (merged)",
         );
-        files.push(cwd.join(".agents").join("rules").join("axil.md").display().to_string());
         files.push(
             cwd.join(".agents")
                 .join("mcp_config.json")
@@ -5772,23 +5792,27 @@ fn uninstall_agent_integrations(cwd: &Path, dry_run: bool, removed: &mut Vec<Str
     note(cwd.join(".factory/hooks.json"), remove_claude_style_hooks(&cwd.join(".factory/hooks.json"), dry_run));
     note(cwd.join(".factory/mcp.json"), remove_json_entry(&cwd.join(".factory/mcp.json"), "mcpServers", "axil", dry_run));
 
-    // Antigravity: plugin dir + rule + MCP (skills shared with Codex,
-    // removed once below). Also strip the legacy `.agents/hooks.json`
-    // axil-brain key from pre-plugin installs, and unregister the plugin
-    // from agy if it's on PATH.
-    note(cwd.join(".agents/axil-plugin"), del_dir(cwd.join(".agents/axil-plugin")));
-    note(cwd.join(".agents/hooks.json"), remove_json_entry(&cwd.join(".agents/hooks.json"), "", "axil-brain", dry_run));
-    note(cwd.join(".agents/rules/axil.md"), del(cwd.join(".agents/rules/axil.md")));
+    // Antigravity: hooks + MCP (skills shared with Codex, removed once
+    // below), and what earlier versions wrote.
+    let agy_hooks = cwd.join(".agents/hooks.json");
+    for name in ["axil", "axil-brain"] {
+        note(agy_hooks.clone(), remove_json_entry(&agy_hooks, "", name, dry_run));
+    }
+    for leftover in ANTIGRAVITY_LEFTOVERS.map(|path| cwd.join(path)) {
+        note(leftover.clone(), del_dir(leftover.clone()) || del(leftover));
+    }
     note(cwd.join(".agents/mcp_config.json"), remove_json_entry(&cwd.join(".agents/mcp_config.json"), "mcpServers", "axil", dry_run));
-    if !dry_run {
-        for exe in ["agy", "agy.exe"] {
-            let _ = std::process::Command::new(exe)
+    // Only where such a version registered its plugin: this starts `agy`.
+    if let Some(plugin) = axildb::home_dir().and_then(|home| registered_antigravity_plugin(&home)) {
+        let uninstalled = dry_run
+            || std::process::Command::new("agy")
                 .args(["plugin", "uninstall", "axil"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status();
-        }
+                .status()
+                .is_ok_and(|status| status.success());
+        note(plugin, uninstalled);
     }
 
     // Shared cross-tool skills under .agents/skills (Codex + Antigravity).
@@ -7996,8 +8020,12 @@ fn open_with_best_effort(path: &Path) -> Result<Axil> {
             .flatten()
             .is_some()
         {
-            if let Ok(db) = open_with_embedder(path) {
-                return Ok(db);
+            match open_with_embedder(path) {
+                Ok(db) => return Ok(db),
+                // Waiting helps here, not going without the vectors: the
+                // other process may be done before the open below.
+                Err(e) if is_busy_chain(&e) => return Err(e),
+                Err(_) => {}
             }
         }
     }
@@ -8203,7 +8231,7 @@ fn main() {
 
 /// Real entry point — runs on a large-stack worker thread (see `main`).
 fn real_main() -> i32 {
-    detach::keep_streams_to_ourselves();
+    detach::keep_handles_to_ourselves();
     cli_io::install_diagnostic_sink();
     // Every open asks the database's daemon, if one runs, to let go of it.
     #[cfg(unix)]
@@ -8315,8 +8343,9 @@ impl axildb::Adapter for CliAdapter {
     }
 }
 
-/// Whether a command serves many searches from one process (the MCP and HTTP
-/// servers, the worker), which amortizes building the vector graph.
+/// Whether a command serves many searches from one open database (the HTTP
+/// server, the worker), which amortizes building the vector graph. The MCP
+/// server opens it for each request.
 ///
 /// The warm daemon serves many searches too, but is left out on purpose: a
 /// command it runs must rank as the one-shot command the client would
@@ -8330,8 +8359,6 @@ impl axildb::Adapter for CliAdapter {
 #[cfg(feature = "vector")]
 fn is_long_lived(command: &Command) -> bool {
     match command {
-        #[cfg(feature = "mcp")]
-        Command::Mcp { .. } => true,
         #[cfg(feature = "http")]
         Command::Serve { .. } => true,
         Command::Worker { .. } => true,
@@ -8967,10 +8994,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 out.status("Droid: .factory/hooks.json + .factory/mcp.json");
             }
             if antigravity || all {
-                result["antigravity"] = install_antigravity_full(&cwd, &db_path)?;
+                result["antigravity"] = install_antigravity_full(&cwd)?;
                 agents_installed.push("antigravity");
                 out.status(
-                    "Antigravity: .agents/rules/axil.md + .agents/skills/ + hooks + mcp_config.json",
+                    "Antigravity: .agents/hooks.json + .agents/skills/ + .agents/mcp_config.json",
                 );
             }
             if qwen || all {
@@ -9253,10 +9280,16 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
                 updated.push("droid");
                 out.status("Updated: droid (.factory/hooks.json + MCP)");
             }
-            if update_antigravity || (auto_detect && cwd.join(".agents/rules/axil.md").exists()) {
-                install_antigravity_full(&cwd, &db_path)?;
+            // The hooks, or what an earlier version wrote in their place.
+            let has_antigravity = || {
+                std::fs::read_to_string(cwd.join(".agents/hooks.json"))
+                    .is_ok_and(|s| s.contains(" hook run --dialect antigravity"))
+                    || ANTIGRAVITY_LEFTOVERS.iter().any(|path| cwd.join(path).exists())
+            };
+            if update_antigravity || (auto_detect && has_antigravity()) {
+                install_antigravity_full(&cwd)?;
                 updated.push("antigravity");
-                out.status("Updated: antigravity (.agents/ rules + skills + hooks + MCP)");
+                out.status("Updated: antigravity (.agents/ hooks + skills + MCP)");
             }
             if update_qwen
                 || (auto_detect
@@ -17532,29 +17565,40 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let profile: axildb::mcp::ToolProfile =
                 tools.parse().map_err(|e: String| anyhow::anyhow!(e))?;
             let db_path = require_db(&db_opt)?;
-            // The server keeps the database open for its whole life, so it
-            // holds the daemon's lease on it as long.
-            #[cfg(unix)]
-            daemon::lease::hold(&db_path);
-            // Use embedder so recall/similar_to works over MCP.
+            // A handle serves a request or a few: no graph earns back its build.
+            #[cfg(feature = "vector")]
+            axildb::vector::hnsw::set_process_exact_scan_max(usize::MAX);
+            // Loading it again would be most of what a request takes.
             #[cfg(feature = "embed")]
-            let db = open_with_best_effort(&db_path)?;
-            #[cfg(not(feature = "embed"))]
-            let db = open_with_all_detected(&db_path)?;
-            let db = std::sync::Arc::new(db);
-            // Register installed WASM plugins so their mcp_tools appear in
-            // tools/list and tools/call reaches them — not only via the plugin's
-            // own CLI command.
-            register_installed_plugins(&db, &db_path);
-            // Drive the MCP server through its Tier-3 Adapter contract: bind a
-            // shared Axil, then run the blocking serve loop (it owns the tokio
-            // runtime internally).
+            axildb::vector::keep_model_loaded();
+            let open = move || {
+                // Use embedder so recall/similar_to works over MCP.
+                #[cfg(feature = "embed")]
+                let db = open_waiting_for_writer(|| open_with_best_effort(&db_path))?;
+                #[cfg(not(feature = "embed"))]
+                let db = open_waiting_for_writer(|| open_with_all_detected(&db_path))?;
+                let db = std::sync::Arc::new(db);
+                // Register installed WASM plugins so their mcp_tools appear in
+                // tools/list and tools/call reaches them — not only via the
+                // plugin's own CLI command.
+                register_installed_plugins(&db, &db_path);
+                Ok(db)
+            };
+            // An agent keeps this server running for its whole session, in which
+            // its hooks and its shell start other `axil` processes, so each
+            // request opens the database and lets go of it again.
+            // So does a request for another project's database, by its end.
+            let closed = || {
+                #[cfg(unix)]
+                daemon::lease::release_all();
+            };
+            // Drive the MCP server through its Tier-3 Adapter contract: the
+            // blocking serve loop owns the tokio runtime internally.
             use axildb::Adapter as _;
-            let mut adapter = axildb::mcp::McpAdapter::new().with_tool_profile(profile);
-            adapter
-                .bind(db)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            adapter.run().map_err(|e| anyhow::anyhow!("MCP server error: {e}"))?;
+            axildb::mcp::McpAdapter::on_demand(open, closed)
+                .with_tool_profile(profile)
+                .run()
+                .map_err(|e| anyhow::anyhow!("MCP server error: {e}"))?;
             Ok(EXIT_OK)
         }
 
@@ -17701,7 +17745,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         #[cfg(feature = "http")]
         Command::Serve { host, port } => {
             let db_path = require_db(&db_opt)?;
-            // As `mcp`: held for the server's whole life.
+            // Held for the server's whole life.
             #[cfg(unix)]
             daemon::lease::hold(&db_path);
             #[cfg(feature = "embed")]
@@ -22450,7 +22494,7 @@ fn mcp_register(cwd: &Path, target: &str, dry_run: bool, tools: Option<&str>) ->
         // Codex config is TOML: [mcp_servers.axil] command/args.
         entry_desc = json!({"table": "mcp_servers.axil", "command": exe, "args": args});
         if !dry_run {
-            let existing = std::fs::read_to_string(&t.config).unwrap_or_default();
+            let existing = config_text(&t.config)?;
             let mut root: toml::Table = if existing.trim().is_empty() {
                 toml::Table::new()
             } else {
@@ -22497,7 +22541,7 @@ fn mcp_register(cwd: &Path, target: &str, dry_run: bool, tools: Option<&str>) ->
         };
         entry_desc = json!({ "key": format!("{top_key}.axil"), "entry": entry });
         if !dry_run {
-            let existing = std::fs::read_to_string(&t.config).unwrap_or_default();
+            let existing = config_text(&t.config)?;
             let mut root: serde_json::Map<String, Value> = if existing.trim().is_empty() {
                 serde_json::Map::new()
             } else {
@@ -24231,40 +24275,85 @@ mod installer_tests {
         assert!(!probed, "probe must be short-circuited when off PATH");
     }
 
-    // Antigravity's injection channel is PreInvocation, not SessionStart. The
-    // installer must register the events parse_antigravity accepts, or context
-    // injection is silently inert.
+    /// `agy` skips a whole file whose session events have matcher groups, and
+    /// takes context only before a model call.
     #[test]
-    fn antigravity_plugin_registers_preinvocation_not_sessionstart() {
+    fn antigravity_hooks_have_the_form_agy_reads() {
         let dir = tempfile::tempdir().unwrap();
-        let (plugin_dir, _registered) = install_antigravity_plugin(dir.path()).unwrap();
+        let path = dir.path().join(".agents").join("hooks.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let other = json!({ "Stop": [{ "type": "command", "command": "say done" }] });
+        let before = json!({ "theirs": other, "axil-brain": {} });
+        std::fs::write(&path, before.to_string()).unwrap();
+        assert!(install_antigravity_hooks(dir.path()).unwrap());
+        assert!(!install_antigravity_hooks(dir.path()).unwrap(), "written once");
 
-        let hooks: Value =
-            serde_json::from_str(&std::fs::read_to_string(plugin_dir.join("hooks.json")).unwrap())
-                .unwrap();
-        let events = hooks["hooks"].as_object().expect("hooks object");
-        let keys: Vec<&str> = events.keys().map(String::as_str).collect();
-
-        assert!(
-            keys.contains(&"PreInvocation"),
-            "PreInvocation (the only injection channel) must be registered; got {keys:?}"
-        );
-        assert!(
-            !keys.contains(&"SessionStart"),
-            "SessionStart parses to nothing for Antigravity — must not be registered; got {keys:?}"
-        );
-        for e in ["PreToolUse", "PostToolUse", "Stop"] {
-            assert!(keys.contains(&e), "missing {e}; got {keys:?}");
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap());
+        let hooks = read().unwrap();
+        assert_eq!(hooks["theirs"], other);
+        assert!(hooks.get("axil-brain").is_none());
+        let ours = hooks["axil"].as_object().unwrap();
+        assert_eq!(ours.len(), 4, "{ours:?}");
+        for event in ["PreInvocation", "PreToolUse", "PostToolUse", "Stop"] {
+            let entry = &ours[event][0];
+            let of_a_tool = event.ends_with("ToolUse");
+            assert_eq!(entry["matcher"].is_string(), of_a_tool, "{entry}");
+            let handler = if of_a_tool { &entry["hooks"][0] } else { entry };
+            assert_eq!(handler["type"], "command");
+            let command = handler["command"].as_str().unwrap();
+            assert!(command.contains("hook run --dialect antigravity"), "{command}");
+            assert!(command.ends_with(&format!(" --event {event}")), "{command}");
         }
 
-        // Each hook passes its event through --event (payloads carry none).
-        let cmd = events["PreInvocation"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
-        assert!(
-            cmd.contains("hook run --dialect antigravity") && cmd.contains("--event PreInvocation"),
-            "PreInvocation command wired wrong: {cmd}"
-        );
+        assert!(remove_json_entry(&path, "", "axil", false));
+        assert_eq!(read().unwrap(), json!({ "theirs": other }));
+    }
+
+    /// PowerShell only prints a quoted path, so Codex's hooks would do nothing.
+    #[test]
+    fn codex_gets_a_form_for_powershell_when_the_path_is_quoted() {
+        for (exe, in_powershell) in [
+            (r"C:\my tools\axil.exe", "'C:/my tools/axil.exe'"),
+            ("C:/O'Brien/$x/axil.exe", "'C:/O''Brien/$x/axil.exe'"),
+        ] {
+            let path = exe.replace('\\', "/");
+            let group = codex_hook_group(exe, 3, true);
+            let hook = &group[0]["hooks"][0];
+            let run = "hook run --dialect codex";
+            assert_eq!(hook["command"], format!("\"{path}\" {run}"));
+            assert_eq!(hook["commandWindows"], format!("& {in_powershell} {run}"));
+            let mut exes = Vec::new();
+            hook_run_exes(&group, &mut exes);
+            assert_eq!(exes.len(), 1, "one executable, for doctor: {exes:?}");
+            assert_eq!(exes[0].exe, path);
+        }
+
+        // The definitions people trusted stay as they are.
+        for (exe, windows) in [
+            ("axil", true),
+            (r"C:\tools\axil.exe", true),
+            ("/opt/my tools/axil", false),
+        ] {
+            let cmd = format!("{} hook run --dialect codex", exe_in_any_shell(exe, windows));
+            assert_eq!(codex_hook_group(exe, 3, windows), hook_group(&cmd, 3));
+        }
+    }
+
+    #[test]
+    fn a_hooks_file_that_cant_be_read_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let utf16 = [0xFF, 0xFE, b'{', 0, b'}', 0];
+        for (file, install) in [
+            (".agents/hooks.json", install_antigravity_hooks as fn(&Path) -> Result<bool>),
+            (".codex/hooks.json", install_codex_hooks),
+        ] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, utf16).unwrap();
+            let why = install(dir.path()).unwrap_err().to_string();
+            assert!(why.contains("UTF-8"), "{why}");
+            assert_eq!(std::fs::read(&path).unwrap(), utf16);
+        }
     }
 
     // `--all --dry-run` must preview the same Claude Code files the real

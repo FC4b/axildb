@@ -69,7 +69,7 @@ contract** is written by default (opt out with `--no-agents-md`).
 | **codex** | `.codex/hooks.json` | project `.codex/config.toml` `[mcp_servers.axil]` | `.agents/skills/<name>/SKILL.md` |
 | **copilot** | `.github/hooks/axil.json` | user `~/.copilot/mcp-config.json` | — |
 | **droid** | `.factory/hooks.json` | project `.factory/mcp.json` | — |
-| **antigravity** | `.agents/axil-plugin/` → `agy plugin install` | project `.agents/mcp_config.json` | `.agents/rules/axil.md` + `.agents/skills/` |
+| **antigravity** | `.agents/hooks.json` | project `.agents/mcp_config.json` | `.agents/skills/<name>/SKILL.md` |
 | **qwen** | `.qwen/settings.json` `hooks` | `.qwen/settings.json` `mcpServers` | `context.fileName` gains `AGENTS.md` |
 | **opencode** | `.opencode/plugins/axil.ts` (local plugin) | `opencode.json` `mcp.axil` | reads `AGENTS.md` / `CLAUDE.md` |
 
@@ -79,10 +79,13 @@ everything else in a shared config. Re-running is idempotent.
 ## Per-agent notes
 
 **Codex** runs project hooks only after you *trust the project* **and** trust
-the hook definitions — run `/hooks` inside Codex once after installing. Its
-sandbox (`workspace-write`) blocks writes outside the repo, but the default DB
+the hook definitions — run `/hooks` inside Codex once after installing, and
+again when an update of Axil changes one. Until then Codex skips them and says
+nothing. Its sandbox (`workspace-write`) blocks writes outside the repo, but the default DB
 at `<repo>/.axil/memory.axil` is inside the workspace, so stores work out of
 the box. For a global DB, add it to `sandbox_workspace_write.writable_roots`.
+In the `read-only` sandbox an `axil` command can't open the database; the hooks
+and the MCP tools run outside the sandbox and work there too.
 
 **Copilot CLI** hooks in `.github/hooks/axil.json` are **also loaded by the
 Copilot cloud agent** from the cloned repo, so you get partial cloud coverage
@@ -90,16 +93,19 @@ for free. The MCP entry is per-user and pins no `--db` — it auto-detects
 `.axil/memory.axil` from the launch directory, so one entry serves every
 project.
 
-**Antigravity CLI (`agy`)** integrates as an installable **plugin**, not a
-loose hook file — `axil install --antigravity` stages `.agents/axil-plugin/`
-(a `plugin.json` + root `hooks.json`) and runs `agy plugin install` for you
-(if `agy` is on your PATH; otherwise it prints the one-line command). Its hook
-payload is the Antigravity shape (`toolCall.args`, `conversationId`), which the
-`antigravity` dialect parses — **verified live against `agy` 1.1.0**: shell
-(`run_command`) and file writes (`write_to_file` → `TargetFile`/`CodeContent`)
-map correctly and a full turn writes a session record. One gotcha: `agy -p`
-headless mode needs `--add-dir <path>` to set the workspace; interactive use
-does not.
+**Antigravity CLI (`agy`)** reads `.agents/hooks.json` in the project by
+itself, in a terminal session and with `agy -p`. The file is a map of named
+sets of hooks; Axil's set is `axil`, and other sets stay as they are. Axil's
+context (the start of the session, the code and memories that fit a prompt,
+what is known about a file before an edit) goes in before a model call, the one
+place `agy` takes it. **Checked with `agy` 1.6.7**, apart from one thing: what
+`agy` reports for a shell command that failed.
+
+Versions of Axil up to 4.15 installed a plugin instead, whose hooks file
+`agy` 1.6.7 refuses as a whole, so none of its hooks run. `axil sync` (or
+`axil install --antigravity`) writes the new file and removes the project's
+copy of the plugin. The copy that is registered with `agy` itself is yours to
+remove: `agy plugin uninstall axil`.
 
 **Qwen Code** ships its own LLM-driven auto-memory. To avoid double-capture,
 set `memory.enableManagedAutoMemory = false` (and `enableManagedAutoDream`,

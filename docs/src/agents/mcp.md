@@ -22,6 +22,13 @@ axil mcp
 The process reads newline-delimited JSON-RPC requests from stdin and writes
 responses to stdout.
 
+An agent keeps the server running for its whole session, and one process can
+have a database open at a time. So the server opens the database for each
+request and closes it again after the answer: the agent's hooks and the `axil`
+commands it runs in its shell work beside it. A request that finds the database
+in use waits for it, for about 10 seconds, then answers with an error that says
+so.
+
 ## Tool profiles
 
 Every tool definition in `tools/list` goes to the model, and a client that does
@@ -54,6 +61,12 @@ tokens against about 4,077 for the full set (and 4,178 before profiles), each
 estimated as bytes/4 of the response
 (`benchmarks/results/mcp-tools-tokens-2026-10-04.json`, measured with
 `scripts/mcp-tools-tokens.py`).
+
+The built-in tools that only read carry the mark `readOnlyHint`: `boot`,
+`recall`, `search`, `get` and `code_search`, and those of the full set such as
+`list` and `query`. Codex runs such a tool without asking you first; it goes on
+asking before the others. A tool that an Extension or a plugin adds, or puts in
+the place of a built-in one, never gets the mark.
 
 ## Configuration
 

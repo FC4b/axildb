@@ -449,6 +449,64 @@ fn listed_tools_and_list_call(mut child: std::process::Child) -> (Vec<String>, V
     (names, resp["result"].clone())
 }
 
+/// The hooks of an agent, and the `axil` commands it runs, use the database
+/// while its MCP server runs, which is the whole session.
+#[test]
+fn other_processes_use_the_database_while_the_server_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("memory.axil");
+    init_db_with_all_engines(&db_path);
+    let axil = |args: &[&str]| {
+        let out = Command::new(axil_bin())
+            .args(["--db", db_path.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let mut child = spawn_mcp(&db_path, &["--tools", "full"], None);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut tool = |name: &str, arguments: Value| -> Value {
+        let params = json!({"name": name, "arguments": arguments});
+        let resp = rpc_call(
+            &mut stdin,
+            &mut stdout,
+            "tools/call",
+            Some(json!(1)),
+            Some(params),
+        );
+        let result = &resp["result"];
+        assert_ne!(result["isError"], true, "{name}: {resp}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(tool("list", json!({"table": "decisions"})), json!([]));
+
+    axil(&[
+        "store",
+        "decisions",
+        r#"{"summary":"stored from the shell"}"#,
+    ]);
+    let found = tool("list", json!({"table": "decisions"}));
+    assert!(
+        found.to_string().contains("stored from the shell"),
+        "{found}"
+    );
+
+    tool(
+        "store",
+        json!({"table": "decisions", "data": {"summary": "stored over the server"}}),
+    );
+    let listed = axil(&["list", "decisions"]);
+    assert!(listed.contains("stored over the server"), "{listed}");
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
 /// By default the server lists only the core profile and refuses other
 /// built-in tools with a pointer to the flag; `--tools full` and
 /// `AXIL_MCP_TOOLS=full` both serve every tool.

@@ -110,7 +110,7 @@ fn items_from(choices: &InstallChoices, detected: &InstallChoices) -> Vec<Item> 
         },
         Item {
             label: "antigravity",
-            detail: "Google Antigravity (hooks + MCP + rules + skills)",
+            detail: "Google Antigravity (hooks + MCP + skills)",
             detected: detected.antigravity,
             checked: choices.antigravity,
         },
