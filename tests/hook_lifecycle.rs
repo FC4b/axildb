@@ -88,8 +88,12 @@ impl Project {
 
     /// Run one hook event; returns stdout.
     fn hook(&self, payload: Value) -> String {
+        self.hook_of("claude", payload)
+    }
+
+    fn hook_of(&self, dialect: &str, payload: Value) -> String {
         let mut child = Command::new(axil_bin())
-            .args(["hook", "run", "--dialect", "claude"])
+            .args(["hook", "run", "--dialect", dialect])
             .env("CLAUDE_PROJECT_DIR", self.path())
             .env("AXIL_PROJECTS", "off")
             .env("TMPDIR", self.tmp.path())
@@ -479,6 +483,75 @@ fn a_prompt_about_code_is_answered_right_after_the_session_start() {
 
     let shown = prompt("Thank you, write me a short poem about the sea");
     assert!(shown.trim().is_empty(), "{shown}");
+}
+
+/// Antigravity has no event for a prompt and none for a tool that takes text:
+/// all of it goes in before a model call.
+#[test]
+fn antigravity_gets_everything_before_a_model_call() {
+    let p = Project::searchable();
+    let src = p.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let file = src.join("session.py");
+    std::fs::write(
+        &file,
+        "class SessionCookieStore:\n    def save(self, session):\n        pass\n",
+    )
+    .unwrap();
+    p.axil(&["index", &p.path().to_string_lossy()]);
+    let rule = json!({"rule": "Never log a cookie.", "_importance_pinned": true});
+    p.axil(&["store", "rules", &rule.to_string()]);
+    p.axil(&[
+        "store",
+        "decisions",
+        r#"{"summary":"Cookies are signed twice","files":["src/session.py"]}"#,
+    ]);
+    let hook = |event: &str, more: Value| {
+        let mut payload = json!({
+            "hookEventName": event, "conversationId": "a1", "rootConversationId": "a1",
+            "workspacePaths": [p.path()], "lastUserInput": "Where is the session cookie saved?",
+        });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let out = p.hook_of("antigravity", payload);
+        let said: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+        let text = said["injectSteps"][0]["systemMessage"]["systemMessage"].as_str();
+        text.unwrap_or(&out).to_string()
+    };
+
+    let first = hook("PreInvocation", json!({"invocationNum": 0}));
+    assert!(first.contains("Never log a cookie."), "the boot: {first}");
+    assert!(
+        first.contains("def save(self, session)"),
+        "the code: {first}"
+    );
+    assert_eq!(
+        hook("PreInvocation", json!({"invocationNum": 1})),
+        "",
+        "not again"
+    );
+
+    let edit = json!({"toolCall": {"name": "edit_file", "args": {
+        "Path": file, "Target": "        pass", "Replacement": "        self.sign(session)",
+    }}});
+    assert_eq!(hook("PreToolUse", edit.clone()), "", "no place for it here");
+    let logged = || std::fs::read_to_string(p.state("a1", "manifest")).unwrap_or_default();
+    assert_eq!(logged(), "", "the edit hasn't happened yet");
+    hook("PostToolUse", edit);
+    assert_eq!(logged(), "src/session.py\n");
+    let next = hook("PreInvocation", json!({"invocationNum": 2}));
+    assert!(
+        next.contains("past memories about src/session.py"),
+        "{next}"
+    );
+    assert!(first.contains("Cookies are signed twice") && !next.contains("signed twice"));
+
+    let stop = json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": true});
+    assert_eq!(hook("Stop", stop), "");
+    p.wait_drained();
+    assert_eq!(p.rows("_sessions").len(), 1);
 }
 
 /// Else an agent that knows `axil code-search` asks the same again.

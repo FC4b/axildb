@@ -104,9 +104,9 @@ enum Dialect {
     /// stdin, hookSpecificOutput.additionalContext) — spoken by Qwen Code,
     /// which forked Gemini CLI before Google's Antigravity rewrite.
     Gemini,
-    /// Antigravity CLI (`agy`) rewrote the contract: 5 events, camelCase
-    /// stdin (`toolCall.args`), context via PreInvocation `injectSteps`,
-    /// no session-start event, Stop blocks with `decision: "continue"`.
+    /// Antigravity CLI (`agy`) rewrote the contract: camelCase stdin
+    /// (`toolCall.args`), context via PreInvocation `injectSteps`, no event
+    /// for a prompt, Stop blocks with `decision: "continue"`.
     Antigravity,
 }
 
@@ -135,7 +135,8 @@ enum EventKind {
     SessionEnd,
     /// Fires before every model call (Antigravity's PreInvocation) — the
     /// only context-injection channel that dialect has. Carries the boot
-    /// on first fire and flushes queued context after that.
+    /// on first fire, what belongs to a prompt at the start of each turn, and
+    /// flushes queued context after that.
     PreModel,
 }
 
@@ -180,7 +181,8 @@ struct HookEvent {
     session_id: String,
     cwd: Option<String>,
     prompt: Option<String>,
-    /// Harness already forced a continue for this stop — don't block again.
+    /// Harness already forced a continue for this stop, or it is not the end
+    /// of a finished turn — don't block it.
     stop_hook_active: bool,
     tool: Option<ToolAction>,
 }
@@ -828,91 +830,111 @@ fn gemini_tool_action(input: &Value, tool_name: &str) -> ToolAction {
     }
 }
 
-/// Antigravity CLI (`agy`): the payload carries NO event name — the config
-/// writer passes `--event <name>` per registration. camelCase fields;
-/// session identity is `conversationId`, the workspace root is
-/// `workspacePaths[0]`; tool args use PascalCase keys (Windsurf lineage).
+/// Antigravity CLI (`agy`), as of 1.6.7. camelCase fields; the event is
+/// `hookEventName`; session identity is `conversationId`, the workspace root
+/// is `workspacePaths[0]`; tool args use PascalCase keys (Windsurf lineage).
 fn parse_antigravity(input: &Value, event_override: Option<&str>) -> Option<HookEvent> {
-    let kind = match event_override? {
+    let event = event_override
+        .map(str::to_string)
+        .or_else(|| str_field(input, "hookEventName"))?;
+    let kind = match event.as_str() {
         "PreInvocation" => EventKind::PreModel,
         "PreToolUse" => EventKind::PreTool,
         "PostToolUse" => EventKind::PostTool,
         "Stop" => EventKind::Stop,
         _ => return None,
     };
+    let conversation = str_field(input, "conversationId")?;
+    let session_id =
+        str_field(input, "rootConversationId").unwrap_or_else(|| conversation.clone());
+    // A subagent has a conversation of its own. What it does counts for the
+    // session that started it, but the context and the guard are for that one.
+    if conversation != session_id && kind != EventKind::PostTool {
+        return None;
+    }
     let tool = match kind {
-        EventKind::PreTool => Some(antigravity_tool_action(input)),
-        // PostToolUse carries only stepIdx + an optional error string — no
-        // toolCall or output. Surface a failure so error capture still runs.
-        EventKind::PostTool => Some(match str_field(input, "error") {
-            Some(err) => ToolAction::Shell {
-                command: String::new(),
-                exit_code: 1,
-                stdout: err,
-                stderr: String::new(),
-            },
-            None => ToolAction::Other,
-        }),
+        EventKind::PreTool | EventKind::PostTool => Some(antigravity_tool_action(input)),
         _ => None,
     };
+    let is = |key: &str, value: bool| input.get(key).and_then(Value::as_bool) == Some(value);
+    let was_cut_off =
+        str_field(input, "terminationReason").is_some_and(|reason| reason != "NO_TOOL_CALL");
     Some(HookEvent {
         kind,
-        session_id: str_field(input, "conversationId")?,
+        session_id,
         cwd: input
             .get("workspacePaths")
             .and_then(Value::as_array)
             .and_then(|a| a.first())
             .and_then(Value::as_str)
-            .map(str::to_string),
-        prompt: None,
-        stop_hook_active: false,
+            .map(str::to_string)
+            .or_else(|| str_field(input, "cwd")),
+        // Every event of a turn repeats the prompt; its first model call is
+        // where it is new.
+        prompt: str_field(input, "lastUserInput")
+            .filter(|_| input.get("invocationNum").and_then(Value::as_i64) == Some(0)),
+        stop_hook_active: is("continuationActive", true) || is("fullyIdle", false) || was_cut_off,
         tool,
     })
 }
 
+/// Antigravity's tools, by their names of 1.6.7 and those of 1.1.0. After the
+/// call, `result` has its output and `error` says why it failed.
 fn antigravity_tool_action(input: &Value) -> ToolAction {
-    let name = nested_str(input, &["toolCall", "name"]).unwrap_or_default();
-    let arg = |keys: &[&str]| -> Option<String> {
-        let args = input.get("toolCall")?.get("args")?;
+    const PATH: &[&str] = &["Path", "TargetFile", "AbsolutePath", "FilePath", "File"];
+    let call = input.get("toolCall").unwrap_or(&Value::Null);
+    let args = call.get("args").unwrap_or(&Value::Null);
+    let text = |of: &Value, keys: &[&str]| -> Option<String> {
         keys.iter()
-            .find_map(|k| args.get(*k).and_then(Value::as_str))
+            .find_map(|k| of.get(*k).and_then(Value::as_str))
             .map(str::to_string)
     };
-    match name.as_str() {
-        "run_command" => ToolAction::Shell {
-            command: arg(&["CommandLine", "Command"]).unwrap_or_default(),
-            exit_code: 0,
-            stdout: String::new(),
+    let error = str_field(input, "error");
+    let name = call.get("name").and_then(Value::as_str).unwrap_or_default();
+    if name == "run_command" {
+        return ToolAction::Shell {
+            command: text(args, &["CommandLine", "Command"]).unwrap_or_default(),
+            exit_code: i64::from(error.is_some()),
+            stdout: error.or_else(|| str_field(input, "result")).unwrap_or_default(),
             stderr: String::new(),
-        },
-        // File-write arg keys are not documented; try the plausible
-        // PascalCase spellings and degrade to Other.
-        "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
-            match arg(&["TargetFile", "AbsolutePath", "FilePath", "Path", "File"]) {
-                Some(path) => {
-                    let new = arg(&["ReplacementContent"]);
-                    ToolAction::FileEdit {
-                        path,
-                        replaced: replaced(arg(&["TargetContent"]), new.as_ref()),
-                        snippet: arg(&[
-                            "CodeContent",
-                            "Content",
-                            "ReplacementContent",
-                            "TargetContent",
-                        ]),
-                    }
-                }
-                None => ToolAction::Other,
+        };
+    }
+    let Some(path) = text(args, PATH).filter(|_| error.is_none()) else {
+        return ToolAction::Other;
+    };
+    match name {
+        "write_file" | "edit_file" | "write_to_file" | "replace_file_content"
+        | "multi_replace_file_content" => {
+            // One replacement beside the path, or a list of them.
+            let edits = args.get("Edits").and_then(Value::as_array);
+            let replaced: Vec<(String, String)> = std::iter::once(args)
+                .chain(edits.into_iter().flatten())
+                .filter_map(|edit| {
+                    let old = text(edit, &["Target", "TargetContent"]).filter(|t| !t.is_empty())?;
+                    let new = text(edit, &["Replacement", "ReplacementContent"]);
+                    Some((old, new.unwrap_or_default()))
+                })
+                .collect();
+            let written = text(args, &["Content", "CodeContent"]).filter(|t| !t.is_empty());
+            let snippet = written.or_else(|| {
+                let new: Vec<&str> = replaced.iter().map(|(_, new)| new.as_str()).collect();
+                (!new.is_empty()).then(|| new.join("\n"))
+            });
+            ToolAction::FileEdit {
+                path,
+                snippet,
+                replaced,
             }
         }
-        "view_file" => match arg(&["TargetFile", "AbsolutePath", "FilePath", "Path", "File"]) {
-            Some(path) => ToolAction::FileRead {
+        "read_file" | "view_file" => {
+            let line = |key: &str| args.get(key).and_then(Value::as_i64).filter(|n| *n > 0);
+            let offset = line("StartLine").unwrap_or(1);
+            ToolAction::FileRead {
                 path,
-                offset: 1,
-                limit: 2000,
-            },
-            None => ToolAction::Other,
-        },
+                offset,
+                limit: line("EndLine").map_or(2000, |end| (end - offset + 1).max(1)),
+            }
+        }
         _ => ToolAction::Other,
     }
 }
@@ -1217,7 +1239,7 @@ impl HookCtx {
     /// with `hookEventName` required to equal the event (Codex validates it
     /// against a const). Copilot takes a root-level `additionalContext` on
     /// a single line. Antigravity has NO context channel on tool events —
-    /// text is queued and flushed as an `injectSteps` ephemeral message on
+    /// text is queued and flushed as an `injectSteps` system message on
     /// the next PreInvocation.
     fn emit_context(&self, ctx: &str) {
         match self.dialect {
@@ -1826,7 +1848,9 @@ impl HookCtx {
         // Installs without a session-start event (older Claude Code
         // installs, some dialects) boot on the session's first tool call.
         // A real SessionStart already wrote the sentinel in dispatch().
-        if self.claim("booted") {
+        // Antigravity boots before a model call, the one place it takes
+        // context at.
+        if self.dialect != Dialect::Antigravity && self.claim("booted") {
             self.start_session();
             self.boot_push();
             // No boot without lookups: the next tool call tries again.
@@ -1835,17 +1859,6 @@ impl HookCtx {
             }
             // Fall through: if the session's first tool is a file edit the
             // file-recall context must still be injected below.
-        }
-
-        // Antigravity surfaces file edits ONLY at PreToolUse (its
-        // PostToolUse payload carries no toolCall), so record the manifest
-        // here — otherwise on_stop sees no manifest and skips the entire
-        // session-close pipeline for this dialect. Other dialects log at
-        // PostToolUse, once the edit has actually happened.
-        if self.dialect == Dialect::Antigravity {
-            if let Some(ToolAction::FileEdit { path, snippet, .. }) = &self.event.tool {
-                let _ = self.post_edit_log(path, snippet.as_deref());
-            }
         }
 
         match &self.event.tool {
@@ -1912,14 +1925,15 @@ impl HookCtx {
 
     /// Antigravity's PreInvocation: fires before every model call and is
     /// that dialect's only context-injection channel. First fire carries
-    /// the boot; every fire flushes context queued by the tool handlers.
+    /// the boot, the first of each turn what belongs to its prompt, and every
+    /// fire flushes context queued by the tool handlers.
     fn on_pre_model(&self) -> Result<()> {
         let mut chunks: Vec<String> = Vec::new();
 
         let booted = self.sfile("booted");
         if !booted.exists() {
             let _ = std::fs::write(&booted, "");
-            self.join_projects();
+            self.start_session();
             if let Some(boot) = self.boot_context_text() {
                 self.note_injected(&boot_rule_ids(&boot));
                 chunks.push(boot);
@@ -1930,6 +1944,8 @@ impl HookCtx {
             }
         }
 
+        // Queued like what the tool handlers find, for the lines below.
+        let prompted = self.on_user_prompt();
         let pending = self.sfile("pending");
         if let Ok(queued) = std::fs::read_to_string(&pending) {
             if !queued.trim().is_empty() {
@@ -1939,12 +1955,13 @@ impl HookCtx {
         }
 
         if !chunks.is_empty() {
+            let text = chunks.join("\n\n");
             println!(
                 "{}",
-                json!({ "injectSteps": [{ "ephemeralMessage": chunks.join("\n\n") }] })
+                json!({ "injectSteps": [{ "systemMessage": { "systemMessage": text } }] })
             );
         }
-        Ok(())
+        prompted
     }
 
     /// The functions and types an edit is in, by the text of the file. The edit
@@ -2413,8 +2430,11 @@ impl HookCtx {
         let file_count = turn.len();
 
         // The JSON {"decision":"block"} on stdout is the only channel the
-        // harness re-injects into the model — stderr is invisible to it.
+        // harness re-injects into the model — stderr is invisible to it. Said
+        // once for the same files, whatever the harness says of a stop that
+        // was blocked before.
         if !self.event.stop_hook_active
+            && self.files.mark("held") < manifest.len()
             && file_count > 2
             && self.db.is_some()
             && self.count_recent_narrative() == Some(0)
@@ -2425,6 +2445,7 @@ impl HookCtx {
                 "Axil brain: {file_count} files were edited this turn but no {NARRATIVE_TABLES_TEXT} row was stored in the last hour (and no git commit). Before stopping, either: (a) commit the work — the commit message is captured as narrative — or (b) run: axil checkpoint '{{\"state\":\"<where things stand>\",\"next_steps\":[\"<remaining work>\"],\"references\":[{{\"kind\":\"file\",\"ref\":\"<path>\"}}]}}' (files touched this turn: {files_json}). After storing, you may stop."
             );
             self.emit_stop_block(&reason);
+            self.files.set_mark("held", manifest.len());
             // Keep the turn mark: the retried stop must see the same files.
             return Ok(());
         }
@@ -3905,12 +3926,16 @@ fn response_exit_code(input: &Value) -> i64 {
     0
 }
 
-/// First non-empty string among the response object's `<keys>`.
+/// First non-empty string among the response object's `<keys>`. A response
+/// that is one string, as Codex sends for a command, is its stdout.
 fn response_str(input: &Value, keys: &[&str]) -> String {
     for root in ["tool_response", "toolResult", "tool_output"] {
         let Some(resp) = input.get(root) else {
             continue;
         };
+        if let Some(text) = resp.as_str().filter(|_| keys.contains(&"stdout")) {
+            return text.to_string();
+        }
         for key in keys {
             if let Some(s) = resp.get(*key).and_then(Value::as_str) {
                 if !s.is_empty() {
@@ -4285,7 +4310,7 @@ fn context_line_id(line: &str) -> Option<&str> {
 fn has_instructions(dialect: Dialect, project: &Path) -> bool {
     let file = match dialect {
         Dialect::Claude => ".claude/CLAUDE.md",
-        Dialect::Codex => "AGENTS.md",
+        Dialect::Codex | Dialect::Antigravity => "AGENTS.md",
         _ => return false,
     };
     let text = std::fs::read_to_string(project.join(file)).unwrap_or_default();
@@ -5122,6 +5147,13 @@ mod tests {
         let antigravity = json!({"toolCall": {"name": "replace_file_content", "args":
             {"TargetFile": "a.rs", "TargetContent": "a();", "ReplacementContent": "b();"}}});
         assert_eq!(of(antigravity_tool_action(&antigravity)), one);
+        for replaced in [
+            json!({"Path": "a.rs", "Target": "a();", "Replacement": "b();"}),
+            json!({"Path": "a.rs", "Edits": [{"Target": "a();", "Replacement": "b();"}]}),
+        ] {
+            let edit = json!({"toolCall": {"name": "edit_file", "args": replaced}});
+            assert_eq!(of(antigravity_tool_action(&edit)), one);
+        }
         let whole = json!({"tool_input": {"file_path": "a.rs", "content": "b();"}});
         assert_eq!(of(claude_tool_action(&whole, "Write")), []);
 
@@ -6032,49 +6064,61 @@ mod tests {
         assert!(ev.stop_hook_active);
     }
 
+    /// Every event of a turn repeats the prompt; only the first model call of
+    /// the turn has it as a new one.
     #[test]
-    fn antigravity_events_need_override_and_use_conversation_id() {
-        // No event name in the payload → --event is mandatory.
-        let payload = json!({
-            "toolCall": {"name": "run_command",
-                "args": {"CommandLine": "npm test", "Cwd": "/workspace/p"}},
-            "stepIdx": 19,
-            "conversationId": "ec33ebf9",
-            "workspacePaths": ["/workspace/p"]
-        });
-        assert!(parse_antigravity(&payload, None).is_none());
+    fn antigravity_has_a_new_prompt_at_the_first_model_call_of_a_turn() {
+        let event = |name: &str, more: Value| {
+            let mut payload = json!({
+                "hookEventName": name, "conversationId": "c1", "rootConversationId": "c1",
+                "cwd": "/w/sub", "workspacePaths": [], "lastUserInput": "where is the tax?",
+            });
+            payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            parse_antigravity(&payload, None)
+        };
+        let first = event("PreInvocation", json!({"invocationNum": 0})).unwrap();
+        assert_eq!(first.kind, EventKind::PreModel);
+        assert_eq!(first.session_id, "c1");
+        assert_eq!(first.cwd.as_deref(), Some("/w/sub"));
+        assert_eq!(first.prompt.as_deref(), Some("where is the tax?"));
+        assert!(event("PreInvocation", json!({"invocationNum": 1})).unwrap().prompt.is_none());
+        assert!(event("PostInvocation", json!({"invocationNum": 0})).is_none());
 
-        let ev = parse_antigravity(&payload, Some("PreToolUse")).unwrap();
-        assert_eq!(ev.kind, EventKind::PreTool);
-        assert_eq!(ev.session_id, "ec33ebf9");
-        assert_eq!(ev.cwd.as_deref(), Some("/workspace/p"));
-        match ev.tool {
-            Some(ToolAction::Shell { ref command, .. }) => assert_eq!(command, "npm test"),
-            other => panic!("expected Shell, got {other:?}"),
+        // A subagent's own turn gets nothing; its edits are the session's.
+        let of_a_subagent = json!({"invocationNum": 0, "conversationId": "c2"});
+        assert!(event("PreInvocation", of_a_subagent.clone()).is_none());
+        assert_eq!(event("PostToolUse", of_a_subagent).unwrap().session_id, "c1");
+
+        let held = |more: Value| event("Stop", more).unwrap().stop_hook_active;
+        let finished = json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": true});
+        assert!(!held(finished));
+        for not_to_block in [
+            json!({"continuationActive": true}),
+            json!({"fullyIdle": false}),
+            json!({"terminationReason": "USER_CANCELED"}),
+        ] {
+            assert!(held(not_to_block.clone()), "{not_to_block}");
         }
 
-        // PreInvocation maps to the PreModel channel.
-        let ev = parse_antigravity(
-            &json!({"conversationId": "c1", "workspacePaths": ["/w"], "invocationNum": 1}),
-            Some("PreInvocation"),
-        )
-        .unwrap();
-        assert_eq!(ev.kind, EventKind::PreModel);
+        // The event may also come from the hook's command.
+        let unnamed = json!({"conversationId": "c1", "workspacePaths": ["/w"]});
+        assert!(parse_antigravity(&unnamed, None).is_none());
+        let named = parse_antigravity(&unnamed, Some("Stop")).unwrap();
+        assert_eq!((named.kind, named.cwd.as_deref()), (EventKind::Stop, Some("/w")));
+    }
 
-        // PostToolUse carries only an optional error — surfaced as a
-        // failed shell action so error capture runs.
-        let ev = parse_antigravity(
-            &json!({"conversationId": "c1", "workspacePaths": ["/w"], "stepIdx": 3,
-                    "error": "command exited 1"}),
-            Some("PostToolUse"),
-        )
-        .unwrap();
-        match ev.tool {
-            Some(ToolAction::Shell { exit_code, ref stdout, .. }) => {
-                assert_eq!(exit_code, 1);
-                assert_eq!(stdout, "command exited 1");
+    /// Codex sends a command's output as one string.
+    #[test]
+    fn a_response_that_is_one_string_is_the_commands_output() {
+        let payload = json!({
+            "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": "axil recall tax"}, "tool_response": "3 results\n",
+        });
+        match parse_codex(&payload, None).unwrap().tool {
+            Some(ToolAction::Shell { stdout, stderr, .. }) => {
+                assert_eq!((stdout.as_str(), stderr.as_str()), ("3 results\n", ""));
             }
-            other => panic!("expected Shell failure, got {other:?}"),
+            other => panic!("expected Shell, got {other:?}"),
         }
     }
 

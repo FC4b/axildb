@@ -1,30 +1,433 @@
 {
   "dialect": "antigravity",
-  "note": "Google Antigravity CLI: camelCase stdin, no event name in the payload (event MUST come from --event), conversationId/workspacePaths instead of session_id/cwd, toolCall.args with PascalCase keys. PostToolUse carries only stepIdx + an optional error.",
+  "note": "Google Antigravity CLI (`agy`): camelCase stdin, the event in hookEventName, conversationId/workspacePaths instead of session_id, toolCall.args with PascalCase keys. Payloads captured live from agy 1.6.7 unless a note says otherwise, paths and ids shortened.",
   "cases": [
     {
-      "name": "PreInvocation -> PreModel, no tool (boot/flush channel)",
-      "event": "PreInvocation",
-      "payload": { "conversationId": "ag1", "workspacePaths": ["/workspace/p"], "invocationNum": 1 },
-      "expect": { "event": "PreModel", "tool": null }
-    },
-    {
-      "name": "PreToolUse run_command -> shell (args at toolCall.args.CommandLine)",
-      "event": "PreToolUse",
+      "name": "PreInvocation -> PreModel, no tool (boot, prompt and flush channel)",
+      "event": null,
       "payload": {
-        "conversationId": "ag1",
-        "workspacePaths": ["/workspace/p"],
-        "stepIdx": 2,
-        "toolCall": { "name": "run_command", "args": { "CommandLine": "npm test", "Cwd": "/workspace/p" } }
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PreInvocation",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "invocationNum": 0,
+        "initialNumSteps": 1
       },
-      "expect": { "event": "PreTool", "tool": { "kind": "shell", "command": "npm test", "exit_code": 0 } }
+      "expect": {
+        "event": "PreModel",
+        "tool": null
+      }
     },
     {
-      "name": "PreToolUse write_to_file -> file_edit (REAL captured payload)",
-      "note": "Captured live from agy 1.1.0 (gemini-3.5-flash): file writes are write_to_file with args.TargetFile + args.CodeContent; identity is conversationId, no cwd/session_id/hook_event_name.",
+      "name": "PreToolUse edit_file -> file_edit",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PreToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 7,
+        "toolCall": {
+          "id": "call_5127",
+          "name": "edit_file",
+          "args": {
+            "Path": "/workspace/p/src/price.py",
+            "Edits": [
+              {
+                "Target": "    \"\"\"Total of the prices with the tax.\"\"\"",
+                "Replacement": "    \"\"\"Total of the amounts with the tax.\"\"\""
+              },
+              {
+                "Target": "    return sum(prices) * (1 + tax)",
+                "Replacement": "    return sum(amounts) * (1 + tax)"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "event": "PreTool",
+        "tool": {
+          "kind": "file_edit",
+          "path": "/workspace/p/src/price.py"
+        }
+      }
+    },
+    {
+      "name": "PostToolUse edit_file -> file_edit",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PostToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 7,
+        "toolCall": {
+          "id": "call_5127",
+          "name": "edit_file",
+          "args": {
+            "Path": "/workspace/p/src/price.py",
+            "Edits": [
+              {
+                "Target": "    \"\"\"Total of the prices with the tax.\"\"\"",
+                "Replacement": "    \"\"\"Total of the amounts with the tax.\"\"\""
+              },
+              {
+                "Target": "    return sum(prices) * (1 + tax)",
+                "Replacement": "    return sum(amounts) * (1 + tax)"
+              }
+            ]
+          }
+        },
+        "error": "",
+        "result": "Applied 2 edits (2 replacements) in /workspace/p/src/price.py (+2/-2 lines)."
+      },
+      "expect": {
+        "event": "PostTool",
+        "tool": {
+          "kind": "file_edit",
+          "path": "/workspace/p/src/price.py"
+        }
+      }
+    },
+    {
+      "name": "PostToolUse of an edit that failed -> other",
+      "note": "The error text is made up; its place is as in the captured failed read.",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PostToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 7,
+        "toolCall": {
+          "id": "call_5127",
+          "name": "edit_file",
+          "args": {
+            "Path": "/workspace/p/src/price.py",
+            "Edits": [
+              {
+                "Target": "    \"\"\"Total of the prices with the tax.\"\"\"",
+                "Replacement": "    \"\"\"Total of the amounts with the tax.\"\"\""
+              },
+              {
+                "Target": "    return sum(prices) * (1 + tax)",
+                "Replacement": "    return sum(amounts) * (1 + tax)"
+              }
+            ]
+          }
+        },
+        "error": "target text not found",
+        "result": ""
+      },
+      "expect": {
+        "event": "PostTool",
+        "tool": {
+          "kind": "other"
+        }
+      }
+    },
+    {
+      "name": "PostToolUse write_file -> file_edit",
+      "note": "Arguments from the tool's definition.",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PostToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 9,
+        "toolCall": {
+          "id": "call_7",
+          "name": "write_file",
+          "args": {
+            "Path": "/workspace/p/note.txt",
+            "Content": "axil was here",
+            "Overwrite": false
+          }
+        },
+        "error": "",
+        "result": ""
+      },
+      "expect": {
+        "event": "PostTool",
+        "tool": {
+          "kind": "file_edit",
+          "path": "/workspace/p/note.txt"
+        }
+      }
+    },
+    {
+      "name": "PostToolUse read_file -> file_read",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PostToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 4,
+        "toolCall": {
+          "id": "call_1892",
+          "name": "read_file",
+          "args": {
+            "Path": "/workspace/p/src/price.py"
+          }
+        },
+        "error": "",
+        "result": "Showing lines 1-3 of 3"
+      },
+      "expect": {
+        "event": "PostTool",
+        "tool": {
+          "kind": "file_read",
+          "path": "/workspace/p/src/price.py",
+          "offset": 1,
+          "limit": 2000
+        }
+      }
+    },
+    {
+      "name": "PostToolUse read_file of some lines -> file_read",
+      "note": "Arguments from the tool's definition.",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PostToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 4,
+        "toolCall": {
+          "id": "call_1892",
+          "name": "read_file",
+          "args": {
+            "Path": "/workspace/p/src/price.py",
+            "StartLine": 20,
+            "EndLine": 29
+          }
+        },
+        "error": "",
+        "result": "Showing lines 20-29 of 90"
+      },
+      "expect": {
+        "event": "PostTool",
+        "tool": {
+          "kind": "file_read",
+          "path": "/workspace/p/src/price.py",
+          "offset": 20,
+          "limit": 10
+        }
+      }
+    },
+    {
+      "name": "PostToolUse of a read that failed -> other",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PostToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 3,
+        "toolCall": {
+          "id": "call_1892",
+          "name": "read_file",
+          "args": {
+            "Path": "/workspace/p/src/price.py"
+          }
+        },
+        "error": "file does not exist",
+        "result": ""
+      },
+      "expect": {
+        "event": "PostTool",
+        "tool": {
+          "kind": "other"
+        }
+      }
+    },
+    {
+      "name": "PostToolUse run_command -> shell",
+      "note": "Arguments from the tool's definition; what a failed command reports was not observed.",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PostToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 5,
+        "toolCall": {
+          "id": "call_8",
+          "name": "run_command",
+          "args": {
+            "CommandLine": "npm test"
+          }
+        },
+        "error": "command exited 1",
+        "result": ""
+      },
+      "expect": {
+        "event": "PostTool",
+        "tool": {
+          "kind": "shell",
+          "command": "npm test",
+          "exit_code": 1
+        }
+      }
+    },
+    {
+      "name": "PreToolUse of a subagent -> nothing",
+      "note": "From the documented meaning of rootConversationId.",
+      "event": null,
+      "payload": {
+        "conversationId": "77aa",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PreToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 7,
+        "toolCall": {
+          "id": "call_5127",
+          "name": "edit_file",
+          "args": {
+            "Path": "/workspace/p/src/price.py",
+            "Edits": [
+              {
+                "Target": "    \"\"\"Total of the prices with the tax.\"\"\"",
+                "Replacement": "    \"\"\"Total of the amounts with the tax.\"\"\""
+              },
+              {
+                "Target": "    return sum(prices) * (1 + tax)",
+                "Replacement": "    return sum(amounts) * (1 + tax)"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "event": null,
+        "tool": null
+      }
+    },
+    {
+      "name": "PostToolUse of a subagent -> file_edit",
+      "note": "From the documented meaning of rootConversationId.",
+      "event": null,
+      "payload": {
+        "conversationId": "77aa",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "PostToolUse",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "stepIdx": 7,
+        "toolCall": {
+          "id": "call_5127",
+          "name": "edit_file",
+          "args": {
+            "Path": "/workspace/p/src/price.py",
+            "Edits": [
+              {
+                "Target": "    \"\"\"Total of the prices with the tax.\"\"\"",
+                "Replacement": "    \"\"\"Total of the amounts with the tax.\"\"\""
+              },
+              {
+                "Target": "    return sum(prices) * (1 + tax)",
+                "Replacement": "    return sum(amounts) * (1 + tax)"
+              }
+            ]
+          }
+        },
+        "error": "",
+        "result": ""
+      },
+      "expect": {
+        "event": "PostTool",
+        "tool": {
+          "kind": "file_edit",
+          "path": "/workspace/p/src/price.py"
+        }
+      }
+    },
+    {
+      "name": "Stop",
+      "event": null,
+      "payload": {
+        "conversationId": "c4f7f099",
+        "rootConversationId": "c4f7f099",
+        "cwd": "/workspace/p",
+        "workspacePaths": [
+          "/workspace/p"
+        ],
+        "hookEventName": "Stop",
+        "lastUserInput": "Rename prices to amounts.",
+        "modelName": "gemini-helium-low",
+        "executionNum": 0,
+        "fullyIdle": true,
+        "continuationActive": false,
+        "terminationReason": "NO_TOOL_CALL",
+        "error": ""
+      },
+      "expect": {
+        "event": "Stop",
+        "tool": null
+      }
+    },
+    {
+      "name": "PreToolUse write_to_file -> file_edit (agy 1.1.0)",
+      "note": "Captured live from agy 1.1.0: no event name in the payload, so it has to come from --event.",
       "event": "PreToolUse",
       "payload": {
-        "artifactDirectoryPath": "C:/Users/x/.gemini/antigravity-cli/brain/0e549a37",
         "conversationId": "0e549a37-431c-48e2-aac7-03736886ebb5",
         "modelName": "gemini-3.5-flash-low",
         "stepIdx": 3,
@@ -38,13 +441,13 @@
           }
         }
       },
-      "expect": { "event": "PreTool", "tool": { "kind": "file_edit", "path": "/workspace/p/note.txt" } }
-    },
-    {
-      "name": "PostToolUse with error -> shell failure (error capture path)",
-      "event": "PostToolUse",
-      "payload": { "conversationId": "ag1", "workspacePaths": ["/workspace/p"], "stepIdx": 3, "error": "command exited 1" },
-      "expect": { "event": "PostTool", "tool": { "kind": "shell", "command": "", "exit_code": 1 } }
+      "expect": {
+        "event": "PreTool",
+        "tool": {
+          "kind": "file_edit",
+          "path": "/workspace/p/note.txt"
+        }
+      }
     }
   ]
 }
