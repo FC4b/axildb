@@ -31,6 +31,11 @@ const PORTION_TEXTS: usize = 4_096;
 /// that stores the code graph of a large project.
 const PATIENCE: Duration = Duration::from_secs(600);
 
+/// Whether rows wait for a vector that could be made here.
+pub(crate) fn are_due(db: &Axil) -> bool {
+    db.has_embedder() && vectors_waiting(db).is_ok_and(|waiting| waiting > 0)
+}
+
 /// What came of the vectors, as a command reports it.
 #[derive(Default)]
 struct Made {
@@ -47,10 +52,10 @@ pub(crate) fn make(
     open: impl Fn(&Path) -> Result<Axil>,
     out: &Output,
 ) -> Option<Value> {
-    let waiting = vectors_waiting(&db).unwrap_or(0);
-    if waiting == 0 {
+    if !are_due(&db) {
         return None;
     }
+    let waiting = vectors_waiting(&db).unwrap_or(0);
     let mut made = Made::default();
     let result = if waiting <= FEW {
         make_few(&db, &mut made)
@@ -139,9 +144,9 @@ fn make_many(
     Ok(())
 }
 
-/// Let a daemon that lent the database have it back while the model runs: the
+/// Let a daemon that lent the database, which is closed now, have it back: the
 /// hooks ask it, and it answers nothing without the database.
-fn release(db_path: &Path) {
+pub(crate) fn release(db_path: &Path) {
     #[cfg(unix)]
     crate::daemon::lease::release(db_path);
     #[cfg(not(unix))]
@@ -163,13 +168,18 @@ fn lock_path(db_path: &Path) -> PathBuf {
 }
 
 /// Make the vectors that wait in a process of its own, which goes on when this
-/// one has ended. Returns its log.
+/// one has ended. Returns its log, which another run that is at it has too.
 pub(crate) fn make_in_background(db_path: &Path) -> Result<PathBuf> {
     let exe = std::env::current_exe().context("failed to resolve current executable")?;
     // Absolute, since it runs in the directory of the database.
     let db_path = std::path::absolute(db_path)?;
     let dir = db_path.parent().unwrap_or(&db_path);
     let log = dir.join("index-vectors.log");
+    match RunLock::take_over(&lock_path(&db_path)) {
+        Ok(lock) => lock.hand_over(),
+        Err(NotClaimed::Taken { .. }) => return Ok(log),
+        Err(NotClaimed::Failed(_)) => {}
+    }
     let args = [
         "--db".to_string(),
         db_path.to_string_lossy().into_owned(),
@@ -190,7 +200,7 @@ pub(crate) fn make_or_start(
     out: &Output,
 ) -> Option<Value> {
     let waiting = vectors_waiting(&db).unwrap_or(0);
-    if waiting <= FEW {
+    if waiting <= FEW || !are_due(&db) {
         return make(db, db_path, open, out);
     }
     drop(db);
@@ -204,7 +214,7 @@ pub(crate) fn make_or_start(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vector"))]
 mod tests {
     use std::sync::{Arc, Mutex};
 
@@ -237,6 +247,10 @@ mod tests {
                 return Err(AxilError::InvalidQuery("no such model".into()));
             }
             Ok(vec![1.0, text.len() as f32, 0.0, 1.0])
+        }
+
+        fn model_identity(&self) -> Option<String> {
+            Some("a model of the tests".into())
         }
 
         fn detached(&self) -> Option<Arc<dyn TextEmbedder>> {

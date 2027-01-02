@@ -20,6 +20,16 @@ use crate::{Axil, AxilError, Record, RecordId};
 /// So many ids a note has. The model sorts the texts of a note by their length.
 const IDS_PER_NOTE: usize = 128;
 
+/// Whether the vectors of this database can be made later, with a model that can
+/// be told from another then.
+pub(super) fn can_wait(db: &Axil) -> bool {
+    db.has_vector_index() && model_of(db).is_some()
+}
+
+fn model_of(db: &Axil) -> Option<String> {
+    db.embedder()?.model_identity()
+}
+
 /// Note that these rows need a vector for the text they now have.
 pub(super) fn wait_for_vectors(db: &Axil, ids: &[RecordId]) -> crate::Result<()> {
     let notes: Vec<Record> = ids
@@ -185,8 +195,7 @@ impl NewVectors {
     /// An error if `db` now has another model than the one that made them. They
     /// all go on waiting then.
     pub fn store(&self, db: &Axil) -> crate::Result<usize> {
-        let model = db.embedder().and_then(TextEmbedder::model_identity);
-        if model != self.model {
+        if self.model.is_none() || model_of(db) != self.model {
             return Err(AxilError::InvalidQuery(
                 "the embedding model of the database was changed while vectors were made".into(),
             ));

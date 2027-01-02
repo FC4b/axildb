@@ -347,3 +347,25 @@ fn nothing_waits_where_no_model_is() {
     lab.index(&db);
     assert_eq!(vectors_waiting(&db).unwrap(), 0);
 }
+
+/// Without a name for its model nobody could tell later whether it is the same.
+#[test]
+fn a_model_without_a_name_makes_the_vectors_at_once() {
+    struct Nameless;
+    impl TextEmbedder for Nameless {
+        fn embed(&self, _: &str) -> axildb::Result<Vec<f32>> {
+            Ok(vec![1.0, 0.0, 0.0, 1.0])
+        }
+    }
+    let lab = Lab::new(2);
+    let path = lab.dir.path().join("nameless.axil");
+    let vector = axildb::vector::VectorEngine::open(&path, 4).unwrap();
+    let db = Axil::open(&path)
+        .with_vector_index(Box::new(vector))
+        .with_embedder(Box::new(Nameless))
+        .build()
+        .unwrap();
+    lab.index(&db);
+    assert_eq!(vectors_waiting(&db).unwrap(), 0);
+    assert!(db.vector_count().unwrap() > 2);
+}

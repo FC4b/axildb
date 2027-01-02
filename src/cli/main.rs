@@ -10233,7 +10233,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // What an index run that was cut off left to do. In a process of its
             // own: it can take minutes, and this one may be the daemon.
             #[cfg(feature = "indexer")]
-            if axildb::indexer::later_vectors::vectors_waiting(&db).is_ok_and(|n| n > 0) {
+            if later_vectors::are_due(&db) {
                 match dry_run || later_vectors::make_in_background(&db_path).is_ok() {
                     true => ran.push("code_vectors"),
                     false => skipped.push("code_vectors"),
@@ -13394,7 +13394,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             }
 
             let db_path = require_db(&db_opt)?;
-            let db = open_with_all_detected(&db_path)?;
+            let db = open_waiting_for_writer(|| open_with_all_detected(&db_path))?;
             let max_file_size_kb = config.max_file_size_kb;
             let indexer = axildb::indexer::ProjectIndexer::new(&db, config)
                 .with_vectors_later()
@@ -13436,7 +13436,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // ── 1. Structural proxy index (foreground, incremental) ──
             let db_path = require_db(&db_opt)?;
             let mut proxies = {
-                let db = open_with_all_detected(&db_path)?;
+                let db = open_waiting_for_writer(|| open_with_all_detected(&db_path))?;
                 let max_file_size_kb = config.max_file_size_kb;
                 let indexer = axildb::indexer::ProjectIndexer::new(&db, config)
                     .with_vectors_later()
@@ -13460,6 +13460,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             // Pin SCIP to the same `root` the proxy index used (via --root)
             // so the two layers never refresh different trees when the DB
             // lives outside the indexed project.
+            later_vectors::release(&db_path);
             let scip = if no_scip {
                 json!({ "status": "skipped", "reason": "no_scip" })
             } else {
@@ -13467,12 +13468,10 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             };
 
             // ── 3. The vectors of the proxies ──
-            let vectors = match open_waiting_for_writer(|| open_with_all_detected(&db_path)) {
-                Ok(db) => later_vectors::make(db, &db_path, open_with_all_detected, &out),
-                Err(e) => Some(json!({ "error": format!("{e:#}") })),
-            };
-            if let Some(vectors) = vectors {
-                proxies["vectors"] = vectors;
+            match later_vectors::go_on(&db_path, open_with_all_detected, &out) {
+                Ok(None) => {}
+                Ok(Some(vectors)) => proxies["vectors"] = vectors,
+                Err(e) => proxies["vectors"] = json!({ "error": format!("{e:#}") }),
             }
 
             out.print(&json!({ "proxies": proxies, "scip": scip }));

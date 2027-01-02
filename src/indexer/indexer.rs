@@ -20,7 +20,7 @@ use crate::{Axil, Direction, Record, RecordId};
 
 use crate::indexer::config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
 use crate::indexer::definitions::{split_owner, Definitions, Match};
-use crate::indexer::later_vectors::wait_for_vectors;
+use crate::indexer::later_vectors::{can_wait, wait_for_vectors};
 use crate::indexer::markdown::{section_canonical_id, split_sections};
 use crate::indexer::parser::{self, ParsedFile};
 use crate::indexer::progress::{IndexProgress, NoopProgress};
@@ -231,7 +231,9 @@ impl<'a> ProjectIndexer<'a> {
     /// Leave out what takes nearly all of the time of a first run: the vectors,
     /// for search by meaning. The rows that need one are noted, and
     /// [`later_vectors`](super::later_vectors) makes them. Until none waits, the
-    /// code is searched by its words alone.
+    /// code is searched by its words alone. An embedder without a
+    /// [`model_identity`](crate::plugin::TextEmbedder::model_identity) makes them
+    /// during the run all the same: later nobody could tell it from another.
     pub fn with_vectors_later(mut self) -> Self {
         self.vectors_later = true;
         self
@@ -917,12 +919,9 @@ impl<'a> ProjectIndexer<'a> {
     /// Give each record the vector of its text, or note that it needs one. One
     /// that fails has none, as without an embedder.
     fn embed_all(&self, texts: Vec<(RecordId, String)>) -> crate::Result<()> {
-        if self.vectors_later {
-            if self.db.has_vector_index() && self.db.has_embedder() {
-                let ids: Vec<RecordId> = texts.into_iter().map(|(id, _)| id).collect();
-                wait_for_vectors(self.db, &ids)?;
-            }
-            return Ok(());
+        if self.vectors_later && can_wait(self.db) {
+            let ids: Vec<RecordId> = texts.into_iter().map(|(id, _)| id).collect();
+            return wait_for_vectors(self.db, &ids);
         }
         let entries: Vec<(&RecordId, &str)> =
             texts.iter().map(|(id, text)| (id, text.as_str())).collect();
@@ -1714,8 +1713,11 @@ impl<'a> ProjectIndexer<'a> {
             )),
         });
 
-        let proj_record = self.db.insert(TABLE_PROJECT, project_data)?;
-        self.embed_summaries(&[proj_record])?;
+        // The text first: with this row the run is through, and what it still
+        // lacked then would stay so.
+        let overview = Record::new(TABLE_PROJECT, project_data);
+        self.embed_summaries(std::slice::from_ref(&overview))?;
+        self.db.insert_preserving(overview)?;
         Ok(())
     }
 }

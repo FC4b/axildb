@@ -33,8 +33,8 @@ own drift-detection and refresh strategy:
    `ProxyDedupCache` — a symbol whose `proxy_text` AND nav metadata are
    identical to the stored version skips the (expensive) ONNX embed +
    FTS index calls. After a pure line shift only the row is written again
-   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)). Rows, vectors
-   and edges are written many at once
+   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)). Rows and edges
+   are written many at once
 4. Detect deleted files; prune their proxies + reverse refs
 5. Make the vectors of what is new, after everything else is stored
 
@@ -137,8 +137,8 @@ copy of its files (2 January 2027):
 
 @TABLE@
 
-With the vector engine off (`[engines] disabled = ["vec"]`) a whole first index took
-4.11.0 0.4 s, 2.7 s and 3.0 s, so the model was 95 to 98 % of the time.
+With the vector engine off (`[engines] disabled = ["vec"]`), version 4.11.0 took 0.4 s,
+2.7 s and 3.0 s for them, so the model was 95 to 98 % of the time.
 
 ### Older measurements
 
