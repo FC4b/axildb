@@ -33,9 +33,24 @@ own drift-detection and refresh strategy:
    `ProxyDedupCache` — a symbol whose `proxy_text` AND nav metadata are
    identical to the stored version skips the (expensive) ONNX embed +
    FTS index calls. After a pure line shift only the row is written again
-   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)). Rows, vectors
-   and edges are written many at once
+   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)). Rows and edges
+   are written many at once
 4. Detect deleted files; prune their proxies + reverse refs
+5. Make the vectors of what is new, after everything else is stored
+
+The vectors take nearly all of the time of a first index
+([measured](#the-first-index-of-a-project)), and only search by meaning needs them.
+So they come last, and the database is free while the model runs:
+
+- The code hints beside a prompt and `axil code-search` work as soon as the rest is
+  stored. Until the last vector is there, `code-search` goes by words alone
+- About every ten seconds the vectors made so far are stored. A run that is stopped
+  loses only what it made since. The next `axil index` goes on with the rest, and so
+  does the brain hook, once per session
+- `axil index` ends when all vectors are made. With
+  `axil install --bootstrap` they follow in the background. The log is
+  `.axil/index-vectors.log`
+- `axil index-stats` shows how many are still to come (`vectors_waiting`)
 
 Force a full rebuild with `axil index --full`. Use this after schema
 changes, embedding model swaps, or if the hash table itself gets out of
@@ -114,6 +129,27 @@ re-ingest. A version bump archives the old version's chunks
 (`archived: true`) rather than deleting — preserving migration history.
 
 ## Measured times
+
+### The first index of a project
+
+On a Windows 11 PC with 8 threads for the model, one project at a time, on a fresh
+copy of its files (2 January 2027):
+
+| Project | Files | Before: code found after | Now: code found by its words after | Now: all vectors made after |
+|---------|------:|------:|------:|------:|
+| flask | 26 | 8 to 9 s | 0.5 to 1 s | 6 to 9 s |
+| Django | 987 | 90 to 93 s | 9 to 10 s | 69 to 72 s |
+| sympy 1.2 | 723 | 176 s | 7 to 10 s | 176 s |
+
+"Before" is version 4.11.0 or 4.12.0, which made the vectors during the run: until it
+ended, nothing was found. Lookups during the run make it longer: with one every quarter
+of a second, Django took 94 to 116 s and sympy 176 to 231 s in all. Each of those lookups
+found code, half of them within 0.1 s (flask) to 0.9 s (sympy), the slowest after 1.8 s.
+
+With the vector engine off (`[engines] disabled = ["vec"]`), version 4.11.0 took 0.4 s,
+2.7 s and 3.0 s for them, so the model was 95 to 98 % of the time.
+
+### Older measurements
 
 A/B-measured on real hardware (Phase 13b.10 + 13b.12 benchmarks):
 
@@ -248,7 +284,8 @@ its own `.axil` file rather than fighting one giant index.
   the source indexer doesn't. Wire `axil index` to a pre-commit hook
   or editor save action.
 - **`axil index --full` clears the index tables before re-parsing.**
-  Don't run it during an agent session expecting concurrent reads.
+  Nothing else can read the database until the code is stored again, which takes
+  seconds. While the vectors are made, it can.
 - **The 20-min/11k-proxy embedder number is on Mac CPU.** A GPU or a
   smaller model collapses it. We just haven't measured those points.
 

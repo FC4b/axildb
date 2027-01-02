@@ -331,6 +331,11 @@ A run stops after about a minute and the next one goes on from there. The
 database is closed while the model runs, so other commands can use it. In the
 daemon, where it stays open, a run stops after about 2 seconds.
 
+If an index run was stopped before it had made all vectors of the code, `maintain`
+starts a process that goes on with them (reported as `code_vectors`). It has no cadence:
+there is nothing to do once all are made
+([source-code index](./indexing-and-scale.md#source-code-index)).
+
 The links are for [`recall-for-entity`](../cli/code-search.md) and
 `recall-for-file`. Every ingest of a code index makes them too, but only for the
 memories there are by then.

@@ -13,6 +13,7 @@
 //! - `_idx_modules` — one record per directory/module
 //! - `_idx_symbols` — public functions, types, traits
 //! - `_idx_deps` — external dependencies
+//! - `_idx_vectors_waiting` — which rows still need a vector ([`later_vectors`])
 
 pub mod analytics;
 pub mod ask;
@@ -26,6 +27,7 @@ pub mod freshness;
 pub mod distill;
 pub mod impact;
 pub mod indexer;
+pub mod later_vectors;
 pub mod markdown;
 pub mod parser;
 pub mod prefetch;

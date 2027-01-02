@@ -601,10 +601,13 @@ pub fn recall(db: &Axil, query: &str, top_k: usize) -> crate::Result<Vec<RecallR
     // form is dominated by common-term FTS matches. Expansions are fused with
     // a lower weight so they broaden recall without overriding the original.
     let expansions = expand_query(query);
+    // While some rows wait for their vector, those that have one would come first
+    // for no better reason than that.
+    let by_meaning = !super::later_vectors::are_waiting(db);
     for (qi, q) in expansions.iter().enumerate() {
         let weight = if qi == 0 { 1.0 } else { 0.6 };
 
-        if let Ok(vector_results) = db.similar_to(q, pool) {
+        if let Some(Ok(vector_results)) = by_meaning.then(|| db.similar_to(q, pool)) {
             had_any = true;
             for (rank, item) in vector_results.iter().enumerate() {
                 let mut r = match record_to_recall_result(&item.0, item.1) {
@@ -1831,6 +1834,12 @@ pub fn stats(
             }
         }
     });
+
+    // Only while there are some: a search by meaning has to wait for them.
+    let waiting = super::later_vectors::vectors_waiting(db)?;
+    if waiting > 0 {
+        result["index"]["vectors_waiting"] = json!(waiting);
+    }
 
     // Source files the last index run left out for size, listed only when
     // there are some.
