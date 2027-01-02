@@ -33,7 +33,8 @@ const PATIENCE: Duration = Duration::from_secs(600);
 
 /// Whether rows wait for a vector that could be made here.
 pub(crate) fn are_due(db: &Axil) -> bool {
-    db.has_embedder() && vectors_waiting(db).is_ok_and(|waiting| waiting > 0)
+    let has_model = db.embedder().is_some_and(|e| e.model_identity().is_some());
+    has_model && vectors_waiting(db).is_ok_and(|waiting| waiting > 0)
 }
 
 /// What came of the vectors, as a command reports it.

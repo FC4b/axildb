@@ -135,7 +135,16 @@ re-ingest. A version bump archives the old version's chunks
 On a Windows 11 PC with 8 threads for the model, one project at a time, on a fresh
 copy of its files (2 January 2027):
 
-@TABLE@
+| Project | Files | Before: code found after | Now: code found by its words after | Now: all vectors made after |
+|---------|------:|------:|------:|------:|
+| flask | 26 | 8 to 9 s | 0.5 to 1 s | 6 to 9 s |
+| Django | 987 | 90 to 93 s | 9 to 10 s | 69 to 72 s |
+| sympy 1.2 | 723 | 176 s | 7 to 10 s | 176 s |
+
+"Before" is version 4.11.0 or 4.12.0, which made the vectors during the run: until it
+ended, nothing was found. Lookups during the run make it longer: with one every quarter
+of a second, Django took 94 to 116 s and sympy 176 to 231 s in all. Each of those lookups
+found code, half of them within 0.1 s (flask) to 0.9 s (sympy), the slowest after 1.8 s.
 
 With the vector engine off (`[engines] disabled = ["vec"]`), version 4.11.0 took 0.4 s,
 2.7 s and 3.0 s for them, so the model was 95 to 98 % of the time.
