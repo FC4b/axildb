@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.13.0](https://github.com/FC4b/axildb/compare/axildb-v4.12.0...axildb-v4.13.0) - 2027-01-02
+
+### Added
+
+- find code by its words before the vectors are made
+
+### Fixed
+
+- later vectors only for a model with a name, one background run, patient opening
+
+### Other
+
+- measured times of a first index
+
 ## [4.12.0](https://github.com/FC4b/axildb/compare/axildb-v4.11.0...axildb-v4.12.0) - 2027-01-02
 
 ### Added
