@@ -4436,6 +4436,9 @@ struct HookExe {
     /// (`C:\Program Files\axil\axil.exe hook run`): the shell runs only
     /// its first word.
     unquoted_spaces: bool,
+    /// The command starts with a path that has backslashes in it, unquoted
+    /// (`C:\tools\axil.exe hook run`): Bash takes them away.
+    unquoted_backslashes: bool,
 }
 
 /// The last component of `path`, split at either separator whatever the
@@ -4461,6 +4464,7 @@ fn hook_run_exes(value: &Value, exes: &mut Vec<HookExe>) {
                 Some(rest) => HookExe {
                     exe: rest.split('"').next().unwrap_or_default().to_string(),
                     unquoted_spaces: false,
+                    unquoted_backslashes: false,
                 },
                 None => {
                     let first = cmd.split_whitespace().next().unwrap_or_default();
@@ -4476,6 +4480,7 @@ fn hook_run_exes(value: &Value, exes: &mut Vec<HookExe>) {
                     HookExe {
                         exe: if spaced { head } else { first }.to_string(),
                         unquoted_spaces: spaced,
+                        unquoted_backslashes: first.contains('\\'),
                     }
                 }
             };
@@ -4516,6 +4521,12 @@ fn classify_hook_exe(exe: &HookExe, project: Option<&Path>) -> HookExeCheck {
     use HookExeCheck::{Run, Unverifiable, Wrapper};
     if exe.unquoted_spaces {
         return Unverifiable("is a path with a space in it that the command doesn't quote");
+    }
+    if exe.unquoted_backslashes {
+        return Unverifiable(
+            "is a path whose backslashes Bash takes away, so an agent that starts its hooks \
+             with Bash, as Claude Code does, doesn't find it",
+        );
     }
     let name = last_path_component(&exe.exe);
     if !looks_like_axil(name) {
@@ -4764,13 +4775,28 @@ fn resolved_axil_exe() -> String {
 
 /// The command string wired into agent hook configs.
 fn hook_run_command_for(dialect: &str) -> String {
-    let exe = resolved_axil_exe();
-    let exe = if exe.contains(' ') {
+    format!(
+        "{} hook run --dialect {dialect}",
+        exe_in_any_shell(&resolved_axil_exe(), cfg!(windows))
+    )
+}
+
+/// `exe` as the first word of a command that an agent gives to a shell. On
+/// Windows that is Bash, `cmd` or PowerShell, by agent and by what is
+/// installed: Bash takes an unquoted backslash away, and PowerShell doesn't
+/// run a quoted path. All three run a path with forward slashes, so quotes
+/// stay for a path with a space in it, which needs them.
+fn exe_in_any_shell(exe: &str, windows: bool) -> String {
+    let exe = if windows {
+        exe.replace('\\', "/")
+    } else {
+        exe.to_string()
+    };
+    if exe.contains(' ') {
         format!("\"{exe}\"")
     } else {
         exe
-    };
-    format!("{exe} hook run --dialect {dialect}")
+    }
 }
 
 fn hook_run_command() -> String {
@@ -23841,6 +23867,7 @@ mod installer_tests {
         let exe = |exe: &str, unquoted_spaces| HookExe {
             exe: exe.to_string(),
             unquoted_spaces,
+            unquoted_backslashes: false,
         };
         assert_eq!(
             exes,
@@ -24019,6 +24046,7 @@ mod installer_tests {
                 "axil.cmd hook run --dialect claude",
                 "/opt/bin/axil.ps1 hook run --dialect claude",
                 "C:\\Program Files\\axil\\axil.exe hook run --dialect claude",
+                "C:\\tools\\axil.exe hook run --dialect claude",
                 "/opt/my tools/axil hook run --dialect claude",
                 "/no/such/dir/axil hook run --dialect claude",
                 "tools/axil hook run --dialect claude",
@@ -24039,6 +24067,13 @@ mod installer_tests {
                 ("axil.cmd".into(), shim.clone()),
                 ("/opt/bin/axil.ps1".into(), shim),
                 ("C:\\Program Files\\axil\\axil.exe".into(), spaced.clone()),
+                (
+                    "C:\\tools\\axil.exe".into(),
+                    unverifiable(
+                        "is a path whose backslashes Bash takes away, so an agent that starts \
+                         its hooks with Bash, as Claude Code does, doesn't find it"
+                    )
+                ),
                 ("/opt/my tools/axil".into(), spaced),
                 (
                     "/no/such/dir/axil".into(),
@@ -24160,6 +24195,24 @@ mod installer_tests {
         );
         // Absolute path unavailable → last-resort bare name.
         assert_eq!(resolve_axil_exe_with(false, || true, || None), "axil");
+    }
+
+    /// The path in a hook command is one that Bash, `cmd` and PowerShell all
+    /// run: no backslash on Windows, and elsewhere the path as it is.
+    #[test]
+    fn a_hook_command_starts_axil_in_any_shell() {
+        let windows = |exe| exe_in_any_shell(exe, true);
+        assert_eq!(windows("C:\\tools\\axil.exe"), "C:/tools/axil.exe");
+        assert_eq!(
+            windows("C:\\my tools\\axil.exe"),
+            "\"C:/my tools/axil.exe\""
+        );
+        assert_eq!(windows("axil"), "axil");
+        assert_eq!(exe_in_any_shell("/opt/a\\b/axil", false), "/opt/a\\b/axil");
+        assert_eq!(
+            exe_in_any_shell("/my tools/axil", false),
+            "\"/my tools/axil\""
+        );
     }
 
     // The probe must not consult its expensive closure when nothing is on PATH.

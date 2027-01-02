@@ -142,8 +142,8 @@ same: upgrade the `axil` on your `PATH`. A newer build looks for this:
   config can't make doctor run the repository's code. A hook command that
   looks like it starts axil but isn't one of those (a relative path, a path
   inside the project, one that isn't found, a renamed binary such as
-  `axil-old`, a shim such as `axil.cmd`, a path with a space in it left
-  unquoted) is a warning, which also keeps doctor from converting the
+  `axil-old`, a shim such as `axil.cmd`, a path with a space or a backslash in
+  it left unquoted) is a warning, which also keeps doctor from converting the
   database, since which axil the hooks run can't be verified. A wrapper such
   as `bash -lc` or `npx` is listed as not checked.
 
@@ -484,6 +484,16 @@ scip-python --version   # should print a version instead of a stack trace
 Also note: npm installs `scip-python`/`scip-typescript` as `.cmd` shims.
 `axil scip refresh`/`status` resolve those correctly (preferring a real
 `.exe` when present, falling back to the `.cmd` shim).
+
+## Hooks on Windows
+
+Up to version 4.14.0, the hooks that `axil install` wrote on Windows didn't start if `axil`
+wasn't on the `PATH`. Axil then wrote its full path, with backslashes, and Bash, with which
+Claude Code starts hooks where it finds Git Bash, takes them away. Nothing says so: the
+commands work, but no memory and no code comes at a prompt, and nothing is captured.
+
+`axil doctor` shows a warning for such hooks now (`hook_binary`). To repair them, run
+`axil install` once more in the project, with the options you used before.
 
 ## Verify installation
 
