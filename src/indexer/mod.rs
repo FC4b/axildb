@@ -30,6 +30,7 @@ pub mod impact;
 pub mod indexer;
 pub mod later_vectors;
 pub mod markdown;
+mod other_languages;
 pub mod parser;
 pub mod prefetch;
 pub mod progress;

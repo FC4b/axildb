@@ -79,6 +79,7 @@ def is_named(place, answer):
 
 def ask(claude, question, end, project, env, model):
     cmd = [claude, "-p", "--model", model, "--output-format", "stream-json", "--verbose"]
+    cmd += ["--include-hook-events"]
     cmd += ["--setting-sources", "project", "--strict-mcp-config", "--allowedTools", *TOOLS]
     started = time.time()
     done = subprocess.run(
@@ -115,6 +116,11 @@ def ask(claude, question, end, project, env, model):
     )
     if not result or result.get("is_error"):
         return None, stop, done.stderr[-500:] or str(result.get("result"))
+    # A hook that fails does so without a word, and then it isn't Axil that is measured.
+    failed = [e for e in events if e.get("subtype") == "hook_response" and e.get("exit_code")]
+    if failed:
+        said = failed[0].get("stderr") or failed[0].get("output")
+        return None, stop, f"{len(failed)} hooks failed: {said}"[:500]
     answer = result.get("result") or ""
     row = {
         # A short name such as `sonnet` can be another model tomorrow.

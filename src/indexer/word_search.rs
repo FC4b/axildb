@@ -6,9 +6,11 @@
 //! word, which a question about a "session cookie" doesn't hold, and "saved"
 //! isn't "save".
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use super::other_languages::Question;
 use super::recall::{
     dedupe_proxy_pointers, last_name_part, lone_name, record_to_recall_result, RecallResult,
     NAME_SEPARATORS,
@@ -174,14 +176,16 @@ impl WordHits {
 /// Goes through the words of every place. Of a very large project whose index has
 /// no [table of them](prepare) it finds nothing.
 pub fn search_by_words(db: &Axil, question: &str, top_k: usize) -> crate::Result<WordHits> {
-    if top_k == 0 || question_words(question).is_empty() {
+    let other = Question::of(question);
+    if top_k == 0 || question_words(&at_first_sight(question, &other)).is_empty() {
         return Ok(WordHits::default());
     }
     let Some(words) = WordTable::read(db)? else {
         return Ok(WordHits::default());
     };
-    let asked = equally(&without_project(question, words.project()));
     let places = words.places(|_| true);
+    let question = in_english(question, &other, &places);
+    let asked = equally(&without_project(&question, words.project()));
     Ok(rank(&places, asked, &HashMap::new(), top_k, None, &rows_of(db)).by_words)
 }
 
@@ -270,7 +274,8 @@ pub fn look_for_prompt(
     let prompt = &without_form(prompt);
     let lines = lines_in(prompt);
     let has_place = !lines.is_empty() || !names_in(prompt).is_empty();
-    let no_question = !has_place && question_words(prompt).len() < 2;
+    let other = Question::of(prompt);
+    let no_question = !has_place && question_words(&at_first_sight(prompt, &other)).len() < 2;
     if top_k == 0 || no_question {
         return Ok(PromptHints::default());
     }
@@ -278,7 +283,7 @@ pub fn look_for_prompt(
         return Ok(PromptHints::default());
     };
     let places = words.places(|path| !is_about_the_work(path));
-    let prompt = without_project(prompt, words.project());
+    let prompt = without_project(&in_english(prompt, &other, &places), words.project());
     let mut starts: Starts = HashMap::new();
     for (i, place) in places.all().iter().enumerate() {
         if place.is_symbol {
@@ -345,6 +350,26 @@ pub fn look_for_prompt(
         nothing_clear: hits.is_empty() && is_about_code,
         hints: hits.into_iter().map(hint).collect(),
     })
+}
+
+/// `text` with English words in the place of those that `other` has of it: the ones
+/// that most files have.
+fn in_english<'t>(text: &'t str, other: &Option<Question>, places: &Places) -> Cow<'t, str> {
+    let Some(other) = other else {
+        return Cow::Borrowed(text);
+    };
+    let words = other.candidates().into_iter().map(as_in_index);
+    let files = places.files_with(words.collect());
+    let files_with = |word: &str| files.get(&as_in_index(word)).copied().unwrap_or(0);
+    Cow::Owned(other.in_english(files_with))
+}
+
+/// The same before anything of the project is read.
+fn at_first_sight<'t>(text: &'t str, other: &Option<Question>) -> Cow<'t, str> {
+    match other {
+        Some(other) => Cow::Owned(other.in_english(|_| 1)),
+        None => Cow::Borrowed(text),
+    }
 }
 
 /// The code of `places`, each up to the next function or type at the latest.
@@ -1234,6 +1259,13 @@ pub(super) fn each_word(text: &str, mut use_word: impl FnMut(&str)) {
         reduce(word);
         use_word(word);
     });
+}
+
+/// `name`, one word, as the index has it.
+pub(super) fn as_in_index(name: &str) -> String {
+    let mut words = String::new();
+    each_word(name, |word| words.push_str(word));
+    words
 }
 
 /// `SessionStore.save_all2` is session, store, save, all: a change from small

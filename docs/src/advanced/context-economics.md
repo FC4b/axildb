@@ -240,33 +240,59 @@ Two other texts were tried before, both in the instructions instead of at the pr
 asked, too. They took 18% more calls and 7% more tokens (0 to +14) than with 4.11.0 an hour
 before. So the instructions stayed as they are.
 
+### Questions in Chinese and Japanese: 2027-01-02
+
+Up to 4.14.0, a question in another language got code only if it had the code's English
+words in it. Later versions [change its words into
+those](../cli/code-search.md#questions-in-other-languages). The same kind of test with the
+titles of 24 real issues, 18 in Chinese and 6 in Japanese, of 12 public projects. They were
+chosen at random, and the agent was asked in the same language which functions have to be
+changed:
+
+| 24 titles, 144 runs | without Axil | with Axil 4.14.0 | with the version after it | Change from without Axil |
+|---|--:|--:|--:|---|
+| Tool calls | 5.3 | 4.5 | 3.8 | **−29%** (−41 to −17) |
+| All tokens | 128,155 | 121,776 | 114,749 | −10% (−21 to 0) |
+| Seconds | 13.4 | 14.5 | 13.7 | +2% (−7 to +11) |
+| Expected places named | 42 of 74 | 43 of 74 | 43 of 74 | |
+
+From 4.14.0 to the version after it, the calls changed by **−17%** (−28 to −3) and the
+tokens by −6% (−15 to +4). For six of the 24 the code shown was a right place. There the
+agent made 54% fewer calls than without Axil (−73 to −28) and used 27% fewer tokens (−41 to
+−12). For the Japanese titles alone nothing can be said: they are six. The agent was not
+tested in the other languages. Data:
+[`benchmarks/results/other-languages-2027-01-02.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/other-languages-2027-01-02.json).
+
 ### Very large projects: 2027-01-02
 
 Up to 4.13.0, a project with more than 40,000 entries in the index got no code at the
 prompt. Later versions show it there, too. The same kind of test on two such projects: 24
 real bug reports, 12 each of Home Assistant (4.9 million lines) and VS Code (3.3 million),
 chosen at random, and asked on the code from before they were fixed. The expected places
-are the functions that the fix changed. 21 of the 24 reports got code.
+are the functions that the fix changed. 21 of the 24 reports got code in both runs, and two
+more in one of them.
 
-| 24 bug reports, 96 runs | without Axil | with Axil | |
+| 24 bug reports, 96 runs | without Axil | with Axil 4.14.0 | |
 |---|--:|--:|---|
-| Tool calls | 5.8 | 4.3 | **−26%** (−36 to −12) |
-| All tokens | 155,027 | 144,572 | −7% (−18 to +7) |
-| Seconds | 17.4 | 16.6 | −4% (−15 to +9) |
-| Expected places named | 79 of 104 | 75 of 104 | |
+| Tool calls | 5.5 | 3.8 | **−30%** (−42 to −18) |
+| All tokens | 154,222 | 138,016 | −11% (−24 to +5) |
+| Seconds | 17.4 | 19.5 | +12% (−1 to +28) |
+| Expected places named | 78 of 104 | 74 of 104 | |
 
-So it saves calls there, and a saving of tokens isn't proven. The places missing with Axil
-are all from two reports of VS Code, and the difference is at the edge of chance. Both
-groups named the same function first there. With Axil the agent searched less, and more
-often left out a further candidate that the fix did change. For the other 22 reports the
-answers named exactly as many. In a first test with the same
-questions, calls and tokens came out alike (−23% and −7%), but the runs with Axil took 3
-seconds longer (**+16%**, +4 to +31), with 4.13.0 as well. Most of that was the session
-start, which checked every file for changes, one after another. It is [two to four times as
-quick now](./indexing-and-scale.md#very-large-projects).
+So it saves calls there. A saving of tokens isn't proven, and the answers rather took
+longer: to find the code for a prompt took 1.0 s (Home Assistant) and 0.7 s (VS Code) in the
+middle run, with four questions at a time. The places missing with Axil are all from two
+reports of VS Code, and the difference is at the edge of chance. For the other 22 reports
+the answers named exactly as many.
 
-Four questions ran at a time, without code graphs, and with the vector engine off. Data:
+The questions ran without code graphs, and with the vector engine off. Data:
 [`benchmarks/results/agent-ab-2027-01-02.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/agent-ab-2027-01-02.json).
+
+**This is a correction.** With 4.14.0, other figures stood here (calls −26%, tokens −7%,
+seconds −4%). In those runs Axil's hooks didn't start, because of [a fault on
+Windows](../getting-started/installation.md#hooks-on-windows), so the agent had Axil's
+commands and instructions, but no code at the prompt. They are still in the data, marked.
+The tests of 2027-01-01 and before had hooks that worked.
 
 ### The whole use before: 2026-12-30
 

@@ -1,0 +1,3512 @@
+test test,tester,essai
+value valeur
+default défaut,par défaut
+name nom,nommer
+type type,typer
+set définir,ensemble,affecter
+string chaîne,chaîne de caractères
+error erreur
+options option
+data donnée
+file fichier
+new nouveau
+create créer,création
+index index,indice,indexer
+path chemin
+add ajouter,ajout
+custom personnalisé,personnaliser,sur mesure
+base base
+max maximum,max,maximal
+init initialiser,initialisation
+key clé,touche
+list liste,lister
+result résultat
+utils utilitaire,outil
+match correspondance,correspondre
+args argument
+call appel,appeler
+parse analyser,analyse,parser
+invalid invalide,non valide,incorrect
+return retour,retourner,renvoyer
+text texte
+check vérifier,vérification,contrôle,contrôler
+user utilisateur
+next suivant,prochain
+read lire,lecture
+config configuration,configurer,config
+input entrée,saisie,saisir
+setup configuration,configurer,préparer,installation
+item élément,article
+output sortie
+main principal
+count nombre,compter,compte,compteur
+write écrire,écriture
+build construire,construction,compiler,build
+run exécuter,exécution,lancer
+start démarrer,début,démarrage,commencer
+empty vide,vider
+remove supprimer,suppression,retirer,enlever
+first premier
+length longueur,taille
+function fonction
+object objet
+filter filtre,filtrer
+time temps,heure,durée
+version version
+basic basique,de base,élémentaire
+src source
+update mettre à jour,mise à jour,actualiser
+message message
+content contenu
+doc documentation,document,doc
+handle gérer,gestion,traiter,descripteur
+format format,formater,formatage
+end fin,terminer
+root racine
+expected attendu
+params paramètre
+header en-tête
+line ligne
+state état
+class classe
+mode mode
+map carte,mapper,correspondance,associer
+process processus,traiter,traitement
+assert assertion,vérifier,affirmer
+len longueur,taille
+func fonction
+generate générer,génération
+fail échouer,échec
+buffer tampon,buffer
+multiple multiple,plusieurs
+out sortie
+required requis,obligatoire
+context contexte
+code code
+source source
+size taille
+number nombre,numéro
+method méthode
+dir répertoire,dossier
+order ordre,commande,trier
+missing manquant,absent,manquer
+wrap envelopper,encapsuler,retour à la ligne
+pass passer,réussir,transmettre
+examples exemple
+info information,info
+current actuel,courant
+style style
+last dernier
+target cible,cibler
+attribute attribut
+load charger,chargement
+copy copie,copier
+parameters paramètre
+min minimum,min,minimal
+full complet,plein,entier
+array tableau
+color couleur
+delete supprimer,suppression,effacer
+support prise en charge,support,prendre en charge
+iter itérer,itération,itérateur
+raw brut
+case cas,casse
+contains contenir
+nested imbriqué,imbriquer
+multi multiple,plusieurs
+exit quitter,sortie,sortir
+url adresse,lien
+simple simple
+clear effacer,vider,réinitialiser
+inner interne,intérieur
+normalize normaliser,normalisation
+split diviser,découper,scinder,séparer
+merge fusionner,fusion
+extends étendre,hériter,extension
+second seconde,deuxième,second
+partial partiel
+range plage,intervalle,étendue
+field champ
+token jeton,token,lexème
+cache cache
+open ouvrir,ouvert,ouverture
+group groupe,grouper,regrouper
+close fermer,fermeture
+ignore ignorer
+validate valider,validation
+existing existant
+warning avertissement,alerte
+child enfant,fils
+try essayer,essai,tenter,tentative
+equal égal,égalité
+single unique,seul,simple
+print afficher,imprimer,affichage,impression
+status statut,état
+num nombre,numéro
+encoding encodage,encoder
+allowed autorisé,permis
+two deux
+node nœud
+change changer,changement,modifier,modification
+log journal,journaliser,log
+arguments argument,paramètre
+ref référence,réf
+char caractère
+valid valide,validité
+old ancien,vieux
+reset réinitialiser,réinitialisation
+form formulaire,forme
+override surcharger,redéfinir,surcharge,remplacer
+define définir,définition
+short court
+element élément
+app application,appli
+bar barre
+tag balise,étiquette,tag
+prefix préfixe,préfixer
+bytes octet
+sort trier,tri
+escape échapper,échappement
+mock simulacre,bouchon,simuler,mock
+env environnement
+hash hachage,hacher,empreinte,hash
+skip sauter,ignorer,passer
+extract extraire,extraction
+replace remplacer,remplacement
+pos position
+bad mauvais,incorrect,invalide
+command commande
+entry entrée
+core cœur,noyau
+common commun
+parser analyseur,parseur,parser
+block bloc,bloquer,blocage
+handler gestionnaire
+local local
+helper utilitaire,assistant,aide
+parts partie,morceau
+extra supplémentaire,superflu
+variable variable
+stream flux
+debug déboguer,débogage
+reference référence
+level niveau
+wrapper enveloppe,adaptateur,wrapper
+global global
+internal interne
+convert convertir,conversion
+date date
+space espace
+clone cloner,clone,copier
+flag drapeau,indicateur,option
+insert insérer,insertion
+null nul
+int entier
+limit limite,limiter
+original original,origine
+filename nom de fichier
+obj objet
+display afficher,affichage
+enter entrer,entrée,saisir
+long long
+bool booléen
+unknown inconnu
+maybe peut-être,éventuel
+double double,doubler
+constructor constructeur
+import importer,importation,import
+request requête,demande,demander
+resolve résoudre,résolution
+property propriété
+template modèle,gabarit,template
+parent parent
+enabled activé
+body corps
+link lien,lier
+store stocker,magasin,stockage,enregistrer
+apply appliquer,application
+attrs attribut
+opt option
+instance instance
+post publier,poster,publication
+save enregistrer,sauvegarder,sauvegarde,enregistrement
+zero zéro
+tuple tuple,n-uplet
+var variable
+static statique
+needs besoin,nécessiter
+timeout délai,expiration,timeout
+msg message
+duplicate doublon,dupliquer,duplication
+generic générique
+found trouvé
+strip supprimer,retirer,épurer
+explicit explicite
+search rechercher,recherche,chercher
+offset décalage
+fix corriger,correction,correctif
+step étape
+record enregistrement,enregistrer
+err erreur
+stop arrêter,arrêt,stopper
+repr représentation
+meta méta,métadonnées
+head tête,en-tête
+auto auto,automatique
+directory répertoire,dossier
+val valeur
+stack pile,empiler
+slice tranche,découper
+push empiler,ajouter,pousser,insérer
+def définition,définir
+false faux
+conf configuration,config
+mixed mixte,mélangé,mélanger
+gen générer,génération,générateur
+pop dépiler,retirer,extraire
+lib bibliothèque,librairie
+event événement
+register enregistrer,inscrire,registre,inscription
+position position
+api api
+actual réel,actuel,effectif
+description description,décrire
+query requête,interroger
+point point
+exception exception
+callback rappel,callback
+send envoyer,envoi
+relative relatif
+bound borne,lié,lier,limite
+ensure assurer,garantir,vérifier
+dot point
+unicode unicode
+fill remplir,remplissage
+safe sûr,sécurisé
+fake faux,factice,simulé
+must devoir,obligatoire
+extensions extension
+module module
+compute calculer,calcul
+metadata métadonnées
+table table,tableau
+html html
+pattern motif,modèle,patron
+diff différence,comparer,diff
+binary binaire
+location emplacement,localisation,position
+width largeur
+literal littéral
+provide fournir,fournisseur
+drop supprimer,abandonner,déposer,lâcher
+impl implémentation,implémenter
+disabled désactivé,désactiver
+include inclure,inclusion
+move déplacer,déplacement
+flush vider,purger
+top haut,sommet
+alias alias
+lookup recherche,rechercher
+finish terminer,finir,fin
+constant constante
+boolean booléen
+iterator itérateur
+decode décoder,décodage
+assign affecter,assigner,affectation,attribuer
+chain chaîne,chaîner,enchaîner
+pair paire,couple
+outer externe,extérieur,englobant
+correct correct,corriger
+label étiquette,libellé,label
+unit unité,unitaire
+select sélectionner,sélection,choisir
+script script
+transform transformer,transformation
+res résultat,réponse,ressource
+kind type,sorte,genre
+manager gestionnaire,manager
+definition définition
+serialize sérialiser,sérialisation
+float flottant
+external externe
+compare comparer,comparaison
+reverse inverser,inverse,renverser
+total total
+take prendre
+accept accepter,acceptation
+dummy factice,fictif
+sequence séquence,suite
+writer écrivain,rédacteur,écriture
+using utiliser,utilisation
+special spécial
+counter compteur
+true vrai
+combine combiner,combinaison,fusionner
+components composant
+generator générateur
+rules règle
+switch commutateur,basculer,aiguillage,interrupteur
+usage utilisation,usage
+title titre
+window fenêtre
+container conteneur
+system système
+task tâche
+collect collecter,collecte,rassembler
+expand développer,déplier,étendre,expansion
+join joindre,jointure,concaténer
+word mot
+builder constructeur,bâtisseur
+report rapport,signaler
+frame trame,cadre,image
+box boîte,encadré
+prepare préparer,préparation
+random aléatoire,hasard
+optional optionnel,facultatif
+temp temporaire
+force forcer,forçage
+different différent
+advanced avancé
+async asynchrone
+model modèle
+spec spécification,spec
+render rendu,afficher,générer
+expression expression
+props propriété
+server serveur
+signature signature
+response réponse
+scope portée,périmètre
+const constante
+dict dictionnaire
+regex expression régulière,regex
+quote guillemet,citation,citer,devis
+raises lever,lancer,déclencher
+help aide,aider
+prev précédent
+normal normal
+trim rogner,élaguer,tronquer,trim
+indent indentation,indenter,retrait
+complex complexe
+access accès,accéder
+initialize initialiser,initialisation
+append ajouter,ajout,concaténer
+patch correctif,patch,rustine,corriger
+loop boucle,boucler
+clean nettoyer,nettoyage,propre
+tmp temporaire
+reader lecteur
+factory fabrique,usine
+mark marque,marquer,repère
+duration durée
+lock verrou,verrouiller,verrouillage
+sum somme,additionner,total
+real réel
+forward transférer,transmettre,relayer
+hidden caché,masqué,masquer
+sign signe,signer,signature
+negative négatif
+depth profondeur
+bin binaire,corbeille,classe
+big grand,gros
+verify vérifier,vérification
+upper supérieur,majuscule
+both les deux
+packages paquet,paquetage,package
+comment commentaire,commenter
+fmt format,formater,formatage
+active actif,activer
+sync synchroniser,synchronisation,synchrone
+tree arbre,arborescence
+left gauche,restant
+collection collection
+except sauf,excepté,exception
+decorator décorateur
+dynamic dynamique
+ids identifiant
+rename renommer,renommage
+proxy proxy,mandataire
+hint indication,indice,suggestion
+hook crochet,hook,accrocher
+capture capturer,capture
+lazy paresseux,différé
+private privé
+fallback repli,secours
+identity identité
+section section
+padding remplissage,marge,rembourrage,padding
+wrong faux,erroné,incorrect,mauvais
+catch attraper,capturer,intercepter
+release libérer,libération,publier,version,relâcher
+delay délai,retard,retarder
+follow suivre,suivi
+keep garder,conserver
+done terminé,fini
+flatten aplatir,aplatissement
+conversion conversion,convertir
+lower inférieur,minuscule,abaisser
+once une fois,unique
+dispatch répartir,répartition,distribuer,dispatcher
+final final
+implicit implicite
+repeat répéter,répétition
+exec exécuter,exécution
+origin origine
+fast rapide
+already déjà
+directly directement
+plugin extension,greffon,plugin,module
+view vue,afficher,visualiser
+page page
+column colonne
+client client
+cmd commande
+row ligne,rangée
+issue problème,ticket,anomalie,émettre
+previous précédent
+available disponible
+initial initial
+marker marqueur,repère
+complete complet,terminer,compléter,complétion
+install installer,installation
+connect connecter,connexion
+visible visible
+right droite,droit
+shared partagé,partager,commun
+validation validation,valider
+break interrompre,rupture,casser,arrêt,saut
+interface interface
+dependencies dépendance
+conflict conflit
+compat compatibilité,compatible
+hello bonjour,salut
+round arrondir,arrondi,tour
+validator validateur
+detect détecter,détection
+reduce réduire,réduction
+else sinon
+seq séquence
+aliases alias
+back retour,arrière,revenir
+strict strict
+own propre,posséder
+req requête
+inside intérieur,dedans,à l'intérieur
+star étoile,astérisque
+over dessus,par-dessus,dépassement
+deep profond,profondeur
+stderr erreur standard
+flat plat,aplati
+inherited hérité,hériter
+standard standard,norme
+recursive récursif
+increment incrémenter,incrément,incrémentation
+runtime exécution
+action action
+theme thème
+binding liaison,lier
+mut muter,mutation,modifiable
+cli ligne de commande,client
+expr expression
+enum énumération,énumérer
+symbol symbole
+fetch récupérer,récupération,charger
+operation opération
+formatter formateur,formater,formatage
+member membre
+character caractère
+down bas,descendre
+idx indice,index
+trailing final,de fin,traînant
+execute exécuter,exécution
+exclude exclure,exclusion
+logger journaliseur,logger,journal
+progress progression,avancement
+visit visiter,visite,parcourir
+implements implémenter,implémentation
+descriptor descripteur
+namespace espace de noms,espace de nommage
+stdout sortie standard
+summary résumé,récapitulatif,résumer
+deprecated obsolète,déprécié
+describe décrire,description
+shift décaler,décalage
+translate traduire,traduction,translation
+overflow débordement,dépassement,déborder
+three trois
+finalize finaliser,finalisation
+given donné
+put mettre,placer,insérer
+samples échantillon,exemple
+span intervalle,plage,étendue
+chunk morceau,bloc,fragment,découper
+inline en ligne,intégré
+native natif
+layout disposition,mise en page,agencement
+children enfant
+derived dérivé,dériver
+thread fil,thread,fil d'exécution
+div division,diviser
+regression régression
+unique unique
+whitespace espace,blanc,espace blanc
+keyword mot-clé,mot réservé
+wait attendre,attente
+col colonne
+mixin mixin
+cast convertir,conversion,transtyper,transtypage
+compile compiler,compilation
+rest reste,restant
+absolute absolu
+condition condition
+modified modifié,modifier,modification
+success succès,réussite,réussir
+pipe tube,pipe,canal
+adjust ajuster,ajustement
+numeric numérique
+hex hexadécimal
+undefined indéfini,non défini
+pretty joli,formaté,embellir
+zip zip,compresser,compression
+looks ressembler,sembler
+place place,placer,emplacement
+less moins,inférieur
+instead à la place,au lieu
+fixtures jeu de test,fixture
+features fonctionnalité,caractéristique
+document document,documenter
+export exporter,exportation,export
+cell cellule,case
+declaration déclaration,déclarer
+registry registre
+identifier identifiant,identificateur
+union union
+suffix suffixe
+syntax syntaxe
+fragment fragment
+mask masque,masquer
+home accueil,répertoire personnel
+interval intervalle
+separator séparateur
+operator opérateur
+side côté
+leading initial,de tête,de début
+failure échec,défaillance,panne
+cleanup nettoyage,nettoyer
+slash barre oblique,slash
+remaining restant,reste
+preprocess prétraiter,prétraitement
+dump vidage,vider,dump
+large grand,gros,volumineux
+exact exact
+manual manuel
+blank vide,blanc
+threshold seuil
+mismatch incohérence,non-concordance,discordance
+within à l'intérieur
+unsupported non pris en charge,non supporté
+direct direct
+small petit
+even pair
+specified spécifié,spécifier,précisé
+compatible compatible
+present présent
+resource ressource
+image image
+ext extension
+annotation annotation,annoter
+height hauteur
+track suivre,suivi,piste
+route route,acheminer,routage
+configure configurer,configuration
+builtin intégré,natif,prédéfini
+pending en attente,en cours
+runner exécuteur,lanceur,runner
+category catégorie
+emit émettre,émission
+project projet
+tick tic,top,battement,cycle
+comparison comparaison,comparer
+glob glob,motif
+preserve préserver,conserver,préservation,conservation
+timer minuterie,minuteur,temporisateur,chronomètre,timer
+collapse replier,réduire,repli,réduction,fusionner
+stdin entrée standard
+matcher comparateur,correspondance,matcher
+continue continuer,poursuivre,reprendre
+truncate tronquer,troncature
+memory mémoire
+begin commencer,début,démarrer
+placeholder espace réservé,substitut,paramètre fictif,placeholder
+execution exécution,exécuter
+variant variante
+unused inutilisé
+construct construire,construction
+reject rejeter,rejet,refuser,refus
+infer inférer,inférence,déduire,déduction
+callable appelable
+conditional conditionnel,condition
+public public
+square carré
+boundary limite,frontière,borne,délimitation
+decimal décimal,décimale
+inject injecter,injection
+outside extérieur,dehors,hors
+deps dépendance
+deprecation dépréciation,obsolescence,déprécié,obsolète
+walk parcourir,parcours
+overlap chevauchement,chevaucher,recouvrement,superposition
+structure structure
+plain brut,simple
+overwrite écraser,écrasement,remplacer
+specific spécifique,particulier
+precedence priorité,précédence
+brace accolade
+browser navigateur
+legacy ancien,hérité,historique,obsolète,legacy
+uri uri
+tool outil
+listener écouteur,auditeur,listener
+off désactivé,éteint,désactiver
+schema schéma
+trace trace,tracer,traçage
+buf tampon,buffer
+scale échelle,redimensionner,mise à l'échelle
+assignment affectation,assignation,affecter,assigner
+tab onglet,tabulation
+signal signal,signaler
+protocol protocole
+domain domaine
+integer entier
+macros macro
+dev développement,développeur
+vec vecteur
+redirect redirection,rediriger
+future futur,promesse
+choice choix
+worker travailleur,worker
+datetime date et heure,horodatage
+restore restaurer,restauration,rétablir
+indices indice,index
+queue file,file d'attente,queue
+invoke invoquer,appeler,invocation,appel
+ctx contexte
+adapter adaptateur
+replacement remplacement,remplacer,substitution
+reg registre
+iterable itérable
+day jour,journée
+evaluate évaluer,évaluation
+cycle cycle,boucle
+information information
+tail queue,fin
+additional supplémentaire,additionnel
+calculate calculer,calcul
+bit bit
+receive recevoir,réception
+represent représenter,représentation
+compressed compressé,compresser,compression
+broken cassé,rompu,défectueux
+readable lisible
+graph graphe,graphique
+possible possible
+console console
+swap échanger,échange,permuter,permutation
+reserved réservé
+decorated décoré
+nothing rien
+pkg paquet,package
+modify modifier,modification
+twice deux fois,double
+dec décrémenter,décimal,décembre
+unset non défini,indéfini,désactiver,effacer
+language langue,langage
+session session
+folder dossier,répertoire
+configuration configuration,configurer
+host hôte,héberger
+remote distant,à distance
+auth authentification,autorisation
+site site
+slot emplacement,créneau,case,slot
+delta delta,différence,écart
+eval évaluer,évaluation
+checker vérificateur,contrôleur
+directive directive
+score score,note,pointage
+grid grille
+details détail
+environment environnement
+shape forme
+segments segment
+declare déclarer,déclaration
+power puissance,alimentation
+distance distance
+selector sélecteur
+benchmarks banc d'essai,test de performance,benchmark
+port port,porter,portage
+teardown démontage,nettoyage,démanteler
+comma virgule
+download télécharger,téléchargement
+yield produire,céder,rendement
+subclass sous-classe,dériver
+socket socket,prise
+verbose verbeux,bavard,détaillé
+positive positif
+application application,appli,appliquer
+profile profil,profiler
+world monde
+free libérer,libre,libération,gratuit
+visibility visibilité
+batch lot,batch
+resize redimensionner,redimensionnement
+converter convertisseur
+priority priorité
+ratio ratio,rapport,proportion
+leave quitter,sortir,sortie,congé
+parallel parallèle,paralléliser
+align aligner,alignement
+terminate terminer,arrêter,arrêt
+low bas,faible
+paste coller,collage
+interactive interactif
+sleep dormir,sommeil,attendre,pause
+regular régulier,normal,ordinaire
+best meilleur
+smart intelligent
+bug bogue,bug,anomalie
+encoder encodeur,codeur
+letter lettre
+dash tiret
+unwrap déballer,désencapsuler,extraire
+unexpected inattendu,imprévu
+locate localiser,trouver,localisation
+flow flux,flot,déroulement
+entity entité
+completion complétion,achèvement,autocomplétion
+selection sélection
+promise promesse
+demo démo,démonstration
+button bouton
+loader chargeur
+terminal terminal,console
+trigger déclencher,déclencheur,déclenchement
+control contrôle,contrôler,commande
+misc divers
+pick choisir,choix,sélectionner,prélever
+toggle basculer,bascule
+connection connexion
+math mathématiques,maths,calcul
+hide masquer,cacher,masquage
+newline saut de ligne,retour à la ligne,nouvelle ligne
+shell shell,interpréteur de commandes
+visitor visiteur
+deserialize désérialiser,désérialisation
+shadow ombre,masquer,ombrer
+area zone,aire,surface,région
+known connu
+consume consommer,consommation
+attach attacher,joindre,rattacher
+effect effet
+parens parenthèse
+bracket crochet,accolade,chevron
+author auteur
+sibling frère,voisin,adjacent
+program programme
+documentation documentation,doc
+touch toucher
+edge bord,arête,limite
+specifier spécificateur
+multiline multiligne
+inverted inversé
+cookie cookie,témoin
+creation création
+positional positionnel
+delimiter délimiteur,séparateur
+pointer pointeur
+cross croix,croisé,croiser
+guess deviner,estimer,supposition
+iteration itération
+owner propriétaire
+whole entier,tout
+determine déterminer
+publish publier,publication
+disallowed interdit,non autorisé,refusé
+win gagner,victoire
+void vide
+percent pourcentage,pourcent
+reuse réutiliser,réutilisation
+pseudo pseudo
+iterate itérer,parcourir
+least moindre,minimum
+uppercase majuscule
+prepend préfixer,ajouter au début
+every chaque,tous
+choose choisir,choix
+focus focus,focaliser
+suite suite
+cursor curseur
+statement instruction,déclaration,relevé
+web web
+click cliquer,clic
+cancel annuler,annulation
+transition transition
+candidate candidat
+abstract abstrait,abstraction
+shallow superficiel
+product produit
+anchor ancre,ancrer,ancrage
+bench benchmark,banc d'essai,test de performance
+dimensions dimension,taille
+stub bouchon,stub,simulacre
+watch surveiller,observer,surveillance,observateur
+lang langue,langage
+schedule planifier,planification,ordonnancer,calendrier,programmer
+intersection intersection,intersecter,croisement
+predicate prédicat
+dist distribution,distance
+throw lancer,lever,jeter,lever une exception
+super parent,classe mère
+assertion assertion,affirmation,vérification
+alpha alpha,transparence,opacité
+unary unaire
+timestamp horodatage,timestamp,horodater
+half moitié,demi
+payload charge utile,contenu,données
+suppress supprimer,masquer,ignorer,suppression
+sys système
+peek consulter,jeter un œil,aperçu
+todo tâche,à faire
+rotate pivoter,tourner,rotation,faire tourner
+year année
+concat concaténer,concaténation
+attempt tentative,essai,essayer,tenter
+detection détection,détecter
+unpack décompresser,dépaqueter,déballer,extraire
+third troisième,tiers
+ops opération
+dest destination,cible
+desc description,décroissant,descriptif
+writable inscriptible,modifiable,accessible en écriture
+shorthand raccourci,abréviation,forme abrégée
+inference inférence,inférer,déduction
+backslash antislash,barre oblique inverse,contre-oblique
+slow lent,lenteur,ralentir
+del supprimer,suppression,effacer
+subset sous-ensemble
+alternate alternatif,alterner,alternative
+middle milieu,intermédiaire,central
+minor mineur
+answer réponse,répondre
+tokenize tokeniser,découper,segmenter,tokenisation
+major majeur
+paragraph paragraphe
+hard dur,difficile,physique,strict
+infinite infini
+greater supérieur,plus grand
+odd impair
+weak faible
+behavior comportement
+incomplete incomplet
+icon icône
+platform plateforme,plate-forme
+edit modifier,éditer,modification,édition
+provider fournisseur,prestataire
+backend backend,arrière-plan,serveur
+markdown markdown
+poll interroger,sonder,interrogation,scrutation
+resolver résolveur,résoudre,résolution
+weight poids,pondération,pondérer
+mul multiplier,multiplication
+background arrière-plan,fond
+branch branche,embranchement
+database base de données
+center centre,centrer
+deferred différé,différer,reporté
+arr tableau
+translation traduction,traduire,translation
+router routeur
+spawn lancer,créer,engendrer,démarrer
+metric métrique,mesure,indicateur
+abort abandonner,interrompre,annuler,abandon,interruption
+annotate annoter,annotation
+strategy stratégie
+integration intégration,intégrer
+layer couche,calque
+digits chiffre
+implementation implémentation,implémenter,mise en œuvre
+sanitize assainir,nettoyer,désinfecter,assainissement
+asset ressource,actif
+alternative alternative,alternatif,variante
+scan analyser,scanner,parcourir,analyse,balayage
+regexp expression régulière,expression rationnelle,regex
+dirname répertoire,dossier
+library bibliothèque,librairie
+circle cercle,rond
+mean moyenne
+mid milieu
+destroy détruire,destruction
+ancestor ancêtre
+sep séparateur
+mutable mutable,modifiable,muable
+high haut,élevé
+pool pool,réserve,bassin
+primitive primitive,primitif
+roll lancer,rouler,roulement
+immutable immuable,immutable
+partition partition,partitionner,partitionnement
+stringify sérialiser,convertir en chaîne,sérialisation
+receiver récepteur,destinataire,receveur
+interpolate interpoler,interpolation
+cap plafond,limite,plafonner,limiter
+backwards arrière,à rebours,rétrocompatible
+during pendant,durant
+measure mesurer,mesure
+unbound non lié,non borné,délié
+evaluation évaluation,évaluer
+perform effectuer,exécuter,réaliser
+applied appliqué,appliquer
+removal suppression,retrait,enlèvement
+minus moins,soustraire
+dictionary dictionnaire
+insensitive insensible
+job tâche,travail,job
+elem élément
+minimal minimal,minimum
+magic magique
+division division,diviser
+performance performance
+general général
+triple triple,tripler
+mutation mutation,muter
+tester tester,test,testeur
+mult multiplication,multiplier,produit
+uid identifiant
+increase augmenter,augmentation,incrémenter
+compatibility compatibilité
+white blanc
+decrement décrémenter,décrémentation
+device appareil,périphérique,dispositif
+terms conditions,terme
+light clair,lumière,léger
+storage stockage,stocker
+vector vecteur
+preview aperçu,prévisualisation,prévisualiser
+linear linéaire
+refresh actualiser,rafraîchir,actualisation,rafraîchissement
+network réseau
+modifier modificateur,modifieur
+suggestion suggestion,suggérer
+await attendre,attente
+permissions permission,autorisation,droit
+highlight surligner,surbrillance,surlignage,coloration
+folding pliage,repli,replier
+direction direction,sens
+processor processeur
+factor facteur,factoriser,coefficient
+panics panique,paniquer
+serializer sérialiseur,sérialiser
+symlink lien symbolique
+latest dernier,récent
+person personne
+address adresse
+preferred préféré,privilégié
+retry réessayer,nouvelle tentative,relancer
+registration inscription,enregistrement
+struct structure
+bottom bas,inférieur
+reload recharger,rechargement
+readonly lecture seule
+pause pause,suspendre
+constraints contrainte
+logical logique
+upload téléverser,envoyer,téléversement,envoi,upload
+basename nom de base,nom de fichier
+pull tirer,récupérer,pull
+rate taux,débit,fréquence,noter,note
+getter accesseur,getter
+inheritance héritage,hériter
+clause clause
+manage gérer,gestion
+compact compact,compacter
+margin marge
+decoder décodeur,décoder
+similar similaire,semblable
+ptr pointeur
+separate séparer,séparé,séparateur
+username nom d'utilisateur,identifiant,pseudo
+omit omettre,omission,exclure
+traverse parcourir,parcours,traverser
+cut couper,coupe
+early anticipé,tôt,précoce
+generation génération,générer
+hour heure
+composition composition,composer
+wildcard joker,caractère générique
+detach détacher,détachement
+canonical canonique
+conn connexion
+human humain,lisible
+overridden redéfini,surchargé,remplacé
+potential potentiel
+inc incrémenter,incrément
+discard abandonner,rejeter,ignorer,supprimer
+underscore tiret bas,souligné,underscore
+unescape déséchapper,déséchappement
+concatenated concaténé,concaténer
+optimize optimiser,optimisation
+produce produire,production,générer
+hasher hacheur,hacher,hachage
+cause cause,causer
+reorder réordonner,réorganiser,réordonnancement
+late tardif,retard
+coerce contraindre,convertir,coercition,forcer
+gap écart,espacement,trou,intervalle
+freeze geler,figer,gel
+recurse récursion,récurrence
+sequential séquentiel
+differs différer,différence
+editor éditeur
+prompt invite,prompt,demander
+functional fonctionnel
+renderer moteur de rendu,rendu
+turn tour,tourner
+fit ajuster,ajustement,adapter
+widget widget,composant
+snapshot instantané,capture,snapshot
+arrow flèche
+instantiation instanciation,instancier
+mount monter,montage
+react réagir,réaction
+menu menu
+spread étaler,propager,décomposition,répartir
+history historique
+quick rapide
+engine moteur
+primary primaire,principal
+docstring docstring,documentation
+notify notifier,notification,avertir
+media média
+credentials identifiants,informations d'identification
+fire déclencher,déclenchement,émettre
+zone zone,fuseau
+guard garde,protéger,protection
+dim dimension,assombrir,atténuer
+kernel noyau
+closure fermeture,clôture,closure
+decl déclaration,déclarer
+password mot de passe
+inspect inspecter,inspection,examiner
+launch lancer,lancement,démarrer
+trait trait
+role rôle
+email e-mail,courriel,mail,courrier électronique
+transformer transformateur,transformer,convertisseur
+cover couvrir,couverture,recouvrir
+vertical vertical
+feed flux,fil,alimenter
+statistics statistiques,stats
+executable exécutable
+above au-dessus,dessus
+horizontal horizontal
+standalone autonome,indépendant
+pixel pixel
+seed graine,amorce,amorcer
+unregister désinscrire,désenregistrer,désinscription
+stage étape,phase,indexer,préparer
+proto prototype
+setter mutateur,setter
+indicator indicateur,voyant
+overload surcharge,surcharger
+atomic atomique
+month mois
+resolution résolution,résoudre
+roundtrip aller-retour
+nonzero non nul
+fraction fraction
+ambiguous ambigu
+lit littéral
+built construit,compilé,intégré,natif
+filepath chemin de fichier,chemin
+lowercase minuscule
+problem problème
+dup dupliquer,doublon,copie
+singleton singleton
+blob blob
+ident identifiant
+respect respecter,respect
+age âge,ancienneté
+period période,point
+dispatcher répartiteur,distributeur,dispatcheur
+recursion récursion,récursivité
+lex analyser,analyse lexicale,lexer
+propagate propager
+pure pur
+closest le plus proche,proche
+consistent cohérent,uniforme
+dependent dépendant,dépendance
+resume reprendre,reprise
+eof fin de fichier
+customize personnaliser,personnalisation
+img image
+later plus tard,ultérieur,différer
+initialization initialisation,initialiser
+nth énième,nième
+propagation propagation
+correctly correctement
+immediate immédiat
+remainder reste,restant
+mem mémoire
+incompatible incompatible
+eat consommer,manger,avaler
+pat motif,patron
+leak fuite,fuir
+better meilleur,mieux
+unquoted sans guillemets
+requirements exigences,prérequis,dépendances
+four quatre
+higher supérieur,plus élevé
+repo dépôt
+agent agent
+accessor accesseur
+panel panneau,volet
+controller contrôleur
+notification notification,notifier
+stmt instruction
+channel canal,chaîne
+coordinates coordonnées
+inverse inverse,inverser
+reason raison,motif
+ready prêt
+draw dessiner,dessin,tracer
+axis axe
+spy espion,espionner
+subcommand sous-commande
+sparse creux,clairsemé,épars
+addr adresse
+animation animation,animer
+printer imprimante,afficheur
+angle angle
+deref déréférencer,déréférencement
+disconnect déconnecter,déconnexion
+indentation indentation,retrait,indenter
+virtual virtuel
+scheme schéma,schème
+scalar scalaire
+keyboard clavier
+lambda lambda
+tokenizer tokeniseur,analyseur lexical,tokenizer
+precision précision
+region région,zone
+secondary secondaire
+account compte
+lifecycle cycle de vie
+qualified qualifié
+composite composite,composé
+listen écouter,écoute
+speed vitesse
+utilities utilitaires,outils
+analyze analyser,analyse
+consumer consommateur
+front devant,façade
+invalidate invalider,invalidation
+pack empaqueter,paquet,compacter
+live en direct,vivant,actif
+debugger débogueur,déboguer,débugueur
+screen écran,affichage
+colon deux-points
+restart redémarrer,redémarrage,relancer,relance
+idle inactif,inactivité,repos,attente
+alignment alignement,aligner
+prototype prototype
+secret secret
+seek positionner,positionnement,chercher,recherche
+shortcut raccourci
+echo écho,afficher
+observer observateur,observer
+difference différence,écart
+compound composé,composer
+footer pied de page,pied
+around autour,entourer,environ
+addition addition,ajout,ajouter
+written écrit,écrire
+sensitive sensible,confidentiel,casse
+minute minute
+interaction interaction
+floor plancher,arrondir,inférieur
+unchanged inchangé
+enumerate énumérer,énumération
+incorrect incorrect,erroné,invalide
+prevent empêcher,prévenir,bloquer
+stable stable,stabilité
+equivalent équivalent,équivalence
+flip inverser,retourner,basculer,inversion
+archive archive,archiver
+frequency fréquence
+serialization sérialisation,sérialiser
+clamp borner,limiter,brider
+quit quitter,sortir
+circular circulaire,cyclique
+normalization normalisation,normaliser
+bundle paquet,lot,regrouper,bundle
+prior précédent,antérieur,préalable,a priori
+coverage couverture,couvrir
+exclusive exclusif,exclure
+balance équilibrer,équilibre,solde,équilibrage
+temporary temporaire,provisoire
+markup balisage,balise
+surrounding environnant,entourer,englobant,voisin
+wide large,largeur
+rebuild reconstruire,reconstruction,regénérer
+assumes supposer,présumer,hypothèse
+preprocessor préprocesseur,prétraitement
+identical identique
+digest condensé,empreinte,résumé,hachage
+soft souple,doux,logiciel
+cat concaténer,afficher
+depends dépendre,dépendance
+camel chameau,casse
+indirect indirect,indirection
+rand aléatoire,hasard
+frozen figé,geler,gelé,figer
+leaf feuille
+restricted restreint,restreindre,limité,réservé
+ten dix
+unreachable inaccessible,injoignable,inatteignable
+dedent désindenter,désindentation
+replacer remplaceur,remplacer
+gather rassembler,collecter,regrouper,collecte
+capitalize capitaliser,majuscule
+bump incrémenter,incrément,augmenter
+immediately immédiatement,immédiat,aussitôt
+busy occupé,occupation
+ord ordinal,ordre
+service service
+tutorial tutoriel,didacticiel,tuto
+plot tracer,graphique,graphe,courbe,tracé
+matrix matrice
+series série
+pipeline pipeline,chaîne,tube
+admin administrateur,admin,administration
+related lié,associé,connexe,apparenté
+activate activer,activation
+shutdown arrêt,arrêter,extinction,éteindre
+commit valider,validation,commit,commiter
+preset préréglage,prédéfini,préconfiguration
+hub concentrateur,hub,moyeu
+dialog dialogue,boîte de dialogue,fenêtre
+reporter rapporteur,signaler,rapport
+simplify simplifier,simplification
+delegate déléguer,délégué,délégation
+coords coordonnées
+mouse souris
+clip découper,rogner,découpage,tronquer,écrêter
+plane plan
+login connexion,connecter,identifiant,authentification
+rewrite réécrire,réécriture
+intersect intersecter,intersection,croiser
+rejection rejet,refus,rejeter
+transformation transformation,transformer
+card carte,fiche
+rect rectangle
+norm norme
+perm permutation,permission
+quantity quantité
+crash plantage,planter,crash
+rank rang,classer,classement
+compose composer,composition
+aggregate agréger,agrégat,agrégation
+rgb rvb
+expansion expansion,développement,développer,extension
+broadcast diffuser,diffusion
+below dessous,inférieur
+concrete concret
+security sécurité
+gradient gradient,dégradé
+traceback trace,trace d'appels,pile d'appels
+filesystem système de fichiers
+borrowed emprunté,emprunter,emprunt
+elapsed écoulé,durée
+inv inverse,inverser
+unsafe dangereux,non sûr,risqué
+capacity capacité
+interpolation interpolation,interpoler
+retain conserver,retenir,garder
+equality égalité
+algorithm algorithme,algo
+revert annuler,rétablir,revenir,annulation
+expired expiré,expirer,périmé,expiration
+far loin,lointain,éloigné
+atom atome
+terminator terminateur,terminaison
+week semaine
+sym symbole
+stale périmé,obsolète
+colorize coloriser,colorer,colorisation,coloration
+prime premier,amorcer,amorce
+intermediate intermédiaire
+javascript javascript
+semicolon point-virgule
+finder chercheur,localisateur,recherche
+shuffle mélanger,mélange
+ctor constructeur
+redundant redondant,superflu
+multiply multiplier,multiplication
+sec seconde
+memo mémo,mémoïser,mémoïsation,cache
+sig signature,signal
+instantiate instancier,instanciation
+proc processus,procédure
+associated associé
+sink puits,collecteur,récepteur
+subdir sous-répertoire,sous-dossier
+trip trajet,voyage,déclencher
+reflect refléter,réflexion,introspection
+median médiane,médian
+naive naïf
+cfg configuration,config
+multiplier multiplicateur,coefficient
+epoch époque
+caller appelant
+splitter séparateur,diviseur,découpeur
+destination destination,cible
+video vidéo
+transfer transférer,transfert,virement
+copied copié
+automatic automatique
+cert certificat
+inf infini,information,inférence
+augmented augmenté
+postfix postfixe,suffixe
+serializable sérialisable
+gives donner
+smoke fumée
+succeeds réussir,succéder
+explicitly explicitement
+circuit circuit,disjoncteur
+longest long
+properly correctement
+lot lot
+five cinq
+updater actualiseur,mettre à jour,mise à jour
+verbatim textuel,littéral
+analysis analyse,analyser
+upgrade mettre à niveau,mise à niveau,mise à jour,surclassement
+huge énorme,immense
+uniq unique,dédoublonner
+either soit
+hold tenir,maintenir,retenir,détenir
+readme lisez-moi
+appear apparaître,apparition
+unless sauf
+specify spécifier,préciser
+everything tout
+kebab kebab
+avoid éviter
+saturate saturer,saturation
+babel babel
+typescript typescript
+migrate migrer,migration
+decorations décoration,ornement
+repository dépôt,référentiel
+middleware intergiciel,middleware
+destructuring déstructuration,déstructurer
+google google
+embeddings plongement,embedding,intégration
+sandbox bac à sable,sandbox
+red rouge
+pytest pytest
+dataset jeu de données,dataset
+border bordure,frontière
+scroll défiler,défilement
+backup sauvegarde,sauvegarder
+suggest suggérer,suggestion,proposer
+uniform uniforme
+pickle pickle,sérialiser
+unnecessary inutile,superflu
+transpose transposer,transposée,transposition
+press appuyer,presser,appui
+rotation rotation
+radius rayon
+reducer réducteur,reducer
+foreign étranger
+subscribe abonner,souscrire,abonnement
+play jouer,lire,lecture
+extractor extracteur
+playground bac à sable,terrain de jeu
+manifest manifeste
+deactivate désactiver,désactivation
+disk disque
+checkbox case à cocher
+probability probabilité
+scheduler ordonnanceur,planificateur
+policy politique,stratégie
+finite fini
+clock horloge
+recv recevoir,réception
+representation représentation
+submodule sous-module
+serve servir
+loose lâche,souple
+radio radio,bouton radio
+mapper mappeur,convertisseur
+degree degré
+nullable nullable,annulable
+enhanced amélioré,enrichi
+baseline référence,base de référence
+hierarchy hiérarchie
+dark sombre,foncé
+observed observé
+covariance covariance
+retrieve récupérer,récupération,extraire
+consistency cohérence,consistance
+expose exposer,exposition
+hashable hachable
+quality qualité
+aspect aspect
+estimate estimer,estimation
+blue bleu
+ternary ternaire
+protected protégé
+substring sous-chaîne
+arc arc
+pivot pivot,pivoter
+arithmetic arithmétique
+persist persister,persistance,enregistrer,sauvegarder
+octal octal
+lexer analyseur lexical,lexeur
+environ environnement
+effective effectif
+preload précharger,préchargement
+orphan orphelin
+greet saluer,salutation,accueillir
+divide diviser,division
+prod production,prod
+strong fort
+malformed malformé,mal formé,incorrect
+subtract soustraire,soustraction
+today aujourd'hui
+crypto crypto,cryptographie,chiffrement
+cpu processeur
+heap tas
+spam spam,pourriel,indésirable
+executor exécuteur
+embed intégrer,incorporer,embarquer,intégration
+decrease diminuer,réduire,diminution,décrémenter
+classify classer,classifier,classement,classification
+interrupt interrompre,interruption
+nanos nanoseconde
+sanity cohérence,vérification
+production production
+exponent exposant
+hit succès,touche,toucher,atteindre
+alive vivant,actif
+decompress décompresser,décompression
+verbosity verbosité
+singular singulier
+important important
+proper propre,correct
+hyphen trait d'union,tiret
+invariant invariant
+endian boutisme,endianness
+subprocess sous-processus
+computation calcul
+combinations combinaison
+invisible invisible
+unmatched non apparié,sans correspondance,orphelin
+fancy fantaisie,sophistiqué
+forbidden interdit
+simulate simuler,simulation
+fresh frais,récent,à jour
+tty terminal
+across à travers
+amount montant,quantité
+illegal illégal,illicite,interdit
+minimize minimiser,réduire,minimisation
+punctuation ponctuation
+underline souligner,soulignement
+contiguous contigu
+shrink rétrécir,réduire,rétrécissement
+txt texte
+black noir
+unlink supprimer,délier,suppression
+notation notation
+ordinal ordinal
+subdirectory sous-répertoire,sous-dossier
+curly accolade,bouclé
+smaller plus petit,inférieur
+collision collision
+highest plus haut,maximum
+crates crate,caisse
+diagnostics diagnostic
+compiler compilateur
+endpoint point de terminaison,point d'accès,endpoint
+snippet extrait,fragment
+poly polygone,polynôme
+classic classique
+semantic sémantique
+confirm confirmer,confirmation
+parentheses parenthèse
+localize localiser,localisation,traduire
+figure figure
+invocation invocation,appel
+geo géographie,géo
+cluster grappe,cluster,regroupement
+drive lecteur,disque,piloter
+watcher observateur,surveillant
+contour contour
+tear démonter,démontage,déchirure
+phases phase
+relation relation
+picker sélecteur
+eol fin de ligne
+discover découvrir,découverte,détecter
+cube cube
+ring anneau
+volume volume
+acquire acquérir,acquisition,obtenir
+sender expéditeur,émetteur
+projection projection
+family famille
+probe sonde,sonder
+transaction transaction
+subscription abonnement,souscription
+reply réponse,répondre
+cnt compteur,nombre
+net réseau,net
+integrate intégrer,intégration
+sheet feuille
+initializer initialiseur,initialisation
+ctrl contrôle
+motion mouvement,animation
+timezone fuseau horaire
+insertion insertion,insérer
+nonexistent inexistant
+editable modifiable,éditable
+postprocess post-traitement,post-traiter
+metaclass métaclasse
+semi semi,demi
+monitor moniteur,surveiller,surveillance,écran
+density densité
+calendar calendrier,agenda
+affected affecté,concerné,touché,impacté
+piece pièce,morceau
+submit soumettre,soumission,envoyer,valider
+bucket seau,compartiment,panier,bucket
+percentage pourcentage
+permutation permutation,permuter
+histogram histogramme
+average moyenne,moyen
+negate nier,négation,inverser,opposé
+rem reste
+tips astuce,conseil,pointe,pourboire
+bootstrap amorcer,amorçage,initialiser,démarrage
+ambient ambiant
+java java
+drain vider,vidange,drainer,purger
+contextual contextuel
+textarea zone de texte
+cond condition
+detector détecteur
+intrinsic intrinsèque
+pdf pdf
+substitution substitution,substituer,remplacement
+perf performance,perf
+quiet silencieux,calme,discret
+minimum minimum,minimal
+descendant descendant
+mutate muter,modifier,mutation
+png png
+exe exécutable
+hue teinte
+placement placement,emplacement,positionnement
+comparator comparateur
+subtype sous-type
+unavailable indisponible
+egg œuf
+orientation orientation
+utc utc
+subject sujet,objet
+exceeded dépassé,excédé
+prune élaguer,élagage,purger
+friendly convivial,amical,lisible
+contact contact,contacter
+sel sélection
+silent silencieux,muet
+sent envoyé
+isolate isoler,isolé,isolation
+relevant pertinent
+race concurrence,course
+delim délimiteur,séparateur
+grand grand
+preceding précédent
+consecutive consécutif
+mass masse
+sentence phrase
+anonymous anonyme
+injection injection,injecter
+successful réussi
+previously précédemment,auparavant
+memoize mémoïser,mémoïsation
+inconsistent incohérent
+due échéance,échu
+unsigned non signé
+inclusive inclusif,inclus
+unordered non ordonné,non trié
+humanize humaniser
+reached atteint
+allocate allouer,allocation
+snake serpent
+partially partiellement
+arbitrary arbitraire,quelconque
+garbage déchets,ordures,rebut
+descending décroissant,descendant
+shortest plus court
+reraise relancer,relever,relance
+recovery récupération,reprise,restauration
+freq fréquence
+individual individuel
+corner coin,angle
+grow agrandir,croître,grossir,croissance
+simplified simplifié
+master maître,principal
+lookahead anticipation,pré-analyse
+tok jeton,lexème
+mangle décorer,décoration,altérer
+esc échappement,échapper
+acc accumulateur
+lost perdu
+universal universel
+polyfill polyfill,prothèse
+lossy avec perte
+accents accent
+carriage chariot,retour chariot
+qualifier qualificateur,qualificatif
+fall tomber,chute
+exactly exactement
+pub public,publier
+blacklist liste noire
+keydown touche enfoncée,appui
+passthrough transmission directe,transparent
+automatically automatiquement
+subtree sous-arbre
+recognize reconnaître,reconnaissance
+implicitly implicitement
+dog chien
+yet encore
+caught attrapé,intercepté,capturé
+shorter plus court
+overridable redéfinissable,surchargeable,remplaçable
+tracker traqueur,suivi,pisteur
+axes axe
+font police,fonte
+capabilities capacité,fonctionnalité
+pow puissance
+hover survol,survoler
+subscriber abonné,souscripteur
+incremental incrémental,incrémentiel
+trusted fiable,confiance,approuvé
+cloud nuage,cloud
+latex latex
+canvas canevas,toile,zone de dessin
+undo annuler,annulation,défaire
+collector collecteur,ramasseur
+overlay superposition,superposer,surcouche,calque
+breakpoint point d'arrêt
+emitter émetteur
+outcome résultat,issue
+eager impatient,immédiat
+face face,visage
+neighbors voisins,voisinage
+locator localisateur,repéreur
+artist artiste
+drag glisser,glissement,déplacer
+preferences préférences
+lint analyse statique,vérification
+audio audio
+alarm alarme,alerte
+dirty modifié,sale
+splice épissure,raccorder,insérer
+machine machine
+sin sinus
+tooltip infobulle,info-bulle
+spines bordure,épine
+consider considérer,examiner
+subscript indice,souscrire
+activity activité
+bridge pont,passerelle
+matter matière
+variance variance
+deepcopy copie profonde
+debounce anti-rebond,temporiser
+distribution distribution,loi,répartition
+tri triangle,triangulaire
+price prix,tarif
+solve résoudre,résolution
+wheel molette,roue
+shown affiché,visible
+enclosing englobant,englober
+attachment pièce jointe,attachement
+palette palette
+analytics analytique,statistiques
+populate remplir,peupler,alimenter
+deletion suppression,effacement
+gallery galerie
+hydrate hydrater,hydratation
+hand main
+development développement
+topic sujet,topic,thème
+factorial factorielle
+secure sécurisé,sécuriser
+near proche,près
+diag diagonale
+aware conscient,sensible
+substitute substituer,remplacer,substitution
+inactive inactif
+elt élément
+pager pagineur,pagination
+fence clôture,barrière
+physical physique
+href lien
+timedelta durée,delta
+stride enjambée
+intercept intercepter,interception
+together ensemble
+permit permis,autoriser,autorisation
+pathname chemin,chemin d'accès
+interleave entrelacer,entrelacement
+inplace sur place,en place
+mirror miroir,refléter
+continuation continuation,suite
+logout déconnexion,déconnecter
+charset jeu de caractères,encodage
+creator créateur
+ping ping
+xor ou exclusif
+fuzzy flou,approximatif
+tilde tilde
+hole trou
+unsubscribe désabonner,désabonnement,désinscrire
+exponential exponentielle,exponentiel
+denied refusé,interdit
+multipart multipartie
+extraction extraction,extraire
+discrete discret
+smooth lisse,lisser,lissage
+rust rouille
+viewer visionneuse,visualiseur,afficheur
+vary varier,variation
+isolation isolation,isolement
+existent existant,inexistant
+midpoint milieu,point médian
+opacity opacité
+opaque opaque
+barrier barrière
+compression compression,compresser
+confidence confiance
+multiplication multiplication,multiplier
+magnitude magnitude,amplitude,ordre de grandeur
+normalizer normalisateur,normaliseur
+currently actuellement,en cours
+trivial trivial
+party partie,tiers
+dollar dollar
+transport transport
+delimited délimité,séparé
+haystack botte de foin
+cutoff seuil,coupure,date limite
+noise bruit
+clash conflit,collision
+walker parcoureur,marcheur
+online en ligne
+revision révision
+logo logo
+joiner jointure,joindre,assembleur
+unchecked décoché,non coché,non vérifié
+prelude préambule,prélude
+clobber écraser,écrasement
+inclusion inclusion,inclure
+life vie,durée de vie
+hot chaud,à chaud
+grad gradient,grade
+inst instance,instruction
+tempdir dossier temporaire,répertoire temporaire
+easing lissage,accélération,transition
+critical critique
+quad quadrilatère,quadruple
+epsilon epsilon,tolérance
+recursively récursivement,récursif
+nul nul,caractère nul
+semver version sémantique
+corresponding correspondant,correspondre
+recreate recréer,recréation
+certificate certificat
+needle aiguille,motif recherché
+bigger plus grand,supérieur
+adjustment ajustement,ajuster
+ahead en avance,avance
+termination terminaison,arrêt,terminer
+numerical numérique
+incr incrémenter,incrément
+paint peindre,dessiner,dessin
+bold gras
+printable imprimable,affichable
+necessary nécessaire,requis
+encountered rencontré,rencontrer
+unrelated sans rapport,non lié
+english anglais
+announce annoncer,annonce
+improved amélioré,améliorer
+medium moyen,support
+trailer en-queue,remorque,bande-annonce
+unhandled non géré,non traité,non intercepté
+frag fragment
+deco décoration,décorateur
+six six
+connector connecteur
+verification vérification,vérifier
+unrecognized non reconnu,inconnu
+controlled contrôlé,contrôler
+dyn dynamique
+animal animal
+fin fin
+nice priorité,agréable
+sentinel sentinelle
+taken pris,occupé,prendre
+opposite opposé,inverse
+pred prédicat,prédécesseur
+interpret interpréter,interprétation
+dimensional dimensionnel,dimension
+act agir,action
+importer importateur,importer
+unnamed anonyme,sans nom
+deterministic déterministe
+purge purger,purge,vider
+allocation allocation,allouer
+hack bidouille,astuce,contournement
+forever indéfiniment,pour toujours,infini
+overwritten écrasé,écraser
+blockquote citation,bloc de citation
+nil nul,néant
+supplied fourni,fournir
+board tableau,plateau,carte
+longer plus long
+fname nom de fichier,prénom
+recover récupérer,récupération,restaurer
+pascal pascal
+cont continuer,suite
+uninitialized non initialisé
+behaves se comporter,comportement
+behind derrière,en retard
+cool refroidir,frais
+satisfies satisfaire,respecter
+erased effacé,effacer
+weird bizarre,étrange
+contrib contribution,contributeur
+chat discussion,chat,clavardage
+migrations migration
+instructions instruction,consigne
+cancellation annulation,annuler
+par paragraphe,parallèle
+sql sql
+foreground premier plan,avant-plan
+discovery découverte,détection,découvrir
+integral intégrale,entier
+blog blog
+navigation navigation,naviguer
+summarized résumé,résumer
+derivative dérivée,dérivé
+pin épingler,épingle,broche
+dangling pendant,orphelin
+legend légende
+mat matrice,matériau
+cancelled annulé,annuler
+shim cale,adaptateur
+outline contour,plan
+explorer explorateur
+gaussian gaussien,gaussienne
+slug identifiant,slug
+clipboard presse-papiers
+bulk en masse,en lot,groupé
+confirmation confirmation,confirmer
+triangle triangle
+scanner scanner,analyseur,numériseur
+blur flou,flouter
+polynomial polynôme,polynomial
+sqrt racine carrée
+measurements mesure,mensuration
+driver pilote,conducteur
+kill tuer,arrêter
+operate opérer,fonctionner
+alter modifier,altérer
+stylesheet feuille de style
+polygon polygone
+guides guide
+linux linux
+recorder enregistreur,magnétophone
+navigate naviguer,navigation,parcourir
+budget budget
+scatter disperser,dispersion,nuage de points
+mail courriel,mail,courrier,e-mail
+interest intérêt
+incoming entrant,arrivant,reçu
+pragma pragma,directive
+learning apprentissage,apprendre
+stem radical,racine,tige
+mobile mobile,portable
+overview aperçu,vue d'ensemble,synthèse
+flask flask
+safety sécurité,sûreté
+filesize taille
+avatar avatar
+symmetric symétrique
+decompose décomposer,décomposition
+authenticate authentifier,authentification
+associations association,relation
+minified minifié,minifier
+declarator déclarateur
+jest jest
+theta thêta
+diagonal diagonale,diagonal
+hostname nom d'hôte,hôte
+finally finalement
+fuzz fuzzing,fuzzer
+android android
+operand opérande
+agg agrégation,agréger,agrégat
+convention convention
+org organisation
+outdated obsolète,périmé,dépassé
+holder détenteur,porteur,conteneur
+infinity infini
+lifetime durée de vie,cycle de vie
+serial série,sériel
+callee appelé,fonction appelée
+sealed scellé,sceller
+posix posix
+collapsible repliable,réductible,pliable
+unlock déverrouiller,déverrouillage,débloquer
+plural pluriel
+ceil plafond,arrondir
+deserializer désérialiseur
+gutter gouttière,marge
+abbreviation abréviation,abrégé
+contrast contraste
+nav navigation
+rollback annulation,annuler,retour arrière
+ndarray tableau
+expectation attente,espérance
+hist histogramme
+det déterminant
+ipython ipython
+searcher chercheur,rechercheur,moteur de recherche
+alphabet alphabet
+velocity vitesse,vélocité
+lim limite
+datatype type de données,type
+isinstance instance
+snap aligner,accrocher,instantané,aimanter
+sticky collant,épinglé,fixe,persistant
+coalesce fusionner,coalescence
+game jeu,partie
+nearest le plus proche,proche
+cubic cubique
+experimental expérimental
+caption légende,sous-titre
+dedup dédoublonner,dédoublonnage,dédupliquer,déduplication
+fish poisson,fish
+accumulated accumulé,cumulé,cumul
+disjoint disjoint
+obsolete obsolète,périmé,désuet
+klass classe
+linebreaks saut de ligne,retour à la ligne
+parenthesis parenthèse
+organization organisation
+relay relais,relayer
+insecure non sécurisé,vulnérable
+meth méthode
+cyclic cyclique,circulaire
+rfc rfc
+concurrent concurrent,simultané,parallèle
+room salle,salon,pièce,chambre
+occurrences occurrence
+iframe iframe,cadre
+writeable inscriptible,modifiable
+outlier valeur aberrante,aberrant
+correlation corrélation
+independent indépendant
+adjacent adjacent,voisin
+robust robuste
+team équipe
+emoji émoji,émoticône
+gray gris
+green vert
+unzip décompresser,dézipper,décompression
+unified unifié,unifier
+exhaustive exhaustif
+classmethod méthode de classe
+readlines lire,ligne
+persistent persistant,persister
+permanent permanent,définitif
+actors acteur
+rich riche,enrichi
+traversal parcours,traversée,parcourir
+flash flash,clignoter
+distribute distribuer,répartir,distribution
+respond répondre,réponse
+alloc allouer,allocation
+bail abandonner,abandon
+tolerance tolérance
+flexible flexible,souple
+newer plus récent,nouveau
+unsorted non trié,désordonné
+backticks accent grave,apostrophe inversée,backtick
+well puits
+claim revendication,revendiquer,réclamer,réservation
+optimization optimisation,optimiser
+staticmethod méthode statique
+rss rss,flux
+avg moyenne
+adapt adapter,adaptation
+student étudiant,élève
+nonascii non ascii
+mini mini
+falsy faux,fausse
+brand marque
+ver version
+cov couverture
+namedtuple tuple nommé,n-uplet nommé
+bubble bulle,remonter,propager,bouillonnement
+nonempty non vide
+enforce imposer,forcer,appliquer
+camelcase casse chameau,camel case
+sensitivity sensibilité
+cumulative cumulatif,cumulé,cumul
+aux auxiliaire
+gist gist
+chosen choisi,sélectionné
+unformatted non formaté,brut
+gitignore gitignore
+rewind rembobiner,rembobinage,revenir
+applicable applicable
+descr description
+undef indéfini,non défini
+almost presque
+remap remapper,réaffecter,réassocier
+gte supérieur ou égal
+dns dns
+reopen rouvrir,réouverture
+various divers,varié
+conv conversion,convertir,convolution
+ship livrer,expédier,livraison,expédition
+prog programme
+easy facile,simple
+proportion proportion,ratio
+design conception,concevoir,design
+modifications modification,changement
+dead mort,inutilisé
+notice avis,notification,notice
+dry simulation,à blanc
+orange orange
+installation installation,installer
+synchronized synchronisé,synchroniser
+commonjs commonjs
+downloader téléchargeur
+ran exécuté,lancé
+correction correction,corriger,correctif
+functionality fonctionnalité
+jquery jquery
+fractional fractionnaire,décimal
+modulo modulo
+ordinary ordinaire,normal
+approx approximatif,approximation,approcher
+seg segment
+maintain maintenir,entretenir,maintenance
+become devenir
+accessible accessible
+ins insertion,insérer
+manually manuellement,manuel
+offline hors ligne,déconnecté
+treats traiter,traitement
+indicating indiquer,indication
+suitable adapté,approprié,convenable
+deserialization désérialisation,désérialiser
+tar tar,archive
+deeply profondément,profond,en profondeur
+several plusieurs
+enc encodage,encoder,chiffrement
+arity arité
+cdata cdata
+locally localement,local
+uncached non caché,non mis en cache
+chrome chrome
+rollup agrégation,cumul,regroupement
+yellow jaune
+unindented non indenté,désindenté
+deals gérer,traiter
+unhashable non hachable
+truthy vrai,véridique
+sometimes parfois,quelquefois
+elevation élévation,altitude
+linter linter
+dispose libérer,disposer,libération,détruire
+flake flake,instable
+notebook carnet,notebook,bloc-notes
+unload décharger,déchargement
+electron electron
+sphinx sphinx
+sidebar barre latérale,panneau latéral
+management gestion,gérer
+npm npm
+authentication authentification,authentifier
+camera caméra,appareil photo
+mesh maillage,mailler
+simulation simulation,simuler
+reactive réactif
+predict prédire,prédiction
+fetcher récupérateur,récupérer
+ssr ssr
+curve courbe
+aria aria
+pane volet,panneau
+recent récent
+computer ordinateur,calculateur
+unmount démonter,démontage
+btn bouton
+coeff coefficient
+zoom zoom,zoomer
+pep pep
+estimator estimateur
+viewport fenêtre d'affichage,zone d'affichage,viewport
+badge badge,pastille
+toolbar barre d'outils
+brightness luminosité
+unittest test unitaire
+toc table des matières,sommaire
+severity gravité,sévérité
+recommendations recommandation
+solvers solveur
+decision décision,décider
+pandas pandas
+relational relationnel
+exporter exporter,export,exportateur
+player joueur,lecteur
+book livre,réserver,réservation
+sphere sphère
+opener ouvreur,ouvrir
+codegen génération de code,générateur de code
+diagram diagramme,schéma
+customization personnalisation,personnaliser
+vendored embarqué,intégré
+redo rétablir,refaire,rétablissement
+bbox boîte englobante
+lab laboratoire,labo
+review revue,réviser,avis,relecture,examiner
+categorized catégorisé,catégoriser,classé
+indexer indexeur,indexer
+gamma gamma
+fork fork,bifurquer,dupliquer
+hoist hisser,hissage,remonter
+cos cosinus
+park garer,stationner,parquer,mettre en attente
+dense dense
+runnable exécutable
+codeblock bloc de code
+activation activation,activer
+away absent,absence
+vert vertical,sommet
+transparent transparent
+arm bras,armer
+natural naturel
+canonicalize canoniser,canonicaliser,normaliser
+refine affiner,raffiner,affinage,raffinement
+redefined redéfini,redéfinir
+authorize autoriser,autorisation
+uninstall désinstaller,désinstallation
+fifo file
+ellipse ellipse
+commutative commutatif
+startup démarrage,démarrer,lancement
+stateful à état,avec état
+alert alerte,alerter
+pairwise par paires,deux à deux
+similarity similarité,ressemblance
+surface surface
+jump saut,sauter
+modal modale,fenêtre modale,modal
+photo photo
+deadline échéance,date limite,délai
+angular angulaire
+parametrize paramétrer,paramétrage
+hyper hyper
+album album
+quadratic quadratique
+replay rejouer,relecture,rejeu
+city ville
+charts graphique,diagramme
+divider séparateur,diviseur
+logic logique
+downcast transtypage descendant,rétrécir
+accuracy précision,exactitude
+compilation compilation,compiler
+outgoing sortant
+desired souhaité,voulu,désiré
+throttle limiter,brider,limitation
+squeeze comprimer,compresser,presser
+coefficients coefficient
+membership appartenance,adhésion,abonnement
+timeline chronologie,frise chronologique,fil
+tile tuile,carreau
+changelog journal des modifications,changelog
+shebang shebang
+checksum somme de contrôle,checksum
+toy jouet
+notified notifié,notifier,prévenir,avertir
+fade fondu,estomper
+band bande
+deny refuser,refus,interdire
+car voiture
+rot rotation,pivoter
+prism prisme
+cost coût,coûter
+mutex mutex,verrou
+license licence
+vectorized vectorisé,vectoriser
+orthogonal orthogonal
+envelope enveloppe
+aggregation agrégation,agréger
+tight serré,ajusté
+visual visuel
+exchange échange,échanger
+kit kit,trousse
+comparable comparable
+cmap palette de couleurs
+cmdline ligne de commande
+unresolved non résolu
+sigma sigma
+matmul produit matriciel,multiplication matricielle
+unspecified non spécifié,non précisé
+waiters en attente
+beta bêta
+ellipsis points de suspension,ellipse
+fibonacci fibonacci
+narrowing rétrécissement,restriction,affinage
+cow vache
+grammar grammaire
+notifier notificateur,notifier
+reconnect reconnecter,reconnexion
+centroid centroïde,barycentre
+company entreprise,société,compagnie
+inventory inventaire,stock
+subpackage sous-paquet,sous-package
+grouper regroupeur,regrouper
+banner bannière,bandeau
+fatal fatal
+peer pair,homologue
+copyright droit d'auteur,copyright
+bypass contourner,contournement,ignorer
+recommended recommandé,recommander
+microsecond microseconde
+exhausted épuisé,épuiser,épuisement
+older ancien,plus ancien,vieux
+entire entier,tout
+filetype type de fichier
+bullet puce
+deque file,deque,file à double extrémité
+surrogate substitut,succédané,de substitution
+enqueue enfiler,mettre en file,empiler
+bias biais
+internally en interne,interne
+stability stabilité
+classname nom de classe,classe
+suppression suppression,supprimer,masquage
+heuristic heuristique
+permute permuter,permutation
+radix base,racine
+prettify embellir,formater,enjoliver
+slide diapositive,glisser,diapo,coulisser
+little petit,petit-boutiste
+cosine cosinus
+expiration expiration,expirer,échéance
+luminance luminance
+emphasis emphase,mise en évidence,accentuation
+encrypt chiffrer,chiffrement,crypter
+draft brouillon,ébauche
+lon longitude
+reciprocal réciproque,inverse
+symmetry symétrie
+persistence persistance,persister
+wire fil,câble,câbler
+solid solide,plein,uni,continu
+modern moderne
+tee dupliquer
+additive additif,additionnel
+upcast transtypage ascendant,surclasser,convertir
+grandparent grand-parent
+instanceof instance
+fullscreen plein écran
+instant instant,instantané
+remember mémoriser,se souvenir,retenir
+toplevel niveau supérieur,racine,premier niveau
+variation variation,variante
+autocomplete autocomplétion,saisie semi-automatique,complétion automatique
+bitmap image matricielle,bitmap,table de bits
+refer référer,référence,référencer,renvoyer
+upward vers le haut,ascendant
+weekday jour de semaine,jour ouvrable
+dismiss fermer,rejeter,ignorer,congédier
+constrained contraint,contraindre,limité
+concise concis
+preamble préambule,en-tête
+hierarchical hiérarchique
+perfect parfait
+subgroup sous-groupe
+verified vérifié,vérifier
+sim simulation,similarité
+fib fibonacci
+eight huit
+challenge défi,challenge
+amt montant,quantité
+millis milliseconde
+nine neuf
+assemble assembler,assemblage
+criterion critère
+percentile centile,percentile
+recipe recette
+progressbar barre de progression
+developer développeur
+gui interface graphique
+absent absent,manquant
+highlighter surligneur,coloration syntaxique,colorateur
+canon canonique,canon
+debouncer anti-rebond,antirebond
+decrypt déchiffrer,déchiffrement,décrypter
+manipulation manipulation,manipuler
+seekable positionnable,repositionnable
+stay rester,séjour
+alone seul,autonome,isolé
+confusing déroutant,ambigu,confus
+ascending croissant,ascendant
+thumbnail miniature,vignette
+asterisk astérisque
+along le long
+coroutine coroutine
+globally globalement,global
+stress stress,contrainte,charge
+stringified sérialisé,converti en chaîne
+italic italique
+cred identifiant,authentifiant
+lineno numéro de ligne
+utcoffset décalage utc,décalage horaire
+startswith commencer par
+okay d'accord,valide,correct
+latin latin
+capital majuscule,capitale,capital
+offer offre,offrir,proposer
+standardize standardiser,normaliser,uniformiser
+reassign réaffecter,réassigner,réaffectation
+carrying retenue,porter,report,transporter
+rerun relancer,réexécuter,relance
+elm orme
+allocator allocateur
+apparent apparent
+useful utile
+equivalence équivalence
+combo combinaison,liste déroulante,combo
+refcount compteur de références
+unimplemented non implémenté
+uniqueness unicité,unique
+faulty défectueux,fautif,erroné,défaillant
+dangerous dangereux,danger
+unprefixed sans préfixe,non préfixé
+unlimited illimité,sans limite
+faster rapide,accélérer
+boot démarrage,démarrer,amorçage,amorcer
+spacer espacement,espaceur,séparateur,intercalaire
+analyzer analyseur,analyser
+indexable indexable
+simultaneous simultané,concurrent
+unassigned non assigné,non attribué,non affecté
+unbalanced déséquilibré,non équilibré
+prohibited interdit,prohibé
+underflow soupassement,dépassement
+multibyte multioctet
+splitlines découper,lignes
+attribs attribut
+predefined prédéfini
+predictor prédicteur,prédire,prévision
+underlying sous-jacent
+infix infixe
+superclass superclasse,classe mère,classe parente
+untyped non typé
+reasonable raisonnable
+coercion coercition,conversion,convertir,transtypage
+sane sain,cohérent,raisonnable
+pct pourcentage
+ccw antihoraire
+faux faux,factice,simulé
+starttag balise ouvrante
+hybrid hybride
+unequal inégal,différent
+closer fermer,fermeture,fermant
+compressor compresseur,compresser
+neq différent,inégalité
+levenshtein levenshtein
+alphanumeric alphanumérique
+outdir dossier de sortie,répertoire de sortie
+geometry géométrie
+website site web,site,site internet
+vertex sommet
+classification classification,classement,classer
+parenthesized parenthésé,entre parenthèses,parenthèse
+scene scène
+matrices matrice
+subplots sous-graphique,sous-graphe,sous-figure
+vertices sommet
+classifier classifieur,classificateur
+authority autorité
+assumptions hypothèse,supposition,présupposé
+unindexed non indexé
+extent étendue,emprise
+squashed écrasé,fusionné,écraser
+energy énergie
+decomposition décomposition,décomposer
+experiment expérience,expérimentation,expérimenter
+accessibility accessibilité
+contributed contribué,contribution,contribuer
+ghost fantôme
+producer producteur,produire
+euler euler
+rerender réafficher,rafraîchir,rafraîchissement
+symbolic symbolique
+explore explorer,exploration,parcourir
+geom géométrie
+oracle oracle
+spherical sphérique
+goto saut,aller à
+combinator combinateur
+distinct distinct,différent,unique
+framework framework,cadriciel
+recently récemment,récent
+scrollbar barre de défilement,ascenseur
+useless inutile
+addoption option,ajouter
+scenario scénario
+gate porte,barrière,verrou
+keyframe image clé,keyframe
+stdlib bibliothèque standard
+solution solution,résoudre
+precomputed précalculé,précalculer
+menus menu
+exclusion exclusion,exclure
+inset encart,incrustation,retrait
+presentation présentation,présenter
+animate animer,animation
+pie camembert,secteur
+typeof type
+desktop bureau,ordinateur de bureau
+artifact artefact,livrable
+quantile quantile
+codec codec
+svc service
+authorization autorisation,autoriser,habilitation
+translator traducteur,traduire
+gateway passerelle
+trunc tronquer,troncature
+delegation délégation,déléguer
+train entraîner,entraînement,apprentissage
+internet internet
+slider curseur,glissière,diaporama,carrousel
+groupby regroupement,regrouper,grouper
+upstream amont
+monaco monaco
+logistic logistique
+univariate univarié
+continuous continu
+skeleton squelette
+nonce nonce
+joint jointure,joint,joindre,conjoint,articulation
+bookmark signet,favori,marque-page
+blend mélange,mélanger,fusion,fondu
+lift élever,remonter,lifter,levage
+settled réglé,résolu,stabilisé
+chalk craie,chalk
+catalog catalogue,cataloguer
+expiry expiration,échéance,péremption
+limiter limiteur,limiter
+colormap palette,colormap
+intro introduction,intro
+complement complément,compléter
+grep grep
+charging chargement,charger,facturation,recharge
+portal portail
+cartesian cartésien
+pagination pagination,paginer
+permalink permalien
+untrusted non fiable,douteux
+categorical catégoriel,catégorique
+untagged non étiqueté,non balisé
+dataclass dataclass
+rep répétition,représentant,rep
+reaction réaction,réagir
+urllib urllib
+spot spot,emplacement,repérer,point
+glyph glyphe
+latency latence
+eventually finalement,éventuellement,à terme
+dropdown liste déroulante,menu déroulant
+blink clignoter,clignotement
+rtl droite à gauche
+resample rééchantillonner,rééchantillonnage
+inequalities inégalité,inéquation
+cascade cascade
+violation violation,infraction,enfreindre
+maximum maximum,maximal
+redact caviarder,masquer,expurger,censurer
+sorter trieur,tri,trier
+harness harnais,banc de test
+prefs préférence
+fieldsets groupe de champs,fieldset
+relationship relation
+localizations localisation,traduction
+bang point d'exclamation,bang
+tracer traceur,tracer
+eye œil
+phi phi
+reshape remodeler,redimensionner,restructurer
+identify identifier,identification
+intermediary intermédiaire
+etag etag
+deg degré
+crop rogner,recadrer,rognage,recadrage
+ini ini
+reconstruct reconstruire,reconstruction
+hardcoded codé en dur,en dur
+banned banni,interdit,bannir
+grant accorder,octroyer,autorisation,octroi
+uptime disponibilité,uptime
+significant significatif,important
+flight vol,en cours,en vol
+untracked non suivi
+radial radial
+convergence convergence,converger
+bitwise bit à bit
+rectangle rectangle
+ack acquittement,accusé de réception,acquitter
+trap piège,piéger,intercepter
+resp réponse
+dereference déréférencer,déréférencement
+addon extension,module complémentaire,greffon
+macos macos
+interp interpoler,interpolation,interpréteur
+protection protection,protéger
+credits crédit,générique
+shading ombrage,ombrer
+fig figure
+explanation explication,expliquer
+synthetic synthétique
+gram gramme
+transient transitoire,temporaire
+structural structurel,structural
+truncation troncature,tronquer
+tied lié,à égalité,attaché
+influence influence,influencer
+people personne,gens
+stroke trait,contour,tracé
+unconfigure déconfigurer
+postponed différé,reporté,ajourné
+implies impliquer,implique
+express express,exprimer
+assignable assignable,affectable
+launcher lanceur
+redux redux
+forget oublier,oubli
+radians radian
+tie égalité,lier,attacher,départager
+subexpression sous-expression
+suspicious suspect
+bidi bidirectionnel,bidi
+explode éclater,exploser,éclatement
+anon anonyme
+evict évincer,éviction,expulser
+variadic variadique
+fourth quatrième
+trial essai,essayer
+enumerable énumérable
+trash corbeille,poubelle
+smallest plus petit,minimal
+consequent conséquent,conséquence
+karma karma
+nullish nullish
+announcement annonce,annoncer
+arch arche,architecture,arc
+separation séparation,séparer
+nonstandard non standard,atypique
+complicated compliqué,complexe
+testcase cas de test,jeu de test,test
+homogeneous homogène
+unification unification,unifier
+picture image,photo
+deployment déploiement,déployer
+construction construction,construire
+favorite favori,préféré
+realpath chemin réel,chemin absolu,chemin canonique
+envvar variable d'environnement
+mimetypes type mime
+frontend frontend,front,interface
+passive passif
+eject éjecter,éjection
+multiplex multiplexer,multiplexage
+whitelisted liste blanche,autorisé
+canary canari
+nonlinear non linéaire
+relaxed relâché,assoupli,souple
+slope pente
+promote promouvoir,promotion
+unclosed non fermé
+graceful gracieux,propre,en douceur
+extraneous superflu,en trop
+movie film,vidéo
+diverging divergent,diverger
+thin fin,mince
+euclidean euclidien
+redeclared redéclaré,redéclaration
+elseif sinon si
+carousel carrousel
+devtools outils de développement
+responsive responsive,adaptatif,réactif
+fuse fusionner,fusible
+vel vitesse,vélocité
+stddev écart type
+unbind délier,détacher,dissocier
+stretch étirer,étirement
+approximate approximatif,approximer,approcher
+invalidation invalidation,invalider
+ago il y a
+pong pong
+multiprocessing multiprocessus,multitraitement
+spring ressort,printemps
+complexity complexité
+milliseconds milliseconde
+duck canard
+inaccessible inaccessible
+typecheck vérification de type,typage,vérifier les types
+binop opération binaire,opérateur binaire
+man manuel
+suspend suspendre,suspension
+sentiment sentiment
+inertia inertie
+mutual mutuel
+comparer comparateur,comparer
+lowest le plus bas,minimum,minimal
+heritage héritage,patrimoine
+leftover reste,restant,résidu
+cancellable annulable
+reusable réutilisable
+portable portable
+meter compteur,mètre,jauge
+separable séparable
+cart panier,chariot
+reachable accessible,atteignable
+noargs sans argument
+endianness boutisme,endianness,ordre des octets
+poisson poisson
+periodic périodique
+leap bissextile,saut
+beyond au-delà
+cumsum somme cumulée,cumul
+possibly peut-être,éventuellement
+encapsulates encapsuler,encapsulation
+knows connaître,savoir
+unreadable illisible
+lorem lorem
+subtitle sous-titre
+memorized mémorisé,mémoriser,mémoïser
+exponentiation exponentiation,puissance
+definite défini
+cand candidat
+responder répondeur,répondre
+bogus bidon,erroné,factice
+backspace retour arrière,effacement arrière
+lvl niveau
+priv privé,privilège
+twitter twitter
+communication communication,communiquer
+largest le plus grand,maximum
+vtable table virtuelle,vtable
+latch verrou,bascule
+abbrev abréviation,abréger
+sun soleil
+fortran fortran
+impossible impossible
+ortho orthogonal,orthographique
+comb peigne,combinaison
+deviation écart,déviation
+multidimensional multidimensionnel
+degenerate dégénéré
+travel voyage,voyager,déplacement
+isatty terminal,interactif
+temporarily temporaire,temporairement
+perimeter périmètre
+strictly strict,strictement
+signer signataire,signer,signature
+uncaught non intercepté,non capturé,non géré
+workaround contournement,contourner
+nonexisting inexistant
+bus bus
+concurrency concurrence,simultanéité
+inspector inspecteur,inspecter
+draggable déplaçable,glissable,glisser
+testable testable
+unflatten désaplatir,reconstruire,imbriquer
+currency devise,monnaie
+algo algorithme,algo
+quarter trimestre,quart
+occurs survenir,occurrence,se produire
+rewritten réécrit,réécrire
+ownership propriété,possession,appartenance
+unparse déparser,reconstruire
+accumulation accumulation,cumul,accumuler,cumuler
+negation négation,nier,inverser
+unexpand retabuler
+associative associatif
+vis visualisation,visualiser
+unwatch ne plus surveiller,désabonner
+unwind dérouler,déroulement,dépiler
+speak parler,prononcer
+sharp dièse,net
+tpl modèle,gabarit,template
+uncompress décompresser,décompression
+saturation saturation,saturer
+renderable affichable,rendable
+osc oscillateur
+unstable instable
+adopt adopter,adoption
+enough assez,suffisant
+aggressive agressif
+tzname fuseau horaire
+subtraction soustraction,soustraire
+limitations limitation,limite
+backports rétroportage,rétroporter,backport
+writelines écrire,ligne
+plaintext texte en clair,texte brut
+scientific scientifique
+optgroup groupe d'options
+straight droit,direct
+deduplicate dédoublonner,dédupliquer,déduplication
+pet animal
+phrase phrase,expression
+decay décroissance,atténuation,décroître
+watermark filigrane,seuil
+tup tuple,n-uplet
+tiny minuscule
+interact interagir,interaction
+micro micro
+specification spécification,spécifier
+oct octal
+ungrouped dégroupé,non groupé
+inflight en cours,en vol
+connectivity connectivité,connexion
+tol tolérance
+renumber renuméroter,renumérotation
+subsections sous-section
+intl internationalisation,international
+condense condenser,condensation
+fingerprint empreinte
+till caisse,tiroir-caisse
+lexical lexical
+astral astral
+yarn fil
+unroll dérouler,déroulement
+hashset ensemble,hachage
+cpus processeur,cœur
+inform informer
+succeeded réussi,réussir
+won gagné,gagner
+unmodified inchangé,non modifié
+popitem dépiler,retirer,élément
+probably probablement
+rescale redimensionner,remettre à l'échelle,redimensionnement
+oneline une ligne,monoligne
+introduces introduire,introduction
+surviving survivant,survivre
+imul multiplication,multiplier
+alg algorithme
+nocache sans cache
+iterative itératif
+ignorable ignorable,négligeable
+ingredient ingrédient
+disappear disparaître,disparition
+chinese chinois
+improvement amélioration,améliorer
+chroma chrominance,chroma
+acquisition acquisition,acquérir
+quantization quantification,quantifier
+appropriate approprié,adéquat
+precise précis
+damper amortisseur,amortir
+dbg débogage,déboguer
+unverified non vérifié
+liner ligne
+screaming majuscule
+implied implicite,impliqué
+bigint grand entier
+synchronous synchrone
+subpath sous-chemin
+wrote écrire,écrit
+amend modifier,amender,modification
+simply simplement
+getslice tranche,découpage
+fixup correction,corriger,retouche
+downsample sous-échantillonner,sous-échantillonnage,réduire
+convertible convertible
+according selon
+asc croissant,ascendant
+halt arrêt,arrêter,interrompre
+duplication duplication,dupliquer,doublon
+customizable personnalisable,configurable
+referrer référent,référant,provenance
+growth croissance,agrandissement,croître,agrandir
+colour couleur
+flex flexible,flex
+meeting réunion,rendez-vous,meeting
+baked précalculé,intégré,incorporé
+boom explosion,boum
+firefox firefox
+fullname nom complet
+catcher intercepteur,capteur,gestionnaire
+newly nouvellement,nouveau
+meaningful significatif,pertinent,explicite
+brew brew
+repeater répéteur,répétiteur
+reachability accessibilité,joignabilité,atteignabilité
+cold froid,à froid
+crawl exploration,explorer,parcourir,crawler
+verifier vérificateur,validateur
+verb verbe
+greeter accueil,salutation
+solo solo,seul
+saw scie
+decide décider,décision,trancher
+mergeable fusionnable
+belongs appartient,appartenir,appartenance
+heart cœur
+workspace espace de travail,workspace
+telemetry télémétrie
+pylint pylint
+physics physique
+availability disponibilité
+keybinding raccourci clavier,raccourci
+temperature température
+reveal révéler,afficher,dévoiler
+comprehension compréhension
+rational rationnel
+scratch brouillon,zéro,gratter
+tunnel tunnel
+fan ventilateur,éventail
+observable observable
+assistant assistant
+article article
+worktree arbre de travail,worktree
+reconfigure reconfigurer,reconfiguration
+visualization visualisation
+graphql graphql
+basis base
+conjugate conjugué,conjuguer
+thinking réflexion,pensée,raisonnement
+sitemap plan du site,sitemap
+hydration hydratation,hydrater
+proposal proposition
+wake réveil,réveiller
+prettier prettier
+insta insta
+feedback retour,commentaire,avis,feedback
+pyplots pyplot
+denom dénominateur
+websocket websocket
+rebase rebaser,rebasage,rebase
+automation automatisation,automatiser
+facet facette
+blueprint plan,modèle,blueprint
+interpreter interpréteur
+citation citation,référence
+tokenization tokenisation,découpage en jetons,segmentation
+revive réanimer,raviver,relancer,ressusciter
+linkify lien,transformer en lien
+differential différentiel
+extern externe
+statusbar barre d'état,barre de statut
+station station,poste
+colorbar barre de couleur,échelle de couleurs
+browse parcourir,navigation,naviguer,explorer
+spatial spatial
+quota quota
+unpin désépingler,détacher
+voice voix,vocal
+frac fraction
+gettext gettext
+redirection redirection,rediriger
+sinon sinon
+trig trigonométrie
+breadcrumbs fil d'ariane
+sky ciel
+ticklabels étiquette de graduation,graduation
+footnote note de bas de page
+phone téléphone
+deregister désenregistrer,désinscrire,désinscription
+weather météo
+prediction prédiction,prévision,prédire
+ground sol,terre,masse
+jupyter jupyter
+navigator navigateur
+dial cadran,composer,molette
+intensity intensité
+prefetch préchargement,précharger
+atan arctangente
+boost boost,booster,renforcer,amplifier
+stash remiser,remise,mettre de côté,stash
+soon bientôt
+typecast transtypage,conversion de type,transtyper
+descent descente
+nonnegative non négatif,positif ou nul
+equation équation
+paginator paginateur,pagination
+publisher éditeur,publieur,diffuseur
+showcase vitrine,démonstration,présentation
+appender ajouteur,appender
+multiindex multi-index
+refactoring refactorisation,refactoriser,réusinage,remaniement
+moment moment
+tabular tabulaire,tableau
+nonlocal non local
+importances importance
+checkout paiement,commande,caisse,extraire,extraction
+tan tangente
+treatment traitement,traiter
+electric électrique,électricité
+insights aperçu,analyse,statistique
+raster raster,matriciel,trame,pixelliser
+instrument instrument,instrumenter
+depart départ,partir
+recompute recalculer,recalcul
+entrypoint point d'entrée
+manpage manuel,page de manuel
+bag sac,multiensemble
+golden référence,étalon
+scrollable défilable,défilement
+tilt inclinaison,incliner
+instrumentation instrumentation,instrumenter
+encryption chiffrement,chiffrer,cryptage,crypter
+affine affine
+gemini gémeaux
+binomial binomial,binôme
+linewidth épaisseur,largeur de ligne
+country pays
+autoescape échappement automatique
+employee employé,salarié
+paper papier,article
+bivariate bivarié
+divergence divergence,diverger
+dual dual,double
+tone ton,tonalité,nuance
+compaction compactage,compaction,compacter
+acknowledge acquitter,acquittement,accuser réception
+fixable corrigeable,réparable
+bayesian bayésien
+boxplot boîte à moustaches,diagramme en boîte
+lambert lambert
+reindex réindexer,réindexation
+acceptance acceptation,recette
+commandline ligne de commande
+forest forêt
+assoc association,associer
+formal formel
+ideal idéal
+renewed renouvelé,renouveler
+oldest plus ancien,plus vieux
+evt événement
+truediv division réelle,division
+cdf fonction de répartition
+chi khi
+spectral spectral,spectre
+exempt exempté,exonéré,exempter,dispensé
+wireframe fil de fer,maquette,filaire
+interceptor intercepteur,intercepter
+ttl durée de vie
+emulated émulé,émuler
+massage manipuler,transformer,masser
+longitude longitude
+multivariate multivarié
+healed réparé,guéri,réparer
+cull élaguer,éliminer,élagage
+erroneous erroné,incorrect
+orient orienter,orientation
+randomized aléatoire,randomisé
+inflate gonfler,décompresser,décompression
+oneshot ponctuel,unique
+bat lot,chauve-souris
+bearer porteur
+unpickle désérialiser,désérialisation
+spectrum spectre
+chord accord,corde
+torus tore
+observation observation,observer
+concatenation concaténation,concaténer
+munging nettoyage,manipulation,préparation
+exercise exercice,exercer
+tanh tangente hyperbolique
+divisor diviseur
+mermaid sirène
+shortened raccourci,abrégé,raccourcir
+latitude latitude
+cylindrical cylindrique
+equiv équivalent,équivalence
+optimizer optimiseur,optimiser
+covars covariable,covariance
+temporal temporel
+urlencode encoder,encodage
+packet paquet
+heat chaleur,chauffer
+adhoc ponctuel,improvisé
+deflate dégonfler,compresser,compression
+consolidate consolider,consolidation,regrouper,fusionner
+kept conservé,gardé,conserver
+sqr carré
+scorer évaluateur,noteur
+warm chaud,chauffer,préchauffer
+organize organiser,organisation
+caret curseur,accent circonflexe
+goal objectif,but
+demand demande,demander
+apple pomme
+gauss gauss,gaussien
+promotion promotion,promouvoir
+extname extension
+arith arithmétique
+excerpt extrait
+sinh sinus hyperbolique
+popup fenêtre contextuelle,pop-up,fenêtre surgissante
+convex convexe
+btree arbre b
+paginated paginé,paginer,pagination
+yaxis axe des ordonnées,axe vertical,ordonnée
+thickness épaisseur
+simplification simplification,simplifier
+daily quotidien,journalier
+monotonic monotone,monotonie
+spline spline,courbe
+discriminant discriminant
+deduce déduire,déduction
+backtrace trace,pile d'appels,traçage
+bidirectional bidirectionnel
+blocker bloquant,bloqueur
+frontier frontière,front
+profiler profileur,profilage
+music musique
+laplace laplacien,laplace
+multidim multidimensionnel
+consent consentement,consentir
+unref déréférencer,déréférencement
+episode épisode
+cbar barre de couleur
+skew asymétrie,décalage,inclinaison
+cleaner nettoyeur,nettoyer,nettoyage
+lut table de correspondance
+coder codeur,encodeur
+elevated élevé,privilège,élever
+undocumented non documenté
+finalizer finaliseur,finaliser
+deselected désélectionné,désélectionner
+relpath chemin relatif
+conservative conservateur,conservatif,prudent
+cacheable cachable,mettable en cache
+bundler empaqueteur,bundler
+privacy confidentialité,vie privée
+unsub désabonner,désabonnement
+ellipsoid ellipsoïde
+traditional traditionnel,classique
+logarithmic logarithmique
+momentum momentum,élan,quantité de mouvement
+hull enveloppe,enveloppe convexe
+subdomain sous-domaine
+translatable traduisible
+integrity intégrité
+silently silencieusement,silencieux
+season saison
+unevaluated non évalué
+keypress touche,frappe,appui
+extremes extrêmes,extremum
+grey gris
+graphics graphique,graphisme
+pts point
+marginal marginal,marge
+anomaly anomalie
+clazz classe
+imperative impératif
+population population,peupler,remplissage
+eleven onze
+unreleased non publié,inédit
+stamp horodatage,tampon,estampille
+merger fusion,fusionneur,fusionner
+tap toucher,appui,taper
+rnd aléatoire,hasard
+grapheme graphème
+upcase majuscule
+earlier antérieur,précédent,plus tôt
+sem sémaphore,sémantique
+tabstop taquet de tabulation,tabulation
+dock ancrer,ancrage,dock
+marshalling sérialisation,marshalling
+resubscribe réabonner,réabonnement
+moon lune
+flame flamme
+inversion inversion,inverser
+guest invité
+customers client
+anim animation,animer
+transparency transparence
+twin jumeau
+jitter gigue,fluctuation
+maxsize taille maximale
+materialized matérialisé,matérialiser
+reduction réduction,réduire
+principal principal
+blind aveugle
+jaccard jaccard
+newest plus récent,dernier
+abbr abréviation,abréger
+bell cloche,bip,sonnerie
+focal focal
+larger plus grand,supérieur
+fixer correcteur,corriger
+hang blocage,bloquer,figer
+accu accumulateur,cumul
+tweened interpolé,interpolation
+legal légal,juridique
+playback lecture,relecture
+contributors contributeur
+externally extérieurement,externe
+retired retiré,retirer,obsolète
+panicked paniqué,paniquer,panique
+dashboard tableau de bord,dashboard
+heartbeat battement de cœur,pulsation,heartbeat,signal de vie
+objective objectif
+simplex simplexe
+chebyshev tchebychev
+preorder préordre,préfixe,précommande,précommander
+jacobian jacobienne,jacobien
+lockfile fichier de verrouillage,verrou
+approximation approximation,approximer
+bytestring chaîne d'octets
+guidelines directive,recommandation,consigne,ligne directrice
+superscript exposant
+mag magnitude,amplitude
+agreement accord,concordance
+inout entrée-sortie
+lazily paresseusement,paresseux,différé
+pluralize pluraliser,pluriel,mettre au pluriel
+picklable sérialisable,picklable
+slugify slugifier,slug
+poisoned empoisonné,empoisonner,corrompu
+entropy entropie
+multivalue multivaleur,valeurs multiples
+house maison
+specialized spécialisé,spécialiser
+symmetrical symétrique
+vanilla vanilla,standard,natif,pur
+bayes bayes,bayésien
+mappable mappable,associable,projetable
+central central,centre
+bunch groupe,lot,paquet
+interpolator interpolateur
+mandatory obligatoire,requis
+met satisfait,atteint,respecté
+rewritable réinscriptible,réécrivable
+specificity spécificité
+thumb pouce,vignette,curseur
+eigen propre
+multiplicative multiplicatif
+relies dépendre,reposer,s'appuyer
+summation sommation,somme
+multiplexer multiplexeur
+sieve crible,tamis,cribler
+fulfill remplir,satisfaire,honorer,accomplir
+debuggable débogable
+darken assombrir,foncer
+purple violet,pourpre
+reevaluate réévaluer,réévaluation
+supervisor superviseur
+peak pic,crête,sommet
+calculation calcul,calculer
+dumper videur,dumper
+correlated corrélé,corréler,corrélation
+weakref référence faible
+approve approuver,approbation,valider
+efficiency efficacité,rendement
+unmasked démasqué,non masqué
+gps gps
+spinner indicateur de chargement,spinner,roue de chargement,toupie
+realloc réallouer,réallocation
+interior intérieur
+arrange arranger,disposer,agencer,organiser
+delivery livraison,distribution,livrer
+contextmanager gestionnaire de contexte
+fly voler,vol,à la volée
+donut anneau,donut,beignet
+baseclasses classe de base,classe mère
+proxied mandaté,proxy,relayé
+superset surensemble,sur-ensemble
+searchable cherchable,consultable,recherchable
+superfluous superflu
+initiated initié,lancé,démarré,initier
+hyperlink hyperlien,lien hypertexte,lien
+trending tendance
+bandwidth bande passante,largeur de bande,débit
+disc disque
+establish établir,établissement
+versus contre,versus
+cum cumul,cumulé,cumulatif
+retention rétention,conservation
+became devenir
+spelling orthographe,épellation
+hop saut,sauter
+rewriter réécriveur,réécrire,réécriture
+rootdir répertoire racine,dossier racine
+singleline ligne unique,monoligne
+flavor saveur,variante,déclinaison
+wolf loup
+unnormalized non normalisé
+distr distribution,répartition
+unseen invisible,non vu,inédit
+converge converger,convergence
+nonstrict non strict,large
+frequent fréquent,fréquence
+newton newton
+problematic problématique,problème
+tbody corps de tableau,corps
+enumeration énumération,énumérer
+inexact inexact,imprécis,approximatif
+sup supérieur,supremum,exposant
+strat stratégie
+filetime heure du fichier,date du fichier,horodatage
+tricky délicat,piégeux,astucieux
+furthest le plus éloigné,le plus loin
+reexport réexporter,réexportation
+quasis quasi-littéral,quasi
+pump pomper,pompe
+tense temps,tendu
+autolink lien automatique,autolien
+strikethrough barré,biffé,rayé
+unprocessed non traité,brut
+revoke révoquer,révocation
+brush pinceau,brosse
+progressive progressif
+keycode code de touche,touche
+communicates communiquer,communication
+reflink lien de référence,reflink
+hashmap table de hachage,dictionnaire,hashmap
+hyphenated avec trait d'union,trait d'union,césure
+fds descripteur de fichier,descripteur
+duplex duplex,bidirectionnel
+avail disponible,disponibilité
+usr utilisateur
+recycled recyclé,recycler,réutiliser
+nbsp espace insécable
+lightbulb ampoule
+lighten éclaircir,éclaircissement
+compensation compensation,compenser
+eccentricity excentricité
+initially initialement,initial,au départ
+luminosity luminosité
+accordingly en conséquence
+testfile fichier de test
+zipfile fichier zip,archive zip
+sigint interruption
+ordereddict dictionnaire ordonné
+oversized surdimensionné,trop grand,trop volumineux
+scott scott
+byteorder ordre des octets,boutisme
+carbon carbone
+tricks astuce
+rectangular rectangulaire,rectangle
+cname nom canonique
+datum donnée,référentiel
+bitor ou binaire,ou bit à bit
+gone disparu,parti,supprimé
+dateformat format de date
+successfully avec succès,réussi
+conditionally conditionnellement,sous condition,conditionnel
+validity validité
+expensive coûteux,cher
+business métier,entreprise,affaires
+eaten consommé,mangé,avalé
+unable impossible,incapable
+friends ami
+warp déformer,déformation,gauchissement
+truth vérité
+sense sens,détecter
+valueerror erreur de valeur
+director directeur,réalisateur
+employed employé,utilisé
+certain certain
+quotation citation,guillemet,devis
+reversal inversion,renversement,contrepassation
+labelled étiqueté,libellé
+slen longueur de chaîne
+topmost le plus haut,premier plan,supérieur
+glue colle,coller,liaison
+coarse grossier,gros grain
+repaint redessiner,repeindre,rafraîchir
+curvature courbure
+art art,illustration
+milestone jalon,étape
+nonsquare non carré
+parameterized paramétré,paramétrer
+autoclose fermeture automatique,autofermeture
+aiter itérateur asynchrone
+descriptive descriptif
+potentially potentiellement,potentiel
+disassemble désassembler,désassemblage
+bailout abandon,renoncer,échappatoire
+abspath chemin absolu
+breaker disjoncteur,coupe-circuit
+overall global,total,général
+elastic élastique
+decomp décomposition,décompilation,décompression
+gibbs gibbs
+adaptive adaptatif
+buggy bogué,défectueux
+readwrite lecture-écriture
+enumerator énumérateur
+concept concept
+rearrange réorganiser,réarranger,réorganisation
+sof début de fichier,début de trame
+contravariant contravariant,contravariance
+covariant covariant,covariance
+ans réponse
+sift tamiser,tamisage
+requester demandeur,requérant
+rulesets jeu de règles,ensemble de règles
+excl exclusif,exclu,exclure
+ino inœud,nœud d'index
+screenshot capture d'écran,copie d'écran
+filler remplissage,remplir
+recoverable récupérable
+deepest le plus profond
+strike frappe,barrer,pénalité
+personality personnalité
+appearance apparence
+preexisting préexistant
+separately séparément
+unconsumed non consommé
+outbound sortant
+sleeper dormeur
+biased biaisé
+outfile fichier de sortie
+justify justifier,justification
+keyvalue clé-valeur
+inbox boîte de réception
+preflight pré-vérification,préliminaire
+hookup branchement,raccordement,brancher
+personal personnel
+adaptor adaptateur
+isclose proche,approximativement égal
+dbms sgbd
+multicolumn multicolonne
+nonstring non chaîne
+responsible responsable
+dialect dialecte
+lack manque,manquer
+ampersand esperluette
+mercator mercator
+sad triste
+nonuniform non uniforme
+retrieval récupération,récupérer,extraction
+idiv division entière
+onearg un argument
+mantissa mantisse
+isub soustraction
+irrelevant non pertinent
+independence indépendance
+deleter suppresseur
+denormalize dénormaliser,dénormalisation
+programmatic programmatique
+clockwise horaire,sens horaire
+passwd mot de passe
+basedir répertoire de base,dossier de base
+cipher chiffrement,chiffrer,chiffre
+curry curryfier,curryfication
+curried curryfié
+bisect bissection,dichotomie
+monkey singe
+tarball archive,tarball
+idempotent idempotent
+preservation préservation,conservation,préserver
+cooperative coopératif
+pathological pathologique
+french français
+cardinality cardinalité
+refuse refuser,refus
+audit audit,auditer
+messy désordonné,brouillon
+dumb bête,stupide
+shortcircuit court-circuit,court-circuiter
+unfrozen non gelé,dégelé
+spiral spirale
+knob bouton,molette,réglage
+basefile fichier de base
+unselected non sélectionné,désélectionné
+reproducibility reproductibilité
+meshgrid grille,maillage
+dof degré de liberté
+copier copieur
+formdata données de formulaire
+introduction introduction
+prerelease préversion
+thresh seuil
+japanese japonais
+randint entier aléatoire
+deficient déficient
+lexicographic lexicographique
+typeerror erreur de type
+banana banane
+argname nom d'argument
+myself moi-même
+typename nom de type
+unmark démarquer,décocher
+afterwards ensuite
+falsey faux
+recalculate recalculer,recalcul
+fewer moins
+importable importable
+parallelism parallélisme
+iff si et seulement si
+spanish espagnol
+deeper plus profond
+diagnose diagnostiquer,diagnostic
+updatable modifiable,actualisable
+checkable vérifiable,cochable
+rebinding reliaison,réaffectation
+terser plus concis
+recast reconvertir,reconversion,retyper,transtyper
+granularity granularité
+kitchen cuisine
+transcode transcoder,transcodage
+colgroup groupe de colonnes
+minify minifier,minification
+unwanted indésirable,non désiré,non voulu
+community communauté
+quasi quasi,pseudo
+gamepad manette,manette de jeu
+lum luminance,luminosité
+biggest le plus grand,le plus gros
+contention contention,conflit,concurrence
+typo coquille,faute de frappe
+neither aucun,ni l'un ni l'autre
+reflow redisposition,réorganiser,refusion,recalcul de mise en page
+follower abonné,suiveur,suivre
+overriden redéfini,surchargé,remplacé,écrasé
+dequeue défiler,retirer,dépiler
+criteria critère
+entirely entièrement,complètement,totalement
+unstyled sans style,non stylé,brut

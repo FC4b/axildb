@@ -314,6 +314,7 @@ dependencies = [
  "quick-xml",
  "redb",
  "regex",
+ "rust-stemmers",
  "rustyline",
  "serde",
  "serde_json",
