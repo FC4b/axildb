@@ -132,16 +132,16 @@ impl<'a> SemanticMemory<'a> {
         })
     }
 
-    /// The rows that name an entity. A code graph keeps its functions and types in
-    /// the same table, hundreds of thousands in a large project, and most callers
-    /// want none of them.
+    /// All rows that name an entity, and perhaps a few others: callers look at the
+    /// field. A code graph keeps its functions and types in the same table, hundreds
+    /// of thousands in a large project, and most callers want none of them.
     fn rows_with_entity(&self) -> Result<Vec<Record>> {
         let storage = self.db.storage();
         storage.list_likely(TABLE_ENTITIES, |row| row.contains("\"entity\":"))
     }
 
-    /// The entities with the number of facts about each, also of superseded ones:
-    /// most facts first, then by name.
+    /// The entities with the number of facts about each, superseded and expired ones
+    /// too: most facts first, then by name.
     pub fn fact_counts(&self) -> Result<Vec<(String, usize)>> {
         let mut counts: HashMap<String, usize> = HashMap::new();
         for row in self.rows_with_entity()? {

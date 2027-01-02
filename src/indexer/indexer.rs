@@ -922,7 +922,7 @@ impl<'a> ProjectIndexer<'a> {
     /// `defined_in` and `imports` edges end there. They would go with the row,
     /// and only the next refresh of the graph would bring them back.
     ///
-    /// The time of the rows is when the run `began`, before any file was read: what
+    /// The rows count as updated when the run `began`, before any file was read: what
     /// changed after that may not be in the index.
     fn store_files(
         &self,
