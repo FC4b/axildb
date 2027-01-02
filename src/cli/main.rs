@@ -8203,7 +8203,7 @@ fn main() {
 
 /// Real entry point — runs on a large-stack worker thread (see `main`).
 fn real_main() -> i32 {
-    detach::keep_streams_to_ourselves();
+    detach::keep_handles_to_ourselves();
     cli_io::install_diagnostic_sink();
     // Every open asks the database's daemon, if one runs, to let go of it.
     #[cfg(unix)]
