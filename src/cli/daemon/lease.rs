@@ -152,6 +152,13 @@ pub fn release(db: &Path) {
     asked.retain(|(k, asked)| *k != key || matches!(asked, Asked::Refused(_)));
 }
 
+/// End every lease of this process, which has closed all it had open.
+#[cfg(feature = "mcp")]
+pub fn release_all() {
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    asked.retain(|(_, asked)| matches!(asked, Asked::Refused(_)));
+}
+
 /// The open guard: lease the database at `path` from its daemon, once
 /// while the lease holds (see the module docs).
 pub fn guard(path: &Path) {

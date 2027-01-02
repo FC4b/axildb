@@ -21,7 +21,7 @@ const ALLOC_HINT: usize = 16_384;
 /// Up to this many live vectors, a new index searches by exact scan instead of
 /// the graph. The scan is exact and scores a vector the same in every process,
 /// while `hnsw_rs` seeds the graph from the OS RNG. This default suits a process
-/// that searches many times (the MCP server, the HTTP server, the worker): at
+/// that searches many times (the HTTP server, the worker): at
 /// this size a scan takes a few milliseconds per query, and above it the graph
 /// earns back its build. A process that searches a few times and exits never
 /// does; see [`ONE_SHOT_EXACT_SCAN_MAX`].

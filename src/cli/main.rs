@@ -7996,8 +7996,12 @@ fn open_with_best_effort(path: &Path) -> Result<Axil> {
             .flatten()
             .is_some()
         {
-            if let Ok(db) = open_with_embedder(path) {
-                return Ok(db);
+            match open_with_embedder(path) {
+                Ok(db) => return Ok(db),
+                // Waiting helps here, not going without the vectors: the
+                // other process may be done before the open below.
+                Err(e) if is_busy_chain(&e) => return Err(e),
+                Err(_) => {}
             }
         }
     }
@@ -8315,8 +8319,9 @@ impl axildb::Adapter for CliAdapter {
     }
 }
 
-/// Whether a command serves many searches from one process (the MCP and HTTP
-/// servers, the worker), which amortizes building the vector graph.
+/// Whether a command serves many searches from one open database (the HTTP
+/// server, the worker), which amortizes building the vector graph. The MCP
+/// server opens it for each request.
 ///
 /// The warm daemon serves many searches too, but is left out on purpose: a
 /// command it runs must rank as the one-shot command the client would
@@ -8330,8 +8335,6 @@ impl axildb::Adapter for CliAdapter {
 #[cfg(feature = "vector")]
 fn is_long_lived(command: &Command) -> bool {
     match command {
-        #[cfg(feature = "mcp")]
-        Command::Mcp { .. } => true,
         #[cfg(feature = "http")]
         Command::Serve { .. } => true,
         Command::Worker { .. } => true,
@@ -17532,29 +17535,40 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
             let profile: axildb::mcp::ToolProfile =
                 tools.parse().map_err(|e: String| anyhow::anyhow!(e))?;
             let db_path = require_db(&db_opt)?;
-            // The server keeps the database open for its whole life, so it
-            // holds the daemon's lease on it as long.
-            #[cfg(unix)]
-            daemon::lease::hold(&db_path);
-            // Use embedder so recall/similar_to works over MCP.
+            // A handle serves a request or a few: no graph earns back its build.
+            #[cfg(feature = "vector")]
+            axildb::vector::hnsw::set_process_exact_scan_max(usize::MAX);
+            // Loading it again would be most of what a request takes.
             #[cfg(feature = "embed")]
-            let db = open_with_best_effort(&db_path)?;
-            #[cfg(not(feature = "embed"))]
-            let db = open_with_all_detected(&db_path)?;
-            let db = std::sync::Arc::new(db);
-            // Register installed WASM plugins so their mcp_tools appear in
-            // tools/list and tools/call reaches them — not only via the plugin's
-            // own CLI command.
-            register_installed_plugins(&db, &db_path);
-            // Drive the MCP server through its Tier-3 Adapter contract: bind a
-            // shared Axil, then run the blocking serve loop (it owns the tokio
-            // runtime internally).
+            axildb::vector::keep_model_loaded();
+            let open = move || {
+                // Use embedder so recall/similar_to works over MCP.
+                #[cfg(feature = "embed")]
+                let db = open_waiting_for_writer(|| open_with_best_effort(&db_path))?;
+                #[cfg(not(feature = "embed"))]
+                let db = open_waiting_for_writer(|| open_with_all_detected(&db_path))?;
+                let db = std::sync::Arc::new(db);
+                // Register installed WASM plugins so their mcp_tools appear in
+                // tools/list and tools/call reaches them — not only via the
+                // plugin's own CLI command.
+                register_installed_plugins(&db, &db_path);
+                Ok(db)
+            };
+            // An agent keeps this server running for its whole session, in which
+            // its hooks and its shell start other `axil` processes, so each
+            // request opens the database and lets go of it again.
+            // So does a request for another project's database, by its end.
+            let closed = || {
+                #[cfg(unix)]
+                daemon::lease::release_all();
+            };
+            // Drive the MCP server through its Tier-3 Adapter contract: the
+            // blocking serve loop owns the tokio runtime internally.
             use axildb::Adapter as _;
-            let mut adapter = axildb::mcp::McpAdapter::new().with_tool_profile(profile);
-            adapter
-                .bind(db)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            adapter.run().map_err(|e| anyhow::anyhow!("MCP server error: {e}"))?;
+            axildb::mcp::McpAdapter::on_demand(open, closed)
+                .with_tool_profile(profile)
+                .run()
+                .map_err(|e| anyhow::anyhow!("MCP server error: {e}"))?;
             Ok(EXIT_OK)
         }
 
@@ -17701,7 +17715,7 @@ fn dispatch_command(cli: Cli, out: &Output) -> Result<i32> {
         #[cfg(feature = "http")]
         Command::Serve { host, port } => {
             let db_path = require_db(&db_opt)?;
-            // As `mcp`: held for the server's whole life.
+            // Held for the server's whole life.
             #[cfg(unix)]
             daemon::lease::hold(&db_path);
             #[cfg(feature = "embed")]

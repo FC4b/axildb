@@ -22,6 +22,13 @@ axil mcp
 The process reads newline-delimited JSON-RPC requests from stdin and writes
 responses to stdout.
 
+An agent keeps the server running for its whole session, and one process can
+have a database open at a time. So the server opens the database for each
+request and closes it again after the answer: the agent's hooks and the `axil`
+commands it runs in its shell work beside it. A request that finds the database
+in use waits for it, for about 10 seconds, then answers with an error that says
+so.
+
 ## Tool profiles
 
 Every tool definition in `tools/list` goes to the model, and a client that does

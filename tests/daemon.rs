@@ -269,6 +269,33 @@ impl Fixture {
         out
     }
 
+    /// `axil serve` on the database, which keeps it open for its whole life,
+    /// once the daemon has let go of it.
+    fn serve(&self) -> std::process::Child {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port().to_string();
+        drop(free);
+        let mut cmd = Command::new(BIN);
+        cmd.args(["serve", "--port", &port])
+            .current_dir(&self.proj)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for name in ENV {
+            cmd.env_remove(name);
+        }
+        let child = cmd.spawn().unwrap();
+        let pid = u64::from(child.id());
+        assert!(
+            wait_for(Duration::from_secs(10), || {
+                self.holders() == [pid] && self.live()["state"] == "leased"
+            }),
+            "{}",
+            self.live()
+        );
+        child
+    }
+
     /// `axil mcp` on the database, its stdin and stdout piped.
     fn mcp(&self) -> Mcp {
         let mut cmd = Command::new(BIN);
@@ -1351,12 +1378,6 @@ fn the_commands_it_does_not_serve_lease_the_database() {
     }
     let mut mcp = fx.mcp();
     mcp.initialize();
-    let pid = u64::from(mcp.child.id());
-    assert!(
-        wait_for(Duration::from_secs(10), || fx.holders() == [pid]),
-        "{}",
-        fx.live()
-    );
     let mut store = serde_json::json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "store", "arguments": {
@@ -1372,22 +1393,16 @@ fn the_commands_it_does_not_serve_lease_the_database() {
         .unwrap_or("");
     assert!(stored["result"]["isError"] != true, "{stored}");
     assert!(!said.contains("failed"), "{stored}");
-    // Served while the server runs: its lease holds the database.
-    let boot = fx.send(&["boot"], None);
-    assert_eq!(boot.status.code(), Some(125));
-    assert!(
-        text(&boot.stderr).contains("leased"),
-        "{}",
-        text(&boot.stderr)
-    );
-    assert!(mcp.close().success());
+    // The server runs on, and its lease ended with the request.
     fx.warm_again();
+    assert!(fx.holders().is_empty(), "{}", fx.live());
     let found = fx.send(&["recall", "stored over mcp"], None);
     assert!(
         text(&found.stdout).contains("stored over mcp"),
         "{}",
         text(&found.stdout)
     );
+    assert!(mcp.close().success());
     assert_eq!(fx.live()["reloads"], 0, "{}", fx.live());
 }
 
@@ -2729,8 +2744,13 @@ fn a_store_the_daemon_lacks_is_created_under_a_lease() {
 /// hook's recall finds the database held and returns no context, at once.
 #[test]
 fn a_hook_recall_under_a_lease_returns_nothing_at_once() {
-    let needs = cfg!(all(feature = "mcp", feature = "embed", feature = "fts"));
-    if !built_with(needs, "mcp or recall") {
+    let needs = cfg!(all(
+        feature = "mcp",
+        feature = "http",
+        feature = "embed",
+        feature = "fts"
+    ));
+    if !built_with(needs, "mcp, serve or recall") {
         return;
     }
     let fx = fixture();
@@ -2763,18 +2783,33 @@ fn a_hook_recall_under_a_lease_returns_nothing_at_once() {
     assert_eq!(fx.served("recall"), 1, "{}", fx.live());
     assert_eq!(fx.live()["leases_granted"], 0, "{}", fx.live());
 
+    // Beside an MCP server, which an agent runs for its whole session, hooks
+    // find the same: it has the database open only while it answers.
     let mut mcp = fx.mcp();
     mcp.initialize();
-    let pid = u64::from(mcp.child.id());
-    assert!(wait_for(Duration::from_secs(10), || fx.holders() == [pid]));
+    mcp.call(serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    fx.warm_again();
+    let (context, took) = hook("s-mcp");
+    assert!(
+        context.contains("auth timeout"),
+        "{context:?} after {took:?}: {}",
+        fx.live()
+    );
+    assert!(mcp.close().success());
+    let granted = fx.live()["leases_granted"].as_u64().unwrap();
+    assert_eq!(granted, 1, "{}", fx.live());
+
+    let mut server = fx.serve();
+    let pid = u64::from(server.id());
     let (context, took) = hook("s-leased");
     assert_eq!(context, "");
     assert!(took < Duration::from_secs(5), "took {took:?}");
     // The server still holds it, and its lease is the only one granted:
     // the hook ran no child to look up in its place.
     assert_eq!(fx.holders(), [pid], "{}", fx.live());
-    assert_eq!(fx.live()["leases_granted"], 1, "{}", fx.live());
-    assert!(mcp.close().success());
+    assert_eq!(fx.live()["leases_granted"], granted + 1, "{}", fx.live());
+    signal(pid, "-KILL");
+    let _ = server.wait();
     fx.warm_again();
 }
 
@@ -2836,22 +2871,20 @@ fn start_and_status_say_whether_this_shell_is_served() {
 /// the database again and serves.
 #[test]
 fn a_killed_lease_holder_lets_the_daemon_open_again() {
-    if !built_with(cfg!(feature = "mcp"), "mcp, the lease holder here") {
+    if !built_with(cfg!(feature = "http"), "serve, the lease holder here") {
         return;
     }
     let fx = fixture();
     fx.start();
-    let mut mcp = fx.mcp();
-    mcp.initialize();
-    let pid = u64::from(mcp.child.id());
-    assert!(wait_for(Duration::from_secs(10), || fx.holders() == [pid]));
+    let mut server = fx.serve();
+    let pid = u64::from(server.id());
     assert_eq!(fx.live()["state"], "leased");
     let human = text(&fx.axil(&["daemon", "status"]).stdout);
     assert!(human.contains(&format!("leased to: pid {pid}")), "{human}");
     assert!(human.contains("engines: the database is closed"), "{human}");
 
     signal(pid, "-KILL");
-    let _ = mcp.child.wait();
+    let _ = server.wait();
     fx.warm_again();
     assert!(fx.holders().is_empty());
     let log = fx.log();

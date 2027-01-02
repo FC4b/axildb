@@ -187,9 +187,9 @@ The lease lasts as long as the process. It holds a connection to the socket
 that it never reads again and that the programs it starts don't inherit, so
 it ends when the process exits, however it exits: killed with SIGKILL, say.
 250 ms after the last lease ends, the daemon opens the database again and
-warms it up, unless another process asked for a lease meanwhile. `axil mcp`
-and `axil serve` hold theirs for their whole life; `daemon status` lists the
-holders (`leased to: pid 4242 for 30s`).
+warms it up, unless another process asked for a lease meanwhile. `axil serve`
+holds its lease for its whole life, and `axil mcp` only while it answers a
+request; `daemon status` lists the holders (`leased to: pid 4242 for 30s`).
 
 While a lease is held, the process holding it has the database open, as
 without a daemon: a hook's recall finds it held and returns no context at
