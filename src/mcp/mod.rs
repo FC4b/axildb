@@ -19,6 +19,7 @@ pub mod tools;
 
 pub use profile::{ToolProfile, CORE_TOOLS};
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -684,12 +685,23 @@ impl McpServer {
     /// description and schema win.
     ///
     /// The assembled list is then narrowed to the server's [`ToolProfile`].
+    ///
+    /// The built-in tools that only read are marked so: a client such as Codex
+    /// asks its user before every call of a tool that isn't. What an Extension
+    /// adds or replaces gets no mark, since a plugin's can do anything; if the
+    /// database can't say what there is, nothing gets one.
     fn handle_tools_list(&self, req: &JsonRpcRequest) -> JsonRpcResponse {
         let mut tools = tools::tool_definitions();
+        let mut only_read: HashSet<String> = tools
+            .iter()
+            .map(|t| t.name.clone())
+            .filter(|name| tools::READ_ONLY_TOOLS.contains(&name.as_str()))
+            .collect();
         let listed = self.source.with_db(|db| {
             for ext in db.extensions() {
                 if let Some(surface) = ext.mcp_tools() {
                     for t in surface.tools {
+                        only_read.remove(&t.name);
                         let def = ToolDefinition {
                             name: t.name.clone(),
                             description: t.description,
@@ -710,12 +722,20 @@ impl McpServer {
         // worth more to it than an error, and a call says what is wrong.
         if let Err(e) = listed {
             eprintln!("axil-mcp: listing only the built-in tools: {e:#}");
+            only_read.clear();
         }
         tools.retain(|t| self.profile.allows(&t.name));
         let result = ToolsListResult { tools };
 
         match serde_json::to_value(&result) {
-            Ok(v) => JsonRpcResponse::success(req.id.clone(), v),
+            Ok(mut v) => {
+                for tool in v["tools"].as_array_mut().into_iter().flatten() {
+                    if tool["name"].as_str().is_some_and(|name| only_read.contains(name)) {
+                        tool["annotations"] = serde_json::json!({"readOnlyHint": true});
+                    }
+                }
+                JsonRpcResponse::success(req.id.clone(), v)
+            }
             Err(e) => JsonRpcResponse::error(
                 req.id.clone(),
                 INTERNAL_ERROR,
@@ -1321,6 +1341,10 @@ mod serve_tests {
         let replies = exchange_with(&server, &frames).await;
         let tools = reply(&replies, 1)["result"]["tools"].as_array().unwrap();
         assert!(tools.iter().any(|tool| tool["name"] == "recall"));
+        assert!(
+            tools.iter().all(|tool| tool.get("annotations").is_none()),
+            "one may be a plugin's in truth"
+        );
         let result = &reply(&replies, 2)["result"];
         assert_eq!(result["isError"], true);
         let text = result["content"][0]["text"].as_str().unwrap();
@@ -1383,6 +1407,35 @@ mod serve_tests {
             "a write pipelined after a read must wait for it"
         );
         assert!(reply(&replies, 2)["result"].is_object());
+    }
+
+    #[tokio::test]
+    async fn only_built_in_reading_tools_are_marked_read_only() {
+        fn marked(listed: &Value) -> Vec<&str> {
+            let tools = listed["result"]["tools"].as_array().unwrap();
+            let marked = tools
+                .iter()
+                .filter(|t| t["annotations"]["readOnlyHint"] == json!(true));
+            marked.map(|t| t["name"].as_str().unwrap()).collect()
+        }
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("own.axil")).build().unwrap();
+        let server = McpServer::new(db);
+        let listed = exchange_with(&server, std::slice::from_ref(&list)).await;
+        assert_eq!(
+            marked(&listed[&1]),
+            ["recall", "search", "get", "code_search", "boot"]
+        );
+
+        // The probe puts its own `recall` and `list` in the place of Axil's.
+        let listed = exchange(&[list]).await;
+        let marked = marked(&listed[&1]);
+        assert!(marked.contains(&"get"), "{marked:?}");
+        for plugins in ["recall", "list", "boom", "store"] {
+            assert!(!marked.contains(&plugins), "{plugins}: {marked:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

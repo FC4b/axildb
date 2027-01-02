@@ -62,6 +62,12 @@ estimated as bytes/4 of the response
 (`benchmarks/results/mcp-tools-tokens-2026-10-04.json`, measured with
 `scripts/mcp-tools-tokens.py`).
 
+The built-in tools that only read carry the mark `readOnlyHint`: `boot`,
+`recall`, `search`, `get` and `code_search`, and those of the full set such as
+`list` and `query`. Codex runs such a tool without asking you first; it goes on
+asking before the others. A tool that an Extension or a plugin adds, or puts in
+the place of a built-in one, never gets the mark.
+
 ## Configuration
 
 For Claude Code, the one-liner registers the server in a single step (note the

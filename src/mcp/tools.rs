@@ -491,8 +491,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
 /// plugin adds — is serialized against all other requests. A name belongs here
 /// only if neither its built-in handler nor the Extension that claims it
 /// writes; `cache_get`, for instance, stays out because it evicts expired
-/// entries as it reads.
-const READ_ONLY_TOOLS: &[&str] = &[
+/// entries as it reads. `tools/list` tells the client the same, and some
+/// clients then call these tools without asking their user.
+pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
     "recall",
     "search",
     "query_history",
