@@ -12,8 +12,9 @@ pub trait IndexProgress: Send + Sync {
     /// initialize their bar here.
     fn start(&self, _total_files: usize) {}
 
-    /// Called once per file as soon as it has been parsed and inserted.
-    /// `idx` is 1-based to match human-readable progress (`3/10`).
+    /// Called once per file as soon as it has been looked at, so not in the
+    /// order of the paths, and not always by the same thread. `idx` counts the
+    /// files, from 1 to match human-readable progress (`3/10`).
     fn file_indexed(&self, _idx: usize, _path: &str) {}
 
     /// Marks the start of a non-file-loop phase (modules, symbols, proxies,

@@ -82,7 +82,7 @@ impl<'a> SemanticMemory<'a> {
     /// Returns all non-superseded facts, plus graph neighbors.
     pub fn about(&self, entity: &str) -> Result<EntityKnowledge> {
         // Get all facts about this entity.
-        let all_records = self.db.list(TABLE_ENTITIES)?;
+        let all_records = self.rows_with_entity()?;
         let facts: Vec<Record> = all_records
             .into_iter()
             .filter(|r| {
@@ -132,9 +132,33 @@ impl<'a> SemanticMemory<'a> {
         })
     }
 
+    /// The rows that name an entity. A code graph keeps its functions and types in
+    /// the same table, hundreds of thousands in a large project, and most callers
+    /// want none of them.
+    fn rows_with_entity(&self) -> Result<Vec<Record>> {
+        let storage = self.db.storage();
+        storage.list_likely(TABLE_ENTITIES, |row| row.contains("\"entity\":"))
+    }
+
+    /// The entities with the number of facts about each, also of superseded ones:
+    /// most facts first, then by name.
+    pub fn fact_counts(&self) -> Result<Vec<(String, usize)>> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for row in self.rows_with_entity()? {
+            let name = row.data.get("entity").and_then(|v| v.as_str());
+            let is_visible = crate::memory::agent_visible(self.agent.as_deref(), &row.data);
+            if let Some(name) = name.filter(|_| is_visible) {
+                *counts.entry(name.to_string()).or_default() += 1;
+            }
+        }
+        let mut counts: Vec<(String, usize)> = counts.into_iter().collect();
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(counts)
+    }
+
     /// List all known entities (unique entity names).
     pub fn list_entities(&self) -> Result<Vec<String>> {
-        let records = self.db.list(TABLE_ENTITIES)?;
+        let records = self.rows_with_entity()?;
         let mut entities: Vec<String> = records
             .iter()
             .filter(|r| crate::memory::agent_visible(self.agent.as_deref(), &r.data))
@@ -290,7 +314,7 @@ impl<'a> SemanticMemory<'a> {
         }
 
         // 2. Collect all known canonical entity names (from facts + alias table)
-        let entities = self.db.list(TABLE_ENTITIES)?;
+        let entities = self.rows_with_entity()?;
         let mut seen = std::collections::HashSet::new();
         let mut canonical_names: Vec<String> = Vec::new();
 
@@ -1107,6 +1131,31 @@ mod tests {
 
         let aliases = sem.aliases("Sarah").unwrap();
         assert_eq!(aliases.len(), 1);
+    }
+
+    #[test]
+    fn facts_are_counted_by_entity() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("test.axil")).build().unwrap();
+        let semantic = SemanticMemory::new(&db);
+        for (entity, fact) in [
+            ("Redb", "stores pages"),
+            ("Axil", "has one file"),
+            ("Axil", "needs no model"),
+            ("Tantivy", "finds words"),
+        ] {
+            semantic.know(entity, fact, None).unwrap();
+        }
+        let place = json!({ "canonical_id": "a.rs::entity", "name": "\"entity\":" });
+        db.insert(TABLE_ENTITIES, place).unwrap();
+        let counts = semantic.fact_counts().unwrap();
+        let counts: Vec<_> = counts.iter().map(|(name, n)| (name.as_str(), *n)).collect();
+        assert_eq!(counts, [("Axil", 2), ("Redb", 1), ("Tantivy", 1)]);
+        assert_eq!(semantic.about("Axil").unwrap().facts.len(), 2);
+        assert_eq!(
+            semantic.list_entities().unwrap(),
+            ["Axil", "Redb", "Tantivy"]
+        );
     }
 
     #[test]

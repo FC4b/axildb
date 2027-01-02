@@ -1765,6 +1765,36 @@ impl Storage {
         Ok(results)
     }
 
+    /// [`Storage::list`] of a whole table, without the records whose stored text
+    /// `likely` refuses. That is asked before the text is parsed, which takes most
+    /// of the time. A sealed record is no text, so others can be among the result.
+    #[cfg(any(feature = "indexer", feature = "memory"))]
+    pub(crate) fn list_likely(
+        &self,
+        table: &str,
+        likely: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Record>> {
+        let txn = self.begin_read()?;
+        let ids = self.listed_ids(&txn, table, 0, usize::MAX)?;
+        let records = txn.open_table(RECORDS)?;
+        let mut found = Vec::new();
+        for id in ids {
+            let Some(guard) = records.get(id.as_str())? else {
+                continue;
+            };
+            let bytes: &[u8] = guard.value();
+            #[cfg(feature = "encryption")]
+            let is_sealed = self.cipher.is_some();
+            #[cfg(not(feature = "encryption"))]
+            let is_sealed = false;
+            let text = std::str::from_utf8(bytes).ok().filter(|_| !is_sealed);
+            if text.is_none_or(&likely) {
+                found.push(self.decode_body(id.as_str(), bytes)?);
+            }
+        }
+        Ok(found)
+    }
+
     /// Whether `wanted` accepts a record of `table`. Reads no further than the
     /// first one it accepts. `among` and `key` only save it the parsing of others,
     /// since a table can have tens of thousands: it skips the ids that `among`
@@ -3434,6 +3464,38 @@ mod tests {
         assert_ne!(storage.piece_vectors(&[&id]).unwrap(), [Some(plain)]);
         let storage = storage.with_cipher(cipher(2));
         assert_eq!(storage.piece_vectors(&[&id]).unwrap(), [None]);
+    }
+
+    #[cfg(any(feature = "indexer", feature = "memory"))]
+    #[test]
+    fn records_are_told_by_their_text_before_they_are_parsed() {
+        let (storage, _dir) = temp_storage();
+        for name in ["one", "two", "three"] {
+            let record = Record::new("notes", json!({ "name": name }));
+            storage.insert(&record).unwrap();
+        }
+        let other = Record::new("others", json!({ "name": "two" }));
+        storage.insert(&other).unwrap();
+        let found = storage.list_likely("notes", |text| !text.contains("\"two\""));
+        let found = found.unwrap().into_iter();
+        let names: Vec<_> = found.map(|record| record.data["name"].clone()).collect();
+        assert_eq!(names, ["one", "three"]);
+        assert!(storage.list_likely("nothing", |_| true).unwrap().is_empty());
+    }
+
+    /// Its text tells nothing, so a sealed record is always among them.
+    #[cfg(all(feature = "encryption", any(feature = "indexer", feature = "memory")))]
+    #[test]
+    fn sealed_records_are_all_likely() {
+        let dir = tempfile::tempdir().unwrap();
+        let cipher = crate::crypto::Cipher::from_key_bytes(&[1; 32]).unwrap();
+        let storage = Storage::open(dir.path().join("test.axil")).unwrap();
+        let storage = storage.with_cipher(cipher);
+        let record = Record::new("notes", json!({ "name": "one" }));
+        storage.insert(&record).unwrap();
+        let found = storage.list_likely("notes", |_| false).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].data["name"], "one");
     }
 
     #[test]

@@ -336,6 +336,10 @@ starts a process that goes on with them (reported as `code_vectors`). It has no 
 there is nothing to do once all are made
 ([source-code index](./indexing-and-scale.md#source-code-index)).
 
+An index of the code that an older version made doesn't have the words of every place
+stored for [search by words](../cli/code-search.md#asking-a-question). `maintain` adds them
+once (reported as `code_words`).
+
 The links are for [`recall-for-entity`](../cli/code-search.md) and
 `recall-for-file`. Every ingest of a code index makes them too, but only for the
 memories there are by then.

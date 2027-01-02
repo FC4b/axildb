@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::IndexConfig;
@@ -446,6 +447,11 @@ fn relative(path: &Path, root: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// For work on many files at once. The other half is for what else runs.
+pub(super) fn half_of_the_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2))
+}
+
 fn scan(
     root: &Path,
     config: &IndexConfig,
@@ -500,21 +506,27 @@ fn scan(
                 && is_foreign_dir(entry.path()))
     });
 
-    let mut files = Vec::new();
-    let mut skipped_large: Vec<SkippedFile> = Vec::new();
+    let files = Mutex::new(Vec::new());
+    let skipped_large: Mutex<Vec<SkippedFile>> = Mutex::default();
 
-    for entry in walker.build().flatten() {
+    let look_at = |entry: ignore::DirEntry| {
         let path = entry.path();
 
-        if path.is_dir() {
-            continue;
+        // The walk knows it of all but links. To ask the disk for every file took
+        // longer than the walk itself.
+        let is_dir = match entry.file_type() {
+            Some(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
+            return;
         }
 
         let rel = relative(path, root);
         // On the way to a wanted file, but not one itself: `a.rs` where
         // `a.rs/b` or, on Windows, `.\\a.rs` was asked for.
         if wanted.is_some_and(|wanted| !wanted.contains(&rel)) {
-            continue;
+            return;
         }
 
         // Skip files matching extra ignore patterns.
@@ -528,14 +540,14 @@ fn scan(
                 rel.starts_with(pat) || rel.contains(pat)
             }
         }) {
-            continue;
+            return;
         }
 
         // Skip by extension
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let minified = |rel: &str| MINIFIED.iter().any(|ending| rel.ends_with(ending));
         if skip_exts.contains(ext) || minified(&rel.to_ascii_lowercase()) {
-            continue;
+            return;
         }
 
         // Detect language
@@ -544,13 +556,13 @@ fn scan(
         // Skip non-source files in "auto" mode
         if config.languages.contains(&"auto".to_string()) {
             if matches!(language, Language::Other) {
-                continue;
+                return;
             }
         } else {
             // Only index configured languages
             let lang_str = language.as_str();
             if !config.languages.iter().any(|l| l == lang_str) {
-                continue;
+                return;
             }
         }
 
@@ -565,38 +577,53 @@ fn scan(
                 || lower.contains(".test.")
                 || lower.contains(".spec.")
             {
-                continue;
+                return;
             }
         }
 
         // Check file size
         let metadata = match std::fs::metadata(path) {
             Ok(m) => m,
-            Err(_) => continue,
+            Err(_) => return,
         };
         let size = metadata.len();
         if size > max_size {
             // A silently missing file poisons recall: queries for its symbols
             // return nothing and nothing says why. Record it for the caller.
-            skipped_large.push(SkippedFile {
+            skipped_large.lock().push(SkippedFile {
                 rel_path: rel,
                 size_bytes: size,
             });
-            continue;
+            return;
         }
 
         let modified = metadata.modified().ok();
 
-        files.push(ScannedFile {
+        files.lock().push(ScannedFile {
             path: path.to_path_buf(),
             rel_path: rel,
             language,
             size_bytes: size,
             modified,
         });
-    }
+    };
+    // For a few files more threads would only cost their start.
+    walker.threads(match wanted {
+        Some(_) => 1,
+        None => half_of_the_threads(),
+    });
+    walker.build_parallel().run(|| {
+        Box::new(|entry| {
+            entry.into_iter().for_each(&look_at);
+            WalkState::Continue
+        })
+    });
 
-    skipped_large.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    let (mut files, mut skipped_large) = (files.into_inner(), skipped_large.into_inner());
+    skipped_large.sort_by(|a, b| {
+        let by_size = b.size_bytes.cmp(&a.size_bytes);
+        by_size.then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
 
     // Sort by path for deterministic output
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -626,6 +653,58 @@ mod tests {
     fn project_type_display() {
         assert_eq!(ProjectType::Rust.as_str(), "rust");
         assert_eq!(ProjectType::TypeScript.as_str(), "typescript");
+    }
+
+    /// The walk has several threads, which come to the folders in any order.
+    #[test]
+    fn files_come_in_the_order_of_their_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut expected = Vec::new();
+        for folder in 0..40 {
+            let folder = format!("m{folder}/inner");
+            std::fs::create_dir_all(dir.path().join(&folder)).unwrap();
+            for file in ["a.rs", "b.py", "large.rs"] {
+                let size = if file == "large.rs" { 3000 } else { 3 };
+                let path = format!("{folder}/{file}");
+                std::fs::write(dir.path().join(&path), "x".repeat(size)).unwrap();
+                expected.push(path);
+            }
+        }
+        expected.sort();
+        let (large, small): (Vec<_>, Vec<_>) =
+            expected.iter().partition(|path| path.ends_with("large.rs"));
+        let config = IndexConfig {
+            max_file_size_kb: 2,
+            ..Default::default()
+        };
+        let scan = scan_files(dir.path(), &config, None);
+        let paths: Vec<_> = scan.files.iter().map(|file| &file.rel_path).collect();
+        assert_eq!(paths, small);
+        let paths: Vec<_> = scan
+            .skipped_large
+            .iter()
+            .map(|file| &file.rel_path)
+            .collect();
+        assert_eq!(paths, large);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_is_listed_and_one_to_a_directory_isnt_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, other) = (dir.path().join("project"), dir.path().join("other"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("b.rs"), "fn b() {}").unwrap();
+        std::os::unix::fs::symlink(other.join("b.rs"), root.join("a.rs")).unwrap();
+        std::os::unix::fs::symlink(&other, root.join("more.rs")).unwrap();
+        let scan = scan_files(&root, &IndexConfig::default(), None);
+        let paths: Vec<_> = scan
+            .files
+            .iter()
+            .map(|file| (&*file.rel_path, file.size_bytes))
+            .collect();
+        assert_eq!(paths, [("a.rs", 9)]);
     }
 
     #[test]

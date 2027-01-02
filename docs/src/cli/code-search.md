@@ -152,8 +152,10 @@ own name begins with a capital letter (mostly a type), whole files, settings (JS
 (`.d.ts`), and code in folders such as `scripts`, `tools`, `docs` and `website` rank
 lower. So do documentation, tests, and the folders for examples, demos, mocks and
 benchmarks, unless the query is about documentation or about tests, demos, mocks or
-benchmarks. This needs no embedding model. It reads the whole index, so an index of more than
-40,000 entries is searched the old way only.
+benchmarks. This needs no embedding model. It goes through the words of every place, which
+an index run stores ready for it, so it is quick in a very large project too. An index made
+by an older version gets them with the next `axil index` or `axil maintain`. Until then one
+of more than 40,000 entries is searched the old way only.
 
 These hits are the answer if the best one has a word of the query in its name
 and one of these is true:

@@ -8,9 +8,10 @@ use std::collections::hash_map::{DefaultHasher, Entry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,6 +21,7 @@ use crate::{Axil, Direction, Record, RecordId};
 
 use crate::indexer::config_sections::{split_json_sections, split_toml_sections, split_yaml_sections};
 use crate::indexer::definitions::{split_owner, Definitions, Match};
+use crate::indexer::freshness::IndexedFile;
 use crate::indexer::later_vectors::{can_wait, wait_for_vectors};
 use crate::indexer::markdown::{section_canonical_id, split_sections};
 use crate::indexer::parser::{self, ParsedFile};
@@ -29,6 +31,7 @@ use crate::indexer::proxy::{
 };
 use crate::indexer::scanner::{self, Language, ProjectType, ScannedFile, SkippedFile};
 use crate::indexer::token;
+use crate::indexer::word_table::{self, TABLE_WORDS};
 use crate::IndexConfig;
 
 // ── Table names ──────────────────────────────────────────────────────
@@ -164,8 +167,7 @@ struct ProxyDedupCache {
 struct StoredFile {
     id: RecordId,
     /// `None` if the file was not indexed, only named by the code graph.
-    content_hash: Option<String>,
-    last_modified: String,
+    indexed: Option<IndexedFile>,
 }
 
 #[derive(Default)]
@@ -178,7 +180,7 @@ struct StoredFiles {
 impl StoredFiles {
     /// Every row the indexer wrote.
     fn indexed_rows(&self) -> impl Iterator<Item = &RecordId> {
-        let indexed = |row: &&StoredFile| row.content_hash.is_some();
+        let indexed = |row: &&StoredFile| row.indexed.is_some();
         let rows = self.by_path.values().filter(indexed).map(|row| &row.id);
         rows.chain(&self.repeated)
     }
@@ -251,6 +253,7 @@ impl<'a> ProjectIndexer<'a> {
     pub fn index_full(&self, root: &Path) -> crate::Result<IndexResult> {
         // What a run that failed left behind.
         *self.pending.lock() = Pending::default();
+        let began = Utc::now();
         // Detect project
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
@@ -277,6 +280,18 @@ impl<'a> ProjectIndexer<'a> {
         )?;
 
         // Parse and index each file
+        let done = Mutex::new(0);
+        let read = side_by_side(&files, |scanned| {
+            let source = std::fs::read_to_string(&scanned.path).ok();
+            let read = source.map(|source| {
+                let parsed =
+                    parser::parse_file(&source, scanned.language, self.config.index_private);
+                let row = build_file_record(scanned, &parsed, &source);
+                (parsed, row, source)
+            });
+            self.tell_one_more(&done, scanned);
+            read
+        });
         let mut file_records = Vec::new();
         let mut all_symbols = Vec::new();
         let mut parsed_files: Vec<(ScannedFile, ParsedFile, String)> = Vec::new();
@@ -285,21 +300,13 @@ impl<'a> ProjectIndexer<'a> {
 
         let mut total_lines = 0usize;
 
-        for (i, scanned) in files.iter().enumerate() {
-            let source = match std::fs::read_to_string(&scanned.path) {
-                Ok(s) => s,
-                Err(_) => {
-                    self.progress.file_indexed(i + 1, &scanned.rel_path);
-                    continue;
-                }
+        for (scanned, read) in files.iter().zip(read) {
+            let Some((parsed, row, source)) = read else {
+                continue;
             };
-
-            let parsed = parser::parse_file(&source, scanned.language, self.config.index_private);
-            let line_count = source.lines().count();
             total_source_tokens += token::estimate_tokens(&source);
-            total_lines += line_count;
-
-            file_rows.push(build_file_record(scanned, &parsed, &source));
+            total_lines += source.lines().count();
+            file_rows.push(row);
 
             if self.config.symbol_depth != "none" {
                 for sym in &parsed.symbols {
@@ -307,11 +314,9 @@ impl<'a> ProjectIndexer<'a> {
                 }
             }
             parsed_files.push((scanned.clone(), parsed, source));
-
-            self.progress.file_indexed(i + 1, &scanned.rel_path);
         }
         self.progress.phase("files");
-        let ids = self.store_files(&stored, file_rows)?;
+        let ids = self.store_files(&stored, file_rows, began)?;
         let mut file_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = Vec::new();
         for ((scanned, parsed, source), id) in parsed_files.into_iter().zip(ids) {
             file_records.push((scanned.rel_path.clone(), id.clone(), parsed.clone()));
@@ -380,7 +385,10 @@ impl<'a> ProjectIndexer<'a> {
         for unfinished in self.db.list(TABLE_PROJECT)? {
             self.db.delete(&unfinished.id)?;
         }
+        let run = RecordId::new();
+        word_table::write(self.db, &run, None)?;
         self.index_project_overview(
+            run,
             root,
             &skipped_large,
             &project_name,
@@ -392,18 +400,7 @@ impl<'a> ProjectIndexer<'a> {
         )?;
 
         // Calculate index token total from what we just inserted
-        let index_tokens: usize = [
-            TABLE_PROJECT,
-            TABLE_FILES,
-            TABLE_MODULES,
-            TABLE_SYMBOLS,
-            TABLE_DEPS,
-            TABLE_CODE_PROXIES,
-        ]
-        .iter()
-        .flat_map(|t| self.db.list(t).unwrap_or_default())
-        .map(|r| r.data.get("tokens").and_then(|v| v.as_u64()).unwrap_or(0) as usize)
-        .sum();
+        let index_tokens = self.index_tokens();
         let ratio = if index_tokens > 0 {
             total_source_tokens / index_tokens
         } else {
@@ -433,12 +430,15 @@ impl<'a> ProjectIndexer<'a> {
 
     /// Run an incremental index — only re-index files whose content has changed.
     ///
-    /// Compares stored content hashes against current file hashes.
-    /// Only changed files are re-parsed and their records updated.
-    /// Parent modules and the project overview are regenerated.
+    /// A file with the size and the time of change that the index has of it counts
+    /// as unchanged, unless it was indexed within two seconds of that time. Of any
+    /// other, the hash of its content decides. Only changed files are re-parsed and
+    /// their records updated. Parent modules and the project overview are
+    /// regenerated.
     pub fn index_incremental(&self, root: &Path) -> crate::Result<IndexResult> {
         // What a run that failed left behind.
         *self.pending.lock() = Pending::default();
+        let began = Utc::now();
         let project_type = scanner::detect_project_type(root);
         let project_name = scanner::detect_project_name(root, project_type);
 
@@ -459,32 +459,45 @@ impl<'a> ProjectIndexer<'a> {
         let mut changed_sources: Vec<(&ScannedFile, String)> = Vec::new();
         let mut touched: Vec<(RecordId, &ScannedFile)> = Vec::new();
 
-        for (i, scanned) in current_files.iter().enumerate() {
-            let source = match std::fs::read_to_string(&scanned.path) {
-                Ok(s) => s,
-                Err(_) => {
-                    self.progress.file_indexed(i + 1, &scanned.rel_path);
-                    continue;
-                }
-            };
-            let current_hash = hash_content(&source);
-
+        let look_at = |scanned: &ScannedFile| {
             let row = stored.by_path.get(&scanned.rel_path);
-            let same = row.is_some_and(|row| row.content_hash.as_ref() == Some(&current_hash));
-            if same && format_is_current {
-                if let Some(row) = row.filter(|row| row.last_modified != modified_text(scanned)) {
-                    touched.push((row.id.clone(), scanned));
-                }
-                unchanged_count += 1;
-                self.progress.file_indexed(i + 1, &scanned.rel_path);
-                continue;
+            // One of another format is indexed again, whatever it holds.
+            let row = row.filter(|_| format_is_current);
+            let known = row.and_then(|row| Some((&row.id, row.indexed.as_ref()?)));
+            // Files that aren't in memory take minutes to read in a large project.
+            if known.is_some_and(|(_, known)| known.is_untouched(scanned)) {
+                return Look::Untouched;
             }
-            changed_count += 1;
-            changed_sources.push((scanned, source));
-            self.progress.file_indexed(i + 1, &scanned.rel_path);
+            let Ok(source) = std::fs::read_to_string(&scanned.path) else {
+                return Look::Unreadable;
+            };
+            match known.filter(|(_, known)| known.content_hash == hash_content(&source)) {
+                Some((id, _)) => Look::Same(id.clone()),
+                None => Look::Changed(source),
+            }
+        };
+        let done = Mutex::new(0);
+        let looks = side_by_side(&current_files, |scanned| {
+            let look = look_at(scanned);
+            self.tell_one_more(&done, scanned);
+            look
+        });
+        for (scanned, look) in current_files.iter().zip(looks) {
+            match look {
+                Look::Untouched => unchanged_count += 1,
+                Look::Same(id) => {
+                    touched.push((id, scanned));
+                    unchanged_count += 1;
+                }
+                Look::Changed(source) => {
+                    changed_count += 1;
+                    changed_sources.push((scanned, source));
+                }
+                Look::Unreadable => {}
+            }
         }
 
-        self.note_new_times(&touched)?;
+        self.note_new_times(&touched, began)?;
 
         // Detect deleted files
         let current_paths: std::collections::HashSet<&str> =
@@ -492,9 +505,7 @@ impl<'a> ProjectIndexer<'a> {
         let mut outdated: Vec<RecordId> = stored
             .by_path
             .iter()
-            .filter(|(path, row)| {
-                row.content_hash.is_some() && !current_paths.contains(path.as_str())
-            })
+            .filter(|(path, row)| row.indexed.is_some() && !current_paths.contains(path.as_str()))
             .map(|(_, row)| row.id.clone())
             .collect();
         outdated.extend(stored.repeated.iter().cloned());
@@ -504,6 +515,7 @@ impl<'a> ProjectIndexer<'a> {
             // No indexed file changed, but the run may still have been made
             // from another root, or found other files too large to index.
             self.refresh_project_record(root, &skipped_large)?;
+            word_table::write_if_missing(self.db)?;
             self.progress.finish();
             return Ok(IndexResult {
                 indexed_files: 0,
@@ -524,37 +536,36 @@ impl<'a> ProjectIndexer<'a> {
             .map(|(s, _)| s.rel_path.as_str())
             .collect();
 
+        let has_words = word_table::is_current(self.db)?;
         self.mark_unfinished()?;
         self.db.delete_internal_batch(&outdated)?;
 
         // Delete old symbols for changed/deleted files
-        let outdated: Vec<RecordId> = self
-            .db
-            .list(TABLE_SYMBOLS)?
-            .into_iter()
-            .filter(|sym| {
-                let file = sym.data.get("file").and_then(|v| v.as_str());
-                file.is_some_and(|f| !current_paths.contains(f) || changed_paths.contains(f))
-            })
-            .map(|sym| sym.id)
-            .collect();
+        let is_outdated =
+            |path: &str| !current_paths.contains(path) || changed_paths.contains(path);
+        let outdated = rows_of_files(self.db, TABLE_SYMBOLS, "file", is_outdated)?;
+        let outdated: Vec<RecordId> = outdated.into_iter().map(|sym| sym.id).collect();
         self.db.delete_internal_batch(&outdated)?;
 
-        // Snapshot proxies before regenerating so the dedup cache (below)
-        // can skip insert+embed for unchanged proxies. The post-pass prune
-        // loop deletes survivors whose path is gone or whose proxy_id was
-        // never re-emitted (i.e. the symbol/section was removed).
-        let proxies_before_pass: Vec<crate::Record> =
-            self.db.list(TABLE_CODE_PROXIES).unwrap_or_default();
+        // Snapshot the proxies of these files before regenerating so the dedup
+        // cache (below) can skip insert+embed for unchanged proxies: the path is
+        // a part of the proxy_id. The post-pass prune loop deletes survivors
+        // whose path is gone or whose proxy_id was never re-emitted (i.e. the
+        // symbol/section was removed).
+        let proxies_before_pass =
+            rows_of_files(self.db, TABLE_CODE_PROXIES, "path", is_outdated).unwrap_or_default();
 
         // Re-index changed files (using cached source strings — no re-read)
         let mut new_symbols = Vec::new();
         let mut parsed_files: Vec<ParsedFile> = Vec::new();
         let mut file_rows: Vec<Value> = Vec::new();
-        for (scanned, source) in &changed_sources {
+        let parsed = side_by_side(&changed_sources, |(scanned, source)| {
             let parsed = parser::parse_file(source, scanned.language, self.config.index_private);
-            file_rows.push(build_file_record(scanned, &parsed, source));
-
+            let row = build_file_record(scanned, &parsed, source);
+            (parsed, row)
+        });
+        for ((scanned, _), (parsed, row)) in changed_sources.iter().zip(parsed) {
+            file_rows.push(row);
             if self.config.symbol_depth != "none" {
                 for sym in &parsed.symbols {
                     new_symbols.push((scanned.rel_path.clone(), sym.clone()));
@@ -562,7 +573,7 @@ impl<'a> ProjectIndexer<'a> {
             }
             parsed_files.push(parsed);
         }
-        let ids = self.store_files(&stored, file_rows)?;
+        let ids = self.store_files(&stored, file_rows, began)?;
         let changed_meta: Vec<(ScannedFile, ParsedFile, String, RecordId)> = changed_sources
             .iter()
             .zip(parsed_files)
@@ -636,6 +647,7 @@ impl<'a> ProjectIndexer<'a> {
         // belonging to unchanged files survive — that's the win: we
         // didn't re-embed them, and we don't drop them either.
         let mut outdated: Vec<RecordId> = Vec::new();
+        let mut other_words = changed_paths.clone();
         for row in &proxies_before_pass {
             let path = match row.data.get("path").and_then(|v| v.as_str()) {
                 Some(p) => p,
@@ -655,6 +667,7 @@ impl<'a> ProjectIndexer<'a> {
                 .is_none_or(|kept| kept.record_id != row.id);
             if path_dropped || (path_changed && (untouched || repeated)) {
                 outdated.push(row.id.clone());
+                other_words.insert(path);
             }
         }
         self.db.delete_internal_batch(&outdated)?;
@@ -695,6 +708,8 @@ impl<'a> ProjectIndexer<'a> {
         for p in &old_projects {
             self.db.delete(&p.id)?;
         }
+        let run = RecordId::new();
+        word_table::write(self.db, &run, has_words.then_some(&other_words))?;
 
         // Compute totals from stored records (no file re-reads)
         let total_lines: usize = all_file_records
@@ -708,6 +723,7 @@ impl<'a> ProjectIndexer<'a> {
             .sum();
 
         self.index_project_overview(
+            run,
             root,
             &skipped_large,
             &project_name,
@@ -718,18 +734,7 @@ impl<'a> ProjectIndexer<'a> {
             total_source_tokens,
         )?;
 
-        let index_tokens: usize = [
-            TABLE_PROJECT,
-            TABLE_FILES,
-            TABLE_MODULES,
-            TABLE_SYMBOLS,
-            TABLE_DEPS,
-            TABLE_CODE_PROXIES,
-        ]
-        .iter()
-        .flat_map(|t| self.db.list(t).unwrap_or_default())
-        .map(|r| r.data.get("tokens").and_then(|v| v.as_u64()).unwrap_or(0) as usize)
-        .sum();
+        let index_tokens = self.index_tokens();
         let ratio = if index_tokens > 0 {
             total_source_tokens / index_tokens
         } else {
@@ -765,6 +770,33 @@ impl<'a> ProjectIndexer<'a> {
     }
 
     // ── Private helpers ──────────────────────────────────────────────
+
+    /// How many tokens the rows of the index have together.
+    fn index_tokens(&self) -> usize {
+        let tables = [
+            TABLE_PROJECT,
+            TABLE_FILES,
+            TABLE_MODULES,
+            TABLE_SYMBOLS,
+            TABLE_DEPS,
+            TABLE_CODE_PROXIES,
+        ];
+        let sum = std::cell::Cell::new(0);
+        for table in tables {
+            // All that is asked of a row is one number, so it isn't parsed if that
+            // can be read from its text.
+            let others = self.db.storage().list_likely(table, |row| {
+                let tokens = only_number(row, "\"tokens\":");
+                sum.set(sum.get() + tokens.unwrap_or(0));
+                tokens.is_none()
+            });
+            for row in others.unwrap_or_default() {
+                let tokens = row.data.get("tokens").and_then(|v| v.as_u64());
+                sum.set(sum.get() + tokens.unwrap_or(0) as usize);
+            }
+        }
+        sum.get()
+    }
 
     /// Update the project record's `root` and `skipped_large` where they
     /// differ from this run's, without rebuilding the overview.
@@ -815,6 +847,7 @@ impl<'a> ProjectIndexer<'a> {
             TABLE_SYMBOLS,
             TABLE_DEPS,
             TABLE_CODE_PROXIES,
+            TABLE_WORDS,
             TABLE_VECTORS_WAITING,
         ] {
             let records = self.db.list(table)?;
@@ -828,14 +861,12 @@ impl<'a> ProjectIndexer<'a> {
     fn stored_files(&self) -> crate::Result<StoredFiles> {
         let mut stored = StoredFiles::default();
         for record in self.db.list(TABLE_FILES)? {
-            let text = |field| record.data.get(field).and_then(|v| v.as_str());
-            let Some(path) = text("path") else {
+            let Some(path) = record.data.get("path").and_then(|v| v.as_str()) else {
                 continue;
             };
             let row = StoredFile {
                 id: record.id.clone(),
-                content_hash: text("content_hash").map(String::from),
-                last_modified: text("last_modified").unwrap_or("").to_string(),
+                indexed: IndexedFile::of(&record),
             };
             match stored.by_path.entry(path.to_string()) {
                 Entry::Vacant(entry) => {
@@ -844,8 +875,8 @@ impl<'a> ProjectIndexer<'a> {
                 // A row that only names the file, from an ingest of the code
                 // graph, gives way to an indexed one. The next ingest removes
                 // it, once its edges are on the other.
-                Entry::Occupied(mut entry) if row.content_hash.is_some() => {
-                    if entry.get().content_hash.is_none() {
+                Entry::Occupied(mut entry) if row.indexed.is_some() => {
+                    if entry.get().indexed.is_none() {
                         entry.insert(row);
                     } else {
                         stored.repeated.push(row.id);
@@ -857,14 +888,25 @@ impl<'a> ProjectIndexer<'a> {
         Ok(stored)
     }
 
+    /// Tells the progress reporter of a file, one call at a time and counting up.
+    fn tell_one_more(&self, done: &Mutex<usize>, file: &ScannedFile) {
+        let mut done = done.lock();
+        *done += 1;
+        self.progress.file_indexed(*done, &file.rel_path);
+    }
+
     /// Keep the new time of files that were written again with the same
     /// content, so that the freshness check needn't read them each time.
-    fn note_new_times(&self, files: &[(RecordId, &ScannedFile)]) -> crate::Result<()> {
+    fn note_new_times(
+        &self,
+        files: &[(RecordId, &ScannedFile)],
+        began: DateTime<Utc>,
+    ) -> crate::Result<()> {
         let mut rows = Vec::new();
         for (id, scanned) in files {
             if let Some(mut row) = self.db.get(id)? {
                 row.data["last_modified"] = json!(modified_text(scanned));
-                row.updated_at = Utc::now();
+                row.updated_at = began;
                 rows.push(row);
             }
         }
@@ -879,10 +921,14 @@ impl<'a> ProjectIndexer<'a> {
     /// A file keeps its row because others are linked to it: the code graph's
     /// `defined_in` and `imports` edges end there. They would go with the row,
     /// and only the next refresh of the graph would bring them back.
+    ///
+    /// The time of the rows is when the run `began`, before any file was read: what
+    /// changed after that may not be in the index.
     fn store_files(
         &self,
         stored: &StoredFiles,
         files: Vec<Value>,
+        began: DateTime<Utc>,
     ) -> crate::Result<Vec<RecordId>> {
         let rows: Vec<Record> = files
             .into_iter()
@@ -893,6 +939,7 @@ impl<'a> ProjectIndexer<'a> {
                     .map(|row| row.id.clone());
                 let mut row = Record::new(TABLE_FILES, data);
                 row.id = id.unwrap_or(row.id);
+                row.updated_at = began;
                 row
             })
             .collect();
@@ -1380,6 +1427,9 @@ impl<'a> ProjectIndexer<'a> {
             dir_files.entry(dir).or_default().push(entry);
         }
 
+        // Most imports stand in many files, and each has to be looked for in the
+        // names of all directories.
+        let mut names_directory: HashMap<&str, bool> = HashMap::new();
         let mut modules: Vec<Value> = Vec::new();
         for (dir_path, entries) in &dir_files {
             let module_name = Path::new(dir_path)
@@ -1437,11 +1487,13 @@ impl<'a> ProjectIndexer<'a> {
             // Internal deps (other module dirs referenced in imports)
             let internal_deps: Vec<String> = entries
                 .iter()
-                .flat_map(|(_, _, parsed)| parsed.imports.iter().cloned())
+                .flat_map(|(_, _, parsed)| parsed.imports.iter())
                 .filter(|imp| {
                     // Check if import matches another module directory
-                    dir_files.keys().any(|d| d.contains(imp.as_str()))
+                    let is_in_one = || dir_files.keys().any(|d| d.contains(imp.as_str()));
+                    *names_directory.entry(imp).or_insert_with(is_in_one)
                 })
+                .cloned()
                 .collect::<std::collections::HashSet<_>>()
                 .into_iter()
                 .collect();
@@ -1608,6 +1660,7 @@ impl<'a> ProjectIndexer<'a> {
     #[allow(clippy::too_many_arguments)]
     fn index_project_overview(
         &self,
+        id: RecordId,
         root: &Path,
         skipped_large: &[SkippedFile],
         name: &str,
@@ -1715,7 +1768,8 @@ impl<'a> ProjectIndexer<'a> {
 
         // The text first: with this row the run is through, and what it still
         // lacked then would stay so.
-        let overview = Record::new(TABLE_PROJECT, project_data);
+        let mut overview = Record::new(TABLE_PROJECT, project_data);
+        overview.id = id;
         self.embed_summaries(std::slice::from_ref(&overview))?;
         self.db.insert_preserving(overview)?;
         Ok(())
@@ -1960,6 +2014,43 @@ fn combine_summaries(summaries: &[&str], max_chars: usize) -> String {
     }
 }
 
+/// The rows of `table` whose `field` is the path of a file that `wanted` accepts.
+/// Of the others most aren't even parsed: a large project has hundreds of thousands
+/// of rows, and what is asked is mostly about a few files.
+pub(super) fn rows_of_files(
+    db: &Axil,
+    table: &str,
+    field: &str,
+    wanted: impl Fn(&str) -> bool,
+) -> crate::Result<Vec<Record>> {
+    let key = format!("\"{field}\":");
+    let is_likely = |row: &str| {
+        row.match_indices(&key).any(|(at, key)| {
+            let value = &row[at + key.len()..];
+            let mut value = serde_json::Deserializer::from_str(value).into_iter::<String>();
+            value
+                .next()
+                .is_some_and(|path| path.is_ok_and(|path| wanted(&path)))
+        })
+    };
+    let mut rows = db.storage().list_likely(table, is_likely)?;
+    rows.retain(|row| {
+        let path = row.data.get(field).and_then(|v| v.as_str());
+        path.is_some_and(&wanted)
+    });
+    Ok(rows)
+}
+
+/// The number that follows `key` in `text`, if `key` stands there once.
+fn only_number(text: &str, key: &str) -> Option<usize> {
+    let (_, after) = text.split_once(key)?;
+    if after.contains(key) {
+        return None;
+    }
+    let end = after.find(|c: char| !c.is_ascii_digit())?;
+    after[..end].parse().ok()
+}
+
 /// When a file was last changed, as its record has it: as exact as the file
 /// system keeps it.
 pub(crate) fn modified_text(scanned: &ScannedFile) -> String {
@@ -1972,6 +2063,42 @@ pub(crate) fn modified_text(scanned: &ScannedFile) -> String {
                 .to_rfc3339()
         })
         .unwrap_or_default()
+}
+
+/// What an incremental run finds out about a file.
+enum Look {
+    /// Size and time are those of the index, so it wasn't read.
+    Untouched,
+    /// It holds what the index has of it, in this row.
+    Same(RecordId),
+    Changed(String),
+    Unreadable,
+}
+
+/// What `look` makes of each of `items`, in their order. Half of the processor's
+/// threads work on it: one alone mostly waits for the files to open, which takes
+/// minutes in a large project.
+fn side_by_side<I: Sync, T: Send>(items: &[I], look: impl Fn(&I) -> T + Sync) -> Vec<T> {
+    let threads = scanner::half_of_the_threads();
+    let next = AtomicUsize::new(0);
+    let looks = Mutex::new(Vec::with_capacity(items.len()));
+    let work = || loop {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        let Some(item) = items.get(i) else {
+            break;
+        };
+        let look = look(item);
+        looks.lock().push((i, look));
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads.min(items.len()) {
+            scope.spawn(work);
+        }
+        work();
+    });
+    let mut looks = looks.into_inner();
+    looks.sort_unstable_by_key(|(i, _)| *i);
+    looks.into_iter().map(|(_, look)| look).collect()
 }
 
 /// Build the JSON data for a file record.
@@ -2113,6 +2240,74 @@ mod tests {
         assert_eq!(complexity_label(10, 2), "low");
         assert_eq!(complexity_label(100, 10), "medium");
         assert_eq!(complexity_label(500, 30), "high");
+    }
+
+    #[test]
+    fn what_is_looked_at_side_by_side_stays_in_order() {
+        for many in [0, 1, 3, 500] {
+            let items: Vec<usize> = (0..many).collect();
+            let looks = side_by_side(&items, |item| {
+                // The first ones take longest.
+                std::thread::sleep(std::time::Duration::from_micros(200 / (*item as u64 + 1)));
+                item * 2
+            });
+            assert_eq!(looks, items.iter().map(|item| item * 2).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn rows_are_found_by_their_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("test.axil")).build().unwrap();
+        let mut rows = vec![json!({ "file": "a.rs", "signature": "fn a()" })];
+        rows.push(json!({ "file": "b \"ö\".rs", "doc": "\"file\": \"a.rs\"" }));
+        rows.push(json!({ "about": { "file": "a.rs" }, "file": "c.rs" }));
+        rows.push(json!({ "about": "a.rs" }));
+        db.insert_batch(TABLE_SYMBOLS, rows).unwrap();
+        let of = |wanted: &str| {
+            let rows = rows_of_files(&db, TABLE_SYMBOLS, "file", |path| path == wanted);
+            let rows = rows
+                .unwrap()
+                .into_iter()
+                .map(|row| row.data["file"].clone());
+            rows.collect::<Vec<_>>()
+        };
+        for name in ["a.rs", "b \"ö\".rs", "c.rs"] {
+            assert_eq!(of(name), [name]);
+        }
+        assert!(of("d.rs").is_empty());
+        let all = rows_of_files(&db, TABLE_SYMBOLS, "file", |_| true).unwrap();
+        assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn a_number_is_read_from_the_text_of_a_row() {
+        let key = "\"tokens\":";
+        assert_eq!(only_number(r#"{"tokens":12,"x":3}"#, key), Some(12));
+        for text in [
+            r#"{"x":3}"#,
+            r#"{"tokens":12,"more":{"tokens":3}}"#,
+            r#"{"tokens":-1}"#,
+            r#"{"tokens":"a"}"#,
+        ] {
+            assert_eq!(only_number(text, key), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_tokens_of_all_rows_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Axil::open(dir.path().join("test.axil")).build().unwrap();
+        let rows = [
+            json!({ "tokens": 5 }),
+            json!({ "tokens": 7, "more": { "tokens": 1 } }),
+            json!({ "name": "none" }),
+        ];
+        db.insert_batch(TABLE_SYMBOLS, rows.to_vec()).unwrap();
+        db.insert_batch(TABLE_DEPS, vec![json!({ "tokens": 30 })])
+            .unwrap();
+        let indexer = ProjectIndexer::new(&db, IndexConfig::default());
+        assert_eq!(indexer.index_tokens(), 42);
     }
 
     #[test]

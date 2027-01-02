@@ -231,8 +231,8 @@ times each, the three groups mixed:
 
 Against 4.11.0 the line took 10% off the tokens (−18 to −3) and 10% off the time (−15 to
 −4). With it no agent ran `axil code-search`. For this test a second hook printed the
-line. The ninth project, code-server, has more than 40,000 entries in the index. Axil
-searches no project so large at a prompt, so it says nothing there.
+line. The ninth project, code-server, has more than 40,000 entries in the index. These
+versions searched no project so large at a prompt, so they said nothing there.
 
 Two other texts were tried before, both in the instructions instead of at the prompt:
 "if no code is shown, use your own search". With one of them the other 51 questions were

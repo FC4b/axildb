@@ -14,7 +14,7 @@ own drift-detection and refresh strategy:
 
 | Index | Trigger | Granularity | Background? |
 |-------|---------|-------------|-------------|
-| Source code (`_idx_code_proxies`, FTS, vectors) | `axil index` | Per-file content hash | Manual |
+| Source code (`_idx_code_proxies`, FTS, vectors) | `axil index` | Per-file size and time, then content hash | Manual |
 | SCIP code-graph (`_entities`, edges) | `axil scip refresh --if-stale` | `.scip` file mtime/size | Yes (via brain hook) |
 | Dep docs (`_dep_docs`) | `axil deps refresh --if-stale` | Per-dep manifest hash | Yes (via brain hook) |
 
@@ -25,10 +25,12 @@ own drift-detection and refresh strategy:
 1. Walk the project respecting `.gitignore` and `.axilignore`, without
    installed packages, build output and minified files
    ([what is left out](#what-is-left-out))
-2. For each file: read bytes, hash, compare against the
-   `content_hash` stored in `_idx_files`. Unchanged files do
+2. For each file: compare size and time of change against those stored in
+   `_idx_files`. One that has both isn't even opened. Another one is read and hashed,
+   and compared against the stored `content_hash`. Unchanged files do
    **zero** downstream work — no parse, no embed, no FTS update
-   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs))
+   ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)).
+   `axil index --full` reads every file
 3. For each changed file: re-parse, then run the proxy pipeline through
    `ProxyDedupCache` — a symbol whose `proxy_text` AND nav metadata are
    identical to the stored version skips the (expensive) ONNX embed +
@@ -36,7 +38,10 @@ own drift-detection and refresh strategy:
    ([src/indexer/indexer.rs](../../../src/indexer/indexer.rs)). Rows and edges
    are written many at once
 4. Detect deleted files; prune their proxies + reverse refs
-5. Make the vectors of what is new, after everything else is stored
+5. Store the words of every place, one row per file (`_idx_words`), for
+   [search by words](../cli/code-search.md#asking-a-question). Of a file that didn't
+   change they stay as they are
+6. Make the vectors of what is new, after everything else is stored
 
 The vectors take nearly all of the time of a first index
 ([measured](#the-first-index-of-a-project)), and only search by meaning needs them.
