@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.12.0](https://github.com/FC4b/axildb/compare/axildb-v4.11.0...axildb-v4.12.0) - 2027-01-02
+
+### Added
+
+- say at the prompt when no place in the code stands out
+
+### Other
+
+- when it is known that no place in the code stands out
+
 ## [4.11.0](https://github.com/FC4b/axildb/compare/axildb-v4.10.0...axildb-v4.11.0) - 2027-01-01
 
 ### Added
