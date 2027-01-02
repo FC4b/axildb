@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.15.0](https://github.com/FC4b/axildb/compare/axildb-v4.14.0...axildb-v4.15.0) - 2027-01-02
+
+### Added
+
+- questions in nine other languages find code
+
+### Fixed
+
+- hooks start on Windows when axil isn't on the PATH
+
 ## [4.14.0](https://github.com/FC4b/axildb/compare/axildb-v4.13.0...axildb-v4.14.0) - 2027-01-02
 
 ### Added
