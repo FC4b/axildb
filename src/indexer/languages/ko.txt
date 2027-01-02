@@ -1,0 +1,3626 @@
+test 테스트,시험,검사
+default 기본값,기본,디폴트
+name 이름,명칭,네임
+type 타입,유형,형식,종류,자료형
+set 설정,지정,세트,집합
+string 문자열,스트링
+error 오류,에러
+options 옵션,선택,설정
+data 데이터,자료
+file 파일
+new 신규,새로
+create 생성,만들다,작성
+index 인덱스,색인,순번
+path 경로,패스
+add 추가,더하다,덧셈
+custom 커스텀,사용자정의,맞춤
+base 기본,베이스,기반
+max 최대,최댓값,최대치
+init 초기화
+key 열쇠
+list 목록,리스트
+result 결과,리절트
+utils 유틸,유틸리티,도구
+match 일치,매치,매칭,맞다
+args 인자,인수,아규먼트
+call 호출,부르다
+parse 파싱,파스,해석,구문분석
+invalid 잘못,유효하지않다,무효,비정상
+return 반환,리턴,돌려주다
+text 텍스트,글자,문구
+check 확인,검사,체크,점검
+user 사용자,유저
+next 다음,넥스트
+read 읽기,읽다,조회
+config 설정,구성,컨피그,환경설정
+input 입력,인풋
+setup 설정,셋업,준비,초기설정
+item 항목,아이템
+output 출력,아웃풋
+main 메인
+count 개수,갯수,카운트,세다
+write 쓰기,쓰다,저장,기록
+build 빌드,구축,만들다
+run 실행,돌리다,구동
+start 시작,개시
+empty 비어있다,공백
+remove 제거,삭제,지우다
+first 첫번째,처음
+length 길이
+function 함수,펑션
+object 객체,오브젝트
+filter 필터,거르다,필터링
+time 시간,시각,타임
+version 버전
+basic 기본,베이직,기초
+src 소스,원본
+update 업데이트,갱신,수정
+message 메시지,메세지
+content 내용,콘텐츠,컨텐츠,본문
+doc 문서,도큐먼트
+handle 처리,핸들,다루다,핸들러
+format 형식,포맷,서식
+end 종료,마지막
+root 루트,최상위,뿌리
+expected 예상,기대,기댓값
+params 매개변수,파라미터,인자
+header 헤더,머리글
+line 라인
+state 상태,스테이트
+class 클래스
+mode 모드,방식
+map 매핑,대응,지도
+process 처리,프로세스,가공
+assert 단언,검증,어서트
+len 길이
+func 함수
+generate 생성,만들다,발생
+fail 실패
+buffer 버퍼
+multiple 여러,다중,복수
+out 출력,아웃
+required 필수,필요
+context 컨텍스트,문맥,맥락
+code 코드
+source 소스,원본,출처
+size 크기,사이즈,용량
+number 숫자,번호
+method 메서드,메소드,방법
+dir 디렉터리,디렉토리,폴더
+json 제이슨
+order 순서,정렬,주문,차례
+without 없이,없다,제외
+missing 누락,없음,빠지다
+wrap 감싸다,래핑,줄바꿈
+pass 통과,전달,넘기다,패스
+examples 예제,예시
+info 정보,인포
+current 현재,지금
+style 스타일,양식,모양
+last 마지막,최근,최종
+target 대상,타겟,목표
+attribute 속성,어트리뷰트
+load 로드,불러오다,로딩,읽어오다
+copy 복사,복제,카피
+parameters 매개변수,파라미터,인자
+min 최소,최솟값,최소치
+full 전체,가득
+array 배열
+color 색상,컬러
+delete 삭제,지우다,제거
+support 지원,서포트
+iter 반복,순회,반복자,이터레이터
+raw 원시,원본,날것
+case 경우,케이스,대소문자
+contains 포함
+nested 중첩,내포
+multi 다중,멀티,여러
+exit 종료,나가다,끝내다
+url 주소,링크
+simple 단순,간단,심플
+clear 지우다,초기화,비우다,클리어
+sub 하위,서브,부분
+inner 내부,안쪽
+normalize 정규화,표준화
+split 분할,나누다,분리,쪼개다
+merge 병합,합치다,머지
+extends 상속,확장
+second 두 번째
+self 자신,자기
+partial 부분,일부
+range 범위,구간
+field 필드,항목
+token 토큰
+cache 캐시
+open 열기,열다,오픈
+group 그룹,묶음,묶다
+close 닫기,닫다,종료
+ignore 무시
+validate 검증,유효성 검사
+existing 기존,존재
+warning 경고,워닝
+child 자식,하위
+try 시도
+equal 같음,같다,동일,일치
+single 단일,하나,싱글
+print 출력,인쇄
+status 상태
+num 개수,숫자,번호
+encoding 인코딩
+allowed 허용
+two 두 개
+node 노드
+change 변경,수정,바꾸다
+log 로그,기록
+arguments 인자,인수,매개변수
+ref 참조,레퍼런스
+char 문자,글자
+valid 유효,정상
+old 이전,예전,오래되다
+reset 초기화,리셋
+form 양식,형식
+override 재정의,오버라이드,덮어쓰다
+define 정의,선언
+short 짧다,단축,축약
+element 요소,원소,엘리먼트
+app 애플리케이션
+bar 막대
+tag 태그
+prefix 접두사,접두어,프리픽스
+bytes 바이트
+sort 정렬
+escape 이스케이프
+mock 모의,가짜,모킹
+env 환경,환경 변수
+hash 해시
+skip 건너뛰기,건너뛰다,스킵,생략
+extract 추출
+replace 교체,치환,바꾸다,대체
+pos 위치
+bad 잘못되다,불량,오류
+command 명령,명령어,커맨드
+entry 항목,엔트리,진입점
+core 코어,핵심
+common 공통
+parser 파서,구문 분석기
+block 블록,차단
+handler 핸들러,처리기
+local 로컬,지역
+helper 헬퍼,도우미,보조
+parts 부분,조각,파트
+extra 추가,여분
+variable 변수
+stream 스트림
+debug 디버그,디버깅
+reference 참조,레퍼런스
+level 레벨,수준,단계
+wrapper 래퍼,감싸다
+global 전역,글로벌
+internal 내부
+convert 변환
+date 날짜
+space 공백,공간,띄어쓰기
+clone 복제,복사,클론
+flag 플래그,옵션
+insert 삽입,추가
+null 빈 값
+int 정수
+limit 제한,한도
+original 원본,원래
+filename 파일명,파일 이름
+obj 객체,오브젝트
+display 표시,화면
+enter 입력,진입,들어가다,엔터
+long 길다
+bool 불리언,참거짓,논리값
+unknown 알 수 없음,미확인,모르다
+double 더블,실수,이중,두 배
+constructor 생성자
+import 가져오기,임포트,가져오다,불러오다
+request 요청,리퀘스트
+resolve 해석,해결
+property 속성,프로퍼티
+template 템플릿,양식
+parent 부모,상위
+enabled 활성화,사용,켜지다
+body 본문,바디
+link 링크,연결
+store 저장,저장소,스토어
+apply 적용
+attrs 속성,어트리뷰트
+opt 옵션,선택
+instance 인스턴스
+post 게시,게시물,포스트,전송
+save 저장
+zero 제로
+tuple 튜플
+var 변수
+static 정적,스태틱
+needs 필요
+timeout 타임아웃,시간 초과,제한 시간
+msg 메시지
+duplicate 중복,복제,중복되다
+generic 제네릭,범용,일반
+found 발견,찾다,발견되다
+strip 제거,잘라내다
+explicit 명시적,명시
+search 검색,탐색,찾다
+offset 오프셋,위치
+fix 수정,고치다
+step 단계,스텝
+record 레코드,기록
+err 오류,에러
+stop 중지,정지,멈추다,중단
+repr 표현,문자열 표현
+meta 메타,메타데이터
+head 헤드,머리,선두
+auto 자동
+directory 디렉터리,디렉토리,폴더
+stack 스택
+slice 슬라이스,자르다,조각
+push 푸시,넣다,추가,밀어넣다
+def 정의
+false 거짓
+conf 설정,구성
+mixed 혼합,섞다,믹스
+gen 생성
+pop 꺼내다,빼다
+lib 라이브러리
+event 이벤트
+register 등록,레지스터
+position 위치,포지션
+actual 실제,실제값
+description 설명
+query 쿼리,질의,조회
+point 지점,포인트
+exception 예외
+callback 콜백
+send 전송,보내다,발송
+relative 상대,상대적
+bound 경계,바인딩,범위,묶다
+ensure 보장,확인
+dot 도트
+unicode 유니코드
+fill 채우다,채우기
+safe 안전
+fake 가짜,페이크
+must 필수,반드시
+extensions 확장,확장자,확장 기능
+module 모듈
+compute 계산,연산
+metadata 메타데이터
+table 테이블
+pattern 패턴
+diff 차이,비교,디프
+binary 바이너리,이진
+location 위치,장소
+width 너비,가로
+literal 리터럴
+provide 제공
+drop 삭제,버리다,드롭
+impl 구현
+disabled 비활성화,비활성,사용 안 함
+include 포함,인클루드
+move 이동,옮기다
+flush 플러시,비우다,내보내다
+top 상단,맨 위,최상위
+alias 별칭,알리아스
+lookup 조회,찾기,검색,룩업
+finish 완료,끝내다,종료,마치다
+constant 상수
+boolean 불리언,불린,논리
+iterator 반복자,이터레이터
+decode 디코딩,디코드,복호화,해독
+assign 할당,대입,배정,지정
+chain 체인,연결,연쇄
+pair 페어
+outer 외부,바깥,아우터
+correct 올바르다,정확,수정,교정
+label 라벨,레이블
+unit 단위,유닛
+select 선택,셀렉트
+script 스크립트
+transform 변환,트랜스폼
+kind 종류,유형
+manager 관리자,매니저
+definition 정의
+serialize 직렬화
+float 실수,부동소수점,플로트
+external 외부
+compare 비교
+reverse 역순,뒤집다,반전,거꾸로
+total 전체,합계,총합
+take 가져오다,취하다
+accept 수락,허용,받다,승인
+dummy 더미
+sequence 시퀀스,순서,순차
+writer 작성기,쓰기,라이터
+using 사용
+special 특수,특별
+counter 카운터,계수기
+combine 결합,합치다,조합
+always 항상
+components 컴포넌트,구성 요소
+generator 생성기,제너레이터
+rules 규칙
+switch 스위치,전환
+usage 사용량,사용법,사용
+title 제목,타이틀
+window 윈도우
+container 컨테이너
+system 시스템
+task 작업,태스크
+collect 수집,모으다
+expand 확장,펼치다,펼치기
+join 조인,결합,합치다,연결
+word 단어,워드
+builder 빌더
+report 보고,보고서,리포트,신고
+frame 프레임
+box 박스,상자
+prepare 준비
+random 랜덤,무작위,임의
+optional 선택적,옵션,옵셔널
+temp 임시
+force 강제
+pre 사전,이전
+different 다르다,다른
+advanced 고급
+async 비동기
+model 모델
+spec 명세,사양,스펙
+render 렌더링,렌더,그리다
+expression 표현식
+props 속성,프롭스
+server 서버
+signature 서명,시그니처
+response 응답,리스폰스
+scope 스코프,범위,유효 범위
+const 상수
+dict 딕셔너리,사전
+regex 정규식,정규표현식
+quote 따옴표,인용,견적
+raises 발생,발생시키다,던지다
+help 도움말,도움
+prev 이전
+normal 일반,보통,정상,정규화
+trim 공백 제거,자르다,다듬다,트림
+indent 들여쓰기,들여쓰다
+complex 복합,복잡,복소수
+access 접근,액세스,접속
+initialize 초기화
+append 추가,덧붙이다,이어붙이다
+patch 패치,수정
+loop 반복,루프,반복문
+clean 정리,청소,삭제,깨끗
+tmp 임시
+reader 리더,읽기,판독기
+factory 팩토리,공장
+mark 표시,마크
+duration 기간,지속시간,소요시간
+lock 잠금,잠그다
+sum 합계,더하다
+real 실수,실제
+forward 전달,포워드,정방향,앞으로
+hidden 숨김,숨기다,히든
+sign 부호,서명,기호
+negative 음수,부정
+depth 깊이,뎁스
+bin 이진,바이너리,구간
+big 크다,대형
+verify 검증,확인
+upper 대문자,상위,상한
+both 둘 다,양쪽
+packages 패키지
+comment 주석,댓글,코멘트
+fmt 형식,포맷,서식
+active 활성,활성화,액티브
+sync 동기화,동기,싱크
+tree 트리,나무
+left 왼쪽,좌측,남은
+collection 컬렉션,모음,수집
+except 예외,제외
+decorator 데코레이터,장식자
+dynamic 동적,다이나믹
+ids 아이디,식별자
+rename 이름 변경,이름 바꾸기,이름 바꾸다
+proxy 프록시,대리
+hint 힌트
+hook 후크
+capture 캡처,포착
+lazy 지연,게으른,레이지
+private 비공개,프라이빗,개인
+fallback 대체,폴백,예비
+identity 동일성,항등,신원,아이덴티티
+section 섹션,구역
+padding 패딩,여백,채우기
+wrong 잘못,틀리다,오류
+catch 잡다,캐치,포착,예외 처리
+release 해제,릴리스,배포
+delay 지연,딜레이,대기
+follow 따라가다,팔로우,추적
+keep 유지,보관
+done 완료,끝나다
+flatten 평탄화,펼치다
+conversion 변환,형변환
+lower 소문자,하위,하한
+once 한 번,한번,일회
+dispatch 디스패치,발송,배분,보내다
+final 최종,마지막,파이널
+implicit 암시적,묵시적
+repeat 반복
+exec 실행
+origin 원본,출처,원점,오리진
+fast 빠르다,고속
+already 이미
+directly 직접,바로
+plugin 플러그인
+view 보기,화면,보다
+page 페이지
+column 칼럼,컬럼
+client 클라이언트,고객
+cmd 명령,명령어
+row 로우
+issue 이슈,문제,발급
+previous 이전
+available 사용 가능,가용,이용 가능
+initial 초기,처음,최초
+marker 마커,표식,표시
+exp 만료,지수,표현식
+complete 완료,완성,자동완성
+install 설치
+connect 연결,접속
+visible 표시,보이다,가시
+right 오른쪽,우측
+shared 공유
+validation 검증,유효성 검사,유효성
+break 중단,줄바꿈,브레이크
+interface 인터페이스
+dependencies 의존성,종속성
+conflict 충돌
+compat 호환,호환성
+hello 인사
+round 반올림,라운드,둥글다
+validator 검증기,유효성 검사기,밸리데이터
+detect 감지,탐지
+reduce 축소,줄이다,리듀스
+seq 시퀀스,순번,순서
+aliases 별칭
+back 뒤로
+strict 엄격,스트릭트
+own 소유,자체,자신
+req 요청,필수,요구
+inside 내부,안쪽
+star 별표,스타,즐겨찾기
+over 초과,넘다
+deep 깊은,깊다
+stderr 표준 오류,표준 에러
+flat 평면,평탄,플랫
+inherited 상속,상속받다
+standard 표준
+recursive 재귀
+increment 증가,증분,증가시키다
+plus 더하기,플러스
+runtime 런타임,실행 시간
+action 액션,동작,작업
+theme 테마
+binding 바인딩,묶기
+mut 가변,변경 가능
+cli 명령줄,커맨드라인
+expr 표현식,수식
+enum 열거형,열거,이넘
+symbol 심볼,기호
+fetch 가져오기,가져오다,조회,불러오다,패치
+operation 연산,작업,동작
+formatter 포매터,서식,포맷,정렬기
+member 멤버,구성원,회원
+character 문자,글자,캐릭터
+down 아래,다운,내리다,중지
+idx 인덱스,색인,순번
+trailing 후행,뒤따르는,트레일링
+execute 실행,수행
+exclude 제외,배제
+logger 로거,로그,기록기
+progress 진행률,진행,진척,진행 상황
+visit 방문,순회
+implements 구현
+descriptor 디스크립터,기술자,설명자
+namespace 네임스페이스,이름공간
+stdout 표준 출력,콘솔 출력
+summary 요약,개요,합계
+deprecated 지원 중단,사용 중단,폐기,비권장
+describe 설명,기술
+shift 시프트,이동,밀다,옮기다
+translate 번역,변환,평행이동
+overflow 오버플로,넘침,넘치다,초과
+three 세 개
+finalize 마무리,확정,종료 처리
+given 주어진,지정된
+since 이후,부터
+put 넣다,저장,삽입,추가
+samples 샘플,표본,예제
+span 스팬,구간,범위
+chunk 청크,조각,덩어리,묶음
+inline 인라인
+native 네이티브,원시
+layout 레이아웃,배치
+children 자식,하위 요소,하위 항목
+derived 파생,파생된,상속
+thread 스레드,쓰레드
+div 나누기,나눗셈,디브
+regression 회귀,퇴행,리그레션
+unique 고유,유일,중복 없는,유니크
+whitespace 공백,여백,화이트스페이스
+keyword 키워드,예약어,핵심어
+wait 대기,기다리다
+col 칼럼,컬럼
+mixin 믹스인
+cast 형변환,캐스팅,변환,캐스트
+compile 컴파일
+rest 나머지,레스트
+ascii 아스키
+absolute 절대,절대값,절대 경로
+condition 조건,조건문
+modified 수정,수정된,변경,변경됨
+success 성공
+pipe 파이프,파이프라인
+per 마다
+adjust 조정,보정
+numeric 숫자,수치,숫자형
+hex 헥스
+undefined 정의되지 않음,미정의,언디파인드
+pretty 예쁘게,보기 좋게,정렬 출력
+zip 압축
+place 배치,놓다,위치
+less 미만,작은,적은
+instead 대신
+fixtures 픽스처,테스트 데이터
+features 기능,특징,피처
+document 문서,도큐먼트
+export 내보내기,내보내다,익스포트
+declaration 선언,선언문
+registry 레지스트리,등록소,저장소
+identifier 식별자,아이디
+union 유니온,합집합,공용체
+suffix 접미사,접미어,서픽스
+syntax 구문,문법,신택스
+fragment 프래그먼트,조각,단편
+mask 마스크,마스킹,가리다
+home 홈 디렉터리,첫 화면
+interval 간격,주기,인터벌,구간
+separator 구분자,구분 기호,구분선
+operator 연산자,오퍼레이터
+side 사이드,측면
+leading 선행,선두
+ret 반환,리턴
+failure 실패,장애
+cleanup 정리,클린업,해제
+slash 슬래시,빗금
+remaining 남은,나머지,잔여
+cmp 비교
+preprocess 전처리
+between 사이,범위
+dump 덤프,출력
+large 대용량,대형
+exact 정확,정확한,일치
+manual 수동,매뉴얼,설명서
+blank 공백,빈칸
+threshold 임계값,임계치,문턱값,기준값
+mismatch 불일치,일치하지 않음
+within 이내,안에,범위 내
+unsupported 미지원,지원하지 않음
+direct 직접,다이렉트
+small 작은,소형
+even 짝수,균등
+specified 지정된,명시된,지정
+compatible 호환,호환되는,호환성
+itself 자체,자기 자신
+present 존재,있음,표시,제시
+resource 리소스,자원
+image 이미지,그림,사진
+ext 확장자,확장
+annotation 어노테이션,주석,애너테이션
+height 높이
+track 추적,트랙
+route 라우트,경로,라우팅
+configure 설정,구성
+builtin 내장,빌트인,기본 제공
+pending 대기,보류,대기 중,미처리
+runner 러너,실행기
+category 카테고리,분류,범주
+emit 방출,발생,내보내다,출력
+project 프로젝트
+comparison 비교
+glob 글롭,와일드카드
+preserve 보존,유지
+timer 타이머
+collapse 접기,접다,축소
+stdin 표준입력
+matcher 매처,일치,매칭
+continue 계속
+truncate 자르기,자르다,잘림,절단
+memory 메모리,기억
+begin 시작
+placeholder 플레이스홀더,자리표시자
+execution 실행
+variant 변형,배리언트
+unused 미사용,사용하지않다
+construct 생성,구성
+reject 거부,거절
+infer 추론,유추
+callable 호출가능,콜러블
+conditional 조건부,조건
+public 공개,퍼블릭
+square 제곱,정사각형,사각형
+boundary 경계,바운더리
+decimal 소수,십진수,데시멀
+inject 주입,인젝션
+outside 외부,바깥
+deps 의존성,종속성
+deprecation 지원중단,폐기,디프리케이션
+walk 순회,탐색
+overlap 겹침,겹치다,중복,오버랩
+structure 구조,구조체
+plain 일반,평문,플레인
+overwrite 덮어쓰기,덮어쓰다
+specific 특정,구체적
+precedence 우선순위
+brace 중괄호
+browser 브라우저
+legacy 레거시,구버전
+tool 도구
+listener 리스너,수신기
+off 끄기,끄다,비활성화,오프
+schema 스키마
+trace 추적,트레이스
+ast 구문트리
+buf 버퍼
+scale 스케일,배율,크기조정,확장
+assignment 할당,대입,배정
+signal 시그널,신호
+protocol 프로토콜
+domain 도메인
+integer 정수
+macros 매크로
+dev 개발
+vec 벡터
+redirect 리다이렉트,리디렉션,전환
+future 퓨처,미래
+choice 선택,선택지
+worker 워커,작업자
+datetime 날짜시간,일시
+restore 복원,복구
+indices 인덱스,색인
+queue 대기열
+kwargs 키워드인자
+invoke 호출
+ctx 컨텍스트,문맥
+adapter 어댑터
+replacement 치환,대체,교체,바꾸기
+iterable 이터러블,반복가능
+day 날짜,요일
+evaluate 평가
+cycle 순환,사이클,주기
+information 정보
+tail 꼬리,끝부분,테일
+additional 추가
+calculate 계산
+bit 비트
+receive 수신,받다
+represent 표현,나타내다
+compressed 압축
+broken 깨짐,깨지다,손상
+readable 읽기가능,가독성
+graph 그래프
+possible 가능
+console 콘솔
+swap 교환,스왑,맞바꾸다
+reserved 예약,예약어
+decorated 데코레이터,장식
+pkg 패키지
+modify 수정,변경
+twice 두번
+unset 해제,미설정
+language 언어
+session 세션
+folder 폴더,디렉터리
+configuration 설정,구성
+host 호스트
+remote 원격,리모트
+auth 인증,권한
+site 사이트
+slot 슬롯
+delta 델타,차이,변화량,증분
+eval 평가
+checker 검사기,체커,검사
+directive 지시문,지시어,디렉티브
+score 점수,스코어
+grid 그리드,격자
+details 세부정보,상세
+environment 환경
+shape 모양,형태,도형,셰이프
+segments 세그먼트,구간,조각
+declare 선언
+power 거듭제곱,전원,전력
+distance 거리
+selector 선택자,셀렉터
+benchmarks 벤치마크
+port 포트
+teardown 해제,정리,티어다운
+comma 쉼표,콤마
+download 다운로드,내려받기
+yield 양보,산출,반환,내보내다
+subclass 서브클래스,하위 클래스,자식 클래스,상속
+socket 소켓
+verbose 상세,자세히,장황
+positive 양수,긍정,양성
+application 애플리케이션,응용 프로그램,적용,신청
+profile 프로필,프로파일,프로파일링
+world 월드,세계
+free 해제,무료,여유
+visibility 가시성,표시 여부,공개 범위,노출
+batch 배치,일괄,일괄 처리
+resize 크기 조정,리사이즈,크기 변경,조절
+converter 변환기,컨버터,변환
+priority 우선순위,우선 순위,우선도
+ratio 비율
+leave 나가다,떠나다,벗어나다,퇴장
+parallel 병렬,병렬 처리,패럴렐
+align 정렬,맞춤,맞추다
+terminate 종료,강제 종료,중단
+low 낮음,하위,낮다
+abs 절댓값,절대값
+paste 붙여넣기,붙여넣다
+interactive 대화형,인터랙티브,상호작용
+sleep 대기,슬립,절전,잠자다
+regular 정규,일반,보통
+best 최적,최고,베스트
+smart 스마트,지능형
+bug 버그,오류,결함
+encoder 인코더,부호기,인코딩
+letter 문자,글자,편지,레터
+dash 대시,하이픈,줄표
+unwrap 언래핑,벗기다,풀다,꺼내다
+unexpected 예기치 않은,예상치 못한,뜻밖
+locate 찾다,위치 찾기,탐색
+still 여전히,아직,스틸
+flow 흐름,플로우
+entity 엔티티,개체
+completion 완성,완료,자동완성
+selection 선택,선택 영역
+promise 프로미스,약속
+demo 데모,시연,예제
+button 버튼,단추
+loader 로더,로딩,불러오기
+terminal 터미널,단말,단말기
+trigger 트리거,발생,실행,발동
+control 컨트롤,제어
+misc 기타
+pick 선택,고르다,뽑다
+toggle 토글,전환
+connection 연결,접속,커넥션
+math 수학,수식,계산
+hide 숨기기,숨김,숨기다
+newline 줄바꿈,개행,새 줄
+visitor 방문자,비지터
+seen 확인,방문,이미 본
+deserialize 역직렬화
+shadow 그림자,섀도,가리다
+area 영역,면적,구역
+known 알려진,기지
+consume 소비,소모,컨슘
+attach 첨부,연결,붙이다,부착
+effect 효과,이펙트,부작용
+parens 괄호,소괄호
+bracket 대괄호,괄호,브래킷
+author 작성자,저자,글쓴이
+sibling 형제,형제 요소,형제 노드
+program 프로그램
+documentation 문서,문서화,도움말
+touch 터치,건드리다,갱신
+edge 가장자리,모서리,엣지,간선,경계
+specifier 지정자,명시자
+multiline 여러 줄,멀티라인,다중 행
+inverted 반전,역전,뒤집힌
+cookie 쿠키
+creation 생성
+positional 위치 인자,위치,위치 기반
+delimiter 구분자,구분 기호,딜리미터
+pointer 포인터
+alt 대체,대체 텍스트,대안
+cross 교차,크로스
+guess 추측,추정,추론
+iteration 반복,순회,이터레이션
+owner 소유자,오너,주인
+via 경유,통해
+fun 재미
+whole 전체,통째
+determine 결정,판단,판별
+publish 게시,발행,배포,퍼블리시
+disallowed 허용되지 않은,금지,불허
+win 승리,윈도우,이기다
+void 보이드,무효
+percent 퍼센트,백분율,비율
+reuse 재사용,재활용
+pseudo 의사,가상,수도
+iterate 반복,순회
+least 최소,최소한
+uppercase 대문자
+prepend 앞에 추가,앞에 붙이다,선두 추가
+every 모든,매번,마다
+choose 선택,고르다
+python 파이썬
+focus 포커스,초점
+suite 스위트,모음,묶음
+cursor 커서
+statement 문장,구문,명령문
+click 클릭
+cancel 취소
+transition 전환,전이,트랜지션
+candidate 후보
+abstract 추상,추상화,추상적
+shallow 얕은,얕다,얕은 복사
+product 상품,제품
+anchor 앵커,기준점,고정
+bench 벤치마크,벤치,성능 측정
+dimensions 크기,치수,차원
+stub 스텁
+watch 감시,관찰,워치
+lang 언어
+schedule 일정,스케줄,예약
+intersection 교차,교집합,교차점
+predicate 조건,술어,판별 함수
+dist 거리,배포,분포
+throw 던지다,발생,발생시키다
+super 상위,부모,슈퍼
+assertion 단언,검증,어설션
+alpha 알파,투명도,불투명도
+unary 단항
+timestamp 타임스탬프,시각
+half 절반
+unix 유닉스
+payload 페이로드,본문,데이터
+suppress 억제,숨기다,무시
+sys 시스템
+peek 엿보다,미리보기,확인
+todo 할 일,투두
+rotate 회전,교체,순환
+year 연도
+concat 연결,이어붙이기,합치다
+attempt 시도
+detection 감지,탐지,검출
+unpack 풀다,압축 해제,언패킹
+third 세 번째,서드파티
+ops 연산,작업,운영
+dest 대상,목적지
+desc 설명,내림차순
+writable 쓰기 가능
+shorthand 축약,단축,약식
+inference 추론
+backslash 백슬래시,역슬래시
+slow 느리다,느림,지연
+del 삭제
+subset 부분집합,서브셋
+alternate 대체,교대,번갈아
+middle 중간,가운데,미들
+minor 마이너,부 버전
+answer 답변,응답
+tokenize 토큰화
+major 메이저,주 버전
+paragraph 문단,단락
+hard 하드,강제
+infinite 무한
+greater 크다,초과,더 큰
+odd 홀수
+weak 약한,약한 참조
+behavior 동작,행동,작동
+incomplete 미완료,불완전
+icon 아이콘
+platform 플랫폼
+edit 편집,수정
+provider 제공자,공급자,프로바이더
+backend 백엔드
+markdown 마크다운
+poll 폴링
+resolver 리졸버,해석기
+weight 가중치,무게,굵기
+mul 곱셈,곱하기,곱하다
+background 배경,백그라운드
+branch 브랜치,분기
+database 데이터베이스,디비
+center 중앙,가운데,중심
+deferred 지연,연기,지연된
+arr 배열
+translation 번역,변환,이동
+router 라우터
+spawn 생성,실행,띄우다
+metric 지표,메트릭,측정값
+abort 중단,취소
+annotate 주석,주석 달다,어노테이션
+strategy 전략
+integration 통합,연동
+layer 계층,레이어
+digits 자릿수,숫자
+implementation 구현,구현체
+sanitize 살균,정화,새니타이즈,정제
+asset 에셋,자산,리소스
+alternative 대안,대체
+scan 스캔,검색,탐색,훑다
+regexp 정규식,정규표현식
+dirname 디렉터리명,폴더명
+library 라이브러리
+circle 동그라미
+mean 평균
+mid 중간,가운데
+destroy 파괴,제거,소멸
+ancestor 조상,상위
+sep 구분자
+mutable 가변,변경 가능
+high 높음,높다,상위
+primitive 원시,기본형,원시 타입
+roll 굴리다
+immutable 불변
+partition 파티션,분할
+stringify 문자열화,문자열 변환,직렬화
+receiver 수신자,리시버
+interpolate 보간
+ansi 안시
+cap 상한,제한,한도
+backwards 뒤로,역방향,거꾸로,하위 호환
+measure 측정,재다
+unbound 바인딩되지 않은,언바운드
+evaluation 평가
+perform 수행,실행
+applied 적용,적용된
+removal 제거,삭제
+minus 빼기,마이너스,음수
+dictionary 사전,딕셔너리
+insensitive 구분 안 함,무시
+job 작업
+elem 요소,원소,엘리먼트
+minimal 최소,미니멀
+magic 매직
+division 나눗셈,나누기,분할
+performance 성능,퍼포먼스
+general 일반
+triple 트리플,삼중,세 배
+mutation 뮤테이션,변경,변이
+tester 테스터,검사기
+mult 곱셈,곱하기
+increase 증가,늘리다
+compatibility 호환성,호환
+white 흰색,화이트,하얀색
+decrement 감소,감소시키다,차감
+device 장치,기기,디바이스
+terms 약관,용어
+light 라이트,밝은,조명,가벼운
+storage 저장소,스토리지,저장
+vector 벡터
+preview 미리보기,프리뷰
+linear 선형,리니어
+refresh 새로고침,갱신,리프레시
+github 깃허브
+network 네트워크,통신망
+modifier 수정자,제어자,한정자,변경자
+suggestion 제안,추천
+await 대기,기다리다,어웨이트
+permissions 권한,퍼미션
+highlight 강조,하이라이트
+folding 접기,폴딩
+direction 방향
+processor 프로세서,처리기
+factor 계수,인수,인자,배율
+panics 패닉
+serializer 직렬화기,시리얼라이저,직렬화
+symlink 심볼릭 링크,심링크
+latest 최신
+person 사람,인물
+address 주소
+preferred 선호,우선
+retry 재시도,다시 시도
+registration 등록,가입
+struct 구조체
+bottom 하단,아래,바닥
+reload 다시 불러오기,리로드,새로고침
+readonly 읽기 전용
+pause 일시정지,일시중지,멈추다
+constraints 제약,제약 조건,제한
+logical 논리,논리적
+upload 업로드,올리다
+basename 기본 이름,파일명,베이스네임
+pull 가져오기,당기다
+rate 비율,속도,요율
+getter 게터,접근자
+inheritance 상속
+clause 구문
+manage 관리
+compact 압축,간결,컴팩트
+margin 여백,마진
+decoder 디코더,해독기
+similar 유사,비슷한
+ptr 포인터
+separate 분리,구분,별도
+username 사용자 이름,사용자명,유저네임,아이디
+omit 생략,제외
+traverse 순회,탐색
+cut 잘라내기,자르다
+early 조기,이른,일찍
+generation 생성,세대
+hour 시간
+composition 합성,조합,구성
+wildcard 와일드카드
+detach 분리,해제,떼다
+canonical 정규,표준
+conn 연결,커넥션
+human 사람,인간
+overridden 재정의,오버라이드,덮어쓰다
+potential 잠재,잠재적,가능성
+inc 증가,증분
+discard 폐기,버리다,무시
+underscore 밑줄,언더스코어,언더바
+unescape 언이스케이프,이스케이프 해제
+concatenated 연결,이어붙이다,결합
+optimize 최적화
+produce 생성,생산,만들다
+hasher 해셔,해시
+cause 원인,유발
+reorder 재정렬,순서 변경
+late 지연,늦은,늦다
+coerce 강제 변환,형변환
+gap 간격
+freeze 동결,얼리다,프리즈,멈춤
+recurse 재귀
+sequential 순차,순차적
+differs 다르다,차이
+editor 편집기,에디터
+prompt 프롬프트,입력창
+functional 함수형,기능
+renderer 렌더러
+turn 차례,회전
+fit 맞춤,맞추다
+widget 위젯
+snapshot 스냅샷
+arrow 화살표
+instantiation 인스턴스화,객체 생성
+mount 마운트,장착
+react 리액트,반응
+menu 메뉴
+spread 스프레드,펼치기,전개
+history 기록,이력,히스토리,내역
+quick 빠른
+engine 엔진
+primary 기본,주요,프라이머리
+docstring 독스트링,문서 문자열
+notify 알림,알리다,통지
+media 미디어
+credentials 자격 증명,인증 정보
+fire 발생,실행,발생시키다
+zone 영역,구역,시간대
+guard 가드,보호
+dim 차원,흐리게,어둡게
+kernel 커널
+closure 클로저
+decl 선언
+password 비밀번호,암호,패스워드
+inspect 검사,조사,점검,인스펙트
+launch 실행,시작,런치,구동
+trait 트레이트,특성
+role 역할,권한
+email 이메일,메일
+transformer 변환기,트랜스포머,변환
+cover 커버,덮다,커버리지,포함
+vertical 세로,수직
+feed 피드,공급,주입
+statistics 통계
+executable 실행 파일,실행 가능
+above 위쪽,상단,초과
+horizontal 가로,수평
+standalone 독립형,단독,독립 실행,스탠드얼론
+pixel 픽셀,화소
+seed 시드,씨앗,초깃값
+yaml 야믈
+unregister 등록 해제,해제,등록 취소
+stage 단계,스테이지,스테이징
+uint 부호 없는 정수
+proto 프로토,프로토콜,프로토타입
+setter 세터,설정자
+indicator 표시기,인디케이터,지표,표시
+overload 오버로드,과부하,중복 정의
+atomic 원자적,아토믹
+resolution 해상도,해결,해석
+roundtrip 왕복,라운드트립
+fraction 분수,비율,소수부
+ambiguous 모호,애매,모호성
+lit 리터럴
+built 빌드,내장
+filepath 파일 경로,경로
+lowercase 소문자
+problem 문제,오류
+dup 중복,복제
+singleton 싱글턴,싱글톤
+blob 블롭
+delitem 항목 삭제,삭제
+ident 식별자
+respect 준수,존중,따르다,반영
+sha 해시
+age 나이,연령,경과 시간
+period 기간,주기,마침표
+dispatcher 디스패처,배분기
+setattr 속성 설정
+recursion 재귀
+lex 렉싱,어휘 분석,렉서
+argv 인자,인수
+propagate 전파
+pure 순수
+closest 가장 가까운,근접
+consistent 일관되다,일관성,일치
+dependent 의존,종속
+resume 재개,다시 시작,이어하기
+eof 파일 끝
+customize 커스터마이즈,사용자 지정,맞춤 설정,커스텀
+img 이미지,그림
+later 나중,이후
+initialization 초기화
+propagation 전파
+correctly 올바르게,정확히,제대로
+immediate 즉시,즉각
+remainder 나머지,잔여
+mem 메모리
+incompatible 호환되지 않다,비호환,호환 불가
+eat 소비,먹다
+pat 패턴
+leak 누수,유출,새다
+unquoted 따옴표 없는,인용 부호 없는
+requirements 요구 사항,요건,필수 조건,의존성
+higher 더 높은,상위,고차
+repo 저장소,리포지토리,레포
+agent 에이전트
+accessor 접근자,액세서
+panel 패널
+controller 컨트롤러,제어기
+notification 알림,통지,노티
+stmt 문장,구문,명령문
+channel 채널
+coordinates 좌표
+inverse 반전,역변환,뒤집다
+reason 이유,원인,사유
+ready 준비,준비되다,레디
+draw 그리다,그리기,드로우
+spy 스파이,감시
+subcommand 하위 명령,서브커맨드,하위 명령어
+sparse 희소,희박
+addr 주소
+animation 애니메이션
+printer 프린터,출력기,인쇄
+angle 각도
+deref 역참조
+disconnect 연결 해제,연결 끊기,끊다,접속 해제
+indentation 들여쓰기
+virtual 가상
+scheme 스킴,스키마,방식
+scalar 스칼라
+numpy 넘파이
+keyboard 키보드,자판
+mime 마임
+lambda 람다
+tokenizer 토크나이저,토큰화
+precision 정밀도,정확도
+region 영역,지역,리전,구역
+secondary 보조,두 번째,부차적
+account 계정,계좌
+lifecycle 생명주기,수명 주기,라이프사이클
+qualified 정규화된,한정된,정규화된 이름
+composite 복합,합성,컴포지트
+listen 수신,대기,듣다,리슨
+speed 속도,배속
+utilities 유틸리티,유틸
+analyze 분석
+consumer 소비자,컨슈머
+front 전면,프런트
+invalidate 무효화
+pack 패킹,묶다,압축
+live 실시간,라이브
+rng 난수 생성기,난수
+debugger 디버거
+screen 화면,스크린
+colon 콜론,쌍점
+restart 재시작,다시 시작
+idle 유휴,대기
+alignment 정렬,맞춤
+prototype 프로토타입,원형
+secret 비밀,시크릿,비밀 키
+seek 탐색,이동,찾다
+shortcut 단축키,바로가기
+echo 에코,출력
+observer 옵저버,관찰자,감시자
+difference 차이,차집합,차이점
+compound 복합,합성
+footer 푸터,바닥글,꼬리말
+around 주위,주변
+addition 덧셈,추가
+written 기록,작성,쓰다
+sensitive 민감
+interaction 상호작용,인터랙션
+floor 내림,버림,바닥,내리다
+unchanged 변경 없음,그대로
+enumerate 열거,나열
+incorrect 잘못,오류,틀리다
+prevent 방지,차단,막다
+stable 안정,안정적
+equivalent 동등,동치,동일
+flip 뒤집기,반전,뒤집다
+archive 아카이브,보관,압축 파일
+frequency 빈도,주파수
+serialization 직렬화
+clamp 제한,클램프,고정
+quit 종료,끝내다
+circular 순환,원형
+normalization 정규화
+bundle 번들,묶음,묶다
+prior 이전,사전
+coverage 커버리지,적용 범위
+exclusive 배타,전용,단독,제외
+balance 잔액,균형,밸런스
+temporary 임시
+markup 마크업
+surrounding 주변,둘러싸다
+wide 넓다,너비,와이드
+rebuild 재빌드,재구성,다시 빌드
+assumes 가정,전제
+preprocessor 전처리기
+identical 동일,똑같다
+digest 다이제스트,해시,요약
+soft 소프트,부드럽다
+cat 연결,이어붙이기,이어붙이다
+depends 의존,의존성
+camel 카멜,낙타
+indirect 간접
+rand 난수,랜덤,무작위
+frozen 동결,고정,얼리다
+leaf 리프,말단
+restricted 제한
+unreachable 도달 불가,접근 불가
+dedent 내어쓰기,들여쓰기 제거
+replacer 치환,대체,치환 함수
+gather 수집,모으다,취합
+capitalize 대문자화,대문자
+bump 올리다,증가,올림
+immediately 즉시,바로
+busy 바쁨,사용 중,바쁘다
+service 서비스
+tutorial 튜토리얼,자습서
+plot 플롯,그래프,그리다
+matrix 행렬,매트릭스
+series 시리즈,계열,급수
+pipeline 파이프라인
+admin 관리자,어드민
+related 관련,연관
+activate 활성화
+shutdown 종료,셧다운
+commit 커밋
+preset 프리셋,사전 설정
+hub 허브
+dialog 대화상자,다이얼로그,대화창
+reporter 리포터,보고,보고자
+simplify 단순화,간소화
+delegate 위임,델리게이트
+coords 좌표
+mouse 마우스
+clip 클립,자르기,자르다
+plane 평면,플레인
+login 로그인
+rewrite 재작성,다시 쓰기,다시 쓰다
+intersect 교차,교집합
+rejection 거부,거절
+transformation 변환
+card 카드
+rect 사각형,직사각형
+norm 노름,정규화
+perm 순열,권한
+quantity 수량,개수
+crash 크래시,충돌,비정상 종료,튕기다
+rank 순위,랭크,등급
+compose 합성,조합,작성,구성
+aggregate 집계
+expansion 확장,전개
+broadcast 브로드캐스트,방송,전파
+below 아래,미만
+concrete 구체,구상
+security 보안
+gradient 그라데이션,기울기,그래디언트
+traceback 트레이스백,역추적
+filesystem 파일 시스템
+borrowed 빌린,대여,빌리다
+elapsed 경과,경과 시간
+unsafe 안전하지 않다,비안전
+capacity 용량,수용량
+interpolation 보간,보간법,문자열 삽입
+retain 유지,보존
+equality 동등,같음,동등성
+algorithm 알고리즘
+revert 되돌리기,복원,되돌리다
+expired 만료,만료되다
+far 멀다,원거리
+atom 원자,아톰
+terminator 종결자,종료 문자,터미네이터
+week 일주일,주간
+sym 심볼,기호
+stale 오래된,만료,낡은
+colorize 색칠,색상 입히기,색상화
+prime 소수,프라임,준비
+intermediate 중간
+javascript 자바스크립트
+semicolon 세미콜론
+finder 탐색기,검색기,파인더
+shuffle 셔플,섞기,섞다
+ctor 생성자
+redundant 중복,불필요
+multiply 곱하기,곱셈,곱하다
+memo 메모,메모이제이션
+sig 서명,시그니처,시그널
+instantiate 인스턴스화,인스턴스 생성,생성
+proc 프로세스,프로시저
+associated 연관,연결된,관련
+sink 싱크,수신처
+subdir 하위 디렉터리,하위 폴더
+trip 왕복,트립
+reflect 반영,리플렉션,반사
+median 중앙값,중간값
+naive 단순,나이브
+cfg 설정,구성
+multiplier 배수,승수,곱셈기
+epoch 에포크,에폭
+caller 호출자,호출부,콜러
+splitter 분할기,분리기,스플리터
+destination 목적지,대상
+video 비디오,영상,동영상
+transfer 전송,이체,이전,전달
+copied 복사,복사됨,복사본
+automatic 자동
+cert 인증서
+inf 무한대,무한
+augmented 증강,확장
+postfix 후위,접미사,후치
+serializable 직렬화
+gives 주다,반환
+smoke 스모크
+succeeds 성공
+explicitly 명시적
+circuit 회로,서킷
+longest 최장,가장 긴
+properly 제대로,올바르게,정상적
+lot 로트
+five 다섯
+updater 업데이터,갱신
+verbatim 그대로,원문
+analysis 분석
+upgrade 업그레이드,승급
+huge 거대,대용량,초대형
+uniq 고유,중복 제거,유일
+either 둘 중 하나,이더
+hold 보류,유지,홀드
+readme 리드미
+appear 나타나다,표시,등장
+specify 지정,명시
+everything 전부,모두
+kebab 케밥
+avoid 회피,피하기,방지
+saturate 포화,포화시키다
+babel 바벨
+typescript 타입스크립트
+migrate 마이그레이션,이전,이관
+decorations 장식,데코레이션
+repository 저장소,리포지토리,레포
+middleware 미들웨어
+destructuring 구조 분해,비구조화,디스트럭처링
+google 구글
+embeddings 임베딩
+sandbox 샌드박스
+red 빨간색,레드,빨강
+pytest 파이테스트
+dataset 데이터셋,데이터 세트
+border 테두리,경계선,보더
+scroll 스크롤
+backup 백업
+suggest 제안,추천
+uniform 균일,균등,유니폼
+pickle 피클
+unnecessary 불필요
+transpose 전치,트랜스포즈
+press 누르다,누름,프레스
+rotation 회전,로테이션,교체
+radius 반지름,반경
+reducer 리듀서
+foreign 외래,외부
+subscribe 구독
+play 재생,플레이
+extractor 추출기
+playground 플레이그라운드,놀이터
+manifest 매니페스트
+deactivate 비활성화
+disk 디스크
+checkbox 체크박스
+probability 확률
+scheduler 스케줄러
+policy 정책
+finite 유한
+clock 시계,클럭,클록
+recv 수신,받기
+representation 표현
+submodule 서브모듈,하위 모듈
+serve 서빙,제공,서비스
+loose 느슨한,느슨
+radio 라디오,라디오 버튼
+mapper 매퍼
+degree 차수,각도
+nullable 널 허용,널러블
+enhanced 향상,강화,개선
+baseline 기준선,베이스라인,기준
+hierarchy 계층,계층 구조
+dark 다크,어두운
+observed 관찰,감시,관측
+covariance 공분산
+retrieve 조회,검색,가져오기
+consistency 일관성,정합성
+expose 노출,공개
+hashable 해시 가능
+quality 품질,화질
+aspect 종횡비,측면,관점
+estimate 추정,견적,예상
+blue 파란색,파랑,블루
+ternary 삼항,삼진
+protected 보호,보호된,프로텍티드
+substring 부분 문자열,부분문자열,서브스트링
+arc 원호,아크
+pivot 피벗,기준점,기준
+arithmetic 산술,연산,사칙연산
+persist 저장,영속,유지,영속화
+octal 팔진수
+lexer 렉서,어휘 분석기,토크나이저
+environ 환경,환경 변수
+effective 유효,실효,적용
+bash 배시
+preload 프리로드,미리 로드,사전 로드
+rev 리비전,역순
+orphan 고아
+greet 인사
+divide 나누기,나누다,나눗셈,분할
+prod 운영,프로덕션
+strong 강함,강한,굵게,강조
+malformed 잘못된,손상,깨진,형식 오류
+subtract 빼기,빼다,뺄셈,차감
+today 오늘,금일
+crypto 암호,암호화,크립토
+cpu 시피유,프로세서
+spam 스팸,도배
+executor 실행기,실행자,익스큐터
+embed 임베드,내장,삽입,포함,임베딩
+mkdir 폴더 생성,디렉터리 생성
+decrease 감소,줄이다
+classify 분류
+interrupt 인터럽트,중단
+nanos 나노초
+sanity 정상 확인,새니티,무결성 검사
+production 운영,프로덕션,상용
+exponent 지수
+crlf 개행,줄바꿈
+hit 적중,히트,명중
+alive 생존,살아있다,활성
+gzip 압축,지집
+decompress 압축 해제,압축 풀기,해제
+verbosity 상세도,상세 수준,자세히
+singular 단수,단수형
+important 중요,중요한
+proper 올바른,적절한,고유
+hyphen 하이픈,붙임표
+invariant 불변식,불변 조건,불변
+endian 엔디언,바이트 순서
+subprocess 하위 프로세스,서브프로세스,자식 프로세스
+computation 계산,연산
+combinations 조합
+invisible 숨김,보이지 않는,안 보이다,투명
+unmatched 불일치,짝 없는,매칭 안 되는
+fancy 팬시,꾸밈,화려한
+forbidden 금지,금지된,접근 거부
+mtime 수정 시간,수정 시각,변경 시간
+simulate 시뮬레이션,모의 실험,흉내
+fresh 최신,새로운,신선
+tty 터미널,단말
+across 전체,걸쳐,가로질러
+amount 금액,수량
+illegal 잘못된,불법,허용되지 않는
+minimize 최소화
+punctuation 문장 부호,구두점
+underline 밑줄
+contiguous 연속,인접
+shrink 축소,줄이다
+txt 텍스트,텍스트 파일
+black 검정,검은색,블랙
+unlink 삭제,링크 해제
+notation 표기법,표기
+ordinal 서수,순번
+subdirectory 하위 디렉터리,하위 폴더,서브디렉터리
+curly 중괄호,곱슬
+smaller 더 작은,작다
+collision 충돌
+highest 최고,최댓값,가장 높은
+crates 크레이트
+diagnostics 진단
+compiler 컴파일러
+endpoint 엔드포인트,끝점
+snippet 스니펫,코드 조각
+poly 다항식,폴리
+classic 클래식,고전,기존
+semantic 의미,시맨틱,의미론
+confirm 확인,확정
+parentheses 괄호,소괄호
+localize 현지화,지역화,번역
+webpack 웹팩
+figure 그림,도형,도표
+invocation 호출,실행
+geo 지리,위치,지오
+cluster 클러스터,군집
+drive 드라이브,구동
+repl 대화형 셸,레플
+watcher 감시자,감시,워처
+contour 윤곽,윤곽선,등고선
+tear 티어링,화면 찢김,해체
+phases 단계,페이즈
+relation 관계,릴레이션
+picker 선택기,피커,선택창
+eol 줄 끝,개행
+discover 탐색,발견,검색
+cube 큐브,정육면체
+ring 고리
+volume 볼륨,음량,용량
+acquire 획득,점유
+sender 발신자,송신자,보내는 사람,전송자
+projection 투영,프로젝션
+family 패밀리,계열,제품군,글꼴
+probe 탐지,탐색,프로브,점검
+transaction 트랜잭션,거래
+subscription 구독
+reply 답장,답글,응답,회신
+cnt 개수,카운트
+net 네트워크,순액
+integrate 통합,연동,적분
+sheet 시트
+initializer 초기화,초기자,이니셜라이저
+ctrl 컨트롤,제어
+motion 모션,움직임,동작
+timezone 시간대,타임존
+insertion 삽입,추가
+nonexistent 존재하지 않는,없는
+editable 편집 가능,수정 가능
+postprocess 후처리
+metaclass 메타클래스
+monitor 모니터,감시,모니터링
+density 밀도
+calendar 달력,캘린더
+affected 영향,영향받다
+piece 조각,피스
+submit 제출,전송
+bucket 버킷,구간
+percentage 백분율,퍼센트,비율
+permutation 순열
+histogram 히스토그램
+rhs 우변
+lhs 좌변
+average 평균
+negate 부정,반전
+rem 나머지
+tips 도움말
+bootstrap 부트스트랩,초기화,부팅
+ambient 앰비언트,주변
+java 자바
+drain 비우다,배출,드레인
+contextual 문맥,상황별
+textarea 텍스트영역,입력창
+cond 조건
+detector 감지기,탐지기,검출기
+intrinsic 내장,인트린식
+substitution 치환,대체,대입
+perf 성능
+quiet 조용히,조용
+minimum 최소,최솟값
+descendant 자손,후손,하위
+mutate 변경,변이
+hue 색상,색조
+placement 배치,위치
+comparator 비교자,비교기,비교함수
+subtype 서브타입,하위타입
+unavailable 사용불가
+egg 에그
+orientation 방향
+subject 제목,주체,대상
+exceeded 초과
+prune 가지치기,정리,제거
+friendly 친화적,친숙
+contact 연락처,접촉
+silent 조용히,무음
+sent 전송,보내다,발송
+isolate 격리,분리
+relevant 관련,관련되다
+race 경쟁,경합,레이스
+delim 구분자
+preceding 이전,선행
+consecutive 연속,연속되다
+mass 질량,대량
+sentence 문장
+anonymous 익명
+injection 주입,인젝션
+successful 성공
+previously 이전,기존
+memoize 메모이제이션,메모화,캐싱
+inconsistent 불일치,일관성
+due 마감,만기,기한
+unsigned 부호없는
+inclusive 포함
+unordered 비정렬,순서없는
+reached 도달
+allocate 할당
+snake 스네이크
+partially 부분,일부
+arbitrary 임의
+garbage 가비지,쓰레기
+descending 내림차순
+shortest 최단
+reraise 다시던지다,재발생
+recovery 복구,회복
+freq 빈도,주파수
+individual 개별
+corner 모서리,코너,구석
+grow 늘리다,증가,확장
+simplified 단순화,간소화,간략
+master 마스터
+lookahead 전방탐색,미리보기,선읽기
+tok 토큰
+mangle 맹글링,변형
+esc 이스케이프
+acc 누적,누산기
+lost 유실,손실,잃다
+universal 범용,유니버설
+polyfill 폴리필
+lossy 손실
+accents 악센트,발음기호
+carriage 캐리지
+qualifier 한정자,수식어
+fall 떨어지다,폴백
+exactly 정확히
+pub 발행,게시,공개
+blacklist 블랙리스트,차단목록
+keydown 키다운,키누름
+passthrough 통과,패스스루
+automatically 자동
+subtree 서브트리,하위트리
+recognize 인식
+implicitly 암시적,암묵적
+dog 강아지
+yet 아직
+caught 잡다,포착,캐치
+shorter 짧다
+overridable 재정의가능,오버라이드
+tracker 추적기,트래커
+font 폰트,글꼴
+capabilities 기능,역량
+clap 박수
+pow 거듭제곱,제곱
+hover 호버,마우스오버,올리다
+subscriber 구독자,구독
+incremental 증분,점진적
+trusted 신뢰,믿다
+cloud 클라우드
+latex 라텍스
+canvas 캔버스
+dtype 자료형,데이터 타입
+undo 실행 취소,되돌리기,되돌리다
+collector 수집기,컬렉터,수집
+overlay 오버레이,덮어쓰다,겹치다
+breakpoint 중단점,브레이크포인트
+emitter 이미터,발생기,방출
+outcome 결과
+eager 즉시,즉시 실행
+face 얼굴,페이스
+neighbors 이웃,인접
+locator 로케이터,탐색기
+artist 아티스트
+drag 드래그,끌다,끌기
+preferences 환경설정,설정,선호
+lint 린트
+audio 오디오,음성,소리
+alarm 알람,경보
+dirty 더티,변경됨
+splice 스플라이스,잘라내다,이어붙이다
+machine 머신,기계,장비
+sin 사인
+tooltip 툴팁,말풍선
+serde 직렬화,역직렬화
+spines 스파인,테두리,축선
+consider 고려
+subscript 아래 첨자,첨자
+activity 활동,액티비티
+bridge 브리지,다리,연결
+variance 분산,변성
+rmul 곱셈,곱하다
+deepcopy 깊은 복사
+debounce 디바운스
+distribution 분포,배포판,배포
+tri 삼각,삼각형
+price 가격,금액
+runtest 테스트 실행
+solve 풀다,풀이,해결
+shown 표시,보이다
+enclosing 둘러싸다,바깥
+attachment 첨부파일,첨부
+palette 팔레트,색상표
+analytics 분석,애널리틱스
+populate 채우다,채우기
+deletion 삭제
+gallery 갤러리
+hydrate 하이드레이션,하이드레이트
+development 개발
+topic 토픽,주제
+factorial 팩토리얼,계승
+secure 보안,안전
+near 근처,가깝다,근접
+diag 대각,대각선
+aware 인식,인지
+substitute 치환,대체
+doctest 독테스트
+inactive 비활성,비활성화
+elt 요소,원소
+pager 페이저
+fence 펜스,울타리,코드 블록
+physical 물리,물리적
+href 링크,주소
+timedelta 시간 간격,시간차
+stride 스트라이드,보폭,간격
+intercept 가로채다,인터셉트
+permit 허용,허가
+pathname 경로명,경로
+interleave 인터리브,교차,끼워넣다
+inplace 제자리
+mirror 미러,미러링,반전
+continuation 연속,이어지다,컨티뉴에이션
+logout 로그아웃
+charset 문자셋,문자 집합,인코딩
+creator 생성자,작성자
+xor 배타적 논리합
+fuzzy 퍼지,유사
+tilde 틸드,물결표
+hole 구멍,빈칸
+unsubscribe 구독 취소,구독 해지,수신 거부
+exponential 지수
+denied 거부,거부되다
+multipart 멀티파트
+extraction 추출
+discrete 이산,불연속
+smooth 부드럽다,평활화,스무딩
+rust 러스트
+viewer 뷰어
+vary 다르다,달라지다,변하다
+isolation 격리,고립
+existent 존재
+midpoint 중점,중간점
+opacity 불투명도,투명도
+opaque 불투명,오패크
+barrier 배리어,장벽
+compression 압축
+confidence 신뢰도,확신도
+pprint 예쁘게 출력
+multiplication 곱셈,곱하기
+magnitude 크기,절댓값
+normalizer 정규화,노멀라이저
+currently 현재
+trans 변환,번역
+trivial 자명,사소
+party 당사자,파티
+dollar 달러
+transport 전송,트랜스포트
+delimited 구분,구분자
+proj 투영,프로젝션
+cutoff 컷오프,기준값,마감
+noise 노이즈,잡음
+clash 충돌,겹치다
+walker 워커,순회,탐색기
+online 온라인
+revision 리비전,개정,수정본
+logo 로고
+joiner 결합,연결,조이너
+unchecked 미확인,확인 안 함,체크 해제
+prelude 프렐류드,서문,머리말
+clobber 덮어쓰기,덮어쓰다,훼손
+inclusion 포함,인클루전
+life 수명,생명
+hot 자주 사용,인기
+grad 그래디언트,기울기
+inst 인스턴스,명령어
+tempdir 임시 디렉터리,임시 폴더
+easing 이징,완화,가속도
+critical 치명적,심각,임계
+quad 쿼드,사각형
+epsilon 엡실론,오차,허용 오차
+recursively 재귀,재귀적
+nul 널 문자
+semver 시맨틱 버전,유의적 버전,버전
+corresponding 대응,해당,상응
+recreate 재생성,다시 만들다
+certificate 인증서
+needle 검색어,찾을 문자열,바늘
+bigger 더 크다,더 큰
+adjustment 조정,보정
+ahead 앞서다,미리
+termination 종료,종결
+delattr 속성 삭제
+numerical 숫자,수치
+incr 증가,증분
+paint 그리기,그리다,칠하다,페인트
+bold 굵게,볼드,굵은 글씨
+printable 출력 가능,인쇄 가능
+necessary 필요,필수
+encountered 발생,마주치다,만나다
+unrelated 무관,관련 없음
+english 영어
+announce 알림,알리다,공지
+improved 개선,향상
+medium 중간,보통,미디엄
+trailer 트레일러,꼬리말
+unhandled 미처리,처리되지 않음
+unshift 언시프트,앞에 추가
+frag 프래그먼트,조각,단편
+deco 데코레이터,장식
+connector 커넥터,연결자
+verification 검증,확인
+unrecognized 인식 불가,알 수 없음
+controlled 제어,통제
+dyn 동적
+animal 동물
+fin 종료,마무리
+nice 나이스,우선순위
+sentinel 센티널,감시값,보초값
+taken 사용 중,선점,이미 사용
+opposite 반대,반대편
+pred 조건자,술어,선행자
+interpret 해석,인터프리트
+dimensional 차원
+act 동작,행동,실행
+importer 임포터,가져오기 도구
+unnamed 이름 없음,익명
+deterministic 결정적,결정론적
+purge 제거,삭제,비우기,퍼지
+few 소수,몇 개
+allocation 할당
+hack 꼼수,임시방편
+forever 영원히,무한,계속
+overwritten 덮어쓰기,덮어쓰다
+blockquote 인용문,인용 블록,인용구
+nil 없음
+supplied 제공,전달,지정
+board 보드,게시판
+longer 더 길다,더 긴
+fname 파일명,파일 이름
+recover 복구,복원
+pascal 파스칼
+cont 계속,연속
+uninitialized 초기화되지 않음,미초기화
+behaves 동작
+behind 뒤처지다,뒤에
+cool 멋진
+satisfies 충족,만족
+erased 소거,지워짐,삭제
+weird 이상
+vscode 브이에스코드
+contrib 기여
+chat 채팅,대화
+migrations 마이그레이션,이전
+polars 폴라스
+instructions 명령어,지시,지침,안내
+cancellation 취소
+par 병렬
+sql 에스큐엘,쿼리
+foreground 포그라운드,전경
+eslint 이에스린트,린트
+discovery 탐색,발견,검색,디스커버리
+integral 적분,정수
+blog 블로그
+navigation 내비게이션,탐색,이동
+summarized 요약
+derivative 미분,도함수,파생
+pin 고정
+dangling 댕글링,허상,끊어진
+legend 범례
+mat 행렬,매트
+pid 프로세스 아이디
+cancelled 취소,취소되다
+shim 호환 계층
+outline 윤곽선,외곽선,개요,아웃라인
+explorer 탐색기,익스플로러
+gaussian 가우시안,정규분포
+slug 슬러그
+clipboard 클립보드
+bulk 대량,일괄,벌크
+confirmation 확인,승인
+triangle 삼각형
+scanner 스캐너,스캔
+blur 블러,흐림,흐리게
+polynomial 다항식
+sqrt 제곱근
+measurements 측정,측정값
+driver 드라이버,구동기
+kill 종료,강제 종료,죽이다
+operate 연산,작동
+alter 변경,수정
+stylesheet 스타일시트
+polygon 다각형,폴리곤
+guides 가이드,안내,안내선
+linux 리눅스
+recorder 녹음기,녹화기,레코더
+navigate 이동,탐색,내비게이션
+budget 예산
+scatter 산점도,분산,흩뿌리다
+mail 메일,우편
+interest 이자,관심,관심사
+incoming 수신,들어오는
+pragma 프라그마,지시문
+learning 학습
+stem 어간,줄기
+mobile 모바일,휴대폰
+overview 개요
+flask 플라스크
+safety 안전,안전성
+filesize 파일 크기,용량
+avatar 아바타,프로필 사진
+symmetric 대칭
+decompose 분해
+authenticate 인증
+associations 연관,연관 관계,연결
+minified 압축,난독화,경량화
+declarator 선언자
+jest 제스트
+theta 세타,각도
+diagonal 대각선,대각
+hostname 호스트 이름,호스트명
+finally 마지막,최종
+fuzz 퍼즈,퍼징
+android 안드로이드
+operand 피연산자
+agg 집계
+convention 규칙,관례,컨벤션
+org 조직
+outdated 오래된,구버전,만료
+holder 홀더,보유자,소유자
+infinity 무한대,무한
+lifetime 수명,생명주기
+serial 직렬,시리얼,일련번호
+callee 피호출자
+sealed 봉인,밀봉
+posix 포직스
+collapsible 접기,접히는,접을 수 있는
+unlock 잠금 해제,해제,풀다
+plural 복수형,복수
+ceil 올림,올리다
+deserializer 역직렬화,역직렬화기
+gutter 여백,거터
+abbreviation 약어,줄임말,축약
+contrast 대비,명암
+nav 내비게이션,메뉴,탐색
+rollback 롤백,되돌리기,되돌리다
+ndarray 배열,다차원 배열
+expectation 기대,기댓값,예상
+hist 히스토그램
+det 행렬식
+ipython 아이파이썬
+searcher 검색기,탐색기
+alphabet 알파벳,문자 집합
+velocity 속도
+lim 한계,제한,범위
+stdio 표준 입출력
+datatype 데이터 타입,자료형
+isinstance 인스턴스 확인,타입 검사
+snap 스냅,맞춤,붙이다
+sticky 고정,끈끈이,스티키
+coalesce 병합,합치다
+game 게임
+nearest 가장 가까운,최근접,근접
+cubic 세제곱,큐빅
+experimental 실험적,실험
+caption 캡션,자막,설명
+dedup 중복 제거
+fish 물고기
+accumulated 누적
+disjoint 서로소,분리
+obsolete 폐기,구식,더 이상 사용 안 함
+klass 클래스
+linebreaks 줄바꿈,개행
+parenthesis 괄호,소괄호
+organization 조직,기관
+relay 중계,릴레이,전달
+insecure 안전하지 않은,비보안,취약
+meth 메서드
+cyclic 순환,주기
+concurrent 동시,동시성,병행
+room 채팅방
+occurrences 발생,출현,등장 횟수
+iframe 아이프레임
+setdefault 기본값 설정
+writeable 쓰기 가능
+outlier 이상치,아웃라이어
+correlation 상관관계,상관
+independent 독립,독립적
+adjacent 인접
+robust 견고,강건
+emoji 이모지,이모티콘
+gray 회색
+green 초록색,녹색
+unzip 압축 해제,압축 풀기
+unified 통합,통일
+exhaustive 완전,전수,빠짐없는
+classmethod 클래스 메서드
+readlines 줄 읽기,여러 줄 읽기
+persistent 영속,지속,영구
+permanent 영구,영구적
+actors 액터,행위자,배우
+rich 리치,서식 있는
+traversal 순회,탐색
+flash 플래시,깜빡임
+distribute 분배,배포,분산
+respond 응답
+alloc 할당
+bail 중단,빠져나가다
+tolerance 허용 오차,오차,허용치
+flexible 유연,유연한,가변
+newer 최신,더 새로운
+unsorted 정렬 안 된,미정렬
+backticks 백틱
+claim 클레임,청구,주장
+optimization 최적화
+staticmethod 정적 메서드,스태틱 메서드
+avg 평균
+adapt 적응,맞추다,변환,조정
+student 학생,수강생
+nonascii 비아스키
+mini 미니,소형,축소
+falsy 거짓,거짓 값
+brand 브랜드,상표
+ver 버전
+cov 커버리지
+namedtuple 네임드튜플,명명된 튜플
+bubble 버블,버블링,전파,말풍선
+nonempty 비어 있지 않은
+enforce 강제,적용
+camelcase 카멜케이스,카멜 표기법
+sensitivity 민감도,감도,구분
+cumulative 누적
+aux 보조
+gist 요지,기스트
+chosen 선택
+unformatted 서식 없는,포맷 안 된
+gitignore 깃이그노어
+rewind 되감기,되감다,되돌리기
+applicable 적용 가능,해당
+descr 설명
+undef 정의되지 않음,정의 해제
+almost 거의
+remap 재매핑,다시 매핑
+gte 이상,크거나 같다
+dns 도메인 네임
+reopen 다시 열기,다시 열다,재오픈
+various 다양한,여러
+conv 변환,컨볼루션,합성곱
+ship 배송,출시,배포
+prog 프로그램,진행
+easy 쉬운,간편,간단
+proportion 비율,비중
+design 디자인,설계
+modifications 수정,변경,수정 사항
+dead 죽은,데드,사용 안 하는
+notice 알림,공지,주의
+dry 드라이,모의 실행,중복 제거
+orange 주황,오렌지
+installation 설치
+synchronized 동기화
+downloader 다운로더,내려받기
+ran 실행
+correction 보정,수정,교정
+functionality 기능
+jquery 제이쿼리
+fractional 분수,소수,소수점
+modulo 나머지,모듈로
+ordinary 일반,보통,서수
+approx 근사,근사치,대략
+seg 세그먼트,구간,분할
+maintain 유지,관리
+become 되다
+accessible 접근 가능,접근성
+ins 삽입
+manually 수동,직접
+offline 오프라인
+treats 취급,간주,처리
+indicating 표시,나타내다
+suitable 적합,적절
+deserialization 역직렬화
+tar 타르,압축
+deeply 깊게,깊은,재귀적
+several 여러
+enc 인코딩,암호화
+arity 인자 수,항수
+locally 로컬
+uncached 캐시 안 된,캐시되지 않은
+chrome 크롬
+rollup 롤업,집계
+yellow 노랑,노란색
+unindented 들여쓰기 안 된,내어쓰기
+deals 처리,다루다,거래
+unhashable 해시 불가
+truthy 참 같은 값
+sometimes 가끔,간헐적
+elevation 고도,높이,권한 상승,그림자
+linter 린터
+dispose 해제,폐기
+flake 플레이크,불안정
+notebook 노트북
+unload 언로드,해제,내리다
+electron 일렉트론
+sphinx 스핑크스
+sidebar 사이드바
+management 관리
+authentication 인증,로그인
+camera 카메라
+mesh 메시,그물망
+simulation 시뮬레이션,모의실험
+reactive 반응형,리액티브
+predict 예측
+fetcher 페처,가져오기
+ssr 서버 사이드 렌더링
+curve 곡선,커브
+aria 아리아,접근성
+pane 패널,페인
+recent 최근
+computer 컴퓨터
+unmount 언마운트,마운트 해제
+btn 버튼
+coeff 계수
+zoom 확대
+estimator 추정기,추정
+viewport 뷰포트,화면 영역
+badge 배지,뱃지
+toolbar 툴바,도구 모음
+brightness 밝기
+unittest 단위 테스트,유닛 테스트
+toc 목차
+severity 심각도
+recommendations 추천,권장 사항
+solvers 솔버,해법
+decision 결정,판단
+pandas 판다스
+relational 관계형,관계
+exporter 내보내기,익스포터,내보내다
+player 플레이어,재생기,선수
+book 도서,예약
+sphere 구체
+opener 열기,여는 것,오프너
+codegen 코드 생성,코드젠
+dunder 던더,매직 메서드
+diagram 다이어그램,도표,도식
+customization 커스터마이징,사용자 정의,맞춤 설정
+vendored 벤더링,내장,외부 라이브러리
+redo 다시 실행,재실행,되돌리기 취소
+bbox 경계 상자,바운딩 박스
+lab 실험실
+review 리뷰,검토,후기
+categorized 분류된,분류
+indexer 인덱서,색인기,색인
+gamma 감마
+fork 포크,분기
+hoist 호이스팅,끌어올리기,끌어올리다
+cos 코사인
+park 주차,파킹,대기
+dense 밀집,조밀
+runnable 실행 가능,러너블
+codeblock 코드 블록
+rsub 뺄셈,역뺄셈
+activation 활성화,활성
+away 부재,자리 비움,원정
+vert 정점,버텍스,세로
+transparent 투명,투명한
+natural 자연,자연수
+canonicalize 정규화,표준화
+refine 정제,다듬기,개선
+redefined 재정의
+authorize 인가,권한 부여,승인
+uninstall 제거,삭제,언인스톨
+fifo 선입선출
+ellipse 타원
+commutative 교환 법칙,가환
+startup 시작,구동,스타트업
+stateful 상태 저장,상태 유지,스테이트풀
+alert 알림,경고,얼럿,알리다
+pairwise 쌍별,페어와이즈
+rdiv 나눗셈,역나눗셈
+similarity 유사도,유사성
+surface 표면,서피스,곡면
+jump 점프,이동
+modal 모달,모달 창
+photo 사진,포토
+deadline 마감,마감일,기한,데드라인
+angular 앵귤러,각도
+tex 텍스
+parametrize 매개변수화,파라미터화
+hyper 하이퍼
+album 앨범
+quadratic 이차
+replay 재생,리플레이,다시 재생
+city 도시
+charts 차트,도표,그래프
+divider 구분선,분할선,디바이더
+logic 로직,논리
+downcast 다운캐스트,다운캐스팅
+accuracy 정확도
+compilation 컴파일
+outgoing 발신,나가는,송신
+desired 원하는,목표,희망
+throttle 스로틀,스로틀링,제한
+squeeze 스퀴즈,압축,짜내다
+coefficients 계수
+membership 멤버십,소속,회원
+timeline 타임라인,연표
+tile 타일
+changelog 변경 이력,변경 로그,체인지로그
+shebang 셔뱅
+checksum 체크섬,검사합
+toy 장난감,토이,예제
+notified 알림,통지,알리다
+fade 페이드,흐려지다
+band 밴드,대역,구간
+deny 거부,차단
+car 자동차,차량
+rot 회전
+prism 프리즘,각기둥
+cost 비용,코스트
+mutex 뮤텍스,상호 배제
+license 라이선스,면허,사용권
+vectorized 벡터화
+orthogonal 직교
+envelope 봉투,엔벨로프,포락선
+aggregation 집계,집합
+tight 타이트,빽빽,여백 없음
+gid 그룹 아이디
+visual 시각,시각적,비주얼
+thenable 데너블
+exchange 교환,거래소
+powershell 파워셸
+kit 키트,도구 모음
+comparable 비교 가능
+cmap 컬러맵,색상맵
+cmdline 명령줄,커맨드라인
+unresolved 미해결,미확인,해석되지 않은
+sigma 시그마
+ndim 차원 수,차원
+matmul 행렬곱,행렬 곱셈
+unspecified 미지정,지정되지 않은
+waiters 대기자,대기
+beta 베타
+ellipsis 말줄임표,줄임표,생략 부호
+fibonacci 피보나치
+narrowing 좁히기,타입 좁히기,축소,좁히다
+cow 카우
+grammar 문법
+notifier 알림,통지자,노티파이어
+reconnect 재연결,재접속
+centroid 중심,무게중심,센트로이드
+company 회사,기업
+inventory 재고,인벤토리,목록
+subpackage 하위 패키지,서브패키지
+grouper 그룹화,묶기,묶다
+banner 배너
+fatal 치명적,치명적 오류
+peer 피어,상대방,동료
+copyright 저작권
+bypass 우회,건너뛰기
+recommended 추천,권장
+microsecond 마이크로초
+exhausted 소진,고갈,소진되다
+older 이전,오래된,구버전
+entire 전체
+filetype 파일형식,파일유형,확장자
+bullet 글머리,글머리기호,불릿
+deque 데크
+surrogate 서로게이트,대리
+enqueue 추가,넣다,인큐
+bias 편향,바이어스
+internally 내부,내부적
+stability 안정성,안정
+classname 클래스명,클래스이름
+suppression 억제,숨김,숨기다
+heuristic 휴리스틱,추정
+permute 순열,치환,뒤섞다
+radix 기수,진법
+prettify 정리,포맷,꾸미다,예쁘게
+slide 슬라이드,밀다
+little 리틀
+cosine 코사인
+expiration 만료,유효기간,만료되다
+luminance 휘도,밝기
+emphasis 강조
+encrypt 암호화
+draft 초안,임시저장,드래프트
+lon 경도
+reciprocal 역수
+symmetry 대칭,대칭성
+persistence 영속성,지속성,저장,유지
+wire 와이어,전송,연결
+solid 실선,단색,솔리드
+modern 모던,최신,현대
+tee 분기
+additive 덧셈,가산,추가
+upcast 업캐스트,업캐스팅,형변환
+grandparent 조부모
+instanceof 인스턴스
+fullscreen 전체화면,풀스크린
+instant 즉시,순간,시점
+remember 기억,저장
+toplevel 최상위
+variation 변형,변화,편차
+autocomplete 자동완성
+bitmap 비트맵
+refer 참조
+upward 위쪽,상향
+weekday 요일,평일
+dismiss 닫기,닫다,해제,무시
+constrained 제약,제한
+concise 간결,간략
+preamble 서두,머리말,프리앰블
+graphviz 그래프비즈
+hierarchical 계층,계층적
+perfect 완벽,완전
+subgroup 하위그룹,서브그룹
+verified 검증,확인,인증
+sim 시뮬레이션,유사도
+fib 피보나치
+eight 여덟
+challenge 챌린지,인증,도전
+amt 금액,수량
+millis 밀리초
+nine 아홉
+assemble 조립,어셈블
+mmap 메모리맵,메모리매핑
+criterion 기준,판단기준
+percentile 백분위수,백분위,퍼센타일
+recipe 레시피
+progressbar 진행바,진행률,프로그레스바,진행표시줄
+developer 개발자
+absent 없음,부재,누락
+highlighter 하이라이터,강조,구문강조
+canon 정규,표준,캐논
+debouncer 디바운서,디바운스
+decrypt 복호화,해독
+manipulation 조작,가공
+seekable 탐색,탐색가능
+stay 유지,머무르다
+alone 단독,혼자
+confusing 혼란,헷갈리다
+ascending 오름차순
+thumbnail 썸네일,섬네일,미리보기
+asterisk 별표,애스터리스크
+coroutine 코루틴
+globally 전역,전역적
+stress 스트레스,부하
+stringified 문자열화,직렬화
+italic 기울임,이탤릭,기울임꼴
+cred 자격증명,인증정보
+lineno 줄번호,행번호
+utcoffset 오프셋,시차
+startswith 시작,접두사
+okay 확인,정상
+latin 라틴,라틴어
+capital 대문자,수도,자본
+offer 제안,오퍼,제공
+standardize 표준화
+reassign 재할당,재지정
+carrying 올림,자리올림,운반
+rerun 재실행,다시실행
+elm 엘름
+allocator 할당자,할당기
+apparent 겉보기
+useful 유용,유용한
+equivalence 동등,동치,동등성
+combo 콤보,조합
+refcount 참조카운트,참조횟수
+unimplemented 미구현,구현되지 않은
+uniqueness 고유성,유일성,중복
+faulty 결함,불량,오류,고장
+jpeg 제이펙,이미지,사진
+ajax 에이잭스,비동기 요청,비동기 통신
+dangerous 위험,위험한
+unprefixed 접두사 없는,접두어 없는
+unlimited 무제한,제한 없음
+helloworld 헬로월드
+faster 빠른,더 빠른,고속,속도
+boot 부팅,부트,시작,기동
+spacer 스페이서,간격,여백,공백
+analyzer 분석기,분석
+indexable 인덱싱,색인,인덱스 접근
+simultaneous 동시,동시에,동시성
+unassigned 미할당,미지정,할당되지 않은
+unbalanced 불균형,짝 안 맞음,비대칭
+prohibited 금지,금지된,차단
+underflow 언더플로
+multibyte 멀티바이트,다중 바이트
+splitlines 줄 분리,줄 나누기,행 분할,줄바꿈
+attribs 속성,어트리뷰트
+predefined 사전 정의,미리 정의,기본 제공
+predictor 예측기,예측
+minmax 최소최대,최솟값,최댓값
+ror 회전,오른쪽 회전,우측 순환
+underlying 기반,내부,원본,기저
+infix 중위,중위 표기,중간 삽입
+superclass 부모 클래스,상위 클래스,슈퍼클래스
+untyped 타입 없는,타입 미지정,비타입
+reasonable 합리적,적절한,타당한
+isdir 디렉터리 여부,폴더 여부,디렉터리 확인
+coercion 형변환,강제 변환,타입 변환
+sane 정상,정상적인,온전한
+pct 퍼센트,백분율,비율
+ccw 반시계,반시계 방향
+cargo 카고,화물
+faux 가짜,모조,인조
+starttag 시작 태그,여는 태그
+hybrid 하이브리드,혼합
+unequal 불일치,같지 않음,다름
+closer 닫기,닫는 것,클로저
+compressor 압축기,압축
+neq 같지 않음,부등,불일치
+levenshtein 레벤슈타인,편집 거리,유사도
+alphanumeric 영숫자,영문 숫자
+outdir 출력 디렉터리,출력 폴더,출력 경로
+django 장고
+tokio 토키오
+geometry 지오메트리,기하,도형,형상
+dataframe 데이터프레임
+website 웹사이트,사이트,홈페이지
+vertex 정점,꼭짓점,버텍스
+classification 분류
+sourcemaps 소스맵
+parenthesized 괄호,괄호로 묶은,소괄호
+scene 장면
+uris 주소,경로,링크
+matrices 행렬,매트릭스
+codemod 코드모드,코드 변환,자동 변환
+subplots 서브플롯,하위 그래프,보조 그래프
+vertices 정점,꼭짓점,버텍스
+sfc 싱글 파일 컴포넌트,단일 파일 컴포넌트
+classifier 분류기,분류
+ipc 프로세스 간 통신
+authority 권한,권위,인증 기관
+assumptions 가정,전제
+unindexed 인덱스 없는,색인 없는,미색인
+extent 범위,크기,영역
+squashed 스쿼시,압축,합치다,찌그러짐
+energy 에너지
+decomposition 분해
+experiment 실험
+accessibility 접근성
+contributed 기여,제공
+ghost 고스트,잔상,유령
+producer 생산자,프로듀서
+euler 오일러
+rerender 리렌더링,다시 렌더링,재렌더링,다시 그리기
+symbolic 심볼릭,기호
+explore 탐색,둘러보기
+geom 지오메트리,기하,도형
+oracle 오라클
+spherical 구면,구형
+goto 이동,바로가기,점프
+combinator 조합자,콤비네이터,결합자
+nls 다국어,현지화,언어 지원
+distinct 고유,중복 제거,구별,서로 다른
+framework 프레임워크
+recently 최근
+azure 애저
+scrollbar 스크롤바,스크롤 막대
+useless 불필요,쓸모없는,무의미
+addoption 옵션 추가
+scenario 시나리오
+gate 게이트,관문,차단
+keyframe 키프레임
+stdlib 표준 라이브러리
+solution 솔루션,해법,해결책,풀이
+precomputed 사전 계산,미리 계산
+menus 메뉴
+exclusion 제외,배제,상호 배제
+inset 인셋,안쪽 여백,내부 여백
+presentation 프레젠테이션,표시,발표
+trivia 트리비아,공백,주석
+animate 애니메이션,움직이다
+pie 파이,원형 차트,원그래프
+typeof 타입 확인,자료형,타입
+desktop 데스크톱,바탕화면
+artifact 아티팩트,산출물,결과물
+ipynb 노트북,주피터 노트북
+quantile 분위수,사분위수,백분위수
+codec 코덱
+svc 서비스
+newtype 뉴타입,새 타입
+authorization 인가,권한 부여,권한,승인
+translator 번역기,변환기,번역
+gateway 게이트웨이
+trunc 자르기,자르다,절삭,버림
+delegation 위임
+train 학습,훈련
+internet 인터넷
+slider 슬라이더
+groupby 그룹화,그룹별,묶기
+upstream 업스트림,상위
+monaco 모나코
+logistic 로지스틱
+univariate 단변량,일변량
+continuous 연속,연속형
+skeleton 스켈레톤,뼈대,골격
+nonce 논스,난수
+joint 조인트,관절,결합
+bookmark 북마크,즐겨찾기,책갈피
+blend 블렌드,혼합,섞다,합성
+lift 리프트,끌어올리다
+settled 확정,정산,완료
+chalk 초크,분필
+catalog 카탈로그,목록
+expiry 만료,유효기간
+limiter 리미터,제한기
+colormap 컬러맵,색상맵
+intro 인트로,소개,도입
+complement 보수,여집합,보완
+charging 충전,과금,청구
+portal 포털
+cartesian 데카르트,직교
+pagination 페이지네이션,페이징
+permalink 퍼머링크,고유링크,영구링크
+untrusted 신뢰할 수 없는,비신뢰
+categorical 범주형,카테고리
+untagged 태그 없는,미분류
+dataclass 데이터클래스
+rep 반복,담당자
+reaction 리액션,반응
+spot 스팟,지점
+glyph 글리프,글자 모양
+latency 지연,지연시간,레이턴시
+eventually 결국,최종
+dropdown 드롭다운
+blink 깜빡임,깜빡이다,점멸
+resample 리샘플링,재표본,재샘플
+inequalities 부등식
+cascade 캐스케이드,연쇄,계단식
+violation 위반
+maximum 최대,최댓값
+redact 마스킹,가리다,삭제
+sorter 정렬기,정렬
+harness 하네스
+prefs 환경설정,설정
+fieldsets 필드셋
+relationship 관계
+localizations 현지화,지역화,번역
+bang 느낌표
+tracer 트레이서,추적기,추적
+eye 아이
+phi 파이
+reshape 재구성,형태 변경,리셰이프
+identify 식별
+intermediary 중개,중간
+etag 이태그
+deg 차수,각도
+crop 자르기,크롭,자르다
+reconstruct 재구성,복원,재구축
+hardcoded 하드코딩
+banned 차단,금지
+grant 권한 부여,부여,승인
+uptime 업타임,가동시간
+significant 유의,유효,중요
+flight 플라이트,비행,항공편
+untracked 추적되지 않는,미추적
+radial 방사형,원형
+convergence 수렴
+bitwise 비트 단위,비트
+rectangle 사각형,직사각형
+ack 확인응답,응답
+trap 트랩,함정
+resp 응답
+dereference 역참조
+addon 애드온,부가기능,확장
+interp 보간
+protection 보호
+credits 크레딧
+shading 셰이딩,음영
+fig 그림,도표
+explanation 설명,해설
+synthetic 합성,가상
+gram 그램
+transient 일시적,임시
+structural 구조적,구조
+truncation 잘림,절단,자르다,말줄임
+tied 묶인,동점,연결
+influence 영향,영향력
+people 사람,인물
+stroke 스트로크,외곽선,테두리
+unconfigure 설정 해제
+postponed 연기,지연,보류
+implies 함축,내포
+express 익스프레스,표현
+assignable 할당 가능,대입 가능
+launcher 런처,실행기
+redux 리덕스
+forget 잊기,잊다,삭제
+radians 라디안
+tie 동점,묶다
+subexpression 하위 표현식,부분식
+suspicious 의심,수상한
+bidi 양방향
+explode 분해,펼치다,폭발
+anon 익명
+evict 제거,축출,퇴출
+variadic 가변 인자,가변
+fourth 네 번째
+trial 체험,평가판,시도
+enumerable 열거 가능
+trash 휴지통
+smallest 최소,가장 작은
+consequent 후건,결과
+karma 카르마
+nullish 널리시,널 병합
+announcement 공지,알림,발표
+arch 아키텍처,아치
+separation 분리,구분
+fromstring 문자열,변환,파싱
+nonstandard 비표준
+complicated 복잡
+testcase 테스트케이스,테스트,시험
+homogeneous 동종,동질,균일
+ylabel 라벨,레이블
+getvalue 가져오기,조회,얻기
+unification 통합,통일,단일화
+picture 사진,그림,이미지,픽처
+errno 에러번호,오류번호,에러코드,오류코드
+deployment 배포,디플로이
+construction 생성,구성,구축
+favorite 즐겨찾기,선호,좋아요
+realpath 실제경로,절대경로
+envvar 환경변수
+mimetypes 마임타입,파일형식,콘텐츠타입
+frontend 프런트엔드,프론트엔드,프론트
+mktemp 임시파일,임시,생성
+passive 패시브,수동
+eject 꺼내기,추출,배출
+multiplex 멀티플렉스,다중화
+whitelisted 화이트리스트,허용목록,허용
+vite 바이트
+fallthrough 폴스루,통과
+chr 문자,문자코드
+canary 카나리
+itervalues 반복,순회
+iteritems 항목,반복,순회
+nonlinear 비선형
+relaxed 완화,느슨
+xlabel 라벨,레이블
+dbl 더블,실수,배정밀도
+slope 기울기,경사,슬로프
+promote 승격,프로모션,올리다
+unclosed 닫히지않다,미닫힘,미종료
+jinja 진자,템플릿
+graceful 정상종료,우아,그레이스풀
+extraneous 불필요,여분,관계없다
+movie 영화,동영상,무비
+diverging 발산,분기,갈라지다
+thin 얇다,경량
+euclidean 유클리드
+redeclared 재선언,중복선언
+asyncio 비동기
+carousel 캐러셀,슬라이드,회전목마
+ruby 루비
+prec 정밀도
+devtools 개발자도구,데브툴
+responsive 반응형
+fuse 퓨즈,융합,결합
+zsh 지셸
+vel 속도
+iterkeys 반복,순회
+stddev 표준편차
+unbind 언바인드,바인딩해제,해제
+wav 웨이브,음성,오디오
+stretch 늘이기,늘리다,확장,스트레치
+csp 콘텐츠보안정책
+lte 이하
+approximate 근사,근사치,대략
+invalidation 무효화
+ago 이전
+multiprocessing 멀티프로세싱,다중처리
+spring 스프링
+complexity 복잡도,복잡성
+milliseconds 밀리초
+duck 오리
+inaccessible 접근불가,접근
+typecheck 타입검사,타입체크
+binop 이항연산,이항연산자
+man 매뉴얼,설명서
+suspend 일시중지,일시정지,중단,보류
+sentiment 감정,감성
+inertia 관성
+mutual 상호,뮤추얼
+comparer 비교자,비교기,비교
+lowest 최저,최소,가장낮다
+heritage 상속,헤리티지
+leftover 남다,나머지,잔여
+cancellable 취소가능,취소
+reusable 재사용
+portable 이식,포터블,휴대용
+meter 미터,계량기,측정기
+separable 분리가능,분리
+cart 장바구니,카트
+reachable 도달가능,접근가능,도달
+noargs 인자없음,인수없음
+endianness 엔디언,바이트순서
+poisson 푸아송,포아송
+periodic 주기,주기적,정기
+leap 윤년,윤초,도약
+tzinfo 시간대,타임존
+beyond 초과,넘다,이후
+cumsum 누적합
+possibly 아마,가능
+encapsulates 캡슐화
+knows 알다
+unreadable 읽을수없다,읽기불가
+lorem 로렘,더미텍스트
+subtitle 자막,부제목,부제
+memorized 메모이제이션,암기,기억
+exponentiation 거듭제곱,지수
+definite 확정,명확
+cand 후보
+responder 응답자,리스폰더,응답
+bogus 가짜,엉터리,잘못되다
+backspace 백스페이스,지우기
+lvl 레벨,수준,단계
+priv 비공개,개인,권한
+twitter 트위터
+communication 통신,커뮤니케이션,소통
+largest 최대,가장크다
+vtable 가상함수테이블,가상테이블
+latch 래치,걸쇠
+abbrev 약어,축약,줄임말
+sun 태양,일요일
+tostring 문자열,변환
+fortran 포트란
+writeln 출력,쓰기
+impossible 불가능
+ortho 직교,정사영
+comb 조합,콤보
+deviation 편차
+multidimensional 다차원
+degenerate 퇴화,축퇴
+travel 여행,이동,순회
+temporarily 임시,일시적,잠시
+perimeter 둘레,경계,외곽
+strictly 엄격,엄밀
+signer 서명자,서명기,서명
+uncaught 미처리,잡히지 않은
+workaround 우회,임시방편,해결책,워크어라운드
+nonexisting 존재하지 않는,없는,미존재
+bus 버스
+concurrency 동시성,병행
+inspector 검사기,인스펙터,검사
+draggable 드래그,끌기,끌다
+testable 테스트 가능,테스트
+unflatten 비평탄화,복원
+currency 통화,화폐
+algo 알고리즘
+localhost 로컬호스트,로컬
+quarter 분기,사분기
+occurs 발생,나타나다
+rewritten 재작성,다시 쓰기,리라이트
+ownership 소유권,소유
+unparse 역파싱,언파싱
+accumulation 누적,축적
+negation 부정,반전
+associative 결합,결합법칙,연관
+vis 시각화
+unwatch 감시 해제,구독 해제
+unwind 되감기,풀기,되감다,언와인드
+speak 말하기,말하다,음성
+sharp 샤프,선명,날카로움
+tpl 템플릿
+uncompress 압축 해제,압축 풀기
+saturation 채도,포화
+renderable 렌더링 가능,렌더링,표시 가능
+unstable 불안정
+adopt 채택,입양,인수
+enough 충분
+aggressive 공격적,적극적
+tzname 시간대,타임존
+subtraction 뺄셈,빼기,차감
+limitations 제한,한계,제약
+dfs 깊이 우선 탐색
+backports 백포트
+writelines 쓰기,출력
+plaintext 평문,일반 텍스트
+scientific 과학적,지수 표기
+optgroup 옵션 그룹
+straight 직선,똑바로
+deduplicate 중복 제거
+pet 반려동물
+phrase 구문,문구,어구
+hoc 임시,애드혹
+bmp 비트맵
+vcs 버전 관리
+decay 감쇠,감소
+watermark 워터마크
+tup 튜플
+tiny 아주 작은,초소형
+interact 상호작용,상호 작용,인터랙션
+micro 마이크로,미세
+specification 명세,사양,스펙
+ungrouped 그룹 해제,미분류
+inflight 진행 중,처리 중
+connectivity 연결,연결성,접속
+tol 허용 오차,공차
+renumber 번호 다시 매기기,재번호
+subsections 하위 섹션,하위 절,소절
+intl 국제화,다국어
+condense 압축,요약,축약
+fingerprint 지문,핑거프린트
+lexical 어휘,렉시컬,사전순
+astral 아스트랄,보충 문자
+unroll 펼치기,언롤
+hashset 해시셋,해시 집합
+cpus 프로세서,코어
+inform 알림,알리다,통지
+succeeded 성공
+won 당첨,승리
+unmodified 수정되지 않은,미수정,변경 없음
+probably 아마,추정
+rescale 재조정,크기 조정,리스케일
+oneline 한 줄
+introduces 도입,소개
+surviving 생존,남은,살아남다
+imul 곱셈,곱하기
+alg 알고리즘
+nocache 캐시 안 함,캐시 비활성화,노캐시
+iterative 반복,반복적
+ignorable 무시 가능,무시
+ipsum 로렘 입숨
+ingredient 재료,성분
+disappear 사라짐,사라지다,없어지다
+chinese 중국어,중국
+improvement 개선,향상
+chroma 크로마,채도
+acquisition 획득,취득,수집
+quantization 양자화
+appropriate 적절,적합
+precise 정밀,정확
+damper 댐퍼,감쇠기
+dbg 디버그,디버깅
+unverified 미검증,미인증,확인되지 않은
+liner 라이너
+screaming 비명,대문자
+implied 암시,암묵적,묵시적
+bigint 큰 정수,빅인트
+synchronous 동기,동기식
+subpath 하위 경로,서브패스
+wrote 쓰기,작성,쓰다
+amend 수정,정정
+getslice 슬라이스
+fixup 보정,수정,손질
+downsample 다운샘플링,축소
+convertible 변환 가능,전환 가능
+asc 오름차순
+halt 중지,정지,중단
+duplication 중복,복제
+customizable 커스터마이징,사용자 정의,맞춤 설정
+referrer 리퍼러,참조자,추천인
+growth 성장,증가
+colour 색상,컬러
+flex 플렉스
+meeting 회의,미팅,모임
+baked 내장,베이크
+boom 폭발
+firefox 파이어폭스
+fullname 전체 이름,성명,풀네임
+catcher 캐처,포수
+newly 새로,신규
+meaningful 의미 있는,유의미
+brew 브루
+repeater 리피터,반복기,중계기
+reachability 도달 가능성,연결 가능
+cold 콜드,차가운
+crawl 크롤링,크롤,수집
+verifier 검증기,검증자,검증
+verb 동사
+greeter 인사말,환영
+solo 솔로,단독
+decide 결정,판단
+mergeable 병합 가능,머지 가능
+belongs 소속,속하다
+heart 하트,심장
+ctime 변경 시간,생성 시간
+workspace 작업 공간,워크스페이스,작업 영역
+telemetry 텔레메트리,원격 측정,원격 분석
+pylint 파이린트
+physics 물리
+availability 가용성,사용 가능 여부
+keybinding 키 바인딩,단축키
+temperature 온도
+reveal 표시,공개,드러내다
+comprehension 컴프리헨션,내포,이해
+rational 유리수,합리적
+scratch 스크래치,임시
+tunnel 터널,터널링
+fan 선풍기
+observable 옵저버블,관찰 가능
+assistant 어시스턴트,도우미,비서
+article 기사,게시글,아티클
+worktree 워크트리,작업 트리
+reconfigure 재설정,재구성
+visualization 시각화
+graphql 그래프큐엘
+basis 기저,기준,기반
+conjugate 켤레,공액
+thinking 생각,사고,추론
+sitemap 사이트맵
+hydration 하이드레이션,수화
+proposal 제안,제안서
+wake 깨우기,깨우다,웨이크
+prettier 프리티어
+insta 인스타
+feedback 피드백,의견
+gpu 그래픽 카드
+denom 분모
+websocket 웹소켓
+rebase 리베이스
+automation 자동화
+facet 패싯
+blueprint 블루프린트,청사진,설계도
+interpreter 인터프리터,해석기
+citation 인용,출처
+tokenization 토큰화,토크나이징
+revive 되살리기,복원,부활
+linkify 링크 변환,링크화
+differential 차분,미분,차등
+extern 외부
+statusbar 상태 표시줄,상태바
+pty 의사 터미널
+station 스테이션,측정소
+colorbar 컬러바,색상 막대
+browse 탐색,찾아보기,둘러보기
+spatial 공간
+quota 할당량,쿼터
+unpin 고정 해제,핀 해제
+voice 음성,목소리,보이스
+frac 분수
+redirection 리다이렉션,리디렉션,리다이렉트
+sinon 시논
+trig 삼각함수
+breadcrumbs 브레드크럼,이동 경로
+sky 하늘
+ticklabels 눈금 라벨,눈금 레이블
+footnote 각주
+phone 전화,휴대폰,전화번호
+deregister 등록 해제,등록 취소
+weather 날씨,기상
+prediction 예측
+ground 지면,바닥,접지
+wasm 웹어셈블리
+jupyter 주피터
+navigator 내비게이터,탐색기
+dial 다이얼,전화 걸기
+intensity 강도,세기
+prefetch 프리페치,미리 가져오기
+atan 아크탄젠트
+boost 부스트,가중치,향상
+stash 스태시,임시 저장
+typecast 형변환,타입 캐스팅
+pwd 비밀번호
+descent 하강
+nonnegative 음이 아닌,비음수
+equation 방정식,수식
+paginator 페이지네이터,페이지 나누기
+publisher 발행자,게시자,퍼블리셔
+showcase 쇼케이스,전시
+appender 어펜더,추가기
+multiindex 다중 인덱스,멀티인덱스
+refactoring 리팩토링,리팩터링
+moment 순간,시점,모멘트,적률
+ufunc 유니버설 함수,범용 함수
+tabular 표 형식,테이블
+nonlocal 비지역,논로컬
+importances 중요도
+checkout 체크아웃,결제,주문,가져오기
+tan 탄젠트
+treatment 처리,처치,처리군
+electric 전기
+insights 인사이트,통찰,분석
+raster 래스터
+instrument 계측,악기,상품,기기
+depart 출발,떠나다
+recompute 재계산,다시 계산
+entrypoint 진입점,엔트리포인트
+manpage 맨페이지,매뉴얼,도움말
+testutils 테스트 유틸,테스트 도구
+bag 가방,다중집합
+golden 골든,기준,정답
+scrollable 스크롤,스크롤 가능
+tilt 기울기,틸트,기울이다
+instrumentation 계측,계측 도구
+encryption 암호화
+affine 아핀,아핀 변환
+gemini 제미니,쌍둥이자리
+binomial 이항,이항분포
+linewidth 선 두께,선 굵기,선폭
+country 국가,나라
+autoescape 자동 이스케이프
+employee 직원,사원
+paper 논문,종이,용지
+bivariate 이변량
+divergence 발산,다이버전스,분기,괴리
+dual 이중,듀얼,쌍대
+fact 팩트,사실
+tone 음색,색조,어조
+compaction 압축,컴팩션
+acknowledge 확인,확인 응답,승인
+fixable 수정 가능,고칠 수 있는
+bayesian 베이지안,베이즈
+sphinxext 스핑크스 확장
+boxplot 박스 플롯,상자 그림
+lambert 람베르트,램버트
+reindex 재색인,재인덱싱,리인덱스
+acceptance 인수,수락,승인
+commandline 명령줄,커맨드라인
+forest 포레스트
+assoc 연관,결합
+formal 형식,정형,공식
+ideal 이상,이상적
+renewed 갱신
+jwt 토큰,제이더블유티
+oldest 가장 오래된,최고령
+evt 이벤트
+truediv 나눗셈,실수 나눗셈
+cdf 누적분포함수,누적분포
+chi 카이,카이제곱
+spectral 스펙트럼,스펙트럴,분광
+exempt 면제,제외,예외
+wireframe 와이어프레임
+interceptor 인터셉터,가로채기
+upsert 업서트
+ttl 만료,만료 시간,유효 시간,수명
+emulated 에뮬레이션,에뮬레이트
+massage 가공,다듬다,마사지
+longitude 경도
+multivariate 다변량
+healed 복구,치유
+argmin 최소값 인덱스,최솟값 위치
+cull 컬링,솎아내기,제거
+erroneous 오류,잘못된
+orient 방향,방향 맞추다,정렬
+randomized 무작위,랜덤,무작위화
+inflate 압축 해제,부풀리다,인플레이트
+oneshot 원샷,일회성
+lsp 언어 서버
+bat 배치 파일
+bearer 베어러,소지자
+dms 도분초
+allclose 근사 비교,근접
+unpickle 역직렬화,언피클
+spectrum 스펙트럼
+chord 코드,화음
+torus 토러스,원환체
+observation 관측,관측값,관찰
+concatenation 연결,이어붙이기,합치다
+munging 가공,전처리,먼징
+exercise 연습,운동,행사
+tanh 쌍곡탄젠트,하이퍼볼릭 탄젠트
+divisor 제수,나누는 수,약수
+mermaid 머메이드,인어
+sse 서버 전송 이벤트
+shortened 단축,축약,줄이다
+latitude 위도
+cylindrical 원통,원통형
+equiv 동등,등가
+optimizer 옵티마이저,최적화기
+covars 공분산
+temporal 시간,시계열,시간적
+packet 패킷
+heat 히트
+adhoc 임시,즉석,애드혹
+deflate 압축,디플레이트
+consolidate 통합,병합
+kept 유지,보관
+sqr 제곱
+scorer 채점기,평가기,스코어러
+warm 예열,따뜻한
+organize 정리,구성
+caret 캐럿,커서
+goal 목표
+demand 수요,요구
+apple 애플,사과
+gauss 가우스,가우시안
+promotion 승격,프로모션,판촉,승진
+extname 확장자
+arith 산술,연산
+excerpt 발췌,요약,미리보기
+sinh 쌍곡사인,하이퍼볼릭 사인
+imshow 이미지 표시
+popup 팝업
+convex 볼록
+btree 비트리
+msgid 메시지 아이디
+paginated 페이지네이션,페이지 나누기,페이징
+yaxis 세로축
+thickness 두께,굵기
+simplification 단순화,간소화,간략화
+anova 분산분석,아노바
+daily 일별,일간,매일,데일리
+monotonic 단조,단조 증가
+spline 스플라인
+aug 증강
+discriminant 판별,판별식,판별자
+deduce 추론,추정,유추
+backtrace 백트레이스,역추적,스택 추적
+bidirectional 양방향
+blocker 차단,블로커,차단기
+frontier 프론티어,경계
+profiler 프로파일러
+music 음악,뮤직
+laplace 라플라스
+multidim 다차원
+consent 동의
+unref 참조 해제
+episode 에피소드,회차
+cbar 컬러바,색상 막대
+skew 왜도,비대칭,기울임,비틀림,스큐
+cleaner 클리너,정리,정리기
+lut 룩업 테이블,조회표
+coder 코더,부호화기
+elevated 상승,권한 상승,관리자 권한
+undocumented 미문서화,문서화되지 않은
+finalizer 파이널라이저,종료자,소멸자
+deselected 선택 해제,제외
+relpath 상대 경로
+conservative 보수적
+cacheable 캐시 가능
+cal 달력,캘린더,보정
+bundler 번들러
+privacy 개인정보,프라이버시,개인정보 보호
+unsub 구독 해제,구독 취소
+ellipsoid 타원체
+traditional 전통,기존,번체
+logarithmic 로그,대수
+momentum 모멘텀,운동량
+hull 볼록 껍질,외피
+subdomain 서브도메인,하위 도메인
+translatable 번역 가능
+integrity 무결성
+silently 조용히,자동
+season 시즌,계절
+unevaluated 미평가,평가되지 않은
+keypress 키 입력,키 누름,키프레스
+extremes 극값,극단값
+grey 회색,그레이
+graphics 그래픽
+pts 포인트
+marginal 주변,한계,마지널
+anomaly 이상,이상치,이상 탐지
+clazz 클래스
+imperative 명령형
+population 모집단,인구,개체군
+eleven 열하나,십일
+unreleased 미출시,미배포,미릴리스
+stamp 스탬프,도장,타임스탬프
+lcs 최장 공통 부분 수열
+merger 병합,병합기
+tap 터치,누르기
+rnd 난수,랜덤
+grapheme 자소,문자소,그래핌
+upcase 대문자,대문자 변환
+earlier 이전,더 이른
+sem 세마포어
+tabstop 탭 정지,탭 위치
+dock 도크,도킹
+marshalling 마샬링,직렬화
+resubscribe 재구독
+flame 불꽃,플레임
+inversion 반전,역전
+guest 게스트,손님,비회원
+customers 고객
+anim 애니메이션
+transparency 투명도,투명
+twin 트윈,보조축
+jitter 지터,흔들림
+maxsize 최대 크기
+materialized 구체화,구체화된,실체화
+testdir 테스트 디렉터리,테스트 폴더
+reduction 축소,감소,리덕션,환원
+principal 주체,보안 주체,원금,주성분
+blind 블라인드,눈가림,맹검
+eta 예상 시간,남은 시간,도착 예정
+jaccard 자카드
+newest 최신
+abbr 약어,줄임말
+bell 알림음
+focal 초점
+fab 플로팅 버튼
+larger 더 큰
+fixer 수정기,픽서
+iife 즉시 실행 함수
+hang 멈춤,먹통,응답 없음
+accu 누적,누산
+tweened 트윈,보간
+legal 법적,합법,적법
+playback 재생,플레이백
+contributors 기여자,컨트리뷰터
+externally 외부,외부에서
+retired 폐기,사용 중단,은퇴,만료
+panicked 패닉,비정상 종료
+dashboard 대시보드,현황판
+heartbeat 하트비트,생존 신호
+objective 목적,목표,목적 함수
+simplex 심플렉스,단체
+chebyshev 체비셰프
+preorder 전위 순회,전위,선주문,예약 주문
+jacobian 야코비안,야코비 행렬
+lockfile 잠금 파일,락 파일
+approximation 근사,근삿값,근사치
+bytestring 바이트 문자열,바이트열
+guidelines 지침,가이드라인,가이드
+superscript 위 첨자,윗첨자
+mag 크기
+agreement 일치,합의,동의,약관
+inout 입출력
+lazily 지연,게으르다,느긋
+pluralize 복수형,복수화
+picklable 피클,직렬화
+slugify 슬러그
+poisoned 오염,오염되다,포이즌
+entropy 엔트로피
+multivalue 다중 값,다중값
+house 주택
+specialized 특수화,특화,전문
+symmetrical 대칭,대칭적
+vanilla 바닐라,순정,기본
+bayes 베이즈
+mappable 매핑,매핑 가능
+central 중앙,중심
+bunch 묶음,다발
+interpolator 보간기,보간,인터폴레이터
+vlen 가변 길이
+nbytes 바이트 수
+sortby 정렬 기준,정렬
+mandatory 필수,의무
+nargs 인자 개수,인수 개수
+met 충족,만족
+darwin 다윈
+venv 가상 환경,가상환경
+rewritable 재작성,다시 쓰기
+specificity 명시도,구체성,특이도
+thumb 썸네일,손잡이,엄지
+lshift 왼쪽 시프트,좌측 시프트
+eigen 고유,고윳값,고유벡터
+multiplicative 곱셈,곱셈적,승법
+relies 의존
+thead 표 머리글,테이블 헤더
+summation 합산,총합,덧셈
+multiplexer 멀티플렉서,다중화기,다중화
+sieve 거름망
+ltrim 왼쪽 공백 제거,왼쪽 자르기
+qos 서비스 품질
+fulfill 이행,충족
+globby 글로브,와일드카드
+debuggable 디버깅,디버그 가능
+darken 어둡게,어둡다
+purple 보라색,자주색,보라
+reevaluate 재평가,다시 계산
+supervisor 감독자,슈퍼바이저,관리자
+peak 피크,최고점,정점,최댓값
+calculation 계산,산출
+getattribute 속성 가져오기,속성 접근
+lstrip 왼쪽 공백 제거,앞 공백 제거
+dumper 덤퍼,덤프
+sdist 소스 배포판,소스 배포
+correlated 상관,상관관계,연관
+weakref 약한 참조,약한참조
+approve 승인,결재
+efficiency 효율,효율성
+badargs 잘못된 인자,잘못된 인수
+vstack 수직 쌓기,세로 결합
+hstack 수평 쌓기,가로 결합
+unmasked 마스크 해제,마스킹 해제
+pastebin 페이스트빈
+spinner 스피너,로딩 표시
+realloc 재할당
+interior 내부,내점
+listdir 디렉터리 목록,폴더 목록
+arrange 배치,정렬,배열
+delivery 전달,배달,배송,전송
+idn 국제화 도메인
+contextmanager 컨텍스트 매니저,컨텍스트 관리자,문맥 관리자
+fly 즉석,즉시
+donut 도넛
+baseclasses 기반 클래스,부모 클래스,베이스 클래스
+proxied 프록시,대리
+superset 상위 집합,초집합,슈퍼셋
+searchable 검색 가능,검색
+superfluous 불필요,중복
+initiated 시작,개시,시작되다
+hyperlink 하이퍼링크,링크
+symlog 대칭 로그
+wise 방식
+trending 인기,트렌드,급상승,추세
+bandwidth 대역폭
+disc 디스크,원판
+establish 수립,확립,설정,맺다
+versus 대비,비교
+cum 누적
+retention 보존,보관,유지,보존 기간
+spelling 맞춤법,철자
+boolop 불리언 연산,논리 연산
+rewriter 재작성기,리라이터,재작성
+rootdir 루트 디렉터리,루트 폴더
+singleline 한 줄,단일 행
+flavor 버전,종류,변형
+wolf 늑대
+unnormalized 비정규화,정규화되지 않은
+distr 분포,배포판,배포
+unseen 보이지 않는,미확인,처음 보는
+converge 수렴
+nonstrict 비엄격,느슨한
+frequent 빈번한,자주,빈도
+transf 변환
+newton 뉴턴
+problematic 문제,문제 있는
+tbody 표 본문,테이블 본문
+enumeration 열거,나열,열거형
+inexact 부정확,근사
+sup 상한,위 첨자
+strat 전략
+filetime 파일 시간,파일 시각
+tricky 까다로운
+furthest 가장 먼,최장
+reexport 다시 내보내기,재내보내기,다시 내보내다
+pump 펌프,펌핑
+brotli 브로틀리
+tense 시제,긴장
+autolink 자동 링크
+strikethrough 취소선
+unprocessed 미처리,처리되지 않은
+revoke 취소,폐기,회수,철회
+safari 사파리
+brush 브러시
+progressive 점진적,프로그레시브
+keycode 키코드,키 코드
+communicates 통신,전달
+reflink 참조 링크
+hashmap 해시맵,해시 맵
+hyphenated 하이픈
+fds 파일 디스크립터,파일 서술자
+duplex 이중,양방향,듀플렉스
+avail 사용 가능,가용
+recycled 재활용,재사용
+nbsp 줄 바꿈 없는 공백
+lightbulb 전구
+lighten 밝게
+compensation 보정,보상
+eccentricity 이심률,편심
+initially 처음,초기
+luminosity 광도,휘도,명도
+testfile 테스트 파일
+zipfile 압축 파일,집 파일
+sigint 인터럽트
+ordereddict 순서 있는 딕셔너리,정렬된 딕셔너리
+oversized 초과 크기,너무 큰
+byteorder 바이트 순서,엔디안
+tricks 요령,트릭
+rectangular 직사각형,사각형
+cname 별칭
+datum 데이텀,데이터,기준점
+bitor 비트 논리합
+gone 사라진,없어진
+dateformat 날짜 형식,날짜 포맷
+successfully 성공
+conditionally 조건부
+validity 유효성,타당성
+expensive 비용이 큰,비싼,무거운
+business 비즈니스,업무,영업
+eaten 먹힌,삼키다,소비
+unable 불가,할 수 없음
+friends 친구,프렌드
+warp 워프,뒤틀기,왜곡
+truth 진리
+sense 감지,방향
+valueerror 값 오류,값 에러
+director 디렉터,감독
+employed 고용,재직
+certain 특정,확실
+quotation 인용,따옴표,견적
+reversal 반전,역전,뒤집기
+labelled 라벨,레이블
+slen 문자열 길이
+topmost 최상단,맨 위
+glue 접착,글루,연결
+coarse 거친,성긴,대략
+repaint 다시 그리기,다시 그리다,리페인트
+curvature 곡률
+art 아트,그림
+milestone 마일스톤,이정표
+nonsquare 비정사각,정사각이 아닌
+iscoroutinefunction 코루틴 함수
+parameterized 매개변수화,파라미터화
+autoclose 자동 닫기
+telnet 텔넷
+aiter 비동기 반복자,비동기 이터레이터
+aenter 비동기 진입
+descriptive 설명,서술적
+potentially 잠재적
+fnmatch 파일명 매칭,파일 이름 패턴
+disassemble 역어셈블,디스어셈블,분해
+bailout 중단,조기 종료,포기
+abspath 절대 경로
+breaker 차단기,브레이커
+overall 전체,전반
+elastic 탄성,신축,일래스틱
+decomp 분해
+gibbs 깁스
+adaptive 적응형,적응
+buggy 버그
+readwrite 읽기 쓰기
+enumerator 열거자
+concept 개념,콘셉트
+rearrange 재배열,재정렬,재배치
+sof 파일 시작
+contravariant 반공변
+covariant 공변
+ans 정답
+sift 체질,걸러내기
+requester 요청자
+rulesets 규칙 집합,룰셋
+excl 제외,배타
+ino 아이노드
+screenshot 스크린샷,화면 캡처
+filler 필러,채우기,채움
+recoverable 복구 가능,복구,회복
+deepest 가장 깊은,최심,최대 깊이
+strike 취소선,타격,스트라이크
+personality 성격,개성,인격
+appearance 외관,모양,겉모습,화면 표시
+preexisting 기존,기존재,이미 존재
+separately 별도,따로,개별,분리
+unconsumed 미소비,남은,미사용
+dword 더블워드
+spa 싱글 페이지
+outbound 아웃바운드,발신,송신,나가는
+sleeper 슬리퍼,대기자,수면
+biased 편향,치우침,바이어스
+threadpool 스레드풀,스레드 풀
+outfile 출력 파일
+justify 정렬,양쪽 맞춤,맞춤
+keyvalue 키값,키밸류
+inbox 받은편지함,수신함,인박스
+preflight 프리플라이트,사전 요청,사전 점검,사전 검사
+hookup 연결,연동,훅업
+personal 개인,개인용,사적
+adaptor 어댑터,변환기
+mostly 대부분,주로
+isclose 근사 비교,근접,거의 같음
+robotparser 로봇 파서
+indexbytes 바이트 검색,바이트 인덱스
+dbms 데이터베이스
+newfunc 새 함수
+multicolumn 다중 열,다중 컬럼,멀티 컬럼
+nonstring 비문자열,문자열 아님
+responsible 담당,책임
+isfile 파일 여부,파일 확인
+dialect 방언,다이얼렉트
+lack 부족,없음,누락
+ampersand 앰퍼샌드,앤드 기호
+mercator 메르카토르
+nonuniform 비균일,불균일,불균등
+ddof 자유도
+retrieval 검색,조회,가져오기,회수
+idiv 정수 나눗셈,나눗셈
+onearg 인자 하나,단일 인자
+mantissa 가수,맨티사
+isub 뺄셈,제자리 뺄셈
+irrelevant 무관,관련 없음,불필요
+independence 독립성,독립
+deleter 삭제자,삭제기,딜리터
+funcsigs 함수 시그니처
+denormalize 비정규화,역정규화
+programmatic 프로그래밍 방식,프로그램적
+clockwise 시계 방향
+oid 객체 식별자
+passwd 비밀번호,암호,패스워드
+basedir 기본 디렉터리,기준 디렉토리,베이스 디렉토리
+cipher 암호,암호화,사이퍼
+curry 커링,커리
+curried 커링,커리된
+getargspec 인자 정보,인자 명세
+bisect 이진 탐색,이분 탐색,이분법
+monkey 몽키,몽키 패치
+tarball 타르볼,압축 파일
+able 가능
+enoent 파일 없음
+idempotent 멱등,멱등성
+inter 상호,사이
+preservation 보존,유지
+cooperative 협력,협동,협조
+pathological 병적,최악의 경우,비정상
+isnt 아님,같지 않음
+french 프랑스어
+cardinality 카디널리티,기수,원소 개수
+refuse 거부,거절
+audit 감사,오딧
+messy 지저분,엉망
+dumb 단순
+shortcircuit 단락 평가,단축 평가,쇼트서킷
+unfrozen 비동결,동결 해제,가변
+spiral 나선,스파이럴
+knob 노브,손잡이,조절값,설정값
+basefile 기본 파일,베이스 파일,원본 파일
+disp 표시,출력,변위
+adj 인접,조정,보정
+unselected 미선택,선택 안 됨,선택 해제
+reproducibility 재현성,재현
+meshgrid 메시그리드,격자,그리드
+dof 자유도
+copier 복사기,복사
+formdata 폼 데이터
+introduction 소개,도입
+prerelease 프리릴리스,사전 릴리스,시험판
+thresh 임계값,문턱값,기준치
+dis 역어셈블,디스어셈블
+yyyy 연도
+flasky 플라스크
+japanese 일본어
+randint 난수,랜덤 정수,임의 정수
+deficient 결핍,부족,결함
+lexicographic 사전식,사전 순
+typeerror 타입 에러,타입 오류
+banana 바나나
+argname 인자 이름,인수명,매개변수명
+youtube 유튜브
+myself 본인,자신
+anext 다음 항목,비동기 다음
+typename 타입 이름,타입명,형식 이름
+unmark 표시 해제,마크 해제
+afterwards 이후,나중
+falsey 거짓 같은,거짓
+recalculate 재계산,다시 계산
+fewer 더 적은,적은
+importable 임포트 가능,가져오기 가능
+parallelism 병렬성,병렬 처리,병렬화
+iff 필요충분조건
+spanish 스페인어
+deeper 더 깊은,깊은
+diagnose 진단
+updatable 갱신 가능,업데이트 가능,수정 가능
+checkable 검사 가능,확인 가능,체크 가능
+rebinding 재바인딩,다시 바인딩
+terser 터서,압축,간결
+thunk 썽크
+chromium 크로미움
+recast 재구성,개작,다시 만들다
+granularity 세분성,세밀도,단위,입도
+kitchen 주방,부엌,키친
+transcode 트랜스코딩,변환,재인코딩
+colgroup 열 그룹,컬럼 그룹
+minify 압축,최소화,난독화
+unwanted 원치 않는,불필요,원하지 않다
+community 커뮤니티,공동체
+quasi 유사
+gamepad 게임패드,패드,조이패드,컨트롤러
+lum 휘도,밝기
+biggest 가장 큰,최대
+contention 경합,경쟁,충돌
+typo 오타,오탈자
+reflow 리플로우,재배치,다시 배치
+sass 사스
+follower 팔로워,구독자,추종자
+overriden 재정의,오버라이드,덮어쓰다
+dequeue 디큐,꺼내다,빼다
+mailto 메일 링크,메일 보내기
+criteria 기준,조건
+cdn 콘텐츠 전송 네트워크
+entirely 완전히,전부,전체
+unstyled 스타일 없는,스타일 미적용,무스타일

@@ -122,6 +122,17 @@ impl<'a> Places<'a> {
         &self.all
     }
 
+    /// In how many files each of `words` stands.
+    pub(super) fn files_with(&self, words: HashSet<String>) -> HashMap<String, u32> {
+        let mut files: HashMap<String, u32> = words.into_iter().map(|word| (word, 0)).collect();
+        for word in self.files.iter().flat_map(|file| file.words.split(' ')) {
+            if let Some(files) = files.get_mut(word) {
+                *files += 1;
+            }
+        }
+        files
+    }
+
     fn add_file(&mut self, row: &'a Record) {
         let path = text_of(row, "path");
         let mut rest = text_of(row, "places");

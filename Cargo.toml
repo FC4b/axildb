@@ -108,7 +108,7 @@ timeseries = []
 
 # ── Extensions ──
 memory = []
-indexer = ["dep:ignore", "dep:tokio"]
+indexer = ["dep:ignore", "dep:rust-stemmers", "dep:tokio"]
 rerank = ["indexer", "dep:ort", "dep:tokenizers"]
 scip = ["graph", "dep:prost"]
 # Docs of the project's dependencies, read from disk.
@@ -212,6 +212,7 @@ ort = { version = "=2.0.0-rc.10", default-features = false, features = ["downloa
 pdf_oxide = { version = "0.3.82", default-features = false, features = ["legacy-crypto", "rendering"], optional = true }
 prost = { version = "0.13", optional = true }
 quick-xml = { version = "0.42", optional = true }
+rust-stemmers = { version = "1.2", optional = true }
 rustyline = { version = "15", optional = true }
 tantivy = { version = "0.22", optional = true }
 tempfile = { version = "3", optional = true }

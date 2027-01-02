@@ -175,9 +175,49 @@ story before the question, a pasted log or a wish such as "answer in two
 sentences" does no harm. Of a text without a question that has more than 32 words
 that count, only the last sentences are searched for.
 
-The words must be the code's words. A question in Thai, Russian or another script
-works if it has them ("session cookie ถูกเก็บไว้ที่ไหน"). One in German or Spanish
-mostly goes by meaning: its own words look like words that the code doesn't have.
+### Questions in other languages
+
+A question in Chinese, Japanese, Korean, Thai, Russian, German, French, Spanish or
+Portuguese is searched for with the English words that code has for it, in
+`axil code-search` as in the hints at a prompt. "关闭下拉菜单", "Закрыть выпадающий список"
+and "Das Dropdown schließen" all find `closeDropdown`.
+
+- The words come from lists in the program, with about 3,500 English words each that are
+  common in the names of public projects. No model and no service is asked
+- Often several words fit, such as `select`, `choose` and `pick`. Then the one is taken
+  that the most files of the project have
+- Names, paths, and what stands in backticks stay as they are
+- A word that isn't in the list, such as a term of your trade, is searched for only if the
+  project has it. So "กระทบยอด" doesn't find `reconcile`. The English word in the question
+  helps then: "reconcile ทำที่ไหน"
+- English questions get the same answers as before
+
+Of 1,383 bug reports that people wrote in Chinese or Japanese for 16 public projects, this
+many got code at the prompt, and this many a right place, which is a function that the
+repair changed:
+
+| | Axil 4.14.0 | now | the same titles in English |
+|---|--:|--:|--:|
+| Only the title: code shown | 23 % | 68 % | 69 % |
+| Only the title: a right place | 12 % | 29 % | 31 % |
+| Title and text: code shown | 59 % | 88 % | |
+| Title and text: a right place | 29 % | 40 % | |
+
+An agent [makes fewer calls](../advanced/context-economics.md#questions-in-chinese-and-japanese-2027-01-02)
+with them, too.
+
+For the other languages there is only a weaker test: 330 titles that were written in
+English, translated by a language model. A right place was shown for so many:
+
+| | English | zh | ja | ko | th | ru | de | fr | es | pt |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Axil 4.14.0 | 32 % | 20 % | 18 % | 14 % | 26 % | 21 % | 20 % | 22 % | 17 % | 19 % |
+| now | 32 % | 30 % | 30 % | 33 % | 31 % | 31 % | 29 % | 31 % | 30 % | 29 % |
+
+The same kind of model wrote the word lists, so questions of people can do less well. More
+prompts about no code, such as "commit this" or "thank you", get some now: 5 to 11 in 100,
+by language, where it was 0 to 6, and is 9 in English. Data:
+[`benchmarks/results/other-languages-2027-01-02.json`](https://github.com/FC4b/axildb/blob/main/benchmarks/results/other-languages-2027-01-02.json).
 
 ### Code hints at a prompt
 

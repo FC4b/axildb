@@ -663,6 +663,59 @@ fn a_question_finds_code_by_the_words_in_its_name() {
 }
 
 #[test]
+fn a_question_in_another_language_finds_code_by_its_english_words() {
+    let (db, _dir) = temp_db();
+    let root = project();
+    let accounts = "\
+/// Whether it is long enough.
+pub fn validate_password(given: &str) -> bool {
+    given.len() > 9
+}
+
+/// Ends the session.
+pub fn close_session(user: u64) -> u64 {
+    user
+}
+";
+    write(root.path(), "src/accounts.rs", accounts);
+    index(&db, root.path());
+    let first = |found: &[Hint]| found.first().and_then(|hint| hint.hit.symbol.clone());
+    // "Where is the password validated?"
+    for question in [
+        "在哪里验证密码？",
+        "パスワードはどこで検証されますか？",
+        "비밀번호는 어디에서 검증합니까?",
+        "วาลิเดตรหัสผ่านที่ไหน",
+        "Где валидация пароля?",
+        "Wo wird das Passwort validiert?",
+        "Où le mot de passe est-il validé ?",
+        "¿Dónde está la validación de la contraseña?",
+        "Onde a senha é validada?",
+    ] {
+        let found = search_code(&db, question, 5).unwrap();
+        assert_eq!(symbols(&found)[0], "validate_password", "{question}");
+        let hints = hints_for_prompt(&db, question, 5).unwrap();
+        assert_eq!(
+            first(&hints).as_deref(),
+            Some("validate_password"),
+            "{question}"
+        );
+    }
+    // "Thank you, looks good" is about no code in any language.
+    for thanks in [
+        "谢谢，看起来不错",
+        "Danke, sieht gut aus",
+        "Спасибо, выглядит хорошо",
+    ] {
+        assert_eq!(
+            first(&hints_for_prompt(&db, thanks, 5).unwrap()),
+            None,
+            "{thanks}"
+        );
+    }
+}
+
+#[test]
 fn beside_a_prompt_the_words_in_the_code_count_too() {
     let (db, _dir) = temp_db();
     let root = project();
